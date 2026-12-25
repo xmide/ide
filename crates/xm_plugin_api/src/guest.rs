@@ -46,8 +46,9 @@ use view::{Event, Node, NodeKind, Tree};
 
 /// The functions the IDE gives to every plugin: the `host` interface.
 pub use bindings::xmide::plugin::host::{
-    LogLevel, MessageLevel, NotificationId, SettingValue, close_progress, get_setting, log,
-    set_view_badge, show_message, show_notification, show_progress, update_progress, update_view,
+    FolderWindow, LogLevel, MessageLevel, NotificationId, SettingValue, close_progress,
+    get_setting, log, open_folder, set_view_badge, show_message, show_notification, show_progress,
+    update_progress, update_view,
 };
 
 /// What a plugin implements: the exports of the `plugin` world (decision-62).

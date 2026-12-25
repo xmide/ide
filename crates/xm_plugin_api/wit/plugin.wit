@@ -87,6 +87,30 @@ interface host {
     /// manifest does not declare. Until the IDE has given the values, as in `activate`, every
     /// setting has its default: `handle-settings-changed` follows with those that differ.
     get-setting: func(key: string, path: option<string>) -> option<setting-value>;
+
+    /// Where `open-folder` opens a folder.
+    enum folder-window {
+        /// In place of the folder that is open in the window, whose tabs stay.
+        this,
+        /// In a window of its own, or in this one if it has nothing open.
+        new,
+    }
+
+    /// Opens a folder in a window, as the user does with Open Folder (decision-106). To be used
+    /// only for what the user just asked for. `folder` is an absolute path. If a window has it
+    /// open, that one comes to the front instead, whatever `window` says.
+    ///
+    /// With `root`, the folder of a project or of a repository the plugin was asked about, as
+    /// it was given there, `folder` is on the machine that one is on, and "this" window is the
+    /// one that has it. Without, `folder` is on the machine the IDE runs on, and it is the
+    /// window in use. A window with a folder of another machine stays as it is: what is asked
+    /// for in it opens in a new one. A path there is taken as it is written: through a link,
+    /// it is another folder.
+    ///
+    /// It returns before the folder is open: an error only if `folder` is not absolute or the
+    /// plugin was not asked about `root`, or not any more. If it cannot be opened, as when it
+    /// is not there, the user is told, and not the plugin.
+    open-folder: func(folder: string, root: option<string>, window: folder-window) -> result<_, string>;
 }
 
 /// What every plugin implements.

@@ -17,8 +17,8 @@ use common::{WASM, fixture_folder, fixture_folder_of, folder_with_manifest};
 
 use xm_plugin_api::{MANIFEST_FILE, SettingValue};
 use xm_plugin_host::{
-    EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, OutputStream,
-    Plugin, PluginError, PluginHost, ProfileResult, ProgressChange, TextEdit,
+    EditorRequest, FIRST_TAB_INSTANCE, FolderWindow, HostHandler, Limits, LogLevel, MessageLevel,
+    OutputStream, Plugin, PluginError, PluginHost, ProfileResult, ProgressChange, TextEdit,
     decorations::DecorationSet,
     profiling::Measure,
     questions::{Answer, QuestionChange},
@@ -47,6 +47,17 @@ impl HostHandler for Recorder {
 
     fn show_message(&mut self, plugin_id: &str, level: MessageLevel, message: &str) {
         let line = format!("{plugin_id} message {level:?}: {message}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn open_folder(
+        &mut self,
+        plugin_id: &str,
+        folder: PathBuf,
+        root: Option<PathBuf>,
+        window: FolderWindow,
+    ) {
+        let line = format!("{plugin_id} opens {folder:?} of {root:?}: {window:?}");
         self.0.lock().unwrap().push(line);
     }
 
@@ -596,6 +607,31 @@ fn what_a_plugin_asks_is_answered_once() {
     assert_eq!(asked, [none, "xmide.hello question closed"]);
     plugin.question_answered(id, &Answer::None).unwrap();
     assert_eq!(news().0, [""; 0]);
+}
+
+#[test]
+fn a_folder_is_opened_on_the_machine_of_a_root_the_plugin_was_asked_about() {
+    let (mut plugin, recorder) = load_fixture();
+    let error = plugin.run_command("open-deck").unwrap_err();
+    assert!(error.to_string().contains("There is no deck"), "{error}");
+    plugin
+        .open_repository(7, Path::new("/cards"), ".deck")
+        .unwrap();
+    recorder.0.lock().unwrap().clear();
+    plugin.run_command("open-deck").unwrap();
+    plugin.run_command("open-deck-here").unwrap();
+    plugin.run_command("refused-folders").unwrap();
+    assert_eq!(
+        *recorder.0.lock().unwrap(),
+        [
+            "xmide.hello opens \"/cards\" of Some(\"/cards\"): FolderWindow::New",
+            "xmide.hello opens \"/cards\" of Some(\"/cards\"): FolderWindow::This",
+            "xmide.hello message MessageLevel::Info: \
+             Err(\"cards is not an absolute path\")",
+            "xmide.hello message MessageLevel::Info: \
+             Err(\"/elsewhere is not a project the plugin was asked about\")",
+        ]
+    );
 }
 
 #[test]

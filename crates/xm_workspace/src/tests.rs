@@ -38,7 +38,9 @@ pub(crate) fn open_workspace(
 }
 
 /// A window as it starts.
-fn open_new_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+pub(crate) fn open_new_window(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
     // The moment given to the local files to answer (`files.rs`) is always enough here:
     // without this it is as long as the dice say, at times too short.
     cx.executor().set_block_on_ticks(1000..=1000);
@@ -12355,7 +12357,7 @@ fn applied(told: futures::channel::oneshot::Receiver<Result<(), String>>) -> Res
 }
 
 /// What the user was told and has not dismissed.
-fn told(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+pub(crate) fn told(cx: &mut gpui::VisualTestContext) -> Vec<String> {
     let center = cx.update(|_, cx| NotificationCenter::global(cx));
     center.read_with(cx, |center, _| {
         let texts = center.shown().map(|(_, shown)| shown.text.to_string());

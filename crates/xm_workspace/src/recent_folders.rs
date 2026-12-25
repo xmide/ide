@@ -113,24 +113,35 @@ impl Workspace {
         let Some(project) = &self.project else {
             return;
         };
-        if let Some(machine) = self.machine() {
+        let folder = project.entry(project.root()).path();
+        if self.machine().is_some() {
             // As that machine spells it. Without a connection there is no going back to it.
-            let mut recent = RecentFolder::from(project.entry(project.root()).path());
-            match &self.remote_connection {
-                Some(Remote::Ssh(_)) => recent.ssh = Some(machine.to_owned()),
-                Some(Remote::Container { .. }) => recent.container = Some(machine.to_owned()),
-                // The server, and not its password: that is asked for again.
-                Some(Remote::Ftp(access)) => {
-                    recent.ftp = Some(crate::remote_ftp::address(&access.server));
-                }
-                None => return,
+            if let Some(recent) = self.as_recent(folder) {
+                RecentFolders::change(|all| all.opened(recent), cx);
             }
-            return RecentFolders::change(|all| all.opened(recent), cx);
+            return;
         }
         // As the system spells it: a folder is there once, however it was reached.
-        let folder = project.entry(project.root()).path();
         let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
         RecentFolders::change(|recent| recent.opened(folder), cx);
+    }
+
+    /// The folder at `path` of the machine this window works on, to be opened in any window.
+    /// `None` without a connection to that machine.
+    pub(crate) fn as_recent(&self, path: &Path) -> Option<RecentFolder> {
+        let mut recent = RecentFolder::from(path);
+        let Some(machine) = self.machine() else {
+            return Some(recent);
+        };
+        match self.remote_connection.as_ref()? {
+            Remote::Ssh(_) => recent.ssh = Some(machine.to_owned()),
+            Remote::Container { .. } => recent.container = Some(machine.to_owned()),
+            // The server, and not its password: that is asked for again.
+            Remote::Ftp(access) => {
+                recent.ftp = Some(crate::remote_ftp::address(&access.server));
+            }
+        }
+        Some(recent)
     }
 
     /// Opens a folder of the list, as Open Folder does. One that is not there any more is

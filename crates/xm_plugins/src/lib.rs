@@ -1043,6 +1043,26 @@ impl Plugins {
                 let source = self.display_name(&plugin_id);
                 xm_workspace::notify(Notification::new(level_of(level), source, message), cx);
             }
+            PluginEvent::OpenFolder {
+                plugin_id,
+                folder,
+                root,
+                window,
+            } => {
+                let window = match window {
+                    xm_plugin_host::FolderWindow::This => xm_workspace::FolderWindow::This,
+                    xm_plugin_host::FolderWindow::New => xm_workspace::FolderWindow::New,
+                };
+                let source = self.display_name(&plugin_id);
+                let what = xm_workspace::FolderToOpen {
+                    folder,
+                    root,
+                    window,
+                    owner: plugin_id,
+                    source: source.into(),
+                };
+                xm_workspace::open_folder_in(what, cx);
+            }
             PluginEvent::CommandFinished {
                 plugin_id,
                 command_id,
@@ -3057,11 +3077,19 @@ mod tests {
             };
             apply(finished, cx);
         }
+        let open = PluginEvent::OpenFolder {
+            plugin_id: plugin_id(),
+            folder: "/not/there".into(),
+            root: None,
+            window: xm_plugin_host::FolderWindow::New,
+        };
+        apply(open, cx);
         assert_eq!(
             notifications(cx)[2..],
             [
                 "Warning Hello: Careful",
                 "Error Hello: plugin acme.hello crashed: unreachable",
+                "Error Hello: /not/there cannot be opened: it does not exist",
             ]
         );
 
@@ -3104,8 +3132,8 @@ mod tests {
             );
         });
         let shown = notifications(cx);
-        assert_eq!(shown.len(), 6, "{shown:?}");
-        assert_eq!(shown[4..], shown[..2]);
+        assert_eq!(shown.len(), 7, "{shown:?}");
+        assert_eq!(shown[5..], shown[..2]);
     }
 
     const VIEW_MANIFEST: &str = r#"

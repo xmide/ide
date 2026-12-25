@@ -12,9 +12,9 @@ use std::{
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
-    EditorInstanceId, EditorRequest, FolderElsewhere, HostHandler, LogLevel, MessageLevel,
-    NotificationId, OutputStream, Plugin, PluginError, PluginHost, PluginIcon, PluginSettings,
-    ProfileResult, ProgressChange, SidecarEvent, SidecarId, SidecarSpec, TextEdit,
+    EditorInstanceId, EditorRequest, FolderElsewhere, FolderWindow, HostHandler, LogLevel,
+    MessageLevel, NotificationId, OutputStream, Plugin, PluginError, PluginHost, PluginIcon,
+    PluginSettings, ProfileResult, ProgressChange, SidecarEvent, SidecarId, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
     profiling::{Measure, ProfileId},
@@ -93,6 +93,13 @@ pub enum PluginEvent {
         plugin_id: String,
         level: MessageLevel,
         message: String,
+    },
+    /// A plugin opens a folder, on the machine of `root` if there is one.
+    OpenFolder {
+        plugin_id: String,
+        folder: PathBuf,
+        root: Option<PathBuf>,
+        window: FolderWindow,
     },
     /// A plugin has a short message for the user with buttons, named `id`: to be answered
     /// with [`PluginRuntime::close_notification`] when the user clicks one or closes it.
@@ -473,6 +480,21 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             level,
             message: message.into(),
+        });
+    }
+
+    fn open_folder(
+        &mut self,
+        plugin_id: &str,
+        folder: PathBuf,
+        root: Option<PathBuf>,
+        window: FolderWindow,
+    ) {
+        (self.emit)(PluginEvent::OpenFolder {
+            plugin_id: plugin_id.into(),
+            folder,
+            root,
+            window,
         });
     }
 

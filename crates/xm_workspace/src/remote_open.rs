@@ -30,7 +30,7 @@ type Make = dyn Fn(&mut App) -> Option<WindowHandle<Workspace>>;
 
 /// How the application makes a window with no folder: a remote folder asked for in a
 /// window that has one opens there.
-pub struct NewWindows(Rc<Make>);
+pub struct NewWindows(pub(crate) Rc<Make>);
 
 impl Global for NewWindows {}
 

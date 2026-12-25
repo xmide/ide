@@ -40,6 +40,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "close-progress",
             "get-setting",
             "log",
+            "open-folder",
             "set-view-badge",
             "show-message",
             "show-notification",

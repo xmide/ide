@@ -211,6 +211,12 @@ impl Workspace {
         open.any(|(by, its, at)| **by == *owner && **its == *kind && at == path)
     }
 
+    /// Whether the folder at `path` is one of them, of any kind of `owner`.
+    pub(crate) fn has_project_at(&self, owner: &str, path: &Path) -> bool {
+        let mut open = self.project_roots.open.iter();
+        open.any(|(by, _, at)| **by == *owner && at == path)
+    }
+
     /// How many changes the files of the folder had ([`FileIndex::changed`]) that the roots
     /// take into account. It falls behind while the roots are looked for: whoever does
     /// something about the roots when files change goes by this, and not by the index, for a

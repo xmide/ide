@@ -67,7 +67,7 @@ mod bindings {
     });
 }
 
-pub use bindings::xmide::plugin::host::{LogLevel, MessageLevel, NotificationId};
+pub use bindings::xmide::plugin::host::{FolderWindow, LogLevel, MessageLevel, NotificationId};
 
 /// The most buttons a notification of `show-notification` has: more are left out.
 pub const MAX_NOTIFICATION_ACTIONS: usize = 3;
@@ -223,6 +223,17 @@ pub trait HostHandler: Send + 'static {
 
     /// A short message to show to the user.
     fn show_message(&mut self, plugin_id: &str, level: MessageLevel, message: &str);
+
+    /// The plugin opens a folder, on the machine of `root` if there is one: that of a project
+    /// or of a repository it was asked about. By default it is dropped.
+    fn open_folder(
+        &mut self,
+        _plugin_id: &str,
+        _folder: PathBuf,
+        _root: Option<PathBuf>,
+        _window: FolderWindow,
+    ) {
+    }
 
     /// A short message to show to the user with a button for each of `actions` (at most
     /// [`MAX_NOTIFICATION_ACTIONS`]), named `id`. Whoever shows it answers with
@@ -732,6 +743,26 @@ impl bindings::xmide::plugin::host::Host for State {
 
     fn show_message(&mut self, level: MessageLevel, message: String) {
         self.handler.show_message(&self.plugin_id, level, &message);
+    }
+
+    fn open_folder(
+        &mut self,
+        folder: String,
+        root: Option<String>,
+        window: FolderWindow,
+    ) -> Result<(), String> {
+        if !Path::new(&folder).is_absolute() {
+            return Err(format!("{folder} is not an absolute path"));
+        }
+        if let Some(root) = &root
+            && !self.repositories.values().any(|of| of == root)
+        {
+            self.check_root(root)?;
+        }
+        let (folder, root) = (PathBuf::from(folder), root.map(PathBuf::from));
+        self.handler
+            .open_folder(&self.plugin_id, folder, root, window);
+        Ok(())
     }
 
     fn show_notification(

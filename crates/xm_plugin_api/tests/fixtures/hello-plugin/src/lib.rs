@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 
 use xm_plugin_api::guest::{
-    self, LogLevel, MessageLevel, Plugin, SettingValue,
+    self, FolderWindow, LogLevel, MessageLevel, Plugin, SettingValue,
     decorations::{
         self, Color, DecorationSet, DocumentId, GutterMarker, LineText, MarkerIcon,
         RangeDecoration, RangeStyle, ThemeColor,
@@ -635,6 +635,25 @@ impl Plugin for Hello {
                 let closed = CLOSED_DECKS.lock().unwrap().clone();
                 for repository in open.into_iter().chain(closed).chain([999]) {
                     report_changes(repository, 1);
+                }
+                Ok(())
+            }
+            // The folder of a deck, on the machine that it is on.
+            "open-deck" | "open-deck-here" => {
+                let decks = DECKS.lock().unwrap();
+                let (_, root) = decks.last().ok_or("There is no deck")?;
+                let window = match id.as_str() {
+                    "open-deck" => FolderWindow::New,
+                    _ => FolderWindow::This,
+                };
+                guest::open_folder(root, Some(root), window)
+            }
+            // Not in the manifest: the IDE does not take a folder that is nowhere, nor a root
+            // it did not ask about.
+            "refused-folders" => {
+                for (folder, root) in [("cards", None), ("/cards", Some("/elsewhere"))] {
+                    let refused = guest::open_folder(folder, root, FolderWindow::New);
+                    guest::show_message(MessageLevel::Info, &format!("{refused:?}"));
                 }
                 Ok(())
             }

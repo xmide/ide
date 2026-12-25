@@ -460,19 +460,7 @@ pub fn ask_user(
     cx: &mut App,
 ) -> Option<WeakEntity<QuestionPopup>> {
     let active = cx.active_window();
-    let windows = active.into_iter().chain(cx.windows());
-    let workspaces = windows.filter_map(|window| {
-        // A window detached from one, or that of a dock, is not one itself.
-        let workspace = window.downcast::<Workspace>()?.entity(cx).ok()?;
-        let asked = workspace.read(cx);
-        let asked_in = asked.area.window;
-        let is_in =
-            |window| asked_in == window || asked.dock_windows.iter().any(|(_, its)| *its == window);
-        let is_in_use = active.is_some_and(is_in);
-        Some((workspace, asked_in, is_in_use))
-    });
-    let workspaces: Vec<_> = workspaces.collect();
-    let in_use = workspaces.iter().find(|(_, _, is_in_use)| *is_in_use);
+    let asked = crate::folder_window::workspaces(cx).into_iter().next();
     // Answered here if there is no popup to do it.
     let answered = Rc::new(Cell::new(Some(answered)));
     let by_popup = answered.clone();
@@ -481,8 +469,7 @@ pub fn ask_user(
             answered(answer, cx);
         }
     };
-    let asked = in_use.or(workspaces.first()).cloned();
-    let popup = asked.and_then(|(workspace, asked_in, _)| {
+    let popup = asked.and_then(|(workspace, asked_in)| {
         let popup = asked_in.update(cx, |_, window, cx| {
             if active.is_some_and(|active| active != asked_in) {
                 window.activate_window();

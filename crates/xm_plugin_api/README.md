@@ -195,6 +195,26 @@ Both return an id at once, and the answer comes later, once. There is one questi
 of all plugins, and a new one takes the place of the last, so ask only in answer to something
 the user did. `questions::close_question` takes one away, which is then not answered.
 
+## Opening a folder
+
+A plugin that made a folder for the user, as a copy of a repository, opens it with
+`open_folder` (decision-106). No capability is needed:
+
+```rust,ignore
+guest::open_folder("/work/app-fix", Some(&root), FolderWindow::New)?;
+```
+
+`FolderWindow::New` is a window of its own, or this one if it has nothing open, and
+`FolderWindow::This` takes the place of the folder that is open. A window that has the folder
+already comes to the front instead. `root` is a project or a repository the plugin was asked
+about: the folder is on the machine that one is on, and "this" window is the one that has it.
+Without a root it is a folder of the user's machine, and "this" is the window in use. A window
+with a folder of another machine keeps it: what is asked for in it opens in a new one.
+
+Only for what the user just asked for: a window that opens by itself takes the keyboard from
+them. If it was long ago, as at the end of a long copy, say so with `show_notification` and a
+button that opens it. The IDE tells the user if the folder cannot be opened.
+
 ## Views
 
 A view is a tree of nodes the plugin describes and the IDE draws (`guest::view`, from
@@ -1679,6 +1699,7 @@ away.
 | --- | --- |
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `show_message(level, message)` | A notification shown to the user |
+| `open_folder(folder, root, window)` | Opens a folder in this window or in a new one, or goes to the window that has it |
 | `show_notification(level, message, actions)` | A notification with buttons (at most three; the first is the main one, in the accent colour); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |
 | `questions::ask_choice(question)`, `questions::ask_text(question)` | Asks the user to choose from a list, or for a text; see "Questions to the user" |
 | `questions::set_text_message(question, message)`, `questions::close_question(question)` | Says something under the text being asked for; takes a question away |

@@ -29,6 +29,14 @@ id = "ask-and-close"
 title = "Hello: Ask and Close"
 
 [[contributes.commands]]
+id = "open-deck"
+title = "Hello: Open the Last Deck in a Window"
+
+[[contributes.commands]]
+id = "open-deck-here"
+title = "Hello: Open the Last Deck Here"
+
+[[contributes.commands]]
 id = "start-work"
 title = "Hello: Start Counting Cards"
 
