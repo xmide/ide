@@ -589,4 +589,13 @@ pub mod process {
         OutputStream, ProcessId, SpawnOptions, close_stdin, interrupt, kill, spawn, spawn_asking,
         spawn_background, write_stdin,
     };
+    pub use crate::collect::{Collector, Ended};
+
+    impl<T> Collector<T> {
+        /// Said of every process by [`Plugin::handle_process_output`](super::Plugin): kept if it
+        /// is one of these.
+        pub fn printed(&mut self, process: ProcessId, output: OutputStream, bytes: &[u8]) {
+            self.add(process, output == OutputStream::Stderr, bytes);
+        }
+    }
 }

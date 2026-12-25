@@ -5,6 +5,8 @@
 //! component, which implements the `plugin` world of the WIT package in this crate's `wit/`
 //! folder. See `backlog/decisions` for both and the rules for changing them.
 
+#[cfg(any(feature = "guest", test))]
+mod collect;
 #[cfg(feature = "guest")]
 pub mod guest;
 mod manifest;

@@ -567,6 +567,36 @@ that is of no use to them, such as a tool the plugin asks what is in the project
 `process::spawn_background`, which is the same without the channel. If it fails, it is up to
 the plugin to say so.
 
+To read all that a process prints once it ends, a `process::Collector` keeps it, for as many
+processes as there are, each with what it is for:
+
+```rust,ignore
+enum Asked {
+    Version,
+    Changes { repository: u64 },
+}
+static ASKED: Mutex<process::Collector<Asked>> = Mutex::new(process::Collector::new());
+
+// To start one:
+let id = process::spawn_background(&options)?;
+ASKED.lock().unwrap().started(id, Asked::Version);
+
+fn handle_process_output(id: process::ProcessId, output: process::OutputStream, bytes: Vec<u8>) {
+    ASKED.lock().unwrap().printed(id, output, &bytes);
+}
+
+fn handle_process_exit(id: process::ProcessId, exit_code: Option<i32>) {
+    // `None` for a process that is for something else.
+    let ended = ASKED.lock().unwrap().ended(id, exit_code);
+    if let Some(ended) = ended {
+        // `ended.purpose`, `is_ok()`, `stdout_text()`, `stderr_text()`, or the bytes
+    }
+}
+```
+
+`retain` forgets those that are not wanted any more, as when a project closes, and gives their
+ids to be killed.
+
 ### A process that asks for a password
 
 `git push` over HTTPS, or with an SSH key that has a passphrase, asks the user for it. Start such
@@ -1784,6 +1814,7 @@ away.
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::spawn_background(options)` | The same, without a channel in the Output panel |
 | `process::spawn_asking(options, ask_with)` | The same, for one that asks the user for a password |
+| `process::Collector` | Not a call: keeps what processes print until they end |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |
 | `process::interrupt(id)` | Asks it to end, as Ctrl-C does |
