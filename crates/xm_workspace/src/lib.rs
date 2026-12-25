@@ -945,6 +945,9 @@ pub struct Workspace {
     /// What waits for a file that is being read to be shown, by the view of the tab that
     /// says so. See [`Workspace::in_active_editor`].
     wanted_in_editor: HashMap<EntityId, file_tab::InEditor>,
+    /// While a file that was read takes the place of its message: the user may be typing
+    /// elsewhere, and no tab takes the keyboard. See `file_tab.rs`.
+    keyboard_stays: bool,
     /// The open text files decorators were told of. See `decorators.rs`.
     decorated: Vec<decorators::DecoratedFile>,
     /// The files opened in this window, most recent first, for Go to File. Bounded by
@@ -1222,6 +1225,7 @@ impl Workspace {
             editor_data: HashMap::new(),
             editor_moves: HashMap::new(),
             wanted_in_editor: HashMap::new(),
+            keyboard_stays: false,
             decorated: Vec::new(),
             recent_files: Vec::new(),
             session: Session::default(),
@@ -1429,6 +1433,9 @@ impl Workspace {
     /// Gives the keyboard focus to the active pane: to the view of its active tab, or to the
     /// pane itself if it has none.
     pub(crate) fn focus_active_tab(&self, window: &mut Window, cx: &App) {
+        if self.keyboard_stays {
+            return;
+        }
         let target = self.area.pane.read(cx).focus_target();
         let its = self.area.window;
         if its == window.window_handle() {

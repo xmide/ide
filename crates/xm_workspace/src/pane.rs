@@ -147,6 +147,11 @@ impl Pane {
             .clone()
     }
 
+    /// Whether the view of the active tab, or something in it, has the keyboard.
+    pub(crate) fn has_focus_in_view(&self, window: &Window, cx: &App) -> bool {
+        self.content_focus.contains_focused(window, cx)
+    }
+
     /// Whether something in the view of the active tab has the keyboard: what takes it when
     /// the tab is gone to, or another, such as one of its text fields that was clicked.
     pub(crate) fn has_focus_inside(&self, window: &Window, cx: &App) -> bool {

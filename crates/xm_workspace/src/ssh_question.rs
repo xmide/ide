@@ -23,7 +23,7 @@ pub(crate) struct SshQuestion {
     typed: String,
     focus_handle: FocusHandle,
     /// What had the keyboard, to give it back.
-    before: Option<FocusHandle>,
+    pub(crate) before: Option<FocusHandle>,
     /// Where the answer goes. Dropped without one, the connection is given up.
     answer: Sender<Option<String>>,
     /// What the button that answers `yes` says.

@@ -366,7 +366,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.asked_editors.contains(&kind_of(path)) {
+        // For a file that was being read, it was asked when its tab opened.
+        if self.keyboard_stays || self.asked_editors.contains(&kind_of(path)) {
             return;
         }
         let path = path.to_path_buf();

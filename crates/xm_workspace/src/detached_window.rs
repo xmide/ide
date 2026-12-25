@@ -222,7 +222,19 @@ impl Workspace {
         if area.window == self.area.window {
             return;
         }
-        let (its, target) = (area.window, area.pane.read(cx).focus_target());
+        self.give_keyboard(&area.pane, area.window, window, cx);
+    }
+
+    /// Gives the keyboard of the window `its` to what `pane`, which is drawn in it, shows.
+    /// That window does not come to the front. `window` is the one at hand.
+    pub(crate) fn give_keyboard(
+        &self,
+        pane: &Entity<Pane>,
+        its: AnyWindowHandle,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let target = pane.read(cx).focus_target();
         if its == window.window_handle() {
             target.focus(window);
             return;

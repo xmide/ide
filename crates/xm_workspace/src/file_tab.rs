@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable, SharedString, Window, div,
-    prelude::*,
+    AnyView, AnyWindowHandle, App, Context, Entity, EntityId, FocusHandle, Focusable, SharedString,
+    Window, div, prelude::*,
 };
 use xm_editor::{Document, DocumentEvent, Editor};
 use xm_project::{FileFormat, FileStamp, LineEnding, OpenError, TextFile};
@@ -366,8 +366,9 @@ impl Workspace {
     }
 
     /// The file whose tab said that it was being opened was read, or could not be: the tab
-    /// shows it, or why not, where it is and without taking the user to it. Nothing
-    /// happens if the tab was closed meanwhile.
+    /// shows it, or why not, where it is and without taking the user to it. The keyboard
+    /// stays where it is, unless it was in that tab. Nothing happens if the tab was closed
+    /// meanwhile.
     fn show_read_file(
         &mut self,
         message: &Entity<FileMessage>,
@@ -398,8 +399,22 @@ impl Workspace {
             }
         };
         let loaded = loaded_text(read, disk, cx);
-        let pane = self.area.pane.clone();
-        let active = pane.read(cx).active_view().map(AnyView::entity_id);
+        // The user's pane, that of each other window, and what each pane has in front.
+        let used: Vec<_> = self.areas().map(|area| area.pane.clone()).collect();
+        let front = |pane: &Entity<Pane>| pane.read(cx).active_view().map(AnyView::entity_id);
+        let panes = self.all_panes().into_iter();
+        let fronts: Vec<_> = panes
+            .filter_map(|pane| Some((front(&pane)?, pane)))
+            .filter(|(front, _)| *front != view)
+            .collect();
+        let left = self.window_with_keyboard_in(message, window, cx);
+        // What is being chosen stays open, also if the file is of another window.
+        let chosen = (
+            self.command_palette.take(),
+            self.file_finder.take(),
+            self.palette_over.take(),
+        );
+        self.keyboard_stays = true;
         self.replace_file_tabs(&path, vec![view], with, Some(loaded), window, cx);
         let views = self.open_files.iter().find(|file| file.path == path);
         let views = views.map(|file| file.views.clone()).unwrap_or_default();
@@ -407,10 +422,57 @@ impl Workspace {
         if let (Some(wanted), Some(editor)) = (wanted, editor) {
             wanted(self, &editor, cx);
         }
-        if let Some(active) = active.filter(|active| *active != view) {
-            self.activate_pane(&pane, cx);
-            self.update_pane(window, cx, |pane| pane.activate_view(active));
+        for (front, pane) in fronts {
+            pane.update(cx, |pane, cx| {
+                pane.activate_view(front);
+                cx.notify();
+            });
         }
+        for pane in used.iter().rev() {
+            self.activate_pane(pane, cx);
+        }
+        self.keyboard_stays = false;
+        (self.command_palette, self.file_finder, self.palette_over) = chosen;
+        // What would give the keyboard back to the message gives it to the tab in front.
+        let focus = Some(message.read(cx).focus_handle.clone());
+        if let Some(popup) = &mut self.status_popup {
+            popup
+                .before
+                .take_if(|before| Some(&*before) == focus.as_ref());
+        }
+        if let Some(question) = &mut self.ssh_question {
+            question
+                .before
+                .take_if(|before| Some(&*before) == focus.as_ref());
+        }
+        let area = self.areas().find(|area| Some(area.window) == left);
+        if let Some(area) = area {
+            self.give_keyboard(&area.pane, area.window, window, cx);
+        }
+    }
+
+    /// The window where the keyboard is in the tab that shows `message`, if it is there in
+    /// one. `window` is the one at hand.
+    fn window_with_keyboard_in(
+        &self,
+        message: &Entity<FileMessage>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyWindowHandle> {
+        let view = message.entity_id();
+        let pane = self.pane_of(view, cx)?;
+        let area = self.areas().find(|area| area.panes.contains(&pane))?;
+        let its = area.window;
+        let focus = message.read(cx).focus_handle.clone();
+        let is_shown = pane.read(cx).active_view().map(AnyView::entity_id) == Some(view);
+        let is_in = |window: &Window, cx: &App| {
+            focus.is_focused(window) || is_shown && pane.read(cx).has_focus_in_view(window, cx)
+        };
+        let is_in = match its == window.window_handle() {
+            true => is_in(window, cx),
+            false => its.update(cx, |_, window, cx| is_in(window, cx)).ok()?,
+        };
+        is_in.then_some(its)
     }
 
     /// Reads again the files whose tab says that they could not be read: for when the

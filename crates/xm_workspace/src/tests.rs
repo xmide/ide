@@ -27135,6 +27135,183 @@ fn remote_tabs_keep_their_order_whichever_is_read_first(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_file_that_arrives_takes_the_keyboard_only_from_its_own_message(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("arrives", &["quick.txt", "slow.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let text = |name: &str, workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let of_name = |file: &&crate::file_tab::OpenFile| file.path.ends_with(name);
+            let file = workspace.open_files.iter().find(of_name).unwrap();
+            let editor = workspace.editor_of(file.views[0], cx)?;
+            Some(editor.read(cx).document().read(cx).buffer().text())
+        })
+    };
+    let open = |name: &str, workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        let path = root.join(name);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx)
+        });
+    };
+    // What the user does while the file is being read.
+    for meanwhile in [
+        "nothing",
+        "another tab",
+        "a popup",
+        "a menu",
+        "another window",
+    ] {
+        let (workspace, cx) = open_new_window(cx);
+        let mut files = SlowFiles::elsewhere(cx.executor());
+        files.reads = vec![("slow.txt", std::time::Duration::from_secs(2))];
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_remote_folder(std::sync::Arc::new(files), "test", &root, window, cx)
+        });
+        pass_time(300, cx);
+        assert!(at_once(opened).is_ok());
+        open("quick.txt", &workspace, cx);
+        pass_time(500, cx);
+        open("slow.txt", &workspace, cx);
+        pass_time(300, cx);
+        let main = cx.update(|window, _| window.window_handle());
+        let mut other = None;
+        match meanwhile {
+            "another tab" => open("quick.txt", &workspace, cx),
+            "a popup" => cx.dispatch_action(ToggleCommandPalette),
+            // Of the status bar: closed once the file is there, it gives the keyboard back.
+            "a menu" => workspace.update_in(cx, |workspace, window, cx| {
+                let kind = crate::status_popup::StatusPopupKind::Indentation;
+                workspace.toggle_status_popup(kind, window, cx);
+            }),
+            "another window" => {
+                cx.dispatch_action(MoveTabToNewWindow);
+                cx.run_until_parked();
+                let its = cx.update(|_, cx| {
+                    let mut all = cx.windows().into_iter();
+                    all.rfind(|it| *it != main).unwrap()
+                });
+                // The user is back in the first, with the palette open there.
+                workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.window_activated(window, cx);
+                });
+                cx.dispatch_action(ToggleCommandPalette);
+                other = Some(gpui::VisualTestContext::from_window(its, cx));
+            }
+            _ => {}
+        }
+        cx.simulate_input("a");
+        assert_eq!(text("slow.txt", &workspace, cx), None, "{meanwhile}");
+        pass_time(3000, cx);
+        if meanwhile == "a menu" {
+            workspace.update_in(cx, |workspace, window, cx| {
+                assert!(workspace.status_popup.is_some());
+                workspace.close_status_popup(window, cx);
+            });
+        }
+        cx.simulate_input("b");
+        cx.run_until_parked();
+        let asked = workspace.read_with(cx, |workspace, cx| {
+            let (palette, _) = workspace.command_palette.as_ref()?;
+            let editor = palette.read(cx).query_editor().read(cx);
+            Some(editor.buffer().text())
+        });
+        let texts = ["quick.txt", "slow.txt"].map(|it| text(it, &workspace, cx).unwrap());
+        let typed = (asked.as_deref(), texts.each_ref().map(String::as_str));
+        let expected = match meanwhile {
+            // The message takes no text.
+            "nothing" | "a menu" => (None, ["", "b"]),
+            "another tab" => (None, ["ab", ""]),
+            _ => (Some("ab"), ["", ""]),
+        };
+        assert_eq!(typed, expected, "{meanwhile}");
+        // In its own window the file has the keyboard that its message had.
+        if let Some(other) = &mut other {
+            other.simulate_input("c");
+            assert_eq!(text("slow.txt", &workspace, cx).as_deref(), Some("c"));
+        }
+        for its in cx.update(|_, cx| cx.windows()) {
+            let _ = cx.update(|_, cx| its.update(cx, |_, window, _| window.remove_window()));
+        }
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn files_that_arrive_leave_each_window_and_pane_as_the_user_left_it(cx: &mut TestAppContext) {
+    let names = ["a.txt", "b.txt", "c.txt", "slow.txt", "slower.txt"];
+    let folder = TestFolder::new("arrive-panes", &names);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let mut files = SlowFiles::elsewhere(cx.executor());
+    let seconds = std::time::Duration::from_secs;
+    files.reads = vec![("slow.txt", seconds(5)), ("slower.txt", seconds(6))];
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    let open = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(root.join(name), window, cx)
+        });
+        pass_time(300, cx);
+    };
+    let main = cx.update(|window, _| window.window_handle());
+    // One file in a window of its own; in the main one two panes, the second with two files
+    // that are being read, one of them behind the other and one in front of it.
+    open("c.txt", cx);
+    cx.dispatch_action(MoveTabToNewWindow);
+    cx.run_until_parked();
+    let other = cx.update(|_, cx| cx.windows().into_iter().find(|it| *it != main).unwrap());
+    let mut other = gpui::VisualTestContext::from_window(other, cx);
+    let is_in = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.window_activated(window, cx);
+        });
+    };
+    is_in(cx);
+    open("a.txt", cx);
+    open("b.txt", cx);
+    cx.dispatch_action(SplitRight);
+    open("slower.txt", cx);
+    open("slow.txt", cx);
+    let panes = workspace.read_with(cx, |workspace, _| workspace.main_area().panes.clone());
+    let front = |at: usize, cx: &mut gpui::VisualTestContext| {
+        panes[at].read_with(cx, |pane, _| {
+            pane.title(pane.active_index().unwrap())
+                .unwrap()
+                .to_string()
+        })
+    };
+    // Back in the first pane, and then in the other window.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_pane(&panes[0], cx);
+        workspace.focus_active_tab(window, cx);
+    });
+    cx.simulate_input("1");
+    is_in(&mut other);
+    pass_time(8000, cx);
+    let read = workspace.read_with(cx, |workspace, _| {
+        let files = workspace.open_files.iter();
+        files.filter(|file| file.format.is_some()).count()
+    });
+    assert_eq!(read, 5);
+    assert_eq!(
+        (front(0, cx), front(1, cx)),
+        ("b.txt".into(), "slow.txt".into())
+    );
+    // The user is still in the other window; back in the main one, the pane in use is the
+    // one with the keyboard.
+    let used = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.area.pane.clone())
+    };
+    assert!(!panes.contains(&used(cx)));
+    is_in(cx);
+    assert!(used(cx) == panes[0]);
+    cx.simulate_input("2");
+    assert_eq!(active_text(&workspace, cx), "12");
+}
+
+#[gpui::test]
 fn the_folder_of_another_machine_is_reached_while_its_window_has_it(cx: &mut TestAppContext) {
     let Some(server) = xm_ssh::test_server::Server::start("reach") else {
         return;

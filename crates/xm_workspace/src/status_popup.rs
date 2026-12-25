@@ -22,7 +22,7 @@ pub(crate) struct StatusPopup {
     pub(crate) kind: StatusPopupKind,
     focus_handle: FocusHandle,
     /// What had the keyboard, to give it back.
-    before: Option<FocusHandle>,
+    pub(crate) before: Option<FocusHandle>,
     _blur: Subscription,
 }
 
