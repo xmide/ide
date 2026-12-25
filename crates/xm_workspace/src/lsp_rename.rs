@@ -198,6 +198,7 @@ impl Workspace {
         // There is one field at a time under the lines of an editor.
         self.close_breakpoint_field(cx);
         self.close_rename_field(cx);
+        self.close_change_peek(cx);
         let all = Selection::new(0, name.len());
         let field = cx
             .new(|cx| LineField::new("Rename", "New name", &name, all, window, cx).with_keys(KEYS));

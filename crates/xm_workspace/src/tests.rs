@@ -32032,7 +32032,8 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
     wait_until(&workspace, "the other to be closed", cx, &|_| {
         asked.borrow().iter().any(|it| it == "close 1")
     });
-    told(&[], cx);
+    // The watch of the one that was opened again has begun.
+    told(&[(3, false, true)], cx);
     std::fs::write(home.join("w/blue/.deck/cards"), "once more").unwrap();
     std::fs::write(home.join("w/blue/a.card"), "once more").unwrap();
     assert_eq!(told(&[], cx), []);

@@ -1128,9 +1128,15 @@ impl Workspace {
     }
 
     /// Next Change and Previous Change.
-    pub(crate) fn step_change(&mut self, forward: bool, window: &Window, cx: &mut App) {
-        if let Some(diff) = self.active_diff(cx) {
-            diff.update(cx, |diff, cx| diff.step(forward, window, cx));
+    pub(crate) fn step_change(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.active_diff(cx) {
+            Some(diff) => diff.update(cx, |diff, cx| diff.step(forward, window, cx)),
+            None => self.step_changed_lines(forward, window, cx),
         }
     }
 }

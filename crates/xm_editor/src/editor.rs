@@ -116,6 +116,9 @@ pub enum EditorEvent {
     /// The left button was pressed on this lane and line of the gutter,
     /// with or without a marker there. See `markers.rs`.
     GutterClicked(GutterPlace),
+    /// The left button was pressed on the mark of the lines that changed at this place of
+    /// [`Document::line_changes`].
+    LineChangeClicked(usize),
     /// The right button was pressed there: the user wants the menu of that place.
     GutterMenuRequested(GutterPlace),
     /// The pointer is now on this lane and line of the gutter, or on none.
@@ -562,6 +565,13 @@ impl Editor {
     /// text still changes when its document does: that is how its owner writes it.
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
+    }
+
+    /// Has only the text and the gutter, whatever the settings say: for a small one, as inside
+    /// another.
+    pub fn show_only_text(&mut self) {
+        self.minimap_override = Some(false);
+        self.sticky_override = Some(false);
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -2303,8 +2313,7 @@ impl Render for Editor {
                     shown.then_some((row.line, row.first, row.last))
                 });
                 let rows: Vec<_> = rows.collect();
-                let changes = &self.document.read(cx).line_changes;
-                crate::line_changes::marks(changes, &rows, row_height, line_count, &colors)
+                self.render_line_changes(&rows, row_height, line_count, cx)
             }
         };
         let foldable = self.foldable_lines();

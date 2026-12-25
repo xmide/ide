@@ -8,7 +8,7 @@
 //! what is typed until then. A file that is in no repository has none, nor has one that is
 //! not in that version, for being new or ignored.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, Subscription, Task};
@@ -45,6 +45,9 @@ pub(crate) struct ChangeMarks {
     base: Option<FileInVersion>,
     /// What the file is in it, if it is there and is text.
     text: Option<Arc<str>>,
+    /// What differs, and what was compared: the version of the document, and the text of the
+    /// other, which may be read again since.
+    blocks: Option<(u64, Arc<str>, Arc<[Block]>)>,
     /// Another is not begun before it ends: a provider may say several things in a row.
     reading: Option<Task<()>>,
     /// It could not be read, when the repository had this revision.
@@ -55,7 +58,29 @@ pub(crate) struct ChangeMarks {
     edits: Option<Subscription>,
 }
 
+/// How a document is not as in the last version, as it is now.
+pub(crate) struct KnownChanges {
+    pub(crate) path: PathBuf,
+    pub(crate) old: Arc<str>,
+    pub(crate) blocks: Arc<[Block]>,
+}
+
 impl Workspace {
+    /// How `document` is not as in the last version of its file. `None` if there is nothing
+    /// to compare it with, or it is not known yet since it was edited.
+    pub(crate) fn known_changes(
+        &self,
+        document: &Entity<Document>,
+        cx: &App,
+    ) -> Option<KnownChanges> {
+        let mut files = self.open_files.iter();
+        let file = files.find(|it| self.document_of(&it.path, cx).as_ref() == Some(document))?;
+        let (version, old, blocks) = file.changes.blocks.clone()?;
+        let is_of_now = version == document.read(cx).version() && !blocks.is_empty();
+        let path = file.path.clone();
+        is_of_now.then_some(KnownChanges { path, old, blocks })
+    }
+
     /// Reads the version that each open file is compared with, where it is another than the
     /// last time, or could not be read then and its provider said something since.
     pub(crate) fn sync_changed_lines(&mut self, cx: &mut Context<Self>) {
@@ -81,6 +106,7 @@ impl Workspace {
             };
             let Some(base) = base else {
                 self.open_files[at].changes = ChangeMarks::default();
+                self.close_peek_of(&document, cx);
                 document.update(cx, |it, cx| it.set_line_changes(Vec::new(), cx));
                 continue;
             };
@@ -141,7 +167,8 @@ impl Workspace {
         };
         let changes = &mut file.changes;
         let Some(base) = changes.text.clone() else {
-            changes.comparing = None;
+            (changes.comparing, changes.blocks) = (None, None);
+            self.close_peek_of(document, cx);
             document.update(cx, |it, cx| it.set_line_changes(Vec::new(), cx));
             return;
         };
@@ -152,10 +179,9 @@ impl Workspace {
         changes.is_stale = false;
         let version = document.read(cx).version();
         let buffer = document.read(cx).buffer().clone();
-        let finding = cx.background_spawn(async move {
-            let found = compare(&base, &buffer.text(), WhiteSpace::Counts);
-            found.into_iter().map(changed_lines).collect::<Vec<_>>()
-        });
+        let old = base.clone();
+        let finding =
+            cx.background_spawn(async move { compare(&base, &buffer.text(), WhiteSpace::Counts) });
         let its = document.clone();
         changes.comparing = Some(cx.spawn(async move |this, cx| {
             let found = finding.await;
@@ -167,27 +193,33 @@ impl Workspace {
                 if file.changes.is_stale {
                     this.compare_with_base(&its, cx);
                 } else if its.read(cx).version() == version {
-                    its.update(cx, |it, cx| it.set_line_changes(found, cx));
+                    let marks = found.iter().map(changed_lines).collect();
+                    file.changes.blocks = Some((version, old, found.into()));
+                    let peeked = this.peeked_lines(&its, cx);
+                    its.update(cx, |it, cx| it.set_line_changes(marks, cx));
+                    if let Some(lines) = peeked {
+                        this.follow_change_peek(lines, cx);
+                    }
                 }
             });
         }));
     }
 }
 
-fn changed_lines(block: Block) -> ChangedLines {
+fn changed_lines(block: &Block) -> ChangedLines {
     ChangedLines {
         change: match block.kind() {
             BlockKind::Added => LineChange::Added,
             BlockKind::Removed => LineChange::Removed,
             BlockKind::Changed => LineChange::Changed,
         },
-        lines: block.after,
+        lines: block.after.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, px};
     use xm_scm::{
         ChangeGroup, ChangedFile, Comparison, FileState, FileVersion, RepositoryId, RepositoryInfo,
         RepositoryKind,
@@ -380,5 +412,181 @@ mod tests {
         cx.executor().advance_clock(xm_settings::READ_INTERVAL);
         cx.run_until_parked();
         assert_eq!(marks(cx), 0);
+    }
+
+    #[gpui::test]
+    fn what_changed_is_shown_under_the_lines_and_put_back(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("change-peek", &["w/.deck", "w/a", "w/b"]);
+        let home = folder.0.canonicalize().unwrap();
+        let old: Vec<_> = (0..200).map(|line| format!("line {line}")).collect();
+        let mut new = old.clone();
+        new[2] = "two".into();
+        new.remove(100);
+        new.push("more".into());
+        std::fs::write(home.join("w/a"), new.join("\n")).unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        cx.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+        let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(home.join("w"), window, cx).unwrap();
+            workspace.open_file(home.join("w/a"), window, cx);
+        });
+        wait_until(&workspace, "the repository", cx, &|_| {
+            !asked.borrow().is_empty()
+        });
+        say(Some("head"), None, cx);
+        cx.update(|_, cx| {
+            let content = Ok(FileContent::Text(old.join("\n")));
+            give_file_version("acme", VersionRequest(1), content, cx);
+        });
+        cx.run_until_parked();
+        let editor = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
+        let document = editor.read_with(cx, |it, _| it.document().clone());
+        // What is shown, and under which line.
+        let shown = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let text = workspace.read_with(cx, |it, cx| it.peeked_change(cx));
+            Some((text?, editor.read_with(cx, |it, _| it.line_with_view())?))
+        };
+        let cursor = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |it, _| {
+                let at = it.buffer().offset_to_point(it.selection().head());
+                at.unwrap().line
+            })
+        };
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"));
+            cx.simulate_click(at.center(), gpui::Modifiers::default());
+        };
+
+        // With nothing open the cursor goes from one to another, around.
+        for (forward, line) in [(true, 2), (true, 100), (true, 199), (true, 2), (false, 199)] {
+            match forward {
+                true => cx.dispatch_action(crate::NextChange),
+                false => cx.dispatch_action(crate::PreviousChange),
+            }
+            cx.run_until_parked();
+            assert_eq!((cursor(cx), shown(cx)), (line, None));
+        }
+        cx.dispatch_action(crate::NextChange);
+
+        // A click on a mark opens it, and another click takes it away.
+        let first = "Change 1 of 3\nline 0\nline 1\nline 2\ntwo\nline 3\nline 4\nline 5";
+        click("line-change-2", cx);
+        assert_eq!(shown(cx), Some((first.into(), 2)));
+        click("line-change-2", cx);
+        assert_eq!(shown(cx), None);
+        cx.dispatch_action(crate::ShowLineChange);
+        assert_eq!(shown(cx), Some((first.into(), 2)));
+        // The next one, with the button and with the key. Lines that were removed are under the
+        // one before them.
+        click("change-peek-next", cx);
+        let (text, line) = shown(cx).unwrap();
+        assert!(text.starts_with("Change 2 of 3\nline 97\nline 98\nline 99\nline 100\nline 101"));
+        assert_eq!((line, cursor(cx)), (99, 100));
+        cx.dispatch_action(crate::NextChange);
+        let (text, line) = shown(cx).unwrap();
+        assert_eq!(text, "Change 3 of 3\nline 197\nline 198\nline 199\nmore");
+        assert_eq!((line, cursor(cx)), (199, 199));
+        cx.dispatch_action(crate::NextChange);
+
+        // It stays with its lines while the file is edited.
+        document.update(cx, |it, cx| it.replace(&[(0..0, "zero\n")], cx));
+        let (text, line) = shown(cx).unwrap();
+        assert!(text.starts_with("Change 2 of 4"), "{text}");
+        assert_eq!(line, 3);
+
+        // Put back, in one step of undo.
+        let before = document.read_with(cx, |it, _| it.buffer().text());
+        click("change-peek-revert", cx);
+        assert_eq!(shown(cx), None);
+        let text = |cx: &mut VisualTestContext| document.read_with(cx, |it, _| it.buffer().text());
+        assert!(text(cx).starts_with("zero\nline 0\nline 1\nline 2\nline 3\n"));
+        cx.dispatch_action(xm_editor::Undo);
+        assert_eq!(text(cx), before);
+
+        // Text put over it, in one go: it is of the same lines, and the view does not move.
+        let end = "zero\nline 0\n".len();
+        cx.dispatch_action(crate::NextChange);
+        cx.dispatch_action(crate::ShowLineChange);
+        let (peeked, line) = shown(cx).unwrap();
+        assert!(peeked.contains("line 100"), "{peeked}");
+        let scrolled = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |it, _| it.scrolled().y)
+        };
+        editor.update(cx, |it, cx| it.scroll_to(gpui::point(px(0.0), px(0.0)), cx));
+        assert_eq!(scrolled(cx), px(0.0));
+        let many = "more\n".repeat(150);
+        document.update(cx, |it, cx| it.replace(&[(end..end, &many)], cx));
+        let (peeked, now) = shown(cx).unwrap();
+        assert!(peeked.contains("line 100"), "{peeked}");
+        assert_eq!((now, scrolled(cx)), (line + 150, px(0.0)));
+        document.update(cx, |it, cx| it.replace(&[(end..end + many.len(), "")], cx));
+        // In another tab the commands are about what is there.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(home.join("w/b"), window, cx);
+        });
+        cx.run_until_parked();
+        let before = cursor(cx);
+        cx.dispatch_action(crate::NextChange);
+        cx.run_until_parked();
+        assert_eq!(cursor(cx), before);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(home.join("w/a"), window, cx);
+        });
+        cx.run_until_parked();
+
+        // A new last version: until it is compared, what is known is of the one before.
+        say(Some("head"), None, cx);
+        cx.update(|_, cx| {
+            let request = VersionRequest(
+                asked
+                    .borrow()
+                    .iter()
+                    .filter(|it| it.starts_with("read"))
+                    .count() as u64,
+            );
+            give_file_version("acme", request, Ok(FileContent::Text("short".into())), cx);
+        });
+        let known = workspace.read_with(cx, |it, cx| it.known_changes(&document, cx).unwrap());
+        assert!(
+            known
+                .blocks
+                .iter()
+                .all(|it| it.before.end <= known.old.split('\n').count())
+        );
+        cx.run_until_parked();
+        say(Some("head"), None, cx);
+        cx.update(|_, cx| {
+            let request = VersionRequest(
+                asked
+                    .borrow()
+                    .iter()
+                    .filter(|it| it.starts_with("read"))
+                    .count() as u64,
+            );
+            give_file_version("acme", request, Ok(FileContent::Text(old.join("\n"))), cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(crate::ShowLineChange);
+
+        // Escape closes it, and the keyboard is back in the text.
+        cx.dispatch_action(crate::ShowLineChange);
+        assert!(shown(cx).is_some());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(cx), None);
+        let is_back = editor.update_in(cx, |it, window, cx| {
+            gpui::Focusable::focus_handle(it, cx).is_focused(window)
+        });
+        assert!(is_back);
+        // With nothing changed any more there is nothing to show.
+        cx.dispatch_action(crate::ShowLineChange);
+        document.update(cx, |it, cx| {
+            let all = 0..it.buffer().len();
+            it.replace(&[(all, &old.join("\n"))], cx)
+        });
+        assert_eq!(shown(cx), None);
     }
 }

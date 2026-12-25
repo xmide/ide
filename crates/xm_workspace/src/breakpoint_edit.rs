@@ -282,6 +282,7 @@ impl Workspace {
         };
         self.close_breakpoint_field(cx);
         self.close_rename_field(cx);
+        self.close_change_peek(cx);
         let id = self.breakpoints.shown_on_line(&file, line);
         let mut breakpoint = id.and_then(|id| self.breakpoints.get(id));
         let mut breakpoint = breakpoint.take().map(|(_, breakpoint)| breakpoint.clone());

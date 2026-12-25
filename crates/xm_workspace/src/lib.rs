@@ -38,6 +38,7 @@ mod breadcrumbs;
 mod breakpoint_edit;
 mod breakpoints;
 mod call_hierarchy_panel;
+mod change_peek;
 mod change_tabs;
 mod changed_lines;
 mod close;
@@ -410,9 +411,12 @@ actions!(
         CompareWithSaved,
         /// Shows the two texts that a tab compares in one column, or side by side.
         ToggleDiffColumns,
-        /// The next block of lines that differs, in a tab that compares two texts.
+        /// The next block of lines that differs, in a tab that compares two texts or in a
+        /// file that is not as in its last version.
         NextChange,
         PreviousChange,
+        /// Shows under the line of the cursor what it was in the last version of the file.
+        ShowLineChange,
         /// The next place of the active file where two versions are still to be put together.
         NextConflict,
         PreviousConflict,
@@ -656,6 +660,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.previous_change",
         "Previous Change",
         PreviousChange,
+    )?;
+    registry.register(
+        "workspace.show_line_change",
+        "Show What Changed at the Cursor",
+        ShowLineChange,
     )?;
     registry.register("workspace.next_conflict", "Next Conflict", NextConflict)?;
     registry.register(
@@ -1060,6 +1069,8 @@ pub struct Workspace {
     /// breakpoint's options is being typed in. See `breakpoint_edit.rs`.
     breakpoint_menu: Option<(Entity<ContextMenu>, Subscription)>,
     breakpoint_edit: Option<breakpoint_edit::BreakpointEdit>,
+    /// What changed at some lines, while it is shown under them. See `change_peek.rs`.
+    change_peek: Option<change_peek::OpenPeek>,
     /// The popup of an item of the status bar, while one is open.
     status_popup: Option<status_popup::StatusPopup>,
     /// What ssh asks while it connects, while it is shown. See `ssh_question.rs`.
@@ -1355,6 +1366,7 @@ impl Workspace {
             status_popup: None,
             ssh_question: None,
             breakpoint_edit: None,
+            change_peek: None,
             rename_edit: None,
             edit_preview: None,
             restoring_session: false,
@@ -1520,6 +1532,9 @@ impl Workspace {
                 }
                 EditorEvent::CodeActionsRequested(range) => {
                     this.request_code_actions(editor, range.clone(), window, cx)
+                }
+                EditorEvent::LineChangeClicked(index) => {
+                    this.click_line_change(editor, *index, window, cx)
                 }
                 EditorEvent::GutterClicked(place) if place.owner == BREAKPOINT_MARKERS => {
                     this.toggle_breakpoint_in(editor.entity_id(), place.line, cx)

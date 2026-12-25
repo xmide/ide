@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use gpui::{Context, SharedString};
-use xm_diff::{WhiteSpace, compare, compare_words};
+use xm_diff::{Block, WhiteSpace, compare, compare_words};
 use xm_editor::{
     DecorationOwner, Document, GutterMarker, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner,
     RangeDecoration, RangeStyle, TextAbove,
@@ -14,7 +14,7 @@ use xm_text::HighlightSpan;
 use xm_theme::Color;
 
 /// How many lines that are the same are shown on each side of those that differ.
-const AROUND: usize = 3;
+pub(crate) const AROUND: usize = 3;
 
 /// Behind a line that was removed or added, and behind the words that differ in it.
 pub(crate) const REMOVED: Color = Color::Rgba(0xf8514926);
@@ -75,13 +75,18 @@ impl<'a> Lines<'a> {
         }
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.starts.len() - 1
     }
 
     /// Where a line is in its text, without its line break.
     fn range(&self, line: usize) -> Range<usize> {
         self.starts[line]..self.starts[line + 1] - 1
+    }
+
+    /// Where a line starts, or the end of the text and one more for the one after the last.
+    pub(crate) fn start(&self, line: usize) -> usize {
+        self.starts[line]
     }
 
     /// Where the lines are, without the last line break.
@@ -125,22 +130,7 @@ impl ComparedText {
                 before_this,
             );
 
-            let (removed, added) = (old.ranges(&block.before), new.ranges(&block.after));
-            let texts = (&before.text[removed.clone()], &after.text[added.clone()]);
-            let (old_words, new_words) = match block.before.is_empty() || block.after.is_empty() {
-                true => Default::default(),
-                false => compare_words(texts.0, texts.1),
-            };
-            let at = this.next_start();
-            this.push_words(old_words, at, false);
-            for line in block.before.clone() {
-                this.push(&old, line, LineKind::Removed, (Some(line), None));
-            }
-            let at = this.next_start();
-            this.push_words(new_words, at, true);
-            for line in block.after.clone() {
-                this.push(&new, line, LineKind::Added, (None, Some(line)));
-            }
+            this.push_block(&old, &new, block);
             (old_at, new_at) = (block.before.end, block.after.end);
         }
         if !blocks.is_empty() {
@@ -149,6 +139,46 @@ impl ComparedText {
             this.left_out_after = rest.saturating_sub(AROUND);
         }
         this
+    }
+
+    /// Only the block of `blocks`, all of those of the two versions, that is at `index`.
+    pub(crate) fn of_block(before: &Side, after: &Side, blocks: &[Block], index: usize) -> Self {
+        let (old, new) = (
+            Lines::new(&before.text, &before.spans),
+            Lines::new(&after.text, &after.spans),
+        );
+        let mut this = Self::default();
+        let Some(block) = blocks.get(index) else {
+            return this;
+        };
+        let last = index.checked_sub(1).map_or(0, |it| blocks[it].before.end);
+        let next = blocks.get(index + 1).map(|it| it.before.start);
+        let above = (block.before.start - last).min(AROUND);
+        let below = next.unwrap_or(old.count()) - block.before.end;
+        let start = (block.before.start - above, block.after.start - above);
+        this.push_same(&old, &new, start, above);
+        this.push_block(&old, &new, block);
+        let end = (block.before.end, block.after.end);
+        this.push_same(&old, &new, end, below.min(AROUND));
+        this
+    }
+
+    fn push_block(&mut self, old: &Lines, new: &Lines, block: &Block) {
+        let (removed, added) = (old.ranges(&block.before), new.ranges(&block.after));
+        let (old_words, new_words) = match block.before.is_empty() || block.after.is_empty() {
+            true => Default::default(),
+            false => compare_words(&old.text[removed], &new.text[added]),
+        };
+        let at = self.next_start();
+        self.push_words(old_words, at, false);
+        for line in block.before.clone() {
+            self.push(old, line, LineKind::Removed, (Some(line), None));
+        }
+        let at = self.next_start();
+        self.push_words(new_words, at, true);
+        for line in block.after.clone() {
+            self.push(new, line, LineKind::Added, (None, Some(line)));
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {

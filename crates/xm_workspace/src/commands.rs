@@ -95,7 +95,17 @@ impl Workspace {
             }
         };
         let root = on::<ToggleDiffColumns>(root, differs.is_some(), columns, cx);
-        let differs = differs.is_some_and(|diff| diff.read(cx).has_changes());
+        let changed = self.active_editor(cx);
+        let changed = changed.is_some_and(|editor| {
+            let document = editor.read(cx).document().read(cx);
+            !document.line_changes().is_empty()
+        });
+        let show: Act = |it, w, cx| it.show_change_at_cursor(w, cx);
+        let root = on::<ShowLineChange>(root, changed, show, cx);
+        let differs = match differs {
+            Some(diff) => diff.read(cx).has_changes(),
+            None => changed,
+        };
         let next: Act = |it, w, cx| it.step_change(true, w, cx);
         let previous: Act = |it, w, cx| it.step_change(false, w, cx);
         let root = on::<NextChange>(root, differs, next, cx);

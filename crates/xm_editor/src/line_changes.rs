@@ -8,11 +8,12 @@
 
 use std::ops::Range;
 
-use gpui::{Context, Div, Hsla, Pixels, div, prelude::*, px};
+use gpui::{Context, Div, Hsla, MouseButton, MouseDownEvent, Pixels, div, prelude::*, px};
 use xm_text::Buffer;
 use xm_theme::ThemeColors;
 
 use crate::document::{Change, Document, DocumentEvent};
+use crate::editor::{Editor, EditorEvent};
 use crate::folding::FOLD_COLUMN;
 use crate::markers::{arrow, line_after};
 
@@ -95,48 +96,74 @@ fn color(change: LineChange, colors: &ThemeColors) -> Hsla {
     }
 }
 
-/// The marks for `rows`, the rows that are drawn, each `height` high: the line it is of and
-/// whether it is the first and the last row of its text. `None` for one that is not of any.
-/// To be put in what the rows are in, whose right side is that of the gutter.
-pub(crate) fn marks(
-    changes: &[ChangedLines],
-    rows: &[Option<(usize, bool, bool)>],
-    height: Pixels,
-    line_count: usize,
-    colors: &ThemeColors,
-) -> Vec<Div> {
-    let mut marks = Vec::new();
-    for (at, row) in rows.iter().enumerate() {
-        let Some((line, first, last)) = *row else {
-            continue;
+/// How much wider than its strip what can be clicked is: it goes over the end of the numbers.
+const AROUND: Pixels = px(5.0);
+
+impl Editor {
+    /// The marks for `rows`, the rows that are drawn, each `height` high: the line it is of
+    /// and whether it is the first and the last row of its text. `None` for one that is not of
+    /// any. To be put in what the rows are in, whose right side is that of the gutter.
+    pub(crate) fn render_line_changes(
+        &self,
+        rows: &[Option<(usize, bool, bool)>],
+        height: Pixels,
+        line_count: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let colors = xm_theme::colors(cx);
+        // Those in view: there may be thousands.
+        let lines = rows.iter().flatten().map(|row| row.0);
+        let (Some(first), Some(last)) = (lines.clone().min(), lines.max()) else {
+            return Vec::new();
         };
-        let top = height * at as f32;
-        // The one it is in, if it is in one, and what was removed before it.
-        let near = changes.partition_point(|it| it.lines.end < line);
-        let near = changes[near..].iter();
-        let near = near.take_while(|it| it.lines.start <= line + 1);
-        for it in near {
-            let color = color(it.change, colors);
-            if it.lines.contains(&line) {
-                let strip = div().debug_selector(|| format!("line-change-{line}"));
-                let strip = strip.absolute().top(top).h(height);
-                marks.push(strip.right(FOLD_COLUMN - STRIP).w(STRIP).bg(color));
-            }
-            let is_removed = it.lines.is_empty();
-            let above = is_removed && first && it.lines.start == line;
-            let below = is_removed && last && line + 1 == line_count && it.lines.start > line;
-            if above || below {
-                let middle = if above { top } else { top + height };
-                let start = it.lines.start;
-                let mark = div().debug_selector(|| format!("removed-lines-{start}"));
-                // All of it is seen above the first line too.
-                let mark = mark.absolute().top((middle - REMOVED / 2.0).max(px(0.0)));
-                let mark = mark.right(FOLD_COLUMN - REMOVED);
-                marks.push(mark.child(arrow(REMOVED, color, false, None)));
+        let changes = &self.document().read(cx).line_changes;
+        let start = changes.partition_point(|it| it.lines.end < first);
+        let end = changes.partition_point(|it| it.lines.start <= last + 1);
+        let changes = changes[start..end.max(start)].to_vec();
+        let place = |index: usize, top: Pixels, height: Pixels, cx: &mut Context<Self>| {
+            let clicked = cx.listener(move |_, _: &MouseDownEvent, _, cx| {
+                cx.emit(EditorEvent::LineChangeClicked(index));
+                // What is behind would take the cursor there.
+                cx.stop_propagation();
+            });
+            let place = div().absolute().top(top).h(height).cursor_pointer();
+            place.on_mouse_down(MouseButton::Left, clicked)
+        };
+        let mut marks = Vec::new();
+        for (at, row) in rows.iter().enumerate() {
+            let Some((line, first, last)) = *row else {
+                continue;
+            };
+            let top = height * at as f32;
+            // The one it is in, if it is in one, and what was removed before it.
+            let near = changes.partition_point(|it| it.lines.end < line);
+            let of_row = changes.iter().enumerate().skip(near);
+            let of_row = of_row.take_while(|(_, it)| it.lines.start <= line + 1);
+            for (index, it) in of_row {
+                let index = start + index;
+                let color = color(it.change, &colors);
+                if it.lines.contains(&line) {
+                    let strip = place(index, top, height, cx).right(FOLD_COLUMN - STRIP);
+                    let strip = strip.w(STRIP + AROUND).flex().justify_end();
+                    let seen = div().debug_selector(|| format!("line-change-{line}"));
+                    marks.push(strip.child(seen.h_full().w(STRIP).bg(color)));
+                }
+                let is_removed = it.lines.is_empty();
+                let above = is_removed && first && it.lines.start == line;
+                let below = is_removed && last && line + 1 == line_count && it.lines.start > line;
+                if above || below {
+                    let middle = if above { top } else { top + height };
+                    let start = it.lines.start;
+                    // All of it is seen above the first line too.
+                    let top = (middle - REMOVED / 2.0).max(px(0.0));
+                    let mark = place(index, top, REMOVED, cx).right(FOLD_COLUMN - REMOVED);
+                    let mark = mark.debug_selector(|| format!("removed-lines-{start}"));
+                    marks.push(mark.child(arrow(REMOVED, color, false, None)));
+                }
             }
         }
+        marks
     }
-    marks
 }
 
 #[cfg(test)]

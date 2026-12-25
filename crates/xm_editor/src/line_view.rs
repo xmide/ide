@@ -15,7 +15,9 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, AnyView, Context, Corner, anchored, deferred, div, point, prelude::*, px};
+use gpui::{
+    AnyElement, AnyView, Context, Corner, Pixels, anchored, deferred, div, point, prelude::*, px,
+};
 
 use crate::editor::Editor;
 
@@ -44,6 +46,29 @@ impl Editor {
         }
     }
 
+    /// Scrolls so that `line` is in view and a view as high as `height` has room under it, no
+    /// further than that.
+    pub fn make_room_under(&mut self, line: usize, height: Pixels, cx: &mut Context<Self>) {
+        let line = self.line_drawn_for(line);
+        let own = self.rows.rows_of(line) + usize::from(self.rows.has_below(line));
+        let row = self.rows.first_row(line);
+        let line_height = f32::from(self.options.line_height);
+        let end = line_height * (row + own) as f32 + f32::from(height);
+        let least = (end - f32::from(self.text_area.height)).min(self.scroll_limits.max_y);
+        let most = line_height * row as f32;
+        let to = self.scroll.y.min(most).max(least).max(0.0);
+        if self.scroll.y != to {
+            self.scroll.y = to;
+            cx.notify();
+        }
+    }
+
+    /// `line`, or the one that is drawn over it if it is folded away.
+    fn line_drawn_for(&self, line: usize) -> usize {
+        let drawn = |line: &usize| self.rows.rows_of(*line) > 0;
+        (0..=line).rev().find(drawn).unwrap_or(line)
+    }
+
     /// The line a view is shown under.
     pub fn line_with_view(&self) -> Option<usize> {
         self.line_view.as_ref().map(|shown| shown.line)
@@ -51,13 +76,14 @@ impl Editor {
 
     /// The view, placed under its line, if that is one of the visible lines `rows`.
     pub(crate) fn render_line_view(&self, rows: Range<usize>) -> Option<AnyElement> {
-        let shown = self
-            .line_view
-            .as_ref()
-            .filter(|shown| rows.contains(&shown.line) && self.rows.rows_of(shown.line) > 0)?;
+        let shown = self.line_view.as_ref()?;
+        let line = self.line_drawn_for(shown.line);
+        if !rows.contains(&line) || self.rows.rows_of(line) == 0 {
+            return None;
+        }
         // Under the last row of its line, and the one after it for what is after the line.
-        let own = self.rows.rows_of(shown.line) + usize::from(self.rows.has_below(shown.line));
-        let under = self.rows.first_row(shown.line) + own;
+        let own = self.rows.rows_of(line) + usize::from(self.rows.has_below(line));
+        let under = self.rows.first_row(line) + own;
         let top = self.options.line_height * under as f32 - px(self.scroll.y);
         // A line cut off by the bottom of the editor has nothing under it to draw on.
         if top >= self.text_area.height {
