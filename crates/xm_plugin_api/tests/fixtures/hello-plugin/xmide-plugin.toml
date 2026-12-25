@@ -263,6 +263,17 @@ title = "Bluff"
 on = "message"
 when_offered = true
 
+# And with a click in the status bar.
+[[contributes.scm.actions]]
+id = "shuffle"
+title = "Shuffle"
+on = "head"
+
+[[contributes.scm.actions]]
+id = "shuffle"
+title = "Deal Again"
+on = "upstream"
+
 # How what is run there writes what is wrong with a card: "birthday.greeting:3: no name".
 [[contributes.problems]]
 projects = ["cards"]

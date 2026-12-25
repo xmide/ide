@@ -558,6 +558,11 @@ impl DiffTab {
         })
     }
 
+    /// Where the file is in the new version.
+    pub(crate) fn path(&self) -> &Path {
+        &self.sides[1].path
+    }
+
     /// What its tab says.
     fn title(&self) -> String {
         let [old, new] = &self.sides;

@@ -839,6 +839,11 @@ pub enum ScmActionOn {
     /// What the user writes in the message box of the repository, which is there for those of
     /// this kind (decision-99).
     Message,
+    /// The head of the repository, where the status bar says it (decision-100): what a click
+    /// on it does.
+    Head,
+    /// How far the head is from what it follows, the same.
+    Upstream,
 }
 
 /// Something a provider of source control can do (decision-97).
@@ -1533,7 +1538,7 @@ const MAX_ACTION_BUTTONS: usize = 4;
 fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, ManifestError> {
     let mut checked: Vec<ScmAction> = Vec::new();
     // By what they are done to: one for a file and one for its group may be the same thing.
-    let mut seen: [HashSet<String>; 4] = Default::default();
+    let mut seen: [HashSet<String>; 6] = Default::default();
     for (index, raw) in actions.into_iter().enumerate() {
         let field = |key: &str| format!("contributes.scm.actions[{index}].{key}");
         check_local_id(field("id"), &raw.id, &mut seen[raw.on as usize])?;
@@ -1543,9 +1548,9 @@ fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, Manif
             let message = "only an action on a group or a file is for some groups";
             return Err(invalid(field("groups"), message));
         }
-        if raw.on == ScmActionOn::Message && raw.button.is_some() {
-            let message =
-                "an action on a message is on no row: the first has the button of the box";
+        let of_a_row = of_groups || raw.on == ScmActionOn::Repository;
+        if !of_a_row && raw.button.is_some() {
+            let message = "only an action on a repository, a group or a file has a button on a row";
             return Err(invalid(field("button"), message));
         }
         if let Some(icon) = &raw.button
@@ -4127,6 +4132,8 @@ name = "Debug"
             "id = \"stage\"\non = \"group\"",
             "id = \"abort\"\non = \"repository\"\nwhen_offered = true",
             "id = \"stage\"\non = \"message\"",
+            "id = \"stage\"\non = \"head\"",
+            "id = \"stage\"\non = \"upstream\"",
         ]);
         let actions = manifest.unwrap().scm.unwrap().actions;
         let stage = ScmAction {
@@ -4141,6 +4148,8 @@ name = "Debug"
         assert_eq!(actions[1].on, ScmActionOn::Group);
         assert!(actions[2].when_offered && actions[2].button.is_none());
         assert_eq!(actions[3].on, ScmActionOn::Message);
+        assert_eq!(actions[4].on, ScmActionOn::Head);
+        assert_eq!(actions[5].on, ScmActionOn::Upstream);
 
         let wrong = |actions: &[&str]| match with(actions) {
             Err(ManifestError::Invalid { field, .. }) => field,
@@ -4155,6 +4164,8 @@ name = "Debug"
         assert_eq!(wrong(&[&of_group]), "contributes.scm.actions[0].groups");
         let with_button = format!("{commit}\nbutton = \"plus\"");
         assert_eq!(wrong(&[&with_button]), "contributes.scm.actions[0].button");
+        let of_head = "id = \"switch\"\non = \"head\"\nbutton = \"plus\"";
+        assert_eq!(wrong(&[of_head]), "contributes.scm.actions[0].button");
         let icon = format!("{stage}\nbutton = \"no-such\"");
         assert_eq!(wrong(&[&icon]), "contributes.scm.actions[0].button");
         // Four buttons at most on a row: those of other groups are on other rows.

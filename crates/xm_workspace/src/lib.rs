@@ -163,6 +163,7 @@ mod remote_state;
 mod replace;
 mod repositories;
 mod repository_changes;
+mod repository_status;
 mod run_before;
 mod run_compounds;
 mod run_configurations;

@@ -30,6 +30,10 @@ pub enum ActionOn {
     Files,
     /// What is written in the message box of the repository.
     Message,
+    /// The head of the repository, in the status bar.
+    Head,
+    /// How far that is from what it follows, there too.
+    Upstream,
 }
 
 /// Something a provider can do.
@@ -64,6 +68,7 @@ pub(crate) struct Running {
     run: ActionRun,
     owner: String,
     repository: RepositoryId,
+    id: SharedString,
     title: SharedString,
     /// It is done with the message of the repository.
     with_message: bool,
@@ -98,10 +103,28 @@ impl SourceControl {
         &self,
         repository: RepositoryId,
     ) -> impl Iterator<Item = &ProviderAction> {
+        self.actions_now(repository, ActionOn::Message)
+    }
+
+    /// What a click on a part of the status bar that says something of a repository does: the
+    /// first that can be done now.
+    pub(crate) fn status_action(
+        &self,
+        repository: RepositoryId,
+        on: ActionOn,
+    ) -> Option<&ProviderAction> {
+        self.actions_now(repository, on).next()
+    }
+
+    fn actions_now(
+        &self,
+        repository: RepositoryId,
+        on: ActionOn,
+    ) -> impl Iterator<Item = &ProviderAction> {
         let repository = self.repositories().get(repository);
         let actions = repository.map_or(&[][..], |it| self.actions_of(&it.owner));
-        let of_message = actions.iter().filter(|it| it.on == ActionOn::Message);
-        of_message.filter(move |it| repository.is_some_and(|its| is_offered(it, its)))
+        let of_it = actions.iter().filter(move |it| it.on == on);
+        of_it.filter(move |it| repository.is_some_and(|its| is_offered(it, its)))
     }
 
     /// Whether something is being done with the message of a repository: what else could be
@@ -111,12 +134,13 @@ impl SourceControl {
         running.any(|it| it.repository == repository && it.with_message)
     }
 
-    /// The title of what runs in a repository, for long enough to be said: of several, what
+    /// What is said of what runs in a repository, for long enough to be: of several, of what
     /// was begun last.
-    pub(crate) fn running_in(&self, repository: RepositoryId) -> Option<&SharedString> {
+    pub(crate) fn running_in(&self, repository: RepositoryId) -> Option<String> {
         let mut latest = self.running.all.iter().rev();
         let running = latest.find(|it| it.repository == repository && it.is_shown);
-        running.map(|it| &it.title)
+        // The title of one that asks for more ends in dots already.
+        running.map(|it| format!("{}…", it.title.trim_end_matches(['.', '…'])))
     }
 }
 
@@ -332,6 +356,22 @@ pub fn run_message_action(repository: RepositoryId, id: &str, cx: &mut App) {
     }
 }
 
+/// Tells the provider to do its action on what the status bar says of a repository. Nothing
+/// happens if there is none now, or the same is running there: it was clicked twice.
+pub(crate) fn run_status_action(repository: RepositoryId, on: ActionOn, cx: &mut App) {
+    let all = cx.default_global::<SourceControl>();
+    let action = all.status_action(repository, on);
+    let what = action.map(|it| (it.id.clone(), it.title.clone()));
+    let its = all.repositories().get(repository);
+    let Some((what, owner)) = what.zip(its.map(|it| it.owner.to_string())) else {
+        return;
+    };
+    let mut running = all.running.all.iter();
+    if !running.any(|it| it.repository == repository && it.id == what.0) {
+        begin(repository, owner, what, Vec::new(), None, cx);
+    }
+}
+
 /// Tells the provider `owner` to do one of its actions, called this and with this title.
 fn begin(
     repository: RepositoryId,
@@ -352,6 +392,7 @@ fn begin(
         run,
         owner,
         repository,
+        id: id.clone(),
         title,
         with_message: message.is_some(),
         is_shown: false,

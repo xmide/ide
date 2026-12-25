@@ -85,13 +85,21 @@ pub(crate) fn state_mark(state: FileState, colors: &ThemeColors) -> (&'static st
     }
 }
 
+/// How far a head is from what it follows, if it is.
+pub(crate) fn counts_words(head: &Head) -> Option<String> {
+    let counts = [(head.ahead, '↑'), (head.behind, '↓')].into_iter();
+    let counts = counts.filter(|(count, _)| *count > 0);
+    let counts: Vec<_> = counts
+        .map(|(count, sign)| format!("{count}{sign}"))
+        .collect();
+    (!counts.is_empty()).then(|| counts.join(" "))
+}
+
 /// Where a repository is, in a few words.
 fn head_words(head: &Head) -> String {
     let mut words = head.name.clone();
-    // How far it is from what it follows.
-    let counts = [(head.ahead, '↑'), (head.behind, '↓')];
-    for (count, sign) in counts.into_iter().filter(|(count, _)| *count > 0) {
-        words.push_str(&format!(" {count}{sign}"));
+    if let Some(counts) = counts_words(head) {
+        words.push_str(&format!(" {counts}"));
     }
     if let Some(operation) = &head.operation {
         words.push_str(&format!(" ({operation})"));
@@ -604,7 +612,7 @@ impl SourceControlPanel {
                         let running = cx.try_global::<SourceControl>();
                         let running = running.and_then(|it| it.running_in(of.id));
                         let words = repository_words(of, all).into_iter();
-                        let words = words.chain(running.map(|it| format!("{it}…")));
+                        let words = words.chain(running);
                         words.collect::<Vec<_>>().join(" ")
                     }
                     RowKind::Message(at) => format!("message {at}"),
@@ -688,7 +696,7 @@ fn render_words(
             let running = cx.try_global::<SourceControl>();
             let running = running.and_then(|it| it.running_in(repository.id));
             let running = running.map(|title| {
-                let title = div().min_w_0().one_line().child(format!("{title}…"));
+                let title = div().min_w_0().one_line().child(title);
                 title.text_color(colors.accent).into_any_element()
             });
             let words = std::iter::once(name).chain(words).chain(running);

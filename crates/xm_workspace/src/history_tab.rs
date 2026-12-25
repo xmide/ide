@@ -74,6 +74,11 @@ impl Focusable for HistoryTab {
 }
 
 impl HistoryTab {
+    /// The file it is of.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn new(
         (workspace, of): (WeakEntity<Workspace>, HistoryFile),
         path: PathBuf,

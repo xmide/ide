@@ -87,6 +87,7 @@ impl Workspace {
         let language_servers = self.render_language_servers_item(cx);
         // The problems found in the files of this window, after the items on the left.
         let problems = self.render_problems_status(cx);
+        let repository = self.render_repository_status(cx);
         // First of all, the machine the window works on, if it is another.
         let remote = self.render_remote_status(cx);
         let colors = xm_theme::colors(cx);
@@ -143,6 +144,7 @@ impl Workspace {
             .child(
                 side(StatusAlignment::Left)
                     .children(remote)
+                    .children(repository)
                     .children(problems)
                     .children(debugging),
             )

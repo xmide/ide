@@ -1301,6 +1301,25 @@ scm::set_message(repository, "Merge branch 'fix'", Some(""));
 
 While one of these actions runs in a repository no other of them can be begun there.
 
+The status bar says the head of the repository of the active file, and how many versions it is
+ahead and behind. What a click on each does is an action too (decision-100), done to the
+repository, with no targets:
+
+```toml
+[[contributes.scm.actions]]
+id = "switch"
+title = "Switch Branch..."
+on = "head"                  # a click on the name of the head
+
+[[contributes.scm.actions]]
+id = "sync"
+title = "Pull and Push"
+on = "upstream"              # a click on the counts
+```
+
+Of several with the same `on`, a click does the first that can be done now. They have no
+`button`, and are in no menu: for that, declare them for the repository too.
+
 The plugin watches nothing itself: `repository_changed` says when something may have changed,
 whoever changed it, and which part (decision-95). `files` is the files of the repository that
 are in the folders the user has open, but not those that are ignored; a change of their mode
@@ -1318,9 +1337,6 @@ name other places in `watch` each time, or each look brings the next, for ever: 
 writes its index unless it is started with the variable `GIT_OPTIONAL_LOCKS=0`, and writes for
 its file system monitor unless with `-c core.fsmonitor=false`. A plugin that is told again while its tool still runs
 starts it once more when that is done, not another beside it.
-
-In API 0.1 the IDE shows the repositories and their changes; the actions on a repository and
-its files come next.
 
 ## Problems in the output of what is run
 
