@@ -27135,6 +27135,109 @@ fn remote_tabs_keep_their_order_whichever_is_read_first(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_remote_session_with_a_split_comes_back_whole_whichever_file_is_read_first(
+    cx: &mut TestAppContext,
+) {
+    use xm_project::SessionPanes;
+    let names = ["both.txt", "left.txt", "right.txt"];
+    let folder = TestFolder::new("remote-split", &names);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let sessions = TestFolder::new("remote-split-sessions", &[]);
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let pane = |tabs: [usize; 2], active, used| {
+        let (tabs, active) = (tabs.to_vec(), Some(active));
+        Box::new(SessionPanes::Pane { tabs, active, used })
+    };
+    let tab = |name: &&str| xm_project::SessionTab::File {
+        file: root.join(name),
+    };
+    // In the first pane both.txt and left.txt; in the second right.txt and both.txt; or both
+    // tabs of both.txt in the first.
+    let apart = [[0, 1], [2, 0]];
+    let together = [[0, 0], [1, 2]];
+    for (waits, places, fronts) in [
+        ([200, 400, 600], apart, [0, 0]),
+        ([600, 400, 200], apart, [0, 1]),
+        ([400, 600, 200], apart, [1, 0]),
+        ([200, 600, 400], apart, [1, 1]),
+        ([200, 600, 400], together, [0, 1]),
+        ([600, 200, 400], together, [1, 0]),
+    ] {
+        let mut session = xm_project::Session::default();
+        session.tabs = names.iter().map(tab).collect();
+        session.panes = Some(SessionPanes::Split {
+            vertical: false,
+            ratio: 300,
+            first: pane(places[0], fronts[0], false),
+            second: pane(places[1], fronts[1], true),
+        });
+        session.active = Some(places[1][fronts[1]]);
+        session.save_there(&sessions.0, "ssh:test", &root).unwrap();
+        let (workspace, cx) = open_new_window(cx);
+        let mut files = SlowFiles::elsewhere(cx.executor());
+        let waits = waits.map(std::time::Duration::from_millis);
+        files.reads = names.into_iter().zip(waits).collect();
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_remote_folder(std::sync::Arc::new(files), "test", &root, window, cx)
+        });
+        for _ in 0..30 {
+            pass_time(50, cx);
+            workspace.update(cx, |workspace, cx| workspace.save_session(cx));
+            let saved = xm_project::Session::load_there(&sessions.0, "ssh:test", &root);
+            let saved = saved.unwrap();
+            assert_eq!(
+                (saved.tabs, saved.panes, saved.active),
+                (session.tabs.clone(), session.panes.clone(), session.active)
+            );
+        }
+        drop(opened);
+        // Both tabs of the file are editors of one text.
+        workspace.update_in(cx, |workspace, window, cx| {
+            let path = root.join("both.txt");
+            let file = workspace.open_files.iter().find(|file| file.path == path);
+            let views = file.unwrap().views.clone();
+            let documents = views
+                .iter()
+                .map(|view| workspace.editor_of(*view, cx).unwrap());
+            let documents: Vec<_> = documents.map(|it| it.read(cx).document().clone()).collect();
+            assert!(documents.len() == 2 && documents[0] == documents[1]);
+            window.remove_window();
+        });
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_file_being_read_can_be_split_and_the_tab_that_is_left_shows_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("split-reading", &["slow.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    std::fs::write(root.join("slow.txt"), "one\ntwo\nthree\n").unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let mut files = SlowFiles::elsewhere(cx.executor());
+    files.reads = vec![("slow.txt", std::time::Duration::from_secs(2))];
+    let opened = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_remote_folder(std::sync::Arc::new(files), "test", &root, window, cx)
+    });
+    pass_time(300, cx);
+    assert!(at_once(opened).is_ok());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(root.join("slow.txt"), window, cx)
+    });
+    pass_time(300, cx);
+    // The second tab is the one that is left, with a place to go to in it.
+    cx.dispatch_action(SplitRight);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_line(&root.join("slow.txt"), 2, window, cx);
+        let first = workspace.open_files[0].views[0];
+        workspace.close_view(first, window, cx);
+        assert_eq!(workspace.area.panes.len(), 1);
+    });
+    pass_time(3000, cx);
+    cx.simulate_input("!");
+    assert_eq!(active_text(&workspace, cx), "one\ntwo\n!three\n");
+}
+
+#[gpui::test]
 fn a_file_that_arrives_takes_the_keyboard_only_from_its_own_message(cx: &mut TestAppContext) {
     let folder = TestFolder::new("arrives", &["quick.txt", "slow.txt"]);
     let root = std::fs::canonicalize(&folder.0).unwrap();

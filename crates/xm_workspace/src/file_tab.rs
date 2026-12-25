@@ -1,5 +1,6 @@
 //! Files in tabs: opening a file of the project in an editor, in its language's colours.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,6 +71,8 @@ pub struct FileMessage {
     message: SharedString,
     /// Whether the file is being read: the tab will show it, or why not.
     reading: bool,
+    /// The first of the tabs that say this of the same file, or this one.
+    first: EntityId,
     focus_handle: FocusHandle,
 }
 
@@ -355,6 +358,7 @@ impl Workspace {
         let message = cx.new(|cx| FileMessage {
             message: message.into(),
             reading: false,
+            first: cx.entity_id(),
             focus_handle: cx.focus_handle(),
         });
         self.area.pane.update(cx, |pane, cx| {
@@ -363,6 +367,35 @@ impl Workspace {
         });
         self.focus_active_tab(window, cx);
         message
+    }
+
+    /// Opens in the active pane one more tab that says what `message` says, of the same
+    /// file: once that is read both show it.
+    pub(crate) fn copy_message_here(
+        &mut self,
+        title: String,
+        message: &Entity<FileMessage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, reading, first) = {
+            let message = message.read(cx);
+            (message.message.to_string(), message.reading, message.first)
+        };
+        let copy = self.open_message_tab(title, text, window, cx);
+        copy.update(cx, |copy, _| (copy.reading, copy.first) = (reading, first));
+        let of_message = |file: &&mut OpenFile| file.views.contains(&message.entity_id());
+        if let Some(file) = self.open_files.iter_mut().find(of_message) {
+            file.views.push(copy.entity_id());
+        }
+    }
+
+    /// The message that the tab with `view` shows in place of its file, if it does.
+    fn message_of(&self, view: EntityId, cx: &App) -> Option<Entity<FileMessage>> {
+        let pane = self.pane_of(view, cx)?;
+        let pane = pane.read(cx);
+        let shown = pane.view(pane.index_of(view)?)?;
+        shown.clone().downcast::<FileMessage>().ok()
     }
 
     /// The file whose tab said that it was being opened was read, or could not be: the tab
@@ -379,23 +412,36 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.forget_closed_tabs(cx);
-        let view = message.entity_id();
-        // What was to be done in its editor; with no editor, nothing.
-        let wanted = self.wanted_in_editor.remove(&view);
-        let of_view = |file: &&mut OpenFile| file.views.contains(&view);
-        let Some(file) = self.open_files.iter_mut().find(of_view) else {
+        // The tabs that say so: the one that was asked for may be closed, and others not.
+        let first = message.read(cx).first;
+        let messages_of = |file: &OpenFile| {
+            let views = file.views.iter();
+            let messages = views.filter_map(|view| self.message_of(*view, cx));
+            let messages = messages.filter(|it| it.read(cx).first == first);
+            Some(messages.collect::<Vec<_>>()).filter(|messages| !messages.is_empty())
+        };
+        let mut files = self.open_files.iter().enumerate();
+        let found = files.find_map(|(at, file)| Some((at, messages_of(file)?)));
+        let Some((at, messages)) = found else {
             return;
         };
-        file.disk = disk;
-        let path = file.path.clone();
+        self.open_files[at].disk = disk;
+        let path = self.open_files[at].path.clone();
+        // What was to be done in the editor of each; with no editor, nothing.
+        let views = messages.iter().map(Entity::entity_id);
+        let wanted = views.map(|view| (view, self.wanted_in_editor.remove(&view)));
+        let mut wanted: Vec<_> = wanted.collect();
         let read = match read {
             Ok(read) => read,
             Err(error) => {
-                return message.update(cx, |message, cx| {
-                    message.message = error.to_string().into();
-                    message.reading = false;
-                    cx.notify();
-                });
+                for message in messages {
+                    message.update(cx, |message, cx| {
+                        message.message = error.to_string().into();
+                        message.reading = false;
+                        cx.notify();
+                    });
+                }
+                return;
             }
         };
         let loaded = loaded_text(read, disk, cx);
@@ -405,9 +451,10 @@ impl Workspace {
         let panes = self.all_panes().into_iter();
         let fronts: Vec<_> = panes
             .filter_map(|pane| Some((front(&pane)?, pane)))
-            .filter(|(front, _)| *front != view)
             .collect();
-        let left = self.window_with_keyboard_in(message, window, cx);
+        let left = messages.iter();
+        let left = left.filter_map(|it| self.window_with_keyboard_in(it, window, cx));
+        let left: Vec<_> = left.collect();
         // What is being chosen stays open, also if the file is of another window.
         let chosen = (
             self.command_palette.take(),
@@ -415,14 +462,30 @@ impl Workspace {
             self.palette_over.take(),
         );
         self.keyboard_stays = true;
+        let (view, wanted_first) = wanted.remove(0);
         self.replace_file_tabs(&path, vec![view], with, Some(loaded), window, cx);
-        let views = self.open_files.iter().find(|file| file.path == path);
-        let views = views.map(|file| file.views.clone()).unwrap_or_default();
-        let editor = views.iter().find_map(|view| self.editor_of(*view, cx));
-        if let (Some(wanted), Some(editor)) = (wanted, editor) {
-            wanted(self, &editor, cx);
+        // The file may turn out to be open by another path.
+        let mut files = self.open_files.iter();
+        let file = files.find(|file| self.same_file(&file.path, &path));
+        let shown = file.and_then(|file| file.views.first().copied());
+        // What came in the place of each message.
+        let mut replaced = HashMap::from([(view, shown)]);
+        let mut wanted_in = vec![(shown, wanted_first)];
+        for (view, wanted) in wanted {
+            let copy = shown.and_then(|shown| self.replace_with_copy(view, shown, window, cx));
+            replaced.insert(view, copy);
+            wanted_in.push((copy, wanted));
+        }
+        for (view, wanted) in wanted_in {
+            let editor = view.and_then(|view| self.editor_of(view, cx));
+            if let (Some(wanted), Some(editor)) = (wanted, editor) {
+                wanted(self, &editor, cx);
+            }
         }
         for (front, pane) in fronts {
+            let Some(front) = replaced.get(&front).copied().unwrap_or(Some(front)) else {
+                continue;
+            };
             pane.update(cx, |pane, cx| {
                 pane.activate_view(front);
                 cx.notify();
@@ -433,22 +496,44 @@ impl Workspace {
         }
         self.keyboard_stays = false;
         (self.command_palette, self.file_finder, self.palette_over) = chosen;
-        // What would give the keyboard back to the message gives it to the tab in front.
-        let focus = Some(message.read(cx).focus_handle.clone());
+        // What would give the keyboard back to a message gives it to the tab in front.
+        let focus = messages.iter().map(|it| it.read(cx).focus_handle.clone());
+        let focus: Vec<_> = focus.collect();
         if let Some(popup) = &mut self.status_popup {
-            popup
-                .before
-                .take_if(|before| Some(&*before) == focus.as_ref());
+            popup.before.take_if(|before| focus.contains(before));
         }
         if let Some(question) = &mut self.ssh_question {
-            question
-                .before
-                .take_if(|before| Some(&*before) == focus.as_ref());
+            question.before.take_if(|before| focus.contains(before));
         }
-        let area = self.areas().find(|area| Some(area.window) == left);
-        if let Some(area) = area {
+        for area in self.areas().filter(|area| left.contains(&area.window)) {
             self.give_keyboard(&area.pane, area.window, window, cx);
         }
+    }
+
+    /// Puts one more tab of what the tab with the view `shown` shows in the place of the one
+    /// with `view`, in its pane. Returns the view of the new tab.
+    fn replace_with_copy(
+        &mut self,
+        view: EntityId,
+        shown: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<EntityId> {
+        let pane = self.pane_of(view, cx)?;
+        let place = pane.read(cx).index_of(view)?;
+        self.activate_pane(&pane, cx);
+        // Before the other closes, so that the pane is not left empty in between.
+        self.copy_tab_here(shown, window, cx);
+        let copy = pane.read(cx).active_view()?.entity_id();
+        self.close_view(view, window, cx);
+        pane.update(cx, |pane, cx| {
+            if let Some(from) = pane.index_of(copy) {
+                pane.move_tab(from, place);
+            }
+            pane.activate_view(copy);
+            cx.notify();
+        });
+        Some(copy)
     }
 
     /// The window where the keyboard is in the tab that shows `message`, if it is there in
@@ -480,15 +565,10 @@ impl Workspace {
     pub(crate) fn read_unread_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut unread = Vec::new();
         for file in &self.open_files {
-            for view in &file.views {
-                let pane = self.pane_of(*view, cx);
-                let shown = pane.and_then(|pane| {
-                    let pane = pane.read(cx);
-                    pane.view(pane.index_of(*view)?).cloned()
-                });
-                let message = shown.and_then(|it| it.downcast::<FileMessage>().ok());
-                unread.extend(message.map(|message| (file.path.clone(), message)));
-            }
+            // Its other tabs, if it has them, show it with this one.
+            let mut views = file.views.iter();
+            let message = views.find_map(|view| self.message_of(*view, cx));
+            unread.extend(message.map(|message| (file.path.clone(), message)));
         }
         for (path, message) in unread {
             let files = self.files.clone();

@@ -16,7 +16,7 @@ use gpui::{
 use xm_editor::Editor;
 
 use crate::editor_area::EditorArea;
-use crate::{Axis, Direction, DraggedTab, Pane, RESIZE_HANDLE_SIZE, Workspace};
+use crate::{Axis, Direction, DraggedTab, FileMessage, Pane, RESIZE_HANDLE_SIZE, Workspace};
 
 /// The least a divider leaves to each side of it.
 pub(crate) const PANE_MIN_SIZE: Pixels = px(120.0);
@@ -101,7 +101,8 @@ impl Workspace {
     /// one, showing what the active tab shows, and goes to it. Both tabs are editors of the
     /// same document, each with its own cursor and scroll position; the new one starts
     /// where the other is. A tab of a custom editor gets a second view of that editor for
-    /// the same file. If the active tab is neither, or there is none, the new pane is empty.
+    /// the same file, and one that says why its file is not shown another that says it. If
+    /// the active tab is none of those, or there is none, the new pane is empty.
     pub fn split_active_tab(
         &mut self,
         side: Direction,
@@ -119,7 +120,7 @@ impl Workspace {
 
     /// Opens in the active pane one more tab of what the tab showing `view` shows, in
     /// whichever pane that is: as [`Self::split_active_tab`] says. Nothing if it is neither
-    /// an editor nor a custom editor.
+    /// an editor, nor a custom editor, nor what is said of a file in place of showing it.
     pub(crate) fn copy_tab_here(
         &mut self,
         view: EntityId,
@@ -136,6 +137,7 @@ impl Workspace {
         };
         let shown = index.and_then(|index| source.view(index));
         let editor = shown.and_then(|view| view.clone().downcast::<Editor>().ok());
+        let message = shown.and_then(|view| view.clone().downcast::<FileMessage>().ok());
         if let Some((custom, path)) = self.custom_editor_of(view, cx) {
             let file = self.open_files.iter().find(|file| file.path == path);
             let document = file.and_then(|file| file.document.clone());
@@ -144,6 +146,9 @@ impl Workspace {
                 file.views.push(copy);
             }
             return;
+        }
+        if let Some(message) = message {
+            return self.copy_message_here(title.to_string(), &message, window, cx);
         }
         let Some(editor) = editor else {
             return;
