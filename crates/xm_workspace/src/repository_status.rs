@@ -19,7 +19,7 @@ use crate::{ActionOn, SourceControl, Workspace};
 
 impl Workspace {
     /// The file that the active tab is about: open, compared, or with its history.
-    fn file_at_hand(&self, cx: &App) -> Option<PathBuf> {
+    pub(crate) fn file_at_hand(&self, cx: &App) -> Option<PathBuf> {
         let pane = self.area.pane.read(cx);
         let active = pane.active_id()?;
         let mut files = self.open_files.iter();

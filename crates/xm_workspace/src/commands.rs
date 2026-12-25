@@ -88,6 +88,9 @@ impl Workspace {
         let history = self.repository_with_history(cx).is_some();
         let show: Act = |it, w, cx| it.show_history_at_hand(w, cx);
         let root = on::<ShowRepositoryHistory>(root, history, show, cx);
+        let history = self.file_at_hand_with_history(cx).is_some();
+        let show: Act = |it, w, cx| it.show_history_of_file_at_hand(w, cx);
+        let root = on::<ShowFileHistory>(root, history, show, cx);
         let compared = self.active_text_file(cx).is_some();
         let compare: Act = |it, w, cx| it.compare_with_saved(w, cx);
         let root = on::<CompareWithSaved>(root, compared, compare, cx);

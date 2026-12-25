@@ -16,10 +16,12 @@ use gpui::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use xm_icons::{Icon, icon};
-use xm_scm::{Commit, CommitName, Graph, GraphRow, HistoryQuery, NameKind, Repository};
+use xm_scm::{Commit, CommitName, Graph, GraphRow, NameKind, Repository};
 use xm_theme::{OneLine, ThemeColors};
 
+use crate::changed_lines::path_inside;
 use crate::custom_editors::CustomEditorView;
+use crate::history_limits::Limits;
 use crate::icon_button::row_button;
 use crate::source_control_actions::{HistoryTarget, RunHistoryAction, run_history_action};
 use crate::{ContextMenu, ContextMenuItem, History, HistoryEvent, SourceControl, Workspace};
@@ -57,6 +59,7 @@ pub(crate) struct CommitsTab {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
+    pub(crate) limits: Limits,
     /// The first commit in view when it was last drawn, and where it was.
     top: Option<(String, usize)>,
     _changes: Subscription,
@@ -66,7 +69,8 @@ pub(crate) struct CommitsTab {
 struct Shown {
     history: Entity<History>,
     graph: Graph,
-    rows: Vec<GraphRow>,
+    /// `None` for those between which others are left out.
+    rows: Vec<Option<GraphRow>>,
     _events: Subscription,
 }
 
@@ -109,6 +113,7 @@ impl CommitsTab {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             menu: None,
+            limits: Limits::default(),
             top: None,
             _changes: cx.observe_global::<SourceControl>(|_, cx| cx.notify()),
         }
@@ -144,7 +149,8 @@ impl CommitsTab {
             }
             return;
         }
-        let history = cx.new(|cx| History::new(id, HistoryQuery::default(), cx));
+        let query = self.limits.query(cx);
+        let history = cx.new(|cx| History::new(id, query, cx));
         let events = cx.subscribe(&history, |this, history, event, cx| {
             this.take(&history, *event, cx);
         });
@@ -162,6 +168,7 @@ impl CommitsTab {
             return;
         };
         let read = history.read(cx).commits();
+        let has_gaps = history.read(cx).query().leaves_gaps();
         if event == HistoryEvent::Replaced {
             (shown.graph, shown.rows) = (Graph::default(), Vec::new());
             let find = |id: &String| read.iter().position(|it| it.id == *id);
@@ -182,7 +189,8 @@ impl CommitsTab {
         }
         let from = shown.rows.len();
         for (index, commit) in read.iter().enumerate().skip(from) {
-            shown.rows.push(shown.graph.add(commit));
+            let row = (!has_gaps).then(|| shown.graph.add(commit));
+            shown.rows.push(row);
             if let Some((id, at @ None)) = &mut self.chosen
                 && *id == commit.id
             {
@@ -191,9 +199,39 @@ impl CommitsTab {
             }
         }
         // One that was gone to and is not there yet.
-        if self.is_sought(cx) && event != HistoryEvent::Failed {
+        if self.is_sought(cx) && history.read(cx).error().is_none() {
             history.update(cx, |history, cx| history.read_more(cx));
         }
+    }
+
+    pub(crate) fn shown_history(&self) -> Option<Entity<History>> {
+        self.history.as_ref().map(|it| it.history.clone())
+    }
+
+    pub(crate) fn workspace(&self) -> &WeakEntity<Workspace> {
+        &self.workspace
+    }
+
+    /// The commit that is chosen is to be looked for in what is read next.
+    pub(crate) fn seek_chosen(&mut self) {
+        if let Some((_, at)) = &mut self.chosen {
+            *at = None;
+        }
+    }
+
+    pub(crate) fn stop_seeking(&mut self) {
+        self.chosen.take_if(|(_, at)| at.is_none());
+    }
+
+    /// Whether the repository is open and has a history now.
+    pub(crate) fn is_there(&self, cx: &App) -> bool {
+        self.repository(cx).is_some_and(has_history)
+    }
+
+    /// Others come: they are looked at from the first.
+    pub(crate) fn forget_place(&mut self) {
+        (self.second, self.top) = (None, None);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     /// Whether the chosen commit is still to be read.
@@ -376,6 +414,12 @@ impl CommitsTab {
             .position(|it| it.id == id);
         match found {
             Some(at) => self.choose(from + at, cx),
+            // It may be one of those that are left out.
+            None if history.read(cx).query().leaves_gaps() => {
+                self.chosen = Some((id, None));
+                self.limits.clear_gaps(cx);
+                self.limit(cx);
+            }
             None => {
                 self.chosen = Some((id, None));
                 history.update(cx, |history, cx| history.read_more(cx));
@@ -384,7 +428,10 @@ impl CommitsTab {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_key_in_limits(event, window, cx) {
+            return;
+        }
         let Some(last) = self.count().checked_sub(1) else {
             return;
         };
@@ -424,6 +471,7 @@ impl CommitsTab {
             (self.history, self.chosen, self.top) = (None, None, None);
             self.second = None;
             self.menu = None;
+            self.limits.forget_repository();
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             cx.notify();
         }
@@ -513,6 +561,8 @@ impl CommitsTab {
                     }))
             });
         let shown = self.history.as_ref().map(|it| it.history.read(cx));
+        let is_searching = shown.is_some_and(|it| it.is_reading() && it.query().leaves_gaps());
+        let searching = is_searching.then(|| "Searching…".to_owned());
         let count = shown.filter(|it| it.is_whole()).map(|it| {
             let count = it.commits().len();
             let words = if count == 1 {
@@ -537,7 +587,11 @@ impl CommitsTab {
                 head.text_color(colors.text_muted)
             }))
             .child(div().flex_1())
-            .children(count.map(|count| div().px_2().text_color(colors.text_muted).child(count)))
+            .children(
+                searching
+                    .or(count)
+                    .map(|count| div().px_2().text_color(colors.text_muted).child(count)),
+            )
     }
 
     fn render_commit(
@@ -603,7 +657,10 @@ impl CommitsTab {
                     this.open_commit_menu(event.position, window, cx);
                 }),
             )
-            .child(render_graph(row.clone(), commit.is_head, &colors))
+            .children(
+                row.clone()
+                    .map(|row| render_graph(row, commit.is_head, &colors)),
+            )
             .children(unsent)
             .children(names)
             .child(
@@ -845,8 +902,12 @@ fn render_graph(row: GraphRow, is_head: bool, colors: &ThemeColors) -> impl Into
 }
 
 impl Render for CommitsTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
+        let limits = self
+            .history
+            .is_some()
+            .then(|| self.render_limits(window, cx));
         let colors = xm_theme::colors(cx);
         let count = self.count();
         let shown = self.history.as_ref().map(|it| it.history.read(cx));
@@ -855,6 +916,9 @@ impl Render for CommitsTab {
             (Some(error), _) => Some(error.clone()),
             (None, 0) => Some(match shown {
                 None => "The repository is not open, or its plugin gives no history.".into(),
+                Some(it) if it.is_whole() && it.query().leaves_gaps() => {
+                    "No commit is like that.".into()
+                }
                 Some(it) if it.is_whole() => "There are no commits.".into(),
                 Some(_) => "Reading…".into(),
             }),
@@ -910,6 +974,7 @@ impl Render for CommitsTab {
             .text_color(colors.text)
             .text_size(px(13.0))
             .child(self.render_header(cx))
+            .children(limits)
             .children(note)
             .child(
                 div()
@@ -940,24 +1005,71 @@ impl Workspace {
     pub(crate) fn show_history_at_hand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let of = self.repository_with_history(cx);
         if let Some(of) = of.map(|it| (it.owner.clone(), it.root.clone())) {
-            self.show_commits(of, window, cx);
+            self.show_commits(of, None, window, cx);
         }
     }
 
-    /// Goes to the tab with the history of a repository, which is one for all of them.
+    /// The repository that has the history of the file at `path`, and what it is called there.
+    pub(crate) fn file_with_history(
+        &self,
+        path: &Path,
+        cx: &App,
+    ) -> Option<((Arc<str>, PathBuf), String)> {
+        let repository = self.repository_of(path, cx).filter(|it| has_history(it))?;
+        let inside = path_inside(repository, path).filter(|it| !it.is_empty())?;
+        // One that was renamed since the last commit has its history under the name it had.
+        let base = repository.info.as_ref()?.base.as_ref();
+        let inside = match base {
+            Some(base) => repository.path_in(&base.id, &inside).to_owned(),
+            None => inside,
+        };
+        Some(((repository.owner.clone(), repository.root.clone()), inside))
+    }
+
+    /// The file the active tab is about, if its history can be shown.
+    pub(crate) fn file_at_hand_with_history(
+        &self,
+        cx: &App,
+    ) -> Option<((Arc<str>, PathBuf), String)> {
+        self.file_with_history(&self.file_at_hand(cx)?, cx)
+    }
+
+    /// Show History of File.
+    pub(crate) fn show_history_of_file_at_hand(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((of, file)) = self.file_at_hand_with_history(cx) {
+            self.show_commits(of, Some(file), window, cx);
+        }
+    }
+
+    /// Goes to the tab with the history of a repository, which is one for all of them; with
+    /// `file`, only what changed it.
     pub(crate) fn show_commits(
         &mut self,
         of: (Arc<str>, PathBuf),
+        file: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let open = self.commits_tab.as_ref().and_then(WeakEntity::upgrade);
         if let Some(tab) = open.filter(|it| self.pane_of(it.entity_id(), cx).is_some()) {
-            tab.update(cx, |tab, cx| tab.show(of.0, of.1, cx));
+            tab.update(cx, |tab, cx| {
+                tab.show(of.0, of.1, cx);
+                match file {
+                    Some(file) => tab.limit_to_file(file, cx),
+                    None => tab.limit_to_no_file(cx),
+                }
+            });
             return self.show_tab(tab.entity_id(), window, cx);
         }
         let this = cx.weak_entity();
         let tab = cx.new(|cx| CommitsTab::new(this, of, cx));
+        if let Some(file) = file {
+            tab.update(cx, |tab, cx| tab.limit_to_file(file, cx));
+        }
         self.commits_tab = Some(tab.downgrade());
         self.open_view_tab("History", CustomEditorView::new(tab, cx), window, cx);
     }
@@ -1111,7 +1223,10 @@ mod tests {
         give("in 1: 500", first, Some("501"), &asked, cx);
         let lanes = tab.read_with(cx, |tab, _| {
             let rows = &tab.history.as_ref().unwrap().rows;
-            [0, 1, 2, 99, 100, 101].map(|at| (rows[at].commit.lane, rows[at].width()))
+            [0, 1, 2, 99, 100, 101].map(|at| {
+                let row = rows[at].as_ref().unwrap();
+                (row.commit.lane, row.width())
+            })
         });
         assert_eq!(lanes, [(0, 2), (1, 2), (0, 2), (0, 2), (0, 2), (0, 1)]);
 
@@ -1302,6 +1417,154 @@ mod tests {
         can(&all, cx);
         // The menu of another is only for that one.
         assert_eq!(right("commit-0", cx), of_commit);
+    }
+
+    #[gpui::test]
+    fn a_history_is_limited_to_what_the_user_says(cx: &mut TestAppContext) {
+        let (folder, workspace, asked, cx) = open("history-limits", cx);
+        holds(1, Some("one"), cx);
+        cx.dispatch_action(crate::ShowRepositoryHistory);
+        let tab = tab(&workspace, cx);
+        give("in 1: 500", line(1000, 500), Some("x"), &asked, cx);
+        let drawn = |cx: &mut VisualTestContext| {
+            tab.read_with(cx, |tab, _| {
+                let rows = &tab.history.as_ref().unwrap().rows;
+                (rows.len(), rows.iter().flatten().count())
+            })
+        };
+        assert_eq!(drawn(cx), (500, 500));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        // The next page: it is not waited for.
+        assert_eq!(asked.take().len(), 1);
+
+        // What is typed is looked for after a pause, once, and at once with Enter.
+        press("history-words", 1, cx);
+        let long = std::time::Duration::from_secs(1);
+        for word in [" so", "rt "] {
+            cx.simulate_input(word);
+            assert!(asked.borrow().is_empty());
+        }
+        cx.executor().advance_clock(long);
+        let found = || vec![line(700, 1).remove(0), line(3, 1).remove(0)];
+        give(r#"in 1: 500 with "sort""#, found(), None, &asked, cx);
+        // No lines between commits that do not follow one another.
+        assert_eq!(drawn(cx), (2, 0));
+        press("history-author", 1, cx);
+        cx.simulate_input("bob");
+        cx.simulate_keystrokes("enter");
+        let both = r#"in 1: 500 by "bob" with "sort""#;
+        give(both, found(), None, &asked, cx);
+        cx.executor().advance_clock(long);
+        assert!(asked.borrow().is_empty());
+        // Escape empties the box, and then leaves it; the keys of the list are not for a box.
+        cx.simulate_keystrokes("escape");
+        give(r#"in 1: 500 with "sort""#, found(), None, &asked, cx);
+        cx.simulate_keystrokes("escape down down");
+        assert_eq!(chosen(&tab, cx), Some(("c3".into(), true)));
+
+        // The parent of one is not among them: all are shown, to find it.
+        press("commit-parent-0", 1, cx);
+        assert_eq!(chosen(&tab, cx), Some(("c2".into(), false)));
+        give("in 1: 500", line(4, 2), Some("y"), &asked, cx);
+        give("in 1: 500 after y", line(2, 1), None, &asked, cx);
+        assert_eq!(chosen(&tab, cx), Some(("c2".into(), true)));
+        assert_eq!(drawn(cx), (3, 3));
+
+        // A commit that was found stays chosen when all are shown again.
+        press("history-words", 1, cx);
+        cx.simulate_input("c4");
+        cx.simulate_keystrokes("enter");
+        give(r#"in 1: 500 with "c4""#, line(4, 1), None, &asked, cx);
+        press("commit-0", 1, cx);
+        press("history-words", 1, cx);
+        cx.simulate_keystrokes("escape");
+        give("in 1: 500", line(5, 4), None, &asked, cx);
+        assert_eq!(chosen(&tab, cx), Some(("c4".into(), true)));
+
+        // The names are the provider's, those that are chosen are not offered again, and what
+        // is reached from them has its lines.
+        let name = |title: &str, kind| CommitName {
+            id: format!("heads/{title}"),
+            title: title.into(),
+            kind,
+            is_current: false,
+        };
+        let pick = |rows: &[&str], cx: &mut VisualTestContext| {
+            press("history-branch", 1, cx);
+            let all = asked.take();
+            let number = all[0].strip_prefix("names ").unwrap();
+            let number = number.strip_suffix(" in 1").unwrap().parse().unwrap();
+            let names = vec![name("main", NameKind::Branch), name("v1", NameKind::Tag)];
+            let request = crate::NamesRequest(number);
+            cx.update(|_, cx| crate::give_names("acme", request, Ok(names), cx));
+            cx.run_until_parked();
+            let offered = workspace.read_with(cx, |it, cx| {
+                let (picker, _) = it.command_palette.as_ref().unwrap();
+                picker.read(cx).rows().cloned().collect::<Vec<_>>()
+            });
+            assert_eq!(offered, rows);
+            cx.simulate_keystrokes("enter");
+        };
+        pick(&["main", "v1"], cx);
+        let main = r#"in 1: 500 from ["heads/main"]"#;
+        give(main, line(5, 3), None, &asked, cx);
+        assert_eq!(drawn(cx), (3, 3));
+        pick(&["v1"], cx);
+        let two = r#"in 1: 500 from ["heads/main", "heads/v1"]"#;
+        give(two, line(5, 3), None, &asked, cx);
+        press("history-name-1", 1, cx);
+        give(main, line(5, 3), None, &asked, cx);
+
+        // The history of a file is of it alone, whatever it was limited to; that of its
+        // repository after it is of all.
+        let file = folder.0.canonicalize().unwrap().join("w/in/a.card");
+        workspace.update_in(cx, |it, window, cx| {
+            assert!(it.file_with_history(&file, cx).is_none());
+            let file = file.parent().unwrap().with_file_name("b.card");
+            let (of, file) = it.file_with_history(&file, cx).unwrap();
+            it.show_commits(of, Some(file), window, cx);
+        });
+        give(r#"in 1: 500 file "b.card""#, line(5, 1), None, &asked, cx);
+        cx.dispatch_action(crate::ShowRepositoryHistory);
+        give("in 1: 500", line(5, 3), Some("z"), &asked, cx);
+        asked.take();
+
+        // One that is still looked for is not looked for in what is found.
+        press("commit-2", 1, cx);
+        press("commit-parent-0", 1, cx);
+        assert_eq!(chosen(&tab, cx), Some(("c2".into(), false)));
+        asked.take();
+        press("history-words", 1, cx);
+        cx.simulate_input("c");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(chosen(&tab, cx), None);
+        give(r#"in 1: 500 with "c""#, line(9, 1), Some("w"), &asked, cx);
+        asked.take();
+        cx.simulate_keystrokes("escape");
+        give("in 1: 500", line(5, 3), None, &asked, cx);
+
+        // Names that come when the user is somewhere else are not offered.
+        press("history-branch", 1, cx);
+        let number = asked.take()[0].split(' ').nth(1).unwrap().parse().unwrap();
+        cx.simulate_keystrokes("cmd-shift-p");
+        let names = Ok(vec![name("main", NameKind::Branch)]);
+        cx.update(|_, cx| crate::give_names("acme", crate::NamesRequest(number), names, cx));
+        cx.run_until_parked();
+        workspace.read_with(cx, |it, cx| {
+            let (palette, _) = it.command_palette.as_ref().unwrap();
+            assert!(palette.read(cx).rows().count() > 1);
+        });
+        cx.simulate_keystrokes("escape");
+
+        // The command does it for the file of the active tab.
+        let file = folder.0.canonicalize().unwrap().join("w/ñ.card");
+        std::fs::write(&file, "").unwrap();
+        workspace.update_in(cx, |it, window, cx| it.open_file(&file, window, cx));
+        cx.run_until_parked();
+        asked.take();
+        cx.dispatch_action(crate::ShowFileHistory);
+        give(r#"in 1: 500 file "ñ.card""#, line(5, 1), None, &asked, cx);
     }
 
     #[gpui::test]

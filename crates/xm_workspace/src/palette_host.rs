@@ -72,6 +72,25 @@ impl Workspace {
         }
     }
 
+    /// Whether one of the popups of the title bar is open.
+    pub(crate) fn has_popup(&self) -> bool {
+        self.command_palette.is_some()
+            || self.file_finder.is_some()
+            || self.search_everywhere.is_some()
+    }
+
+    /// Shows a popup that was made to choose from something, in place of any other.
+    pub(crate) fn show_picker(
+        &mut self,
+        picker: gpui::Entity<crate::CommandPalette>,
+        chosen: gpui::Subscription,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_finder = None;
+        self.command_palette = Some((picker, chosen));
+        cx.notify();
+    }
+
     /// Closes whichever popup is open.
     pub(crate) fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let palette = self.command_palette.take();

@@ -95,6 +95,7 @@ mod go_to_line;
 mod grammars;
 mod group_page;
 mod history;
+mod history_limits;
 mod history_tab;
 mod icon_button;
 mod icon_themes;
@@ -272,7 +273,8 @@ pub use folder_window::{FolderToOpen, FolderWindow, open_folder_in};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use grammars::{DeclaredGrammar, GrammarRegistry, colour_code_blocks, highlight_code};
 pub use group_page::say_change_set;
-pub use history::{History, HistoryEvent, HistoryRequest, give_history};
+pub(crate) use history::read_names;
+pub use history::{History, HistoryEvent, HistoryRequest, NamesRequest, give_history, give_names};
 pub use icon_themes::init_icon_themes;
 pub use kept::finish_giving_up;
 pub use language_servers::{
@@ -424,6 +426,9 @@ actions!(
         ShowLocalHistory,
         /// The commits of the repository of the active file, or of the folder.
         ShowRepositoryHistory,
+        /// The commits that changed the file of the active tab or, in the Explorer, the selected
+        /// one.
+        ShowFileHistory,
         /// What was changed in the active file since it was saved, side by side.
         CompareWithSaved,
         /// Shows the two texts that a tab compares in one column, or side by side.
@@ -671,6 +676,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_repository_history",
         "Show History of Repository",
         ShowRepositoryHistory,
+    )?;
+    registry.register(
+        "workspace.show_file_history",
+        "Show History of File",
+        ShowFileHistory,
     )?;
     registry.register(
         "workspace.compare_with_saved",

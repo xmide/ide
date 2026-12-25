@@ -122,7 +122,7 @@ world plugin {
     use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
-    use scm.{action-run, action-target, history-query, history-request, history-target, repository-changes, repository-id, version-request, set-event};
+    use scm.{action-run, action-target, history-query, history-request, names-request, history-target, repository-changes, repository-id, version-request, set-event};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
 
@@ -341,6 +341,12 @@ world plugin {
     /// history is another by now than when `after` was given, any page will do: once the plugin
     /// says so, all is asked for again.
     export read-history: func(request: history-request, repository: repository-id, query: history-query, after: option<string>, count: u32);
+
+    /// Asks the plugin for every name that points at a commit of a repository, for the user to
+    /// choose those whose commits are shown: they are then in the `names` of a `history-query`.
+    /// It is answered with `give-names` of the `scm` interface, now or later. Only called for a
+    /// repository that is open and that has a `history`.
+    export read-names: func(request: names-request, repository: repository-id);
 
     /// Tells the plugin what the user did with a set of changes that it shows with
     /// `show-changes` of the `scm` interface: `set` is its id. Only called for a repository that

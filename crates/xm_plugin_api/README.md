@@ -1325,7 +1325,20 @@ fn read_history(
 
 No commit may come after one of its parents, in one page or in two. As with a version of a file,
 every request must be answered once, within a minute. When `history` is another text than before,
-the IDE asks for the first page again. It does not say when it no longer waits for an answer.
+the IDE asks for the first page again. It does not say when it no longer waits for an answer: what
+the user types to search for is asked for after a pause.
+
+The user can look for words, and limit the history to an author, to a file and to what is reached
+from chosen names (decision-108): that is what `query` has, and a commit is given if all of it holds.
+Say with `next` where you are, also in a page with few commits or none, rather than read
+all of a long history for one page. For the names to choose from, every one of the repository:
+
+```rust,ignore
+fn read_names(request: scm::NamesRequest, repository: scm::RepositoryId) {
+    // now, or when the tool has ended; the `id` of each is what `query.names` has
+    scm::give_names(request, Ok(&names)); // or Err("why they could not be read")
+}
+```
 
 A set of changes between any two versions, as what a commit changed, is shown on a page of its own,
 one file under another (decision-104):
@@ -1763,6 +1776,7 @@ away.
 | `scm::show_changes(repository, set)` | Shows a set of changes on a page, or goes to the page that has it |
 | `scm::update_changes(repository, set)` | Says what a set that is on a page has now |
 | `scm::give_history(request, page)` | Gives the commits that `read_history` asked for |
+| `scm::give_names(request, names)` | Gives the names of the repository that `read_names` asked for |
 | `scm::finish_action(run, error)` | Says that an action the user chose has ended, or why it failed |
 | `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |
 | `files::list_files(root, patterns)` | The files of a project the IDE asked about, or of a profile that is being recorded |

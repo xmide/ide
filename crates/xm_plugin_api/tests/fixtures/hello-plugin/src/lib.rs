@@ -29,7 +29,7 @@ use xm_plugin_api::guest::{
     scm::{
         self, ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
         CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
-        HistoryRequest, HistoryTarget, LineCounts, NameKind, Repository, RepositoryChanges,
+        HistoryRequest, HistoryTarget, LineCounts, NameKind, NamesRequest, Repository, RepositoryChanges,
         RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest,
     },
     tab,
@@ -1504,6 +1504,13 @@ echo "${#name} and ${#word}""#;
         let page = HistoryPage { commits, next };
         scm::give_history(request, Ok(&page));
         scm::give_history(request, Err("said twice"));
+    }
+
+    fn read_names(request: NamesRequest, _repository: RepositoryId) {
+        let games = GAMES.iter().map(game);
+        let names: Vec<CommitName> = games.flat_map(|it| it.names).collect();
+        scm::give_names(request, Ok(&names));
+        scm::give_names(request, Err("said twice"));
     }
 
     fn handle_change_set(repository: RepositoryId, set: String, event: SetEvent) {

@@ -32,6 +32,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use xm_theme::OneLine;
 
 use gpui::{
@@ -53,7 +54,8 @@ use crate::problem_marks::{ProblemMark, mark_color};
 use crate::source_control_panel::state_mark;
 use crate::{
     AddFolder, ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder,
-    PanelButton, RemoveFolder, RenameEntry, ShowLocalHistory, ToggleExcludedFiles, Workspace,
+    PanelButton, RemoveFolder, RenameEntry, ShowFileHistory, ShowLocalHistory, ToggleExcludedFiles,
+    Workspace,
 };
 
 /// How far each level of the tree is pushed to the right.
@@ -917,6 +919,9 @@ impl Explorer {
         if self.selected_file(cx).is_some() {
             items.push(ContextMenuItem::new("Local History", ShowLocalHistory));
         }
+        if self.selected_with_history(cx).is_some() {
+            items.push(ContextMenuItem::new("History of File", ShowFileHistory));
+        }
         let toggle = match self.show_excluded {
             true => "Hide Excluded Files",
             false => "Show Excluded Files",
@@ -1053,6 +1058,23 @@ impl Explorer {
         if let Some((path, workspace)) = self.selected_file(cx).zip(self.workspace.upgrade()) {
             workspace.update(cx, |workspace, cx| {
                 workspace.show_history(&path, window, cx)
+            });
+        }
+    }
+
+    /// The selected file, if its repository has a history of it.
+    fn selected_with_history(&self, cx: &App) -> Option<((Arc<str>, PathBuf), String)> {
+        let path = self.selected_file(cx)?;
+        let workspace = self.workspace.upgrade()?;
+        workspace.read(cx).file_with_history(&path, cx)
+    }
+
+    /// Show History of File, with the keyboard here: of the selected one.
+    fn show_commits(&mut self, _: &ShowFileHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.selected_with_history(cx).zip(self.workspace.upgrade());
+        if let Some(((of, file), workspace)) = found {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_commits(of, Some(file), window, cx)
             });
         }
     }
@@ -1485,6 +1507,7 @@ impl Render for Explorer {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::show_history))
+            .on_action(cx.listener(Self::show_commits))
             // Not on an entry: the root.
             .on_mouse_down(
                 MouseButton::Right,

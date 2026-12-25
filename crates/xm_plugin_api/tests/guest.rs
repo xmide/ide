@@ -84,6 +84,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "run-history-action",
             "read-file-version",
             "read-history",
+            "read-names",
             "handle-change-set",
             "close-repository",
             "handle-notification-closed",

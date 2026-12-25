@@ -133,6 +133,12 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn names_read(&mut self, _: &str, request: u64, names: Result<Vec<scm::CommitName>, String>) {
+        let names = names.map(|names| names.into_iter().map(|it| it.id).collect::<Vec<_>>());
+        let line = format!("names {request}: {names:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn progress(&mut self, plugin_id: &str, id: u64, change: ProgressChange) {
         let line = format!("{plugin_id} progress {id} {change:?}");
         self.0.lock().unwrap().push(line);
@@ -1718,6 +1724,21 @@ fn the_history_of_a_repository_is_read_in_pages() {
     let crashed = read(8, 1, &hand(None, "crash"), None, 3);
     assert_eq!(crashed.len(), 1);
     assert!(crashed[0].starts_with("history 8: Err("), "{crashed:?}");
+}
+
+#[test]
+fn the_names_of_a_repository_are_given_once() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let red = Path::new("/decks/red");
+    plugin.open_repository(1, red, ".deck").unwrap();
+    plugin.read_names(1, 1);
+    plugin.read_names(2, 7);
+    let calls = recorder.calls().into_iter();
+    let names: Vec<_> = calls.filter(|it| it.starts_with("names ")).collect();
+    let all = r#"names 1: Ok(["decks/main", "decks/half", "table/main", "marks/new"])"#;
+    let closed = r#"names 2: Err("the repository is not open any more")"#;
+    assert_eq!(names, [all, closed]);
 }
 
 #[test]

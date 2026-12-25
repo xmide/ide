@@ -17,6 +17,14 @@ pub struct HistoryQuery {
     pub text: Option<String>,
 }
 
+impl HistoryQuery {
+    /// Whether commits may be left out between two that are given, and not only after them: no
+    /// lines can be drawn between those.
+    pub fn leaves_gaps(&self) -> bool {
+        self.file.is_some() || self.author.is_some() || self.text.is_some()
+    }
+}
+
 /// Commits that follow one another in a history.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryPage {

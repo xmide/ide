@@ -189,9 +189,9 @@ pub(crate) fn history_query(asked: HistoryQuery) -> scm::HistoryQuery {
     }
 }
 
-/// Some of the commits of a history.
-pub(crate) fn history_page(said: scm::HistoryPage) -> HistoryPage {
-    let name = |said: scm::CommitName| CommitName {
+/// A name that points at a commit.
+pub(crate) fn commit_name(said: scm::CommitName) -> CommitName {
+    CommitName {
         id: said.id,
         title: said.title,
         kind: match said.kind {
@@ -201,7 +201,11 @@ pub(crate) fn history_page(said: scm::HistoryPage) -> HistoryPage {
             scm::NameKind::Other => NameKind::Other,
         },
         is_current: said.is_current,
-    };
+    }
+}
+
+/// Some of the commits of a history.
+pub(crate) fn history_page(said: scm::HistoryPage) -> HistoryPage {
     let commit = |said: scm::Commit| Commit {
         id: said.id,
         short_id: said.short_id,
@@ -211,7 +215,7 @@ pub(crate) fn history_page(said: scm::HistoryPage) -> HistoryPage {
         time: said.time,
         summary: said.summary,
         body: said.body,
-        names: said.names.into_iter().map(name).collect(),
+        names: said.names.into_iter().map(commit_name).collect(),
         is_head: said.is_head,
         is_unsent: said.is_unsent,
     };

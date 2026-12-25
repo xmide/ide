@@ -26934,13 +26934,31 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
             crate::SourceControlRequest::ReadHistory {
                 request,
                 repository,
+                query,
                 after,
                 count,
-                ..
             } => {
                 let after = after.map_or(String::new(), |it| format!(" after {it}"));
-                format!("history {} in {}: {count}{after}", request.0, repository.0)
+                let mut limits = String::new();
+                for (name, limit) in [
+                    ("file", query.file),
+                    ("by", query.author),
+                    ("with", query.text),
+                ] {
+                    limits.extend(limit.map(|it| format!(" {name} {it:?}")));
+                }
+                if !query.names.is_empty() {
+                    limits.push_str(&format!(" from {:?}", query.names));
+                }
+                format!(
+                    "history {} in {}: {count}{after}{limits}",
+                    request.0, repository.0
+                )
             }
+            crate::SourceControlRequest::ReadNames {
+                request,
+                repository,
+            } => format!("names {} in {}", request.0, repository.0),
             crate::SourceControlRequest::Changed {
                 repository,
                 files,

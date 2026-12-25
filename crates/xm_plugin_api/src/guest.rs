@@ -38,8 +38,8 @@ use process::{OutputStream, ProcessId};
 use profiling::{ProfileId, ProfileRequest};
 use questions::{Answer, QuestionId};
 use scm::{
-    ActionRun, ActionTarget, HistoryQuery, HistoryRequest, HistoryTarget, RepositoryChanges,
-    RepositoryId, SetEvent, VersionRequest,
+    ActionRun, ActionTarget, HistoryQuery, HistoryRequest, HistoryTarget, NamesRequest,
+    RepositoryChanges, RepositoryId, SetEvent, VersionRequest,
 };
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
@@ -241,6 +241,13 @@ pub trait Plugin {
         scm::give_history(request, Err("the plugin does not read it"));
     }
 
+    /// The IDE wants every name that points at a commit of a repository, for the user to choose
+    /// from. [`give_names`](scm::give_names) gives them, now or later. By default they cannot
+    /// be read.
+    fn read_names(request: NamesRequest, repository: RepositoryId) {
+        scm::give_names(request, Err("the plugin does not read them"));
+    }
+
     /// The user did something with a set of changes that is shown with
     /// [`show_changes`](scm::show_changes): closed its page, or turned one of its switches, for
     /// which [`update_changes`](scm::update_changes) says what the set is now.
@@ -427,6 +434,10 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::read_history(request, repository, query, after, count)
     }
 
+    fn read_names(request: NamesRequest, repository: RepositoryId) {
+        <P as Plugin>::read_names(request, repository)
+    }
+
     fn handle_change_set(repository: RepositoryId, set: String, event: SetEvent) {
         <P as Plugin>::handle_change_set(repository, set, event)
     }
@@ -541,10 +552,10 @@ pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
         CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
-        HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, Repository,
-        RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
-        VersionRequest, finish_action, give_file_version, give_history, set_changes, set_message,
-        set_repository, show_changes, update_changes,
+        HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, NamesRequest,
+        Repository, RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
+        VersionRequest, finish_action, give_file_version, give_history, give_names, set_changes,
+        set_message, set_repository, show_changes, update_changes,
     };
 }
 

@@ -1338,6 +1338,19 @@ impl Plugins {
                 let page = page.map(convert::history_page);
                 xm_workspace::give_history(&plugin_id, HistoryRequest(request), page, cx);
             }
+            PluginEvent::NamesRead {
+                plugin_id,
+                request,
+                names,
+            } => {
+                let names = names.map(|it| it.into_iter().map(convert::commit_name).collect());
+                xm_workspace::give_names(
+                    &plugin_id,
+                    xm_workspace::NamesRequest(request),
+                    names,
+                    cx,
+                );
+            }
             PluginEvent::RepositoryCallFailed {
                 plugin_id,
                 repository,
@@ -2002,6 +2015,9 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 SourceControlRequest::ReadHistory { request, .. } => {
                     xm_workspace::give_history(&plugin_id, request, Err(error), cx);
                 }
+                SourceControlRequest::ReadNames { request, .. } => {
+                    xm_workspace::give_names(&plugin_id, request, Err(error), cx);
+                }
                 _ => {}
             }
             return;
@@ -2067,6 +2083,10 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 let (request, query) = (request.0, convert::history_query(query));
                 runtime.read_history(&plugin_id, request, repository.0, query, after, count);
             }
+            SourceControlRequest::ReadNames {
+                request,
+                repository,
+            } => runtime.read_names(&plugin_id, request.0, repository.0),
             SourceControlRequest::ChangeSet {
                 repository,
                 set,

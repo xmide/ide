@@ -66,6 +66,13 @@ pub(crate) struct KnownChanges {
     pub(crate) blocks: Arc<[Block]>,
 }
 
+/// What the file at `path` is called in its repository: from its folder, with `/`.
+pub(crate) fn path_inside(repository: &xm_scm::Repository, path: &Path) -> Option<String> {
+    let inside = path.strip_prefix(&repository.root).ok()?;
+    let parts = inside.iter().map(|part| part.to_str());
+    Some(parts.collect::<Option<Vec<_>>>()?.join("/"))
+}
+
 impl Workspace {
     /// How `document` is not as in the last version of its file. `None` if there is nothing
     /// to compare it with, or it is not known yet since it was edited.
@@ -181,9 +188,7 @@ impl Workspace {
     fn base_of(&self, path: &Path, cx: &App) -> Option<(FileInVersion, u64)> {
         let repository = self.repository_of(path, cx)?;
         let base = repository.info.as_ref()?.base.as_ref()?;
-        let inside = path.strip_prefix(&repository.root).ok()?;
-        let parts = inside.iter().map(|part| part.to_str());
-        let inside = parts.collect::<Option<Vec<_>>>()?.join("/");
+        let inside = path_inside(repository, path)?;
         let its = FileInVersion::new(repository, base, repository.path_in(&base.id, &inside));
         Some((its, repository.revision))
     }

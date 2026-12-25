@@ -26,7 +26,7 @@ use xm_ssh::quoted;
 
 use crate::asked::Asked as AskedFor;
 use crate::file_versions::{FileContent, VersionRequest};
-use crate::history::HistoryRequest;
+use crate::history::{HistoryRequest, NamesRequest};
 use crate::remote::Remote;
 use crate::remote_index::run_script_there;
 use crate::repository_changes::Watching;
@@ -112,6 +112,12 @@ pub enum SourceControlRequest {
         after: Option<String>,
         count: u32,
     },
+    /// All its names that point at commits. To be answered with
+    /// [`give_names`](crate::give_names).
+    ReadNames {
+        request: NamesRequest,
+        repository: RepositoryId,
+    },
     /// What the user did with one of its sets of changes, by the id of that.
     ChangeSet {
         repository: RepositoryId,
@@ -159,6 +165,7 @@ pub struct SourceControl {
     /// What was asked of the versions of files and is not known yet.
     pub(crate) versions_asked: Rc<RefCell<AskedFor<FileContent>>>,
     pub(crate) histories_asked: Rc<RefCell<AskedFor<HistoryPage>>>,
+    pub(crate) names_asked: Rc<RefCell<AskedFor<Vec<xm_scm::CommitName>>>>,
 }
 
 /// The owner of a repository and its folder.
@@ -228,6 +235,7 @@ impl SourceControl {
         self.running.forget_owner(owner);
         self.versions_asked.borrow_mut().forget_owner(owner);
         self.histories_asked.borrow_mut().forget_owner(owner);
+        self.names_asked.borrow_mut().forget_owner(owner);
         self.changes += 1;
         let all = &self.repositories;
         self.opened_for.retain(|id, _| all.get(*id).is_some());
@@ -758,7 +766,8 @@ mod tests {
                 }
                 SourceControlRequest::ChangeSet { .. } => unreachable!("nothing is shown"),
                 SourceControlRequest::ReadVersion { .. }
-                | SourceControlRequest::ReadHistory { .. } => unreachable!("nothing was read"),
+                | SourceControlRequest::ReadHistory { .. }
+                | SourceControlRequest::ReadNames { .. } => unreachable!("nothing was read"),
                 SourceControlRequest::Close(id) => format!("close {}", id.0),
             };
             let asked: Vec<_> = asked.into_iter().map(told).collect();

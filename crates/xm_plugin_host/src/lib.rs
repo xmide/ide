@@ -173,13 +173,13 @@ pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
         CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
-        HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, Repository,
-        RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
+        HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, NamesRequest,
+        Repository, RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
         VersionRequest,
     };
 }
 use scm::{ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery};
-use scm::{HistoryRequest, Repository, RepositoryId, VersionRequest};
+use scm::{CommitName, HistoryRequest, NamesRequest, Repository, RepositoryId, VersionRequest};
 
 /// What a plugin asks the user (decision-96): the types of the `questions` interface.
 pub mod questions {
@@ -421,6 +421,16 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _request: HistoryRequest,
         _page: Result<HistoryPage, String>,
+    ) {
+    }
+
+    /// The names that the plugin was asked for with [`Plugin::read_names`], or why they are not
+    /// known. By default nobody waits for them.
+    fn names_read(
+        &mut self,
+        _plugin_id: &str,
+        _request: NamesRequest,
+        _names: Result<Vec<CommitName>, String>,
     ) {
     }
 
@@ -683,6 +693,8 @@ struct State {
     version_requests: HashMap<VersionRequest, RepositoryId>,
     /// The same of the pages of histories.
     history_requests: HashMap<HistoryRequest, RepositoryId>,
+    /// And of the names of repositories.
+    names_requests: HashMap<NamesRequest, RepositoryId>,
     /// The questions of the plugin that are open, and whether each is for a text.
     questions: HashMap<QuestionId, bool>,
     /// The machine of those roots and folders: how it is reached, or `None` for this one
@@ -1028,6 +1040,13 @@ impl State {
         }
     }
 
+    /// The names asked for as `request` are known, unless they already were.
+    fn end_names_request(&mut self, request: NamesRequest, names: Result<Vec<CommitName>, String>) {
+        if self.names_requests.remove(&request).is_some() {
+            self.handler.names_read(&self.plugin_id, request, names);
+        }
+    }
+
     /// Nobody is left to give what was asked for of `repository`, or of any: `reason`.
     fn fail_reads(&mut self, repository: Option<RepositoryId>, reason: &str) {
         let of_it = |asked: &HashMap<u64, RepositoryId>| -> Vec<u64> {
@@ -1040,6 +1059,9 @@ impl State {
         }
         for request in of_it(&self.history_requests) {
             self.end_history_request(request, Err(reason.to_owned()));
+        }
+        for request in of_it(&self.names_requests) {
+            self.end_names_request(request, Err(reason.to_owned()));
         }
     }
 
@@ -1248,6 +1270,10 @@ impl bindings::xmide::plugin::scm::Host for State {
 
     fn give_history(&mut self, request: HistoryRequest, page: Result<HistoryPage, String>) {
         self.end_history_request(request, page);
+    }
+
+    fn give_names(&mut self, request: NamesRequest, names: Result<Vec<CommitName>, String>) {
+        self.end_names_request(request, names);
     }
 }
 
@@ -1574,6 +1600,7 @@ impl PluginHost {
             action_runs: HashSet::new(),
             version_requests: HashMap::new(),
             history_requests: HashMap::new(),
+            names_requests: HashMap::new(),
             questions: HashMap::new(),
             machines: HashMap::new(),
             settable_servers: {
@@ -2390,6 +2417,22 @@ impl Plugin {
         let begun = self.call(|exports, store| {
             exports.call_read_history(store, request, repository, query, after, count)
         });
+        // As with an action.
+        if let Err(error) = begun {
+            let state = self.store.data_mut();
+            state.fail_reads(None, &error.to_string());
+        }
+    }
+
+    /// Asks the plugin for the names that point at commits of a repository, as `request`: an id
+    /// as in [`Self::read_file_version`], and answered as there.
+    pub fn read_names(&mut self, request: NamesRequest, repository: RepositoryId) {
+        let state = self.store.data_mut();
+        state.names_requests.insert(request, repository);
+        if !state.repositories.contains_key(&repository) {
+            return state.fail_reads(Some(repository), CLOSED);
+        }
+        let begun = self.call(|exports, store| exports.call_read_names(store, request, repository));
         // As with an action.
         if let Err(error) = begun {
             let state = self.store.data_mut();

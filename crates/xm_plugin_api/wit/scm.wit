@@ -315,6 +315,14 @@ interface scm {
     /// answer counts, within a minute, and none for a repository that was closed meanwhile.
     give-history: func(request: history-request, page: result<history-page, string>);
 
+    /// One time the IDE asked for the names of a repository. Chosen by the IDE and never used
+    /// again.
+    type names-request = u64;
+
+    /// Answers `read-names`, in the order to show them, or says for the user why they cannot be
+    /// read. As with `give-history`, only the first answer counts, within a minute.
+    give-names: func(request: names-request, names: result<list<commit-name>, string>);
+
     /// One time the user chose an action. Chosen by the IDE and never used again.
     type action-run = u64;
 

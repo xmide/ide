@@ -22,8 +22,9 @@ use crate::{
     questions::{Answer, QuestionChange, QuestionId},
     run::{RunConfiguration, RunDebug},
     scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery, HistoryRequest,
-        HistoryTarget, Repository, RepositoryChanges, RepositoryId, SetEvent, VersionRequest,
+        ActionRun, ActionTarget, ChangeGroup, ChangeSet, CommitName, HistoryPage, HistoryQuery,
+        HistoryRequest, HistoryTarget, NamesRequest, Repository, RepositoryChanges, RepositoryId,
+        SetEvent, VersionRequest,
     },
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
@@ -341,6 +342,13 @@ pub enum PluginEvent {
         plugin_id: String,
         request: HistoryRequest,
         page: Result<HistoryPage, String>,
+    },
+    /// The names that a plugin was asked for with [`PluginRuntime::read_names`], or why they are
+    /// not known, as above.
+    NamesRead {
+        plugin_id: String,
+        request: NamesRequest,
+        names: Result<Vec<CommitName>, String>,
     },
     /// A plugin could not be asked to look after a repository, or told that it is closed, as
     /// [`PluginEvent::ViewEventFailed`]. Nothing more arrives for a repository that could not
@@ -769,6 +777,19 @@ impl HostHandler for Forward {
         });
     }
 
+    fn names_read(
+        &mut self,
+        plugin_id: &str,
+        request: NamesRequest,
+        names: Result<Vec<CommitName>, String>,
+    ) {
+        (self.emit)(PluginEvent::NamesRead {
+            plugin_id: plugin_id.into(),
+            request,
+            names,
+        });
+    }
+
     fn set_language_server_settings(
         &mut self,
         plugin_id: &str,
@@ -1035,6 +1056,11 @@ enum Request {
         query: HistoryQuery,
         after: Option<String>,
         count: u32,
+    },
+    ReadNames {
+        plugin_id: String,
+        request: NamesRequest,
+        repository: RepositoryId,
     },
     CloseRepository {
         plugin_id: String,
@@ -1667,6 +1693,17 @@ impl PluginRuntime {
         });
     }
 
+    /// Asks the plugin for the names of a repository, as [`Plugin::read_names`]. The answer is
+    /// always told, once, as [`PluginEvent::NamesRead`], unless the plugin is unloaded
+    /// meanwhile.
+    pub fn read_names(&self, plugin_id: &str, request: NamesRequest, repository: RepositoryId) {
+        let _ = self.requests.send(Request::ReadNames {
+            plugin_id: plugin_id.into(),
+            request,
+            repository,
+        });
+    }
+
     /// Tells the plugin that a repository is not open any more: nothing it says of it
     /// arrives after that. A plugin that is not running is not told.
     pub fn close_repository(&self, plugin_id: &str, repository: RepositoryId) {
@@ -2234,6 +2271,23 @@ impl Plugins {
                         plugin_id,
                         request,
                         content: Err(error),
+                    });
+                }
+            }
+            Request::ReadNames {
+                plugin_id,
+                request,
+                repository,
+            } => {
+                let asked = |plugin: &mut Plugin| {
+                    plugin.read_names(request, repository);
+                    Ok(())
+                };
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::NamesRead {
+                        plugin_id,
+                        request,
+                        names: Err(error),
                     });
                 }
             }

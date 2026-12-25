@@ -517,7 +517,7 @@ impl SourceControlPanel {
             cx.stop_propagation();
             let of = of.clone();
             let _ = this.workspace.update(cx, |workspace, cx| {
-                workspace.show_commits(of, window, cx);
+                workspace.show_commits(of, None, window, cx);
             });
         }));
         Some(button.into_any_element())

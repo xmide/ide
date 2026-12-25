@@ -562,6 +562,21 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
             ..
         }
     ));
+    runtime.read_names("xmide.hello", 1, 1);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::NamesRead { plugin_id, request: 1, names: Ok(names) }
+            if plugin_id == "xmide.hello" && names.len() == 4
+    ));
+    runtime.read_names("xmide.other", 2, 1);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::NamesRead {
+            request: 2,
+            names: Err(_),
+            ..
+        }
+    ));
     let changes = RepositoryChanges {
         files: true,
         state: true,
