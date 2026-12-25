@@ -90,6 +90,8 @@ mod language_server_status;
 mod language_servers;
 mod language_servers_popup;
 mod languages;
+#[cfg(test)]
+mod large_project;
 mod line_messages;
 mod local_history;
 mod lsp_call_hierarchy;
