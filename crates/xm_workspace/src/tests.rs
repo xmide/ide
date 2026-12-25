@@ -24051,6 +24051,8 @@ struct SlowFiles {
     reads: Vec<(&'static str, std::time::Duration)>,
     /// Whether they are as those of another machine: nothing of theirs can be held here.
     elsewhere: bool,
+    /// Whether the connection is lost: nothing answers but with an error.
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SlowFiles {
@@ -24061,7 +24063,26 @@ impl SlowFiles {
             writes: std::sync::Mutex::default(),
             reads: Vec::new(),
             elsewhere: true,
+            lost: std::sync::Arc::default(),
         }
+    }
+
+    /// `answer`, or that the connection is lost, if it is when it would come.
+    fn reached<T: 'static, E: 'static>(
+        &self,
+        wait: std::time::Duration,
+        answer: xm_project::FileTask<Result<T, E>>,
+        error: fn(std::io::Error) -> E,
+    ) -> xm_project::FileTask<Result<T, E>> {
+        let lost = self.lost.clone();
+        let answer = self.later(wait, answer);
+        Box::pin(async move {
+            let answer = answer.await;
+            match lost.load(std::sync::atomic::Ordering::Relaxed) {
+                true => Err(error(std::io::Error::other("the connection is lost"))),
+                false => answer,
+            }
+        })
     }
 
     fn later<T: 'static>(
@@ -24089,7 +24110,7 @@ impl xm_project::Files for SlowFiles {
         &self,
         path: &std::path::Path,
     ) -> xm_project::FileTask<std::io::Result<std::path::PathBuf>> {
-        self.later(SLOW, xm_project::LocalFiles.real_path(path))
+        self.reached(SLOW, xm_project::LocalFiles.real_path(path), |error| error)
     }
 
     fn read(
@@ -24103,7 +24124,11 @@ impl xm_project::Files for SlowFiles {
             .iter()
             .find(named)
             .map_or(SLOW, |(_, wait)| *wait);
-        self.later(wait, xm_project::LocalFiles.read(path, limit))
+        self.reached(
+            wait,
+            xm_project::LocalFiles.read(path, limit),
+            xm_project::OpenError::Io,
+        )
     }
 
     fn write(
@@ -24121,7 +24146,10 @@ impl xm_project::Files for SlowFiles {
     }
 
     fn stamp(&self, path: &std::path::Path) -> xm_project::FileTask<Option<xm_project::FileStamp>> {
-        self.later(SLOW, xm_project::LocalFiles.stamp(path))
+        let stamp = xm_project::LocalFiles.stamp(path);
+        let stamp = Box::pin(async move { stamp.await.ok_or(std::io::ErrorKind::NotFound.into()) });
+        let stamp = self.reached(SLOW, stamp, |error| error);
+        Box::pin(async move { stamp.await.ok() })
     }
 
     fn create(
@@ -24177,6 +24205,7 @@ fn use_slow_files(workspace: &Entity<Workspace>, writes: &[u64], cx: &mut gpui::
         writes: std::sync::Mutex::new(writes.collect()),
         reads: Vec::new(),
         elsewhere: false,
+        lost: std::sync::Arc::default(),
     };
     workspace.update(cx, |workspace, _| {
         workspace.set_files(std::sync::Arc::new(files))
@@ -27235,6 +27264,73 @@ fn a_file_being_read_can_be_split_and_the_tab_that_is_left_shows_it(cx: &mut Tes
     pass_time(3000, cx);
     cx.simulate_input("!");
     assert_eq!(active_text(&workspace, cx), "one\ntwo\n!three\n");
+}
+
+#[gpui::test]
+fn a_remote_session_keeps_its_tabs_when_the_connection_drops_as_it_comes_back(
+    cx: &mut TestAppContext,
+) {
+    let names = ["one.txt", "two.txt"];
+    let folder = TestFolder::new("remote-drops", &names);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let sessions = TestFolder::new("remote-drops-sessions", &[]);
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let tab = |name: &str| xm_project::SessionTab::File {
+        file: root.join(name),
+    };
+    let mut session = xm_project::Session::default();
+    session.tabs = ["one.txt", "gone.txt", "two.txt"].map(tab).to_vec();
+    session.active = Some(2);
+    // The connection drops while the files are asked about, and is back at once, before
+    // they are opened, or later; or it does not drop.
+    for (drops, back_at_once) in [(true, true), (true, false), (false, false)] {
+        session.save_there(&sessions.0, "ssh:test", &root).unwrap();
+        let (workspace, cx) = open_new_window(cx);
+        let files = SlowFiles::elsewhere(cx.executor());
+        let lost = files.lost.clone();
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_remote_folder(std::sync::Arc::new(files), "test", &root, window, cx)
+        });
+        while !workspace.read_with(cx, |workspace, _| workspace.restoring_session) {
+            pass_time(50, cx);
+        }
+        lost.store(drops, std::sync::atomic::Ordering::Relaxed);
+        if back_at_once {
+            // As long as the first answers take.
+            pass_time(SLOW.as_millis() as u64, cx);
+            lost.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        pass_time(2000, cx);
+        assert!(at_once(opened).is_ok());
+        let saved = |cx: &mut gpui::VisualTestContext| {
+            workspace.update(cx, |workspace, cx| workspace.save_session(cx));
+            let saved = xm_project::Session::load_there(&sessions.0, "ssh:test", &root);
+            let saved = saved.unwrap();
+            (saved.tabs, saved.active)
+        };
+        let there = ["one.txt", "two.txt"].map(tab).to_vec();
+        if drops && !back_at_once {
+            assert_eq!(saved(cx), (session.tabs.clone(), Some(2)));
+            // Back again: they are read, and the one that is gone says so.
+            lost.store(false, std::sync::atomic::Ordering::Relaxed);
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.read_unread_files(window, cx)
+            });
+            pass_time(2000, cx);
+            assert_eq!(saved(cx), (session.tabs.clone(), Some(2)));
+        } else {
+            assert_eq!(saved(cx), (there.clone(), Some(1)));
+        }
+        let read = workspace.read_with(cx, |workspace, _| {
+            let read = workspace.open_files.iter().filter(|it| it.format.is_some());
+            let mut read: Vec<_> = read.map(|file| file.path.clone()).collect();
+            read.sort();
+            read
+        });
+        assert_eq!(read, names.map(|name| root.join(name)));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
 }
 
 #[gpui::test]

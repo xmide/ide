@@ -14,10 +14,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::Entity;
 use gpui::{App, AppContext, Context, EntityId, Global, Window, WindowOptions, px, size};
-use xm_project::{Breakpoints, Session, SessionPanes, SessionTab, SessionWindow};
+use xm_project::{Breakpoints, Files, Session, SessionPanes, SessionTab, SessionWindow};
 
 use crate::activity_bar::PanelDock;
 use crate::detached_window::DetachedWindow;
@@ -96,6 +97,34 @@ fn tabs_of(panes: &SessionPanes) -> Vec<usize> {
     }
 }
 
+/// Those of `asked` that are in `files`, the ones of another machine, or may be. One that is
+/// not there and one that could not be asked about look the same, and a connection may be
+/// away for a while and be back: so a file is gone only if `folder`, which it was looked
+/// for with, answers before and after.
+async fn files_there(
+    files: Arc<dyn Files>,
+    folder: PathBuf,
+    asked: Vec<PathBuf>,
+) -> HashSet<PathBuf> {
+    let missing = async |asked: Vec<PathBuf>| -> Vec<PathBuf> {
+        let stamps = futures::future::join_all(asked.iter().map(|file| files.stamp(file)));
+        let stamps = stamps.await;
+        let asked = asked.into_iter().zip(stamps);
+        let missing = asked.filter(|(_, stamp)| stamp.is_none());
+        missing.map(|(file, _)| file).collect()
+    };
+    let mut there: HashSet<_> = asked.iter().cloned().collect();
+    let gone = missing(asked).await;
+    if gone.is_empty() || files.real_path(&folder).await.is_err() {
+        return there;
+    }
+    let gone = missing(gone).await;
+    if files.real_path(&folder).await.is_ok() {
+        there.retain(|file| !gone.contains(file));
+    }
+    there
+}
+
 /// What building the saved panes again has done so far.
 #[derive(Default)]
 struct BuiltPanes {
@@ -145,8 +174,9 @@ impl Workspace {
     }
 
     /// [`Self::restore_session`] for a folder of another machine, which is asked first
-    /// which files of the session are still there. Nothing is written down as the
-    /// folder's session until then.
+    /// which files of the session are still there. If the connection is lost meanwhile
+    /// they all have their tabs, which say why they are not shown until it is back.
+    /// Nothing is written down as the folder's session until then.
     pub(crate) fn restore_remote_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((sessions, Some(machine), folder)) = self.session_place(cx) else {
             return;
@@ -156,20 +186,18 @@ impl Workspace {
         };
         let files: Vec<_> = saved.tabs.iter().filter_map(SessionTab::file).collect();
         let files: Vec<PathBuf> = files.into_iter().map(Path::to_path_buf).collect();
-        let stamps = futures::future::join_all(files.iter().map(|file| self.files.stamp(file)));
-        let stamps = cx.background_spawn(stamps);
+        let there = files_there(self.files.clone(), folder.clone(), files);
+        let there = cx.background_spawn(there);
         self.restoring_session = true;
         cx.spawn_in(window, async move |this, cx| {
-            let stamps = stamps.await;
+            let there = there.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.restoring_session = false;
                 let place = this.session_place(cx);
                 if place != Some((sessions, Some(machine), folder)) {
                     return;
                 }
-                let there = files.into_iter().zip(stamps);
-                let there = there.filter_map(|(file, stamp)| stamp.map(|_| file));
-                this.session_files = Some(there.collect());
+                this.session_files = Some(there);
                 this.restore_session(window, cx);
                 this.session_files = None;
             });
