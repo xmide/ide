@@ -90,6 +90,8 @@ pub enum PluginEvent {
         level: LogLevel,
         message: String,
     },
+    /// A plugin has text for its channel in the Output panel.
+    Output { plugin_id: String, text: String },
     /// A plugin has a short message for the user.
     Message {
         plugin_id: String,
@@ -491,6 +493,13 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             level,
             message: message.into(),
+        });
+    }
+
+    fn write_output(&mut self, plugin_id: &str, text: String) {
+        (self.emit)(PluginEvent::Output {
+            plugin_id: plugin_id.into(),
+            text,
         });
     }
 

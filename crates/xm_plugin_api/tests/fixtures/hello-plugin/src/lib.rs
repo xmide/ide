@@ -767,6 +767,11 @@ impl Plugin for Hello {
                 }
                 Ok(())
             }
+            "write-output" => {
+                guest::write_output("The deck has ");
+                guest::write_output("52 cards\n");
+                Ok(())
+            }
             // A process that prints and ends by itself.
             "run-echo" => spawn("echo", &["hello from a sidecar"]).map(|_| ()),
             "run-background-echo" => {

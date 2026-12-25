@@ -29,6 +29,12 @@ interface host {
     /// Writes a line to the IDE's log, tagged with the plugin's id. Not shown to the user.
     log: func(level: log-level, message: string);
 
+    /// Adds text to the plugin's channel in the Output panel, which has its name and is there
+    /// from the first text on: for what the user may want to read, such as the commands that a
+    /// tool was run with. What does not end with a line break is continued by the next. The
+    /// panel is not shown for it, and past a megabyte the oldest lines are dropped.
+    write-output: func(text: string);
+
     /// Shows a short message to the user, as a notification.
     show-message: func(level: message-level, message: string);
 

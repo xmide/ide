@@ -565,7 +565,9 @@ processes it started. The IDE stops the processes of a plugin when the plugin st
 The user can read what a process prints in a channel of its own in the Output panel. For one
 that is of no use to them, such as a tool the plugin asks what is in the project, start it with
 `process::spawn_background`, which is the same without the channel. If it fails, it is up to
-the plugin to say so.
+the plugin to say so. What it wants the user to be able to read of many of those, as each command
+with why it failed, it writes with `guest::write_output(text)` in the one channel that has the name
+of the plugin (decision-109). No colours are shown there.
 
 To read all that a process prints once it ends, a `process::Collector` keeps it, for as many
 processes as there are, each with what it is for:
@@ -1768,6 +1770,7 @@ away.
 | Function | Effect |
 | --- | --- |
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
+| `write_output(text)` | Adds text to the plugin's channel in the Output panel, for the user to read when they want |
 | `show_message(level, message)` | A notification shown to the user |
 | `open_folder(folder, root, window)` | Opens a folder in this window or in a new one, or goes to the window that has it |
 | `show_notification(level, message, actions)` | A notification with buttons (at most three; the first is the main one, in the accent colour); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |

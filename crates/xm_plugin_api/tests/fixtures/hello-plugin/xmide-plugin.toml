@@ -61,6 +61,10 @@ id = "read-for-long"
 title = "Hello: Read the cards for a long time"
 
 [[contributes.commands]]
+id = "write-output"
+title = "Hello: Write in the Output panel"
+
+[[contributes.commands]]
 id = "run-echo"
 title = "Hello: Run echo"
 

@@ -73,6 +73,12 @@ impl Channel {
             let dropped = self.lines.pop_front().map_or(0, |line| line.len() + 1);
             self.size -= dropped;
         }
+        // One line without an end: its last half goes on, so that not each text cuts it.
+        if let Some(open) = self.lines.back_mut().filter(|_| self.size > self.limit) {
+            let from = open.ceil_char_boundary(open.len() - self.limit / 2);
+            *open = open[from..].to_owned().into();
+            self.size = open.len();
+        }
     }
 
     fn end_line(&mut self) {
@@ -442,12 +448,12 @@ mod tests {
         channel.append("four");
         assert_eq!(text(&channel), "three\nfour");
         assert_eq!(channel.size, 10);
-        // The line being written is never dropped, however long.
-        channel.append(" and a lot more than the limit");
-        assert_eq!(text(&channel), "four and a lot more than the limit");
+        // Of a line that is longer by itself the end is kept, by whole letters.
+        channel.append(" and a lot more than the limít");
+        assert_eq!(text(&channel), "limít");
         channel.append("\n");
-        assert_eq!(text(&channel), "");
-        assert_eq!(channel.size, 0);
+        assert_eq!(text(&channel), "limít\n");
+        assert_eq!(channel.size, 7);
     }
 
     #[gpui::test]

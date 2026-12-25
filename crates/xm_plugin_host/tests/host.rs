@@ -45,6 +45,11 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn write_output(&mut self, plugin_id: &str, text: String) {
+        let line = format!("{plugin_id} output {text:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn show_message(&mut self, plugin_id: &str, level: MessageLevel, message: &str) {
         let line = format!("{plugin_id} message {level:?}: {message}");
         self.0.lock().unwrap().push(line);
@@ -1724,6 +1729,19 @@ fn the_history_of_a_repository_is_read_in_pages() {
     let crashed = read(8, 1, &hand(None, "crash"), None, 3);
     assert_eq!(crashed.len(), 1);
     assert!(crashed[0].starts_with("history 8: Err("), "{crashed:?}");
+}
+
+#[test]
+fn text_for_the_output_panel_arrives_as_it_is_written() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let before = recorder.calls().len();
+    plugin.run_command("write-output").unwrap();
+    let written = [
+        r#"xmide.hello output "The deck has ""#,
+        r#"xmide.hello output "52 cards\n""#,
+    ];
+    assert_eq!(recorder.calls()[before..], written);
 }
 
 #[test]

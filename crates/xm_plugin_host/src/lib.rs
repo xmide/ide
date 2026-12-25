@@ -224,6 +224,9 @@ pub trait HostHandler: Send + 'static {
     /// A line for the IDE's log.
     fn log(&mut self, plugin_id: &str, level: LogLevel, message: &str);
 
+    /// Text for the plugin's channel in the Output panel. By default it is dropped.
+    fn write_output(&mut self, _plugin_id: &str, _text: String) {}
+
     /// A short message to show to the user.
     fn show_message(&mut self, plugin_id: &str, level: MessageLevel, message: &str);
 
@@ -764,6 +767,10 @@ impl bindings::xmide::plugin::drawing::Host for State {}
 impl bindings::xmide::plugin::host::Host for State {
     fn log(&mut self, level: LogLevel, message: String) {
         self.handler.log(&self.plugin_id, level, &message);
+    }
+
+    fn write_output(&mut self, text: String) {
+        self.handler.write_output(&self.plugin_id, text);
     }
 
     fn show_message(&mut self, level: MessageLevel, message: String) {

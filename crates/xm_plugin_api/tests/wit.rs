@@ -46,7 +46,8 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "show-notification",
             "show-progress",
             "update-progress",
-            "update-view"
+            "update-view",
+            "write-output"
         ]
     );
 

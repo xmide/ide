@@ -155,6 +155,11 @@ pub struct Plugins {
 /// plugin may run a short one every few seconds.
 pub const MAX_ENDED_PROCESSES: usize = 10;
 
+/// The id of the output channel that a plugin writes in itself.
+fn own_channel(plugin_id: &str) -> SharedString {
+    format!("plugin:{plugin_id}").into()
+}
+
 /// How much of a process's command line the title of its output channel shows.
 const MAX_COMMAND_LENGTH: usize = 60;
 
@@ -994,6 +999,12 @@ impl Plugins {
                 });
                 let manifest = *manifest;
                 give_settings(&manifest, cx);
+                // What it wrote while it was activated had no name to go by yet.
+                let its = own_channel(&manifest.id);
+                let channels = cx.default_global::<OutputChannels>();
+                if channels.text(&its).is_some() {
+                    channels.open(its, manifest.name.clone());
+                }
                 self.active.push(ActivePlugin { manifest, folder });
                 // Plugins are activated one at a time: these are all of this one.
                 for (plugin_id, view_id, count) in std::mem::take(&mut self.early_badges) {
@@ -1053,6 +1064,7 @@ impl Plugins {
                     .unregister(&plugin_id);
                 // Its processes were ended with it, and their ends are not reported.
                 let channels = cx.default_global::<OutputChannels>();
+                channels.remove(&own_channel(&plugin_id));
                 self.processes.retain(|process| {
                     let gone = process.plugin_id == plugin_id;
                     if gone {
@@ -1066,6 +1078,12 @@ impl Plugins {
                 level,
                 message,
             } => eprintln!("xmide: [{plugin_id}] {level:?}: {message}"),
+            PluginEvent::Output { plugin_id, text } => {
+                let (id, title) = (own_channel(&plugin_id), self.display_name(&plugin_id));
+                let channels = cx.default_global::<OutputChannels>();
+                channels.open(id.clone(), title);
+                channels.append(&id, &text);
+            }
             PluginEvent::Message {
                 plugin_id,
                 level,
@@ -2951,6 +2969,63 @@ mod tests {
         };
         apply(unloaded, cx);
         assert_eq!(titles(cx), [left[0].clone(), cut]);
+    }
+
+    #[gpui::test]
+    fn a_plugin_writes_in_a_channel_of_its_own(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+        });
+        let mut plugins = Plugins::default();
+        let mut write = |plugin_id: &str, text: &str, cx: &mut TestAppContext| {
+            let (plugin_id, text) = (plugin_id.to_owned(), text.to_owned());
+            cx.update(|cx| plugins.apply(PluginEvent::Output { plugin_id, text }, cx));
+        };
+        for (plugin, text) in [
+            ("acme.git", "/deck> git st"),
+            ("acme.hello", "hello\n"),
+            ("acme.git", "atus\n"),
+        ] {
+            write(plugin, text, cx);
+        }
+        let texts = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let channels = cx.default_global::<OutputChannels>();
+                let text = |(id, title): (&SharedString, &SharedString)| {
+                    (title.to_string(), channels.text(id).unwrap())
+                };
+                channels.iter().map(text).collect::<Vec<_>>()
+            })
+        };
+        let git = ("acme.git".to_owned(), "/deck> git status\n".to_owned());
+        let hello = ("acme.hello".to_owned(), "hello\n".to_owned());
+        assert_eq!(texts(cx), [git, hello.clone()]);
+        // It has the name of the plugin once that is known.
+        let manifest = r#"
+            id = "acme.git"
+            name = "Git"
+            version = "1.0.0"
+            api_version = "0.1"
+            entry = "git.wasm"
+        "#;
+        let activated = PluginEvent::Activated {
+            manifest: Box::new(Manifest::parse(manifest).unwrap()),
+            folder: PathBuf::from("/plugins/git"),
+            icon: None,
+        };
+        cx.update(|cx| plugins.apply(activated, cx));
+        let of_git = PluginEvent::Output {
+            plugin_id: "acme.git".into(),
+            text: "/deck> git log\n".into(),
+        };
+        cx.update(|cx| plugins.apply(of_git, cx));
+        let text = "/deck> git status\n/deck> git log\n".to_owned();
+        assert_eq!(texts(cx)[0], ("Git".to_owned(), text));
+        // It goes with the plugin.
+        let plugin_id = "acme.git".to_owned();
+        cx.update(|cx| plugins.apply(PluginEvent::Unloaded { plugin_id }, cx));
+        assert_eq!(texts(cx), [hello]);
     }
 
     #[gpui::test]
