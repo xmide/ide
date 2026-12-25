@@ -41,6 +41,7 @@ mod call_hierarchy_panel;
 mod close;
 mod command_palette;
 mod commands;
+mod compared_text;
 mod context_menu;
 mod contributions;
 mod coverage_markers;
@@ -78,6 +79,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod go_to_line;
 mod grammars;
+mod history_tab;
 mod icon_button;
 mod icon_themes;
 mod indentation_popup;
@@ -364,6 +366,8 @@ actions!(
         OpenProjectSettingsFile,
         RefreshExplorer,
         ToggleExcludedFiles,
+        /// The versions of the file of the active tab or, in the Explorer, of the selected one.
+        ShowLocalHistory,
         RevealActiveFile,
         NewFile,
         NewFolder,
@@ -555,6 +559,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.reveal_active_file",
         "Reveal Active File in Explorer",
         RevealActiveFile,
+    )?;
+    registry.register(
+        "workspace.show_local_history",
+        "Local History of File",
+        ShowLocalHistory,
     )?;
     registry.register("workspace.new_file", "New File in Folder...", NewFile)?;
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;
@@ -870,6 +879,8 @@ pub struct Workspace {
     pub(crate) show_excluded_files: bool,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
+    /// The tabs with the versions of a file. See `history_tab.rs`.
+    history_tabs: Vec<gpui::WeakEntity<history_tab::HistoryTab>>,
     /// The Settings tab, while it is open. See `settings_tab.rs`.
     settings_tab: Option<gpui::WeakEntity<settings_tab::SettingsTab>>,
     /// The panes of this window, how they are arranged and the one in use. See
@@ -1136,6 +1147,7 @@ impl Workspace {
             settings_project: None,
             show_excluded_files: false,
             keys_tab: None,
+            history_tabs: Vec::new(),
             settings_tab: None,
             area,
             other_areas: Vec::new(),
@@ -1569,6 +1581,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ShowLocalHistory, window, cx| {
+                this.show_history_of_active_file(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &RevealActiveFile, window, cx| {
                 this.reveal_active_file(window, cx)
             }))

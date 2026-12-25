@@ -136,6 +136,12 @@ impl History {
         Self { folder, size: None }
     }
 
+    /// The file with its path as the system spells it: two names of the same file have the
+    /// same history.
+    pub fn real(of: &HistoryFile) -> HistoryFile {
+        spelled_once(of)
+    }
+
     /// The versions of a file, the newest first.
     pub fn versions(&self, of: &HistoryFile) -> Vec<Version> {
         let of = spelled_once(of);

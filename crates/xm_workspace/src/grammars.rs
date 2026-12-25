@@ -187,6 +187,16 @@ pub fn highlight_code(language: &str, code: &str, cx: &mut App) -> Option<Vec<Hi
     }
 }
 
+/// The grammar for the file at `path`, going by its name. `None` if there is none, or not
+/// yet: it is loaded if it was not used before, and the [`GrammarRegistry`] changes then.
+pub(crate) fn wanted_language(path: &Path, cx: &mut App) -> Option<Arc<Language>> {
+    let grammar = declared_for_path(path, cx).map(|grammar| grammar.serial);
+    match want_grammar(grammar, cx) {
+        Wanted::Known(language) => language,
+        Wanted::Loading => None,
+    }
+}
+
 /// Has the blocks of code in Markdown, in a hover or a plugin's view, coloured as files are,
 /// and again when the languages or the grammars that are known change.
 pub fn colour_code_blocks(cx: &mut App) {

@@ -3560,6 +3560,7 @@ dependencies = [
  "portable-atomic-util",
  "serde_core",
  "wasm-bindgen",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -9167,6 +9168,7 @@ dependencies = [
  "futures",
  "gpui",
  "image",
+ "jiff",
  "objc2",
  "objc2-app-kit",
  "regex",
@@ -9177,6 +9179,7 @@ dependencies = [
  "xm_actions",
  "xm_container",
  "xm_dap",
+ "xm_diff",
  "xm_editor",
  "xm_ftp",
  "xm_icons",

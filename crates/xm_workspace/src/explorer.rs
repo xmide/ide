@@ -51,7 +51,7 @@ use crate::icon_button::Tooltip;
 use crate::problem_marks::{ProblemMark, mark_color};
 use crate::{
     ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, PanelButton,
-    RenameEntry, ToggleExcludedFiles, Workspace,
+    RenameEntry, ShowLocalHistory, ToggleExcludedFiles, Workspace,
 };
 
 /// How far each level of the tree is pushed to the right.
@@ -824,6 +824,9 @@ impl Explorer {
             items.push(ContextMenuItem::new("Rename...", RenameEntry));
             items.push(ContextMenuItem::new("Delete", DeleteEntry));
         }
+        if self.selected_file(cx).is_some() {
+            items.push(ContextMenuItem::new("Local History", ShowLocalHistory));
+        }
         let toggle = match self.show_excluded {
             true => "Hide Excluded Files",
             false => "Show Excluded Files",
@@ -945,6 +948,23 @@ impl Explorer {
             .iter()
             .position(|row| matches!(row, Row::Entry { id: e, .. } if *e == id))?;
         Some(self.labels(cx)[at].trim().to_string())
+    }
+
+    /// The path of the selected entry, if it is a file.
+    fn selected_file(&self, cx: &App) -> Option<PathBuf> {
+        let workspace = self.workspace.upgrade()?;
+        let project = workspace.read(cx).project()?;
+        let entry = project.entry(self.selected_entry()?);
+        (!entry.is_directory()).then(|| entry.path().to_path_buf())
+    }
+
+    /// Local History, with the keyboard here: of the selected file.
+    fn show_history(&mut self, _: &ShowLocalHistory, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((path, workspace)) = self.selected_file(cx).zip(self.workspace.upgrade()) {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_history(&path, window, cx)
+            });
+        }
     }
 
     /// A click on an entry: a directory expands or collapses, a file opens in a tab.
@@ -1341,6 +1361,7 @@ impl Render for Explorer {
             .key_context(Self::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(Self::show_history))
             // Not on an entry: the root.
             .on_mouse_down(
                 MouseButton::Right,

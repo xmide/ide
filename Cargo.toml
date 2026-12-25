@@ -34,7 +34,8 @@ rustls-native-certs = "0.8"
 # Apache-2.0 AND ISC. Already built for rustls; the fingerprint of a certificate (xm_ftp).
 ring = "0.17"
 # Unlicense OR MIT. Already built for russh-sftp; the time a file was written, as an FTP
-# server says it (xm_ftp).
+# server says it (xm_ftp), and in the time of the user when a version of a file was kept
+# (xm_workspace, with the time zones of the system).
 jiff = { version = "1", default-features = false, features = ["std"] }
 # MIT OR Apache-2.0. Already built for GPUI; the trait of the test FTP server (xm_ftp tests).
 async-trait = "0.1"
@@ -123,6 +124,7 @@ wit-bindgen = "0.64"
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Test-only: checks the plugin WIT package.
 wit-parser = "0.264"
 xm_actions = { path = "crates/xm_actions" }
+xm_diff = { path = "crates/xm_diff" }
 xm_editor = { path = "crates/xm_editor" }
 xm_container = { path = "crates/xm_container" }
 xm_ftp = { path = "crates/xm_ftp" }

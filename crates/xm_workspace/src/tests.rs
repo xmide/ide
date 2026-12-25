@@ -3258,6 +3258,7 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
         "New Folder...",
         "Rename...",
         "Delete",
+        "Local History",
         "Show Excluded Files",
     ]
     .map(String::from);
@@ -3281,7 +3282,7 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
 
     // Delete asks first, as from its key.
     right_click(explorer_row(1), cx);
-    cx.simulate_keystrokes("up up enter");
+    cx.simulate_keystrokes("up up up enter");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
@@ -3290,7 +3291,7 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
     // On empty space: only what applies to the root. A click outside closes it.
     let empty = explorer_row(8);
     right_click(empty, cx);
-    let root_items = [&entry_items[..2], &entry_items[4..]].concat();
+    let root_items = [&entry_items[..2], &entry_items[5..]].concat();
     assert_eq!(menu(cx), Some(root_items));
     cx.simulate_click(point(px(700.0), px(300.0)), Modifiers::default());
     assert_eq!(menu(cx), None);
@@ -28488,4 +28489,225 @@ fn versions_of_the_files_a_replacement_writes_are_kept(cx: &mut TestAppContext) 
         .map(|it| (it.kind, history.text(&of, it).unwrap()))
         .collect();
     assert_eq!(versions, [(Before, "one".into()), (Saved, "two".into())]);
+}
+
+/// The Local History tab: the versions of a file, compared with it as it is and with the one
+/// before, and one of them restored in its editor.
+#[gpui::test]
+fn versions_of_a_file_are_compared_and_restored(cx: &mut TestAppContext) {
+    use crate::history_tab::{Against, HistoryTab};
+    use xm_project::VersionKind::{Before, Changed, Saved};
+    let folder = TestFolder::new("history-tab", &["a.txt"]);
+    let kept = TestFolder::new("history-tab-kept", &[]);
+    let path = std::fs::canonicalize(&folder.0).unwrap().join("a.txt");
+    std::fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    let of = xm_project::HistoryFile {
+        machine: None,
+        path: path.clone(),
+    };
+    let mut history = xm_project::History::new(kept.0.clone());
+    let limits = xm_project::HistoryLimits {
+        age: std::time::Duration::MAX,
+        size: u64::MAX,
+    };
+    let now = std::time::SystemTime::now();
+    let mut keep = |text: &str, kind, ago: u64| {
+        let at = now - std::time::Duration::from_secs(ago);
+        assert!(history.keep(&of, text, kind, at, limits).unwrap());
+    };
+    keep("zero\n", Before, 300);
+    keep("one\n", Saved, 200);
+    keep("one\ntwo\n", Changed, 100);
+
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(LocalHistory::new(kept.0.clone(), cx)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(path.parent().unwrap(), window, cx)
+            .unwrap();
+        workspace.open_file(&path, window, cx);
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(ShowLocalHistory);
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("History: a.txt".into(), false));
+    let tab = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.area.pane.read(cx).active_view().cloned();
+        view.unwrap().downcast::<HistoryTab>().unwrap()
+    });
+    // What is shown: the message, and the text with the signs of its lines.
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, cx| {
+            let text = tab.editor.read(cx).buffer().text();
+            (tab.message.clone().unwrap_or_default().to_string(), text)
+        })
+    };
+    let said = |message: &str, text: &str| (message.to_owned(), text.to_owned());
+    // The newest first, which is what the file has: its line breaks are no difference.
+    assert_eq!(tab.read_with(cx, |tab, _| tab.versions.len()), 3);
+    assert_eq!(shown(cx), said("The file has the same text now.", ""));
+    click_named("history-Changes Made", cx);
+    assert_eq!(shown(cx), said("", "one\ntwo\n"));
+
+    // The keys choose others.
+    cx.simulate_keystrokes("down");
+    assert_eq!(shown(cx), said("", "zero\none\n"));
+    cx.simulate_keystrokes("down down");
+    assert_eq!(shown(cx), said("There is no version before this one.", ""));
+    assert!(tab.read_with(cx, |tab, _| tab.can_restore()));
+    click_named("history-Changes Since", cx);
+    assert_eq!(shown(cx), said("", "zero\none\ntwo\n"));
+
+    // Restored in the editor of the file, with its own line breaks, and not saved.
+    click_named("history-restore", cx);
+    assert_eq!(active_tab(&workspace, cx), ("a.txt".into(), true));
+    let document = workspace.read_with(cx, |it, cx| it.document_of(&path, cx).unwrap());
+    let text =
+        |cx: &mut gpui::VisualTestContext| document.read_with(cx, |it, _| it.buffer().text());
+    assert_eq!(text(cx), "zero\r\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\ntwo\r\n");
+    // The tab compares with what is being edited.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(shown(cx), said("The file has the same text now.", ""));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(cx), "one\r\ntwo\r\n");
+    cx.simulate_keystrokes("cmd-shift-z cmd-s");
+    cx.run_until_parked();
+
+    // What was saved is in the list, and the tab, opened again, is the same one.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_history(&path, window, cx)
+    });
+    cx.run_until_parked();
+    let (newest, chosen) = tab.read_with(cx, |tab, _| (tab.versions[0], tab.chosen.unwrap()));
+    assert_eq!((newest.kind, chosen.kind), (Saved, Before));
+    assert_eq!(tab.read_with(cx, |tab, _| tab.against), Against::Now);
+
+    // The file is gone: restored in a tab without a file.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.close_view(view, window, cx);
+    });
+    std::fs::remove_file(&path).unwrap();
+    cx.run_until_parked();
+    click_named("history-restore", cx);
+    assert_eq!(active_tab(&workspace, cx), ("Untitled-2".into(), true));
+}
+
+/// The tab follows the file when it is opened, edited, renamed and closed after the tab was,
+/// and a version is restored whatever the file is now.
+#[gpui::test]
+fn the_history_tab_follows_its_file(cx: &mut TestAppContext) {
+    use crate::history_tab::HistoryTab;
+    let folder = TestFolder::new("history-follows", &["a.txt"]);
+    let kept = TestFolder::new("history-follows-kept", &[]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let path = root.join("a.txt");
+    // Both line breaks, and more of the first.
+    let now = "X\r\nb\nc\nd\n";
+    std::fs::write(&path, now).unwrap();
+    let of = xm_project::HistoryFile {
+        machine: None,
+        path: path.clone(),
+    };
+    let limits = xm_project::HistoryLimits {
+        age: std::time::Duration::MAX,
+        size: u64::MAX,
+    };
+    let saved = xm_project::VersionKind::Saved;
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+    let mut history = xm_project::History::new(kept.0.clone());
+    history
+        .keep(&of, "a\nb\nc\nd\n", saved, at, limits)
+        .unwrap();
+
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(LocalHistory::new(kept.0.clone(), cx)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+        workspace.show_history(&path, window, cx);
+    });
+    cx.run_until_parked();
+    let tab = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.area.pane.read(cx).active_view().cloned();
+        view.unwrap().downcast::<HistoryTab>().unwrap()
+    });
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, cx| tab.editor.read(cx).buffer().text())
+    };
+    let restore = |cx: &mut gpui::VisualTestContext| {
+        tab.update_in(cx, |tab, window, cx| tab.restore(window, cx));
+        cx.run_until_parked();
+    };
+    let differs = "a\nX\nb\nc\nd";
+    assert_eq!(shown(cx), differs);
+
+    // It was not open: restoring opens it, and the comparison is with its editor.
+    restore(cx);
+    assert_eq!(active_tab(&workspace, cx), ("a.txt".into(), true));
+    let document = workspace.read_with(cx, |it, cx| it.document_of(&path, cx).unwrap());
+    let text = document.read_with(cx, |it, _| it.buffer().text());
+    assert_eq!(text, "a\nb\nc\nd\n");
+    assert_eq!(shown(cx), "");
+    cx.simulate_input("1");
+    assert!(shown(cx).starts_with("a\n1a\n"), "{}", shown(cx));
+
+    // Closed without saving: what it has is what the disk has.
+    drop(document);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let view = workspace.open_files[0].views[0];
+        workspace.close_view(view, window, cx);
+    });
+    assert_eq!(shown(cx), differs);
+
+    // Under another name, and not a text any more: restored in a tab without a file.
+    let to = root.join("b.txt");
+    std::fs::rename(&path, &to).unwrap();
+    std::fs::write(&to, [0xff, 0xfe, 0x00]).unwrap();
+    workspace.update(cx, |workspace, cx| {
+        workspace.move_open_files(&path, &to, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("History: b.txt".into(), false));
+    restore(cx);
+    assert_eq!(active_tab(&workspace, cx).0, "Untitled-2");
+    // The history of the new name is another, in a tab of its own.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_history(&to, window, cx)
+    });
+    cx.run_until_parked();
+    let tabs = workspace.read_with(cx, |workspace, _| workspace.history_tabs.len());
+    assert_eq!(tabs, 2);
+}
+
+/// Local History in the menu of the Explorer is that of the selected file; a folder has none.
+#[gpui::test]
+fn the_explorers_menu_opens_the_history_of_a_file(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("history-menu", &["sub/b.txt", "a.txt"]);
+    let kept = TestFolder::new("history-menu-kept", &[]);
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(LocalHistory::new(kept.0.clone(), cx)));
+    let explorer = explorer_of(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    let menu_has_it = |row: usize, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        right_click(explorer_row(row), cx);
+        let labels = explorer.read_with(cx, |it, cx| it.context_menu_labels(cx));
+        labels.unwrap().contains(&"Local History".to_owned())
+    };
+    assert!(!menu_has_it(0, cx), "a folder");
+    cx.simulate_keystrokes("escape");
+    assert!(menu_has_it(1, cx));
+    cx.simulate_keystrokes("escape");
+    // What the row of the menu does, with the keyboard in the tree.
+    cx.dispatch_action(ShowLocalHistory);
+    cx.run_until_parked();
+    assert_eq!(active_tab(&workspace, cx), ("History: a.txt".into(), false));
 }

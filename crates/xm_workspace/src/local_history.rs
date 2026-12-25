@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui::{App, AppContext, Context, Global, Subscription, Task};
+use gpui::{App, AppContext, BorrowAppContext, Context, Global, Subscription, Task};
 use xm_project::{
     FileChange, FileFormat, Files, History, HistoryFile, HistoryLimits, MAX_VERSION_SIZE, TextFile,
     VersionKind,
@@ -101,8 +101,13 @@ enum Work {
 
 /// The local history, a global. While it is not set, nothing is kept.
 pub struct LocalHistory {
+    folder: PathBuf,
+    /// The last file something was kept of: see [`Self::kept`].
+    kept: Option<HistoryFile>,
     work: async_channel::Sender<Work>,
     _working: Task<()>,
+    /// Says to who observes the global that something was kept.
+    _telling: Task<()>,
     _quit: Subscription,
 }
 
@@ -117,6 +122,20 @@ impl LocalHistory {
     /// The history in `folder`. What is over the limits is deleted from it.
     pub fn new(folder: PathBuf, cx: &App) -> Self {
         let (work, to_do) = async_channel::unbounded::<Work>();
+        let (kept, to_tell) = async_channel::unbounded::<HistoryFile>();
+        let telling = cx.spawn(async move |cx| {
+            while let Ok(of) = to_tell.recv().await {
+                let told = cx.update(|cx| {
+                    if cx.has_global::<Self>() {
+                        cx.update_global(|this: &mut Self, _| this.kept = Some(of));
+                    }
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+        });
+        let own = folder.clone();
         let limits = limits(cx);
         let working = cx.background_spawn(async move {
             let mut history = History::new(folder);
@@ -147,12 +166,13 @@ impl LocalHistory {
                         None => continue,
                     },
                 };
-                let kept = history.keep(&next.of, &text, next.kind, next.at, next.limits);
-                // Once: the next will most likely fail for the same.
-                if let Err(error) = kept
-                    && !std::mem::replace(&mut told, true)
-                {
-                    eprintln!("xmide: the local history cannot be written: {error}");
+                match history.keep(&next.of, &text, next.kind, next.at, next.limits) {
+                    Ok(_) => drop(kept.try_send(History::real(&next.of))),
+                    // Once: the next will most likely fail for the same.
+                    Err(error) if !std::mem::replace(&mut told, true) => {
+                        eprintln!("xmide: the local history cannot be written: {error}");
+                    }
+                    Err(_) => {}
                 }
             }
         });
@@ -168,10 +188,26 @@ impl LocalHistory {
             }
         });
         Self {
+            folder: own,
+            kept: None,
             work,
             _working: working,
+            _telling: telling,
             _quit: quit,
         }
+    }
+}
+
+impl LocalHistory {
+    /// The file that the global was changed for, when who observes it is told: something may
+    /// have been kept of it.
+    pub(crate) fn kept(&self) -> Option<&HistoryFile> {
+        self.kept.as_ref()
+    }
+
+    /// Where the history is, for who reads it.
+    pub(crate) fn folder(&self) -> PathBuf {
+        self.folder.clone()
     }
 }
 
@@ -292,6 +328,14 @@ impl Workspace {
             machine: self.machine_name(),
             limits,
         })
+    }
+
+    /// Whose the versions of the file at `path` are, in this window.
+    pub(crate) fn history_file(&self, path: &Path) -> HistoryFile {
+        HistoryFile {
+            machine: self.machine_name(),
+            path: path.to_path_buf(),
+        }
     }
 
     /// The index of the project tells these changes: those of files that are not open as

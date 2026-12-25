@@ -8,6 +8,7 @@ publish = false
 async-channel.workspace = true
 futures.workspace = true
 gpui.workspace = true
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -16,6 +17,7 @@ toml_edit.workspace = true
 xm_actions.workspace = true
 xm_container.workspace = true
 xm_dap.workspace = true
+xm_diff.workspace = true
 xm_editor.workspace = true
 xm_ftp.workspace = true
 xm_icons.workspace = true

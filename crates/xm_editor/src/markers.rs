@@ -110,8 +110,27 @@ pub struct GutterPlace {
 
 #[derive(Default)]
 struct Lane {
+    /// In the order they were given, by which their owner can know them.
     markers: Vec<GutterMarker>,
+    /// Whether that is by line.
+    by_line: bool,
     ghost: Option<MarkerLook>,
+}
+
+impl Lane {
+    /// The markers of a line. Found quickly where they were given by line, as whoever has a
+    /// great many does: following an edit leaves them so.
+    fn of_line(&self, line: usize) -> impl Iterator<Item = &GutterMarker> {
+        let range = match self.by_line {
+            true => {
+                let start = self.markers.partition_point(|marker| marker.line < line);
+                start..self.markers.partition_point(|marker| marker.line <= line)
+            }
+            false => 0..self.markers.len(),
+        };
+        let markers = self.markers[range].iter();
+        markers.filter(move |marker| marker.line == line)
+    }
 }
 
 /// The markers of a document, by owner.
@@ -143,20 +162,16 @@ impl GutterMarkers {
     fn in_fold_column(&self, line: usize) -> Option<(&MarkerOwner, &MarkerLook)> {
         let mut lanes = self.lanes.iter();
         lanes.find_map(|(owner, lane)| {
-            let mut markers = lane.markers.iter();
-            let marker = markers.find(|marker| marker.line == line);
-            let marker = marker.filter(|_| owner.lane == MarkerLane::FoldColumn)?;
+            let is_there = owner.lane == MarkerLane::FoldColumn;
+            let marker = is_there.then(|| lane.of_line(line).next()).flatten()?;
             Some((owner, &marker.look))
         })
     }
 
     /// What is behind the whole of `line`: what the first owner that says so wants.
     pub(crate) fn line_background(&self, line: usize) -> Option<Color> {
-        let mut markers = self.lanes.values().flat_map(|lane| &lane.markers);
-        markers.find_map(|marker| {
-            let look = (marker.line == line).then_some(&marker.look)?;
-            look.line_background
-        })
+        let mut markers = self.lanes.values().flat_map(|lane| lane.of_line(line));
+        markers.find_map(|marker| marker.look.line_background)
     }
 
     fn markers(&self, owner: &MarkerOwner) -> &[GutterMarker] {
@@ -224,7 +239,10 @@ impl Document {
         markers: Vec<GutterMarker>,
         cx: &mut Context<Self>,
     ) {
-        self.markers.update(owner, |lane| lane.markers = markers);
+        let by_line = markers.is_sorted_by_key(|marker| marker.line);
+        self.markers.update(owner, |lane| {
+            (lane.markers, lane.by_line) = (markers, by_line);
+        });
         cx.emit(DocumentEvent::MarkersChanged);
     }
 
@@ -550,6 +568,34 @@ mod tests {
         assert_eq!(lines_after(TEXT, &[2, 3], 7..8, ""), [1, 2]);
         // Everything replaced.
         assert_eq!(lines_after(TEXT, &[0, 3], 0..15, "x"), [0, 0]);
+    }
+
+    /// Whoever gave markers knows which is which by their order, also after an edit.
+    #[gpui::test]
+    fn markers_stay_in_the_order_they_were_given(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = crate::editor::tests::open_editor("one\ntwo\nthree", cx);
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        for given in [[2, 0], [0, 2]] {
+            let marker = |line| GutterMarker {
+                line,
+                look: MarkerLook {
+                    icon: MarkerIcon::Dot,
+                    color: Color::Text,
+                    tooltip: None,
+                    line_background: Some(Color::Rgba(given[0] as u32)),
+                },
+            };
+            document.update(cx, |document, cx| {
+                document.set_gutter_markers(OWNER, given.map(marker).to_vec(), cx);
+                document.replace(&[(4..4, "new\n")], cx);
+                let lines = document.gutter_markers(OWNER).iter().map(|it| it.line);
+                let expected = given.map(|line| if line == 2 { 3 } else { 0 });
+                assert_eq!(lines.collect::<Vec<_>>(), expected);
+                let has = |line| document.markers.line_background(line).is_some();
+                assert_eq!([0, 1, 2, 3].map(has), [true, false, false, true]);
+                document.undo(cx);
+            });
+        }
     }
 
     #[gpui::test]

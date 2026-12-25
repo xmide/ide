@@ -156,6 +156,10 @@ pub struct Editor {
     pub(crate) single_line: bool,
     /// The user cannot change the text. See [`Editor::set_read_only`].
     pub(crate) read_only: bool,
+    /// What the lines have in place of their numbers. See [`Editor::set_line_labels`].
+    line_labels: Option<Vec<SharedString>>,
+    /// How many characters the longest of those has.
+    line_label_width: usize,
     /// Shown, dimmed, while there is no text.
     placeholder: Option<SharedString>,
     /// What to colour, sorted by where each span starts. See [`Editor::set_highlights`].
@@ -383,6 +387,8 @@ impl Editor {
             completion_triggers: Vec::new(),
             single_line: false,
             read_only: false,
+            line_labels: None,
+            line_label_width: 0,
             placeholder: None,
             buffer,
             selections: Selections::default(),
@@ -513,6 +519,33 @@ impl Editor {
 
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Gives each line, from the first, what it has in the gutter in place of its number:
+    /// for a text whose lines come from others, as what differs between two. A line there is
+    /// none for has nothing. `None`: their numbers again. They do not follow the text, so
+    /// whoever changes it gives them again.
+    pub fn set_line_labels(&mut self, labels: Option<Vec<SharedString>>, cx: &mut Context<Self>) {
+        let widths = labels.iter().flatten().map(|label| label.chars().count());
+        self.line_label_width = widths.max().unwrap_or_default();
+        self.line_labels = labels;
+        cx.notify();
+    }
+
+    /// What the gutter has next to `line`.
+    pub(crate) fn line_label(&self, line: usize) -> SharedString {
+        match &self.line_labels {
+            Some(labels) => labels.get(line).cloned().unwrap_or_default(),
+            None => (line + 1).to_string().into(),
+        }
+    }
+
+    /// How many characters the longest of what the gutter has next to the lines has.
+    fn gutter_characters(&self) -> usize {
+        match &self.line_labels {
+            Some(_) => self.line_label_width,
+            None => self.buffer.line_count().to_string().len(),
+        }
     }
 
     /// Whether the last line of the text was in view when the editor was last drawn, or it
@@ -2020,7 +2053,7 @@ impl Render for Editor {
         // The gutter fits the largest line number of the whole file, so it does not change
         // width while scrolling. It is not affected by horizontal scrolling. Left of the
         // numbers it has the lanes of the markers.
-        let digits = line_count.to_string().len();
+        let digits = self.gutter_characters();
         self.gutter_width = self.lanes_width(cx) + char_width * digits as f32 + FOLD_COLUMN;
         let foldable = self.foldable_lines();
         let rows = drawn_rows.iter().map(|row| (row.line, row.first));
@@ -2054,7 +2087,7 @@ impl Render for Editor {
                     .items_end()
                     // A line has its number on its first row, and after it what folds it.
                     .children(drawn_rows.iter().map(|drawn| {
-                        let number = drawn.first.then(|| (drawn.line + 1).to_string());
+                        let number = drawn.first.then(|| self.line_label(drawn.line));
                         let fold = match drawn.first && !self.single_line {
                             true => self.fold_chevron(drawn.line, &foldable, cx),
                             false => div().id("no-fold").w(FOLD_COLUMN),
@@ -3292,6 +3325,31 @@ pub(crate) mod tests {
         assert_eq!(replace("X\nTHREE", cx), "Xone two\nTHREE\n");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_and_selection(&editor, cx).0, "xone two\nthree\n");
+    }
+
+    #[gpui::test]
+    fn lines_have_labels_in_place_of_their_numbers(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("one\ntwo\nthree", cx);
+        let width = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| editor.gutter_width)
+        };
+        let labels = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |it, _| {
+                [0, 1, 2].map(|line| it.line_label(line).to_string())
+            })
+        };
+        assert_eq!(labels(cx), ["1", "2", "3"]);
+        let numbers = width(cx);
+        let given = vec!["12   ".into(), "   13".into()];
+        editor.update(cx, |editor, cx| editor.set_line_labels(Some(given), cx));
+        assert_eq!(labels(cx), ["12   ", "   13", ""]);
+        assert!(width(cx) > numbers);
+        editor.update(cx, |editor, cx| editor.set_line_labels(None, cx));
+        assert_eq!(
+            (labels(cx), width(cx)),
+            (["1", "2", "3"].map(String::from), numbers)
+        );
     }
 
     #[gpui::test]

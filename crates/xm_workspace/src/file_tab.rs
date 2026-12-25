@@ -337,6 +337,13 @@ impl Workspace {
         }
     }
 
+    /// Whether the active tab says that its file is being read.
+    pub(crate) fn is_reading_active_file(&self, cx: &App) -> bool {
+        let view = self.area.pane.read(cx).active_view().cloned();
+        let message = view.and_then(|view| view.downcast::<FileMessage>().ok());
+        message.is_some_and(|message| message.read(cx).reading)
+    }
+
     /// Opens a tab that says something about a file in place of showing it.
     fn open_message_tab(
         &mut self,
@@ -531,6 +538,7 @@ impl Workspace {
     /// After `from` was renamed to `to`: the open files at `from`, or inside it, take the
     /// new path, their tabs its name, and their highlighting its language.
     pub(crate) fn move_open_files(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        self.move_histories(from, to, cx);
         let mut moved = Vec::new();
         for file in &mut self.open_files {
             let Ok(inside) = file.path.strip_prefix(from) else {
