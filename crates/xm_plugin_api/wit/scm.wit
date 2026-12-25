@@ -416,4 +416,20 @@ interface scm {
     /// as any other file; one that is in a group is never dimmed. Ignored for a repository that
     /// is not open.
     set-ignored: func(repository: repository-id, paths: list<string>);
+
+    /// Whether files of a repository can be moved to the bin of the system it is on, from where
+    /// the user can put them back. Not on another machine, nor yet on every system. To be asked
+    /// before the user is told what will be lost. The disk it is on may still have none, as one of
+    /// a network: then `move-to-bin` fails.
+    has-bin: func(repository: repository-id) -> bool;
+
+    /// Moves files or folders of a repository to the bin of the system (decision-112): `paths`
+    /// are as that of a `changed-file`. A link is moved, not what it leads to. Needs the
+    /// `process` capability.
+    ///
+    /// Returns an error at the first that cannot be moved, which says which one: those before
+    /// it are in the bin. So it does if the repository is not open, for a path that is not
+    /// inside its folder or goes through a link, for the marker of the repository and what is in
+    /// it, and when the time for files of a call is over (see `files`).
+    move-to-bin: func(repository: repository-id, paths: list<string>) -> result<_, string>;
 }

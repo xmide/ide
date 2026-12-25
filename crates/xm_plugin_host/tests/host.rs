@@ -646,6 +646,41 @@ fn a_folder_is_opened_on_the_machine_of_a_root_the_plugin_was_asked_about() {
 }
 
 #[test]
+fn a_provider_moves_only_what_is_in_its_repository_to_the_bin() {
+    // Nothing is moved: all of these are refused before, on a system with a bin or without.
+    let manifest = fs::read_to_string(fixture_folder().join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replacen("entry =", "capabilities = [\"process\"]\nentry =", 1);
+    let folder = folder_with_manifest("bin", &manifest);
+    fs::copy(fixture_folder().join(WASM), folder.join(WASM)).unwrap();
+    let recorder = Recorder::default();
+    let host = PluginHost::new();
+    let may = host.load(&folder, Box::new(recorder.clone())).unwrap();
+    let (may_not, other) = load_fixture();
+    let has_bin = cfg!(target_os = "macos");
+    let inside = match has_bin {
+        true => "../cards is not a file inside the repository",
+        false => "there is no bin on that system",
+    };
+    let capability = "the plugin's manifest does not declare the process capability";
+    for (mut plugin, recorder, [first, second]) in [
+        (may, recorder, [inside, "the repository is not open"]),
+        (may_not, other, [capability; 2]),
+    ] {
+        let cards = Path::new("/cards");
+        plugin.open_repository(7, cards, ".deck").unwrap();
+        recorder.0.lock().unwrap().clear();
+        plugin.run_command("refused-bin").unwrap();
+        assert_eq!(
+            recorder.calls(),
+            [
+                format!("xmide.hello message MessageLevel::Info: {has_bin} Err(\"{first}\")"),
+                format!("xmide.hello message MessageLevel::Info: false Err(\"{second}\")"),
+            ]
+        );
+    }
+}
+
+#[test]
 fn a_notification_with_buttons_is_answered_with_the_button_clicked() {
     let (mut plugin, recorder) = load_fixture();
     plugin.run_command("ask").unwrap();

@@ -1453,7 +1453,9 @@ empty, and for a repository there are no targets. Every action must be finished,
 that did nothing: until then the IDE says that it runs. The error is shown to the user after the
 title. Then the plugin looks again, as after any change. Actions may be asked for while others
 run, so one that must wait for another is the plugin's to hold. Before throwing something away,
-ask (see "Questions to the user").
+ask (see "Questions to the user"). A file that the tool does not know is best moved to the bin of the
+system, from where the user can put it back (decision-112): `scm::move_to_bin(repository, &paths)`,
+with paths from the root, if `scm::has_bin(repository)`. On another machine there is none.
 
 The history has actions too (decision-105): on a commit, on two that are chosen together, and on a
 name that points at one. They are in the menu of each.

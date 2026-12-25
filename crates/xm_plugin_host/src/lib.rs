@@ -678,6 +678,8 @@ struct State {
     handler: Box<dyn HostHandler>,
     /// The processes the plugin asked for. Killed when the plugin is dropped.
     sidecars: Sidecars,
+    /// What marks a repository that the plugin looks after.
+    markers: Vec<String>,
     /// Whether the manifest declares the `process` capability.
     may_spawn: bool,
     /// The file of every open editor that keeps the file's data: what the plugin may read
@@ -1253,6 +1255,33 @@ impl bindings::xmide::plugin::scm::Host for State {
         }
     }
 
+    fn has_bin(&mut self, repository: RepositoryId) -> bool {
+        let root = self.repositories.get(&repository);
+        root.is_some_and(|it| self.there(Path::new(it)).is_none()) && xm_project::has_trash()
+    }
+
+    fn move_to_bin(&mut self, repository: RepositoryId, paths: Vec<String>) -> Result<(), String> {
+        if !self.may_spawn {
+            return Err("the plugin's manifest does not declare the process capability".into());
+        }
+        let root = self.repositories.get(&repository).cloned();
+        let root = root.ok_or("the repository is not open")?;
+        if !self.has_bin(repository) {
+            return Err("there is no bin on that system".into());
+        }
+        let start = Instant::now();
+        let until = start + self.files_time.left;
+        let moved = files::move_to_bin(
+            Path::new(&root),
+            &paths,
+            &self.markers,
+            until,
+            xm_project::move_to_trash,
+        );
+        self.files_time.spend(start.elapsed());
+        moved
+    }
+
     fn show_changes(&mut self, repository: RepositoryId, set: ChangeSet) {
         if self.repositories.contains_key(&repository) {
             self.handler
@@ -1644,6 +1673,10 @@ impl PluginHost {
                 let defaults = defaults.map(|it| (it.key.clone(), it.default.clone()));
                 vec![(None, defaults.collect())]
             },
+            markers: manifest
+                .scm
+                .as_ref()
+                .map_or_else(Vec::new, |it| it.markers.clone()),
             may_spawn: manifest.capabilities.contains(&Capability::Process),
             handler,
             files_time: FilesTime {

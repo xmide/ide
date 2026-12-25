@@ -657,6 +657,16 @@ impl Plugin for Hello {
                 }
                 Ok(())
             }
+            // Not in the manifest: nothing outside the folder of a deck is thrown away.
+            "refused-bin" => {
+                let deck = DECKS.lock().unwrap().last().map(|(id, _)| *id);
+                for (repository, path) in [(deck.unwrap_or(0), "../cards"), (999, "cards")] {
+                    let has_bin = scm::has_bin(repository);
+                    let refused = scm::move_to_bin(repository, &[path.to_owned()]);
+                    guest::show_message(MessageLevel::Info, &format!("{has_bin} {refused:?}"));
+                }
+                Ok(())
+            }
             // A card of a deck of many, or several of a hand: the answer comes to
             // handle_question_answered.
             "ask-card" | "ask-cards" => {

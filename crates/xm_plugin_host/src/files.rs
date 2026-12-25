@@ -218,6 +218,51 @@ fn inside(root: &Path, path: &str) -> std::io::Result<Option<PathBuf>> {
     Ok(file.starts_with(fs::canonicalize(root)?).then_some(file))
 }
 
+/// Moves what is at `paths` of `root` to the bin of the system with `to_bin`, one after
+/// another, until one cannot be moved or `deadline`. Nothing that is one of `markers`, or in
+/// it: that is what the tool keeps.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a root of this machine: there is no bin on another"
+)]
+pub(crate) fn move_to_bin(
+    root: &Path,
+    paths: &[String],
+    markers: &[String],
+    deadline: Instant,
+    to_bin: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    for path in paths {
+        if Instant::now() >= deadline {
+            return Err(format!("cannot move {path} to the bin: it takes too long"));
+        }
+        let parts: Vec<&str> = path.split('/').collect();
+        let is_name = |part: &&str| {
+            let mut parts = Path::new(part).components();
+            let first = parts.next();
+            let is_one = matches!(first, Some(Component::Normal(it)) if it == *part);
+            is_one && parts.next().is_none() && !part.contains('\0')
+        };
+        let is_kept = markers.iter().any(|it| it.eq_ignore_ascii_case(parts[0]));
+        // Itself may be a link, and what it leads to is let alone. No folder above it is: what is
+        // there may be somewhere else, or known by another path.
+        let above = parts[..parts.len() - 1].iter();
+        let is_link = above
+            .scan(root.to_path_buf(), |folder, part| {
+                folder.push(part);
+                Some(folder.is_symlink())
+            })
+            .any(|is_link| is_link);
+        if !parts.iter().all(is_name) || is_kept || is_link {
+            let path = path.replace('\0', "\u{fffd}");
+            return Err(format!("{path} is not a file inside the repository"));
+        }
+        let moved = to_bin(&root.join(path));
+        moved.map_err(|error| format!("cannot move {path} to the bin: {error}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +291,71 @@ mod tests {
         let patterns: Vec<_> = patterns.iter().map(|it| (*it).to_owned()).collect();
         let files = list(root, &patterns, soon()).unwrap();
         files.into_iter().map(|file| file.path).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_goes_to_the_bin_is_inside_the_folder() {
+        use std::io::Error;
+        use std::os::unix::fs::symlink;
+        let (root, other) = (folder("bin"), folder("bin-other"));
+        let bin = folder("bin-bin");
+        write(&root, "sub/a b", "one");
+        write(&root, "gone/deep/file", "");
+        write(&other, "kept", "");
+        write(&root, ".deck/cards", "");
+        symlink(&other, root.join("link")).unwrap();
+        symlink(root.join("sub"), root.join("own")).unwrap();
+        symlink(other.join("nothing"), root.join("sub/broken")).unwrap();
+        let to_bin = |path: &Path| fs::rename(path, bin.join(path.file_name().unwrap()));
+        let moved = |paths: &[&str]| {
+            let paths: Vec<_> = paths.iter().map(|it| (*it).to_owned()).collect();
+            move_to_bin(&root, &paths, &[".deck".into()], soon(), to_bin)
+        };
+        for path in [
+            "",
+            "/",
+            ".",
+            "sub/",
+            "sub/.",
+            "sub/..",
+            "../bin-other/kept",
+            "link/kept",
+            "/etc/hosts",
+            "/one",
+            "own/a b",
+            "sub/a b\0c",
+            ".deck",
+            ".Deck/cards",
+        ] {
+            let error = moved(&[path]).unwrap_err();
+            let path = path.replace('\0', "\u{fffd}");
+            assert_eq!(error, format!("{path} is not a file inside the repository"));
+        }
+        assert_eq!(moved(&["sub/a b", "gone", "sub/broken", "link"]), Ok(()));
+        assert!(other.join("kept").exists() && !root.join("link").exists());
+        assert!(bin.join("a b").exists() && bin.join("gone/deep/file").exists());
+        assert_eq!(fs::read_dir(root.join("sub")).unwrap().count(), 0);
+
+        // The first that cannot be moved ends it, and is named.
+        write(&root, "one", "");
+        write(&root, "two", "");
+        let error = moved(&["one", "never", "two"]).unwrap_err();
+        assert!(
+            error.starts_with("cannot move never to the bin: "),
+            "{error}"
+        );
+        assert!(!root.join("one").exists() && root.join("two").exists());
+        let late = move_to_bin(&root, &["two".into()], &[], Instant::now(), |_| {
+            Err(Error::other("not reached"))
+        });
+        assert_eq!(
+            late.unwrap_err(),
+            "cannot move two to the bin: it takes too long"
+        );
+        for folder in [root, other, bin] {
+            fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]
