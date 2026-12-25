@@ -1387,6 +1387,7 @@ echo "${#name} and ${#word}""#;
     fn open_repository(repository: RepositoryId, root: String, marker: String) {
         report_deck(repository, &root, &marker);
         report_changes(repository, 0);
+        scm::set_ignored(repository, &["discards".into(), "rules.toml".into()]);
         DECKS.lock().unwrap().push((repository, root));
     }
 

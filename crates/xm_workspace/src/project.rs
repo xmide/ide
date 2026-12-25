@@ -376,6 +376,7 @@ impl Workspace {
                 .map(|it| it.listed(parent, &folder, listed));
             if listed == Some(true) {
                 this.watch_loaded_directories();
+                this.note_shown_folders(&[folder], cx);
             }
             let created = this.project.as_ref().and_then(|project| {
                 let named = |id: &&EntryId| project.entry(**id).name() == name;
@@ -705,6 +706,8 @@ impl Workspace {
             let again = std::mem::take(&mut this.tree_refresh).again;
             let elsewhere = this.machine.is_some();
             let mut changed = false;
+            // Those that something came to, or left.
+            let mut others = Vec::new();
             for (id, path, answer) in answers {
                 // A connection that went while it was asked, before that is known: what
                 // the tree had of the other machine is more use than why it has no more.
@@ -712,9 +715,13 @@ impl Workspace {
                 if elsewhere && had && answer.is_err() {
                     continue;
                 }
-                changed |= project.listed(id, &path, answer);
+                if project.listed(id, &path, answer) {
+                    changed = true;
+                    others.push(path);
+                }
             }
             if changed {
+                this.note_shown_folders(&others, cx);
                 // Directories that are gone need no watching; ones that came back do again.
                 this.watch_loaded_directories();
                 this.index_folders();

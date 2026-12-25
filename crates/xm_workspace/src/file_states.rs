@@ -3,6 +3,9 @@
 //! comes after. A folder has the colour of the files in it that changed, so that a closed one
 //! says there is something in it.
 //!
+//! What the provider says that is ignored is dimmed, also what comes to a folder that the Explorer
+//! shows: the provider is told of that, as the file index does not know it.
+//!
 //! It is what the providers say of the repositories (`xm_scm`), put by path: worked out again
 //! only when they say something else, as there may be thousands, and the names are drawn at
 //! each step of the wheel. The setting `scm.mark_files` turns it off.
@@ -17,6 +20,7 @@ use xm_scm::{FileState, RepositoryId};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
 use crate::Workspace;
+use crate::changed_lines::path_inside;
 
 const MARK_FILES_KEY: &str = "scm.mark_files";
 
@@ -30,7 +34,8 @@ pub(crate) fn register_setting(registry: &mut SettingsRegistry) -> Result<(), Re
         kind: Kind::Bool,
         default: Value::Bool(true),
         description: "Whether the names of files that changed in their repository have a colour \
-                      and a letter for that, in the Explorer and on their tabs."
+                      and a letter for that, in the Explorer and on their tabs, and \
+                      those that it ignores are dimmed in the Explorer."
             .into(),
         per_language: false,
     })
@@ -122,12 +127,57 @@ impl Workspace {
         }
     }
 
-    /// What happened to the files of the window's repositories. Nothing if the setting says so.
-    pub(crate) fn file_states(&self, cx: &App) -> Rc<FileStates> {
+    fn marks_files(&self, cx: &App) -> bool {
         let project = self.settings_project.as_deref();
         let wanted = Settings::global(cx)
             .and_then(|settings| settings.read(cx).get::<bool>(MARK_FILES_KEY, project));
-        if wanted == Some(false) {
+        wanted != Some(false)
+    }
+
+    /// Which of the files and folders at `paths` their repositories ignore, and nothing
+    /// happened to: a file that was added in spite of that is as any other. None if the setting
+    /// says so. The folder of a repository inside another is of the outer one.
+    pub(crate) fn ignored<'a>(
+        &self,
+        paths: impl Iterator<Item = Option<&'a Path>>,
+        cx: &App,
+    ) -> Vec<bool> {
+        let mine: Vec<_> = match self.marks_files(cx) {
+            true => self.repositories(cx).collect(),
+            false => Vec::new(),
+        };
+        let states = self.file_states(cx);
+        let is_ignored = |path: &Path| {
+            if states.folder(path).is_some() {
+                return None;
+            }
+            let its = xm_scm::repository_of(mine.iter().copied(), path.parent()?)?;
+            Some(its.ignores(&path_inside(its, path)?))
+        };
+        paths
+            .map(|path| path.and_then(is_ignored).unwrap_or_default())
+            .collect()
+    }
+
+    /// Something came to these folders of the tree, or left them: their repositories are to be
+    /// told, for what is ignored is not in the file index. Not of what a build does in a folder
+    /// that is ignored itself.
+    pub(crate) fn note_shown_folders(&self, folders: &[PathBuf], cx: &App) {
+        // Of what is in the folder, so also where the setting says that nothing is dimmed, and
+        // where the folder is a repository that an outer one ignores.
+        let is_of_one = |folder: &&PathBuf| {
+            let its = self.repository_of(folder, cx);
+            its.is_some_and(|it| path_inside(it, folder).is_some_and(|path| !it.ignores(&path)))
+        };
+        // As if a file in each had changed: which one does not count.
+        let files = folders.iter().filter(is_of_one);
+        let files: Vec<_> = files.map(|folder| folder.join("a")).collect();
+        self.note_changed_files(files.iter().map(|it| &**it), cx);
+    }
+
+    /// What happened to the files of the window's repositories. Nothing if the setting says so.
+    pub(crate) fn file_states(&self, cx: &App) -> Rc<FileStates> {
+        if !self.marks_files(cx) {
             return Rc::default();
         }
         let mut known = self.known_states.borrow_mut();
@@ -258,6 +308,87 @@ mod tests {
         assert_eq!(letters(cx), (added, None, added));
         say(&[], &[], cx);
         assert_eq!(letters(cx), (None, None, None));
+    }
+
+    #[gpui::test]
+    fn what_a_repository_ignores_is_dimmed_in_the_explorer(cx: &mut TestAppContext) {
+        let (folder, workspace, _, cx) = open("file-states-ignored", cx);
+        workspace.update(cx, |it, cx| it.select_panel(&"explorer".into(), cx));
+        let explorer = explorer_of(&workspace, cx);
+        let names = |cx: &mut VisualTestContext| explorer_rows(&explorer, cx);
+        let row = |name: &str, cx: &mut VisualTestContext| {
+            let at = names(cx).iter().position(|it| it == name).unwrap();
+            format!("explorer-ignored-{at}").leak() as &str
+        };
+        let ignore = |paths: &[&str], cx: &mut VisualTestContext| {
+            let paths: Vec<_> = paths.iter().map(|it| (*it).to_owned()).collect();
+            cx.update(|_, cx| {
+                let all = cx
+                    .default_global::<crate::SourceControl>()
+                    .repositories_mut();
+                assert!(all.set_ignored("acme", RepositoryId(1), &paths));
+            });
+            cx.run_until_parked();
+        };
+        let (a, new) = (row("a", cx), row("new", cx));
+        ignore(&["a", "new"], cx);
+        assert!(cx.debug_bounds(a).is_some() && cx.debug_bounds(new).is_some());
+        // One that changed is in the repository in spite of that.
+        say(&[("a", FileState::Added)], &[], cx);
+        cx.run_until_parked();
+        let letter = format!("{}-A", a.replace("ignored", "state")).leak();
+        assert!(cx.debug_bounds(letter).is_some());
+
+        // Of one that comes to a folder that is shown the provider is told, and no more of what
+        // is in one that is ignored.
+        let root = folder.0.canonicalize().unwrap().join("w");
+        let told = |folder: &Path, cx: &mut VisualTestContext| {
+            let later = std::time::Instant::now() + std::time::Duration::from_secs(9);
+            workspace.read_with(cx, |it, cx| {
+                let watching = cx.global::<crate::SourceControl>().watching();
+                watching.due(later);
+                it.note_shown_folders(&[folder.to_owned()], cx);
+                watching.due(later)
+            })
+        };
+        assert_eq!(told(&root, cx), [(RepositoryId(1), true, false)]);
+        assert_eq!(told(&root.join("new"), cx), []);
+        // What the tests of GPUI drew before is not told from what is drawn now.
+        let ignored = |cx: &mut VisualTestContext| {
+            let paths = [Some(root.join("new")), None, Some(root.join("a"))];
+            workspace.read_with(cx, |it, cx| {
+                it.ignored(paths.iter().map(|it| it.as_deref()), cx)
+            })
+        };
+        assert_eq!(ignored(cx), [true, false, false]);
+        say(&[], &[], cx);
+        assert_eq!(ignored(cx), [true, false, true]);
+        ignore(&[], cx);
+        assert_eq!(ignored(cx), [false; 3]);
+    }
+
+    #[gpui::test]
+    fn a_provider_is_told_of_what_comes_to_a_folder_that_is_shown(cx: &mut TestAppContext) {
+        let (folder, workspace, _, cx) = open("file-states-come", cx);
+        // As where the file index lists nothing of it, for it is ignored.
+        workspace.update(cx, |it, _| it.file_index = None);
+        let later = || std::time::Instant::now() + std::time::Duration::from_secs(9);
+        let due = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |_, cx| {
+                cx.global::<crate::SourceControl>().watching().due(later())
+            })
+        };
+        let refresh = |cx: &mut VisualTestContext| {
+            workspace.update(cx, |it, cx| it.refresh_project(cx));
+            cx.run_until_parked();
+        };
+        refresh(cx);
+        due(cx);
+        refresh(cx);
+        assert_eq!(due(cx), []);
+        std::fs::create_dir(folder.0.join("w/target")).unwrap();
+        refresh(cx);
+        assert_eq!(due(cx), [(RepositoryId(1), true, false)]);
     }
 
     #[gpui::test]

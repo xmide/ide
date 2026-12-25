@@ -307,6 +307,13 @@ pub enum PluginEvent {
         repository: RepositoryId,
         groups: Vec<ChangeGroup>,
     },
+    /// A plugin said which files are ignored in such a repository, a folder with all that is in
+    /// it, replacing what it said before.
+    IgnoredFilesSet {
+        plugin_id: String,
+        repository: RepositoryId,
+        paths: Vec<String>,
+    },
     /// A plugin said what is in a set of changes of such a repository: to show it, or only for
     /// where it is shown.
     ChangeSetSaid {
@@ -714,6 +721,14 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             repository,
             groups,
+        });
+    }
+
+    fn set_ignored_files(&mut self, plugin_id: &str, repository: RepositoryId, paths: Vec<String>) {
+        (self.emit)(PluginEvent::IgnoredFilesSet {
+            plugin_id: plugin_id.into(),
+            repository,
+            paths,
         });
     }
 

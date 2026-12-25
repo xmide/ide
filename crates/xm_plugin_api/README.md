@@ -1273,6 +1273,12 @@ found again is opened with another id. To look at a repository the plugin starts
 `root` with `process::spawn_background`, which needs the `process` capability; in a folder on
 another machine the tool runs there.
 
+The Explorer dims what the tool ignores (decision-110), which the plugin says apart, only when
+it is another: `scm::set_ignored(repository, &paths)`, with paths from the root as those above. A
+folder stands for all that is in it, as `git status --ignored` names them; what is in it is not to
+be named, for there may be very many. The IDE takes the first 100000. What is in a group too, as
+a file that was added in spite of that, is not dimmed.
+
 What changed in a file is seen by comparing two versions of it (decision-98). The plugin names
 them, for all the files of a group, and says what a file is in one when it is asked. The file on
 disk is the IDE's, with what is typed and not saved:
@@ -1577,8 +1583,8 @@ Of several with the same `on`, a click does the first that can be done now. They
 
 The plugin watches nothing itself: `repository_changed` says when something may have changed,
 whoever changed it, and which part (decision-95). `files` is the files of the repository that
-are in the folders the user has open, but not those that are ignored; a change of their mode
-alone is not told. `state` is what the tool keeps for itself: the marker, with all that is in
+are in the folders the user has open, but not those that are ignored, except one that comes to a
+folder that the Explorer shows; a change of their mode alone is not told. `state` is what the tool keeps for itself: the marker, with all that is in
 it if it is a folder, and the places the plugin names in `watch`, as absolute paths. A Git
 worktree has its head in a folder of its main repository, so its provider names that one. A
 place may come to be later. One that is a file is looked at every few seconds. A burst of
@@ -1805,6 +1811,7 @@ away.
 | `profiling::fail(profile, message)` | Says why there is no profile |
 | `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
 | `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
+| `scm::set_ignored(repository, paths)` | Says which files the tool ignores in it, a whole folder once |
 | `scm::set_message(repository, text, instead_of)` | Sets what is written in its message box, if that is `instead_of` |
 | `scm::show_changes(repository, set)` | Shows a set of changes on a page, or goes to the page that has it |
 | `scm::update_changes(repository, set)` | Says what a set that is on a page has now |

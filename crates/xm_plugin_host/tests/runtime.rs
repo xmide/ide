@@ -507,6 +507,11 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                     && groups[0].files[1].state == FileState::Renamed
                     && groups[0].files[1].original_path.as_deref() == Some("ace.greeting")
         ));
+        assert!(matches!(
+            next(&events),
+            PluginEvent::IgnoredFilesSet { repository, paths, .. }
+                if repository == id && paths == ["discards", "rules.toml"]
+        ));
     }
     // What a file is in a version of one, which a plugin that is not there cannot say.
     let (version, path) = ("dealt".to_owned(), "a".to_owned());

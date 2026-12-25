@@ -555,7 +555,7 @@ pub mod scm {
         HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, NamesRequest,
         Repository, RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
         VersionRequest, finish_action, give_file_version, give_history, give_names, set_changes,
-        set_message, set_repository, show_changes, update_changes,
+        set_ignored, set_message, set_repository, show_changes, update_changes,
     };
 }
 

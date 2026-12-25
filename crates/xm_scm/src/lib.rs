@@ -193,6 +193,9 @@ impl ChangeSet {
 /// How many folders a provider can have watched for one repository.
 const MOST_WATCHED: usize = 16;
 
+/// How many ignored files and folders of a repository are kept.
+const MOST_IGNORED: usize = 100_000;
+
 /// A repository that is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repository {
@@ -208,12 +211,22 @@ pub struct Repository {
     pub groups: Vec<ChangeGroup>,
     /// Whether its provider has said what changed in it, which may be nothing.
     pub has_told_changes: bool,
+    /// The files that are not to be in it, and the folders with all that is in them, as paths
+    /// from its folder: see [`Self::ignores`].
+    pub ignored: Arc<HashSet<String>>,
     /// Another number each time that the provider says something of it, also if that is the
     /// same: what a file is in a version may be something else then.
     pub revision: u64,
 }
 
 impl Repository {
+    /// Whether the file or the folder at `path`, from the folder of the repository, is ignored:
+    /// itself, or a folder it is in.
+    pub fn ignores(&self, path: &str) -> bool {
+        let folders = path.match_indices('/').map(|(at, _)| &path[..at]);
+        !self.ignored.is_empty() && folders.chain([path]).any(|it| self.ignored.contains(it))
+    }
+
     /// Where the file that is now at `path` is in the version `version`: where it was before,
     /// if it was renamed or copied since that one, as a group that compares with it says.
     pub fn path_in<'a>(&'a self, version: &str, path: &'a str) -> &'a str {
@@ -253,6 +266,7 @@ impl Repositories {
             info: None,
             groups: Vec::new(),
             has_told_changes: false,
+            ignored: Arc::default(),
             revision: 0,
         };
         self.all.insert(at, repository);
@@ -301,6 +315,18 @@ impl Repositories {
         repository.groups.iter_mut().for_each(ChangeGroup::sanitize);
         repository.has_told_changes = true;
         repository.revision += 1;
+        true
+    }
+
+    /// `owner` says what is ignored in its repository `id`, in place of what it said before: the
+    /// first [`MOST_IGNORED`]. Not one that is not inside the folder. Whether it was taken, as
+    /// [`Self::set_info`]. The revision stays: what a file is in a version is the same.
+    pub fn set_ignored(&mut self, owner: &str, id: RepositoryId, paths: &[String]) -> bool {
+        let Some(repository) = self.its(owner, id) else {
+            return false;
+        };
+        let paths = paths.iter().take(MOST_IGNORED);
+        repository.ignored = Arc::new(paths.filter_map(|it| inside(it)).collect());
         true
     }
 
@@ -456,6 +482,29 @@ mod tests {
         assert!(again > other);
         all.close_all_of("git");
         assert_eq!(all.iter().map(|it| it.id).collect::<Vec<_>>(), [other]);
+    }
+
+    #[test]
+    fn what_is_in_an_ignored_folder_is_ignored() {
+        let mut all = Repositories::default();
+        let id = all.open("git", Path::new("/a"), ".git").unwrap();
+        let ignored = ["target/", "web/node_modules", "a.log", "../out", "/abs", ""];
+        let ignored = ignored.map(str::to_owned);
+        assert!(all.set_ignored("git", id, &ignored));
+        assert!(!all.set_ignored("other", id, &[]));
+        let ignores = |all: &Repositories, path: &str| all.get(id).unwrap().ignores(path);
+        for path in ["target", "target/debug/x", "web/node_modules/y", "a.log"] {
+            assert!(ignores(&all, path), "{path}");
+        }
+        for path in ["web", "targets", "src/target", "web/a.log", "out", "abs"] {
+            assert!(!ignores(&all, path), "{path}");
+        }
+        assert!(all.set_ignored("git", id, &[]));
+        assert!(!ignores(&all, "target"));
+        // However many are said.
+        let many: Vec<_> = (0..MOST_IGNORED + 1).map(|at| at.to_string()).collect();
+        assert!(all.set_ignored("git", id, &many));
+        assert!(ignores(&all, "99999") && !ignores(&all, "100000"));
     }
 
     #[test]

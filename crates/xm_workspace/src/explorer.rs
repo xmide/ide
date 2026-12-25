@@ -1136,6 +1136,8 @@ impl Explorer {
         );
         // Shown only because excluded files are.
         let dimmed_rows: Vec<bool>;
+        // Ignored in its repository, and nothing happened to it there.
+        let ignored: Vec<bool>;
         // The mark of what is wrong in a file, or in a directory, which has no count.
         let marks: Vec<Option<(ProblemMark, bool)>>;
         // What happened to the file in its repository, or to one in the directory.
@@ -1177,6 +1179,12 @@ impl Explorer {
                 Some((state?, is_directory))
             };
             states = self.rows[range.clone()].iter().map(state).collect();
+            let path = |row: &Row| match row {
+                Row::Entry { id, .. } => Some(project.entry(*id).path()),
+                _ => None,
+            };
+            let paths = self.rows[range.clone()].iter().map(path);
+            ignored = workspace.read(cx).ignored(paths, cx);
             self.rows[range]
                 .iter()
                 .map(|row| match row {
@@ -1228,7 +1236,7 @@ impl Explorer {
             .enumerate()
             .map(|(index, (depth, entry, target, marker, picture, shown))| {
                 let row = first + index;
-                let dimmed = dimmed_rows[index];
+                let (dimmed, ignored) = (dimmed_rows[index], ignored[index]);
                 let is_light = xm_theme::theme(cx).appearance == xm_theme::Appearance::Light;
                 let picture = picture.map(|icon| {
                     let image = icon.image(ICON_SIZE, is_light);
@@ -1319,6 +1327,10 @@ impl Explorer {
                         line.opacity(0.5)
                             .debug_selector(move || format!("explorer-dimmed-{row}"))
                             .tooltip(move |_, cx| cx.new(|_| says()).into())
+                    })
+                    .when(ignored && !dimmed, |line| {
+                        line.opacity(0.5)
+                            .debug_selector(move || format!("explorer-ignored-{row}"))
                     })
                     .when(selected, |row| row.bg(colors.list_selection_background))
                     .hover(|style| style.bg(colors.border))

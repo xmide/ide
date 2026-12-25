@@ -90,7 +90,7 @@ impl Watching {
     }
 
     /// What is to be told by now, in the order of the repositories.
-    fn due(&self, now: Instant) -> Vec<(RepositoryId, bool, bool)> {
+    pub(crate) fn due(&self, now: Instant) -> Vec<(RepositoryId, bool, bool)> {
         let waiting = &mut self.0.borrow_mut().waiting;
         let mut due = Vec::new();
         waiting.retain(|repository, it| {

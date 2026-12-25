@@ -374,6 +374,10 @@ pub trait HostHandler: Send + 'static {
     ) {
     }
 
+    /// The plugin says which files are ignored in such a repository, a folder with all that is
+    /// in it, replacing what it said before. By default it is dropped.
+    fn set_ignored_files(&mut self, _plugin_id: &str, _repository: RepositoryId, _: Vec<String>) {}
+
     /// An action that the plugin was asked for with [`Plugin::run_repository_action`] has
     /// ended, or failed with this error. By default nobody waits for it.
     fn repository_action_finished(
@@ -1239,6 +1243,13 @@ impl bindings::xmide::plugin::scm::Host for State {
         if self.repositories.contains_key(&repository) {
             self.handler
                 .set_repository_changes(&self.plugin_id, repository, groups);
+        }
+    }
+
+    fn set_ignored(&mut self, repository: RepositoryId, paths: Vec<String>) {
+        if self.repositories.contains_key(&repository) {
+            self.handler
+                .set_ignored_files(&self.plugin_id, repository, paths);
         }
     }
 

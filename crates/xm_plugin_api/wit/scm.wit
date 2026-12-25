@@ -101,7 +101,8 @@ interface scm {
     /// What may have changed in a repository: at least one of the two.
     record repository-changes {
         /// Its files, or those of them that are in the folders the user has open. Not files
-        /// that are ignored, nor a change of the mode of one alone.
+        /// that are ignored, except one that comes where the user sees it, nor a change of
+        /// the mode of one alone.
         files: bool,
         /// What the tool keeps of it: its marker, something under it, or in the places of
         /// `watch`.
@@ -405,4 +406,12 @@ interface scm {
     /// the IDE sees fit; no groups at all is a repository where nothing changed. Ignored
     /// for a repository that is not open.
     set-changes: func(repository: repository-id, groups: list<change-group>);
+
+    /// Says which files the tool ignores in a repository, all of them, replacing what the
+    /// provider said before: the IDE dims their names. Each is a path as that of a
+    /// `changed-file`. A folder stands for all that is in it, so what is in one is not named.
+    /// To be said only when it is another. The IDE takes the first 100000 and shows the rest
+    /// as any other file; one that is in a group is never dimmed. Ignored for a repository that
+    /// is not open.
+    set-ignored: func(repository: repository-id, paths: list<string>);
 }

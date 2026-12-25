@@ -339,6 +339,7 @@ mod tests {
         let name = root.rsplit('/').next().unwrap().to_owned();
         let kind = parent.map_or(RepositoryKind::Main, |(_, kind)| kind);
         Repository {
+            ignored: Default::default(),
             revision: 0,
             has_told_changes: true,
             id: RepositoryId(0),
