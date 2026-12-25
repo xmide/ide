@@ -50,8 +50,8 @@ use crate::file_nesting::{self, FileNesting};
 use crate::icon_button::Tooltip;
 use crate::problem_marks::{ProblemMark, mark_color};
 use crate::{
-    ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder, PanelButton,
-    RenameEntry, ShowLocalHistory, ToggleExcludedFiles, Workspace,
+    AddFolder, ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder,
+    PanelButton, RemoveFolder, RenameEntry, ShowLocalHistory, ToggleExcludedFiles, Workspace,
 };
 
 /// How far each level of the tree is pushed to the right.
@@ -74,6 +74,9 @@ pub(crate) enum Row {
     /// Under the name field: why that name cannot be used.
     NameError { depth: usize, message: SharedString },
 }
+
+/// The folders and the patterns that an [`Excludes`] was made for.
+type ExcludesOf = (Vec<PathBuf>, Vec<String>);
 
 /// What is carried while an entry of the tree is dragged, and drawn under the pointer.
 #[derive(Clone)]
@@ -154,7 +157,8 @@ fn name_error(name: &str, taken: bool, original: Option<&str>) -> Option<SharedS
     Some(message.into())
 }
 
-/// The rows to show, top to bottom: the root's entries, and under each expanded directory
+/// The rows to show, top to bottom: the root's entries, or a row for each folder of the
+/// project if it has several, with its entries while it is expanded; and under each expanded directory
 /// its own, one level deeper, but for what `hidden` leaves out. A file that `nesting` puts
 /// under another of those shown is under it instead, while that one is expanded. Only reads
 /// what the worktree has already loaded. Also gives, for each file that is under another,
@@ -230,6 +234,18 @@ pub(crate) fn visible_rows(
             }
         }
     }
+    fn add_folders(tree: &mut Tree) {
+        for id in tree.worktree.folders() {
+            let path = tree.worktree.entry(*id).path();
+            if tree.only.is_some_and(|only| !only.contains(path)) {
+                continue;
+            }
+            tree.rows.push(Row::Entry { id: *id, depth: 0 });
+            if tree.expanded.contains(id) || tree.only.is_some() {
+                add_directory(tree, *id, 1);
+            }
+        }
+    }
     let mut tree = Tree {
         worktree,
         expanded,
@@ -239,8 +255,35 @@ pub(crate) fn visible_rows(
         rows: Vec::new(),
         under: HashMap::new(),
     };
-    add_directory(&mut tree, worktree.root(), 0);
+    match worktree.folders() {
+        [_, _, ..] => add_folders(&mut tree),
+        _ => add_directory(&mut tree, worktree.root(), 0),
+    }
     (tree.rows, tree.under)
+}
+
+/// The name of an entry in the tree. That of a folder of the project comes with the one it
+/// is in when another has the same name.
+fn folder_label(project: &Worktree, id: EntryId) -> String {
+    let entry = project.entry(id);
+    let folders = project
+        .folders()
+        .iter()
+        .filter(|_| entry.parent().is_none());
+    let others = folders.filter(|other| **other != id);
+    let same = others.filter(|other| project.entry(**other).name() == entry.name());
+    let same: Vec<Option<&Path>> = same
+        .map(|other| project.entry(*other).path().parent())
+        .collect();
+    let above = entry.path().parent().filter(|_| !same.is_empty());
+    let Some(above) = above else {
+        return entry.name().to_owned();
+    };
+    // By its name if that is enough, or by its whole path.
+    let name = above.file_name();
+    let is_enough = !same.iter().any(|it| it.and_then(Path::file_name) == name);
+    let above = name.map(Path::new).filter(|_| is_enough).unwrap_or(above);
+    format!("{} ({})", entry.name(), above.display())
 }
 
 /// How much of the panel the filter takes, over the tree: its field, which is as tall as
@@ -254,6 +297,8 @@ pub struct Explorer {
     /// The project the expanded directories belong to. Entry ids mean nothing in another
     /// project, so when this changes the tree starts again, all collapsed.
     project_path: Option<PathBuf>,
+    /// The folders it had: one that comes is expanded.
+    folders: Vec<EntryId>,
     /// The rows of the last render, kept for the list to draw from.
     rows: Vec<Row>,
     scroll_handle: UniformListScrollHandle,
@@ -281,10 +326,10 @@ pub struct Explorer {
     /// The right-click menu while it is open, with the subscription that closes it.
     context_menu: Option<(Entity<ContextMenu>, Subscription)>,
     /// What `files.exclude` leaves out, as the workspace last said; whether it is shown; and
-    /// what that makes of the patterns, for the project.
+    /// what that makes of the patterns, for the folders of the project.
     exclude_patterns: Vec<String>,
     show_excluded: bool,
-    excludes: (Option<(PathBuf, Vec<String>)>, Excludes),
+    excludes: (Option<ExcludesOf>, Excludes),
     /// Redraws when `files.exclude` changes.
     _settings_subscription: Option<Subscription>,
     /// Redraws when the workspace changes (a folder was opened); kept because dropping a
@@ -322,6 +367,7 @@ impl Explorer {
             workspace,
             expanded: HashSet::new(),
             project_path: None,
+            folders: Vec::new(),
             rows: Vec::new(),
             scroll_handle: UniformListScrollHandle::new(),
             selected: None,
@@ -388,6 +434,11 @@ impl Explorer {
         self.under.values().any(|parent| *parent == id)
     }
 
+    /// Whether a name is being typed in the tree.
+    pub(crate) fn is_naming(&self) -> bool {
+        self.name_edit.is_some()
+    }
+
     /// The identifier the Explorer is registered under.
     pub const ID: &str = "explorer";
 
@@ -418,10 +469,26 @@ impl Explorer {
             self.name_edit = None;
             self.clear_filter();
             self.project_path = Some(path.to_path_buf());
+            self.folders.clear();
         }
-        let made_for = Some((path.to_path_buf(), self.exclude_patterns.clone()));
+        let folders = project.folders();
+        if self.folders != folders {
+            // The first has a row of its own once there are others.
+            let is_new = |id: &&EntryId| self.folders.len() < 2 || !self.folders.contains(id);
+            self.expanded.extend(folders.iter().filter(is_new));
+            // A name being typed in one that was taken away has no place any more.
+            let is_here = |edit: &NameEdit| folders.contains(&project.folder_with(edit.parent));
+            self.name_edit = self.name_edit.take().filter(is_here);
+            self.folders = folders.to_vec();
+        }
+        let paths = folders.iter().map(|id| project.entry(*id).path());
+        let made_for = Some((
+            paths.clone().map(Path::to_path_buf).collect(),
+            self.exclude_patterns.clone(),
+        ));
         if self.excludes.0 != made_for {
-            self.excludes = (made_for, Excludes::new(path, &self.exclude_patterns));
+            let excludes = Excludes::in_folders(paths, &self.exclude_patterns);
+            self.excludes = (made_for, excludes);
         }
         let none = Excludes::default();
         let hidden = if self.show_excluded {
@@ -548,9 +615,7 @@ impl Explorer {
             Some(id) => project.entry(id).parent().unwrap_or(project.root()),
             None => project.root(),
         };
-        if parent != project.root() {
-            self.expanded.insert(parent);
-        }
+        self.expanded.insert(parent);
         let name_editor = cx.new(|cx| Editor::single_line(window, cx));
         let subscription = cx.subscribe(&name_editor, |explorer, editor, event, cx| {
             if matches!(event, EditorEvent::Edited)
@@ -589,8 +654,7 @@ impl Explorer {
         let above = std::iter::successors(project.entry(entry).parent(), |id| {
             project.entry(*id).parent()
         });
-        self.expanded
-            .extend(above.filter(|id| *id != project.root()));
+        self.expanded.extend(above);
         self.selected = Some(entry);
         self.show_selected = true;
         self.scroll_to_selected = true;
@@ -759,8 +823,7 @@ impl Explorer {
         self.show_selected = true;
         let into = self.workspace.read_with(cx, |workspace, _| {
             let project = workspace.project()?;
-            let parent = project.entry(new).parent();
-            parent.filter(|parent| *parent != project.root())
+            project.entry(new).parent()
         });
         self.expanded.extend(into.ok().flatten());
         if self.expanded.remove(&old) {
@@ -769,7 +832,7 @@ impl Explorer {
         cx.notify();
     }
 
-    /// An entry dropped on the tree: moves it into the directory `into`, or the root. The
+    /// An entry dropped on the tree: moves it into the directory `into`, or its root. The
     /// directory opens to show it there, selected. Why it cannot move is said in an alert.
     fn drop_entry(
         &mut self,
@@ -782,7 +845,9 @@ impl Explorer {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let Some(into) = into.or_else(|| workspace.read(cx).project().map(Worktree::root)) else {
+        // On no entry: the folder of the project it is in.
+        let own = |project: &Worktree| project.folder_with(id);
+        let Some(into) = into.or_else(|| workspace.read(cx).project().map(own)) else {
             return;
         };
         let moved = workspace.update(cx, |workspace, cx| {
@@ -820,9 +885,24 @@ impl Explorer {
             ContextMenuItem::new("New File...", NewFile),
             ContextMenuItem::new("New Folder...", NewFolder),
         ];
-        if entry.is_some() {
+        let is_folder = self.workspace.read_with(cx, |workspace, _| {
+            let project = workspace.project()?;
+            Some(project.entry(entry?).parent().is_none())
+        });
+        // A folder of the project is not renamed nor deleted from here.
+        let is_folder = is_folder.ok().flatten();
+        if is_folder == Some(false) {
             items.push(ContextMenuItem::new("Rename...", RenameEntry));
             items.push(ContextMenuItem::new("Delete", DeleteEntry));
+        }
+        if is_folder != Some(false) {
+            items.push(ContextMenuItem::new("Add Folder to Project...", AddFolder));
+        }
+        if is_folder == Some(true) && entry != self.folders.first().copied() {
+            items.push(ContextMenuItem::new(
+                "Remove Folder from Project",
+                RemoveFolder,
+            ));
         }
         if self.selected_file(cx).is_some() {
             items.push(ContextMenuItem::new("Local History", ShowLocalHistory));
@@ -1070,7 +1150,7 @@ impl Explorer {
                                 file_icon(entry.name(), icons, of_plugin.as_ref(), plugins_first)
                             }
                         });
-                        let name = Shown::Label(entry.name().to_string().into());
+                        let name = Shown::Label(folder_label(project, *id).into());
                         // Dropped on a file: into the directory the file is in.
                         let target = match entry.is_directory() {
                             true => Some(*id),
@@ -1274,7 +1354,8 @@ impl Explorer {
                     let end = if entry.is_directory() { "/" } else { "" };
                     let dimmed = self.is_excluded(entry.path(), entry.is_directory());
                     let dimmed = if dimmed { " (excluded)" } else { "" };
-                    format!("{}{}{end}{dimmed}", "  ".repeat(*depth), entry.name())
+                    let name = folder_label(project, *id);
+                    format!("{}{name}{end}{dimmed}", "  ".repeat(*depth))
                 }
                 Row::Unreadable { depth, .. } => format!("{}(unreadable)", "  ".repeat(*depth)),
                 Row::Loading { depth } => format!("{}(loading)", "  ".repeat(*depth)),
@@ -1310,6 +1391,7 @@ impl Render for Explorer {
             self.selected = None;
             self.name_edit = None;
             self.project_path = None;
+            self.folders.clear();
             return self.render_prompt(cx);
         }
         if let Some(name_edit) = &self.name_edit {
@@ -1394,6 +1476,19 @@ enum Shown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_of_the_same_name_say_where_they_are() {
+        let mut project = Worktree::new("/a/x/app".into());
+        let first = project.root();
+        assert_eq!(folder_label(&project, first), "app");
+        let second = project.add_folder("/a/y/app".into()).unwrap();
+        assert_eq!(folder_label(&project, first), "app (x)");
+        assert_eq!(folder_label(&project, second), "app (y)");
+        project.add_folder("/b/x/app".into()).unwrap();
+        assert_eq!(folder_label(&project, first), "app (/a/x)");
+        assert_eq!(folder_label(&project, second), "app (y)");
+    }
 
     #[test]
     fn only_expanded_directories_show_their_entries() {

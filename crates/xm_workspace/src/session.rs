@@ -198,6 +198,7 @@ impl Workspace {
     /// owner that is late, or missing this once, does not lose them.
     fn session_now(&self, cx: &App) -> Session {
         let mut session = Session::default();
+        session.added_folders = self.added_folders();
         session.breakpoints = self.breakpoints.saved();
         session.debug_choices = self.debug_choices.clone();
         session.chosen_run = self.chosen_run.as_ref().map(RunChoice::to_saved);
@@ -452,6 +453,10 @@ impl Workspace {
             return;
         };
         self.restoring_session = true;
+        // One that is not there now, as on a disk that is not connected, says so in the tree.
+        for folder in &saved.added_folders {
+            let _ = self.add_real_folder(folder.clone(), cx);
+        }
         let hidden = saved.hidden_bottom_panels.iter();
         self.hidden_bottom_panels = hidden.map(|id| id.clone().into()).collect();
         // Shown before drawing if it is registered, or when it is: `forget_removed_panels`.

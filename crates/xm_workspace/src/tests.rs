@@ -1792,6 +1792,146 @@ fn the_explorer_shows_the_project_and_directories_expand_on_click(cx: &mut TestA
     assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
 }
 
+/// A project with several folders: each is a row of the Explorer, where its entries are
+/// made, renamed, moved and deleted; and they are there the next time.
+#[gpui::test]
+fn folders_are_added_to_the_project_and_remembered(cx: &mut TestAppContext) {
+    let sessions = TestFolder::new("folders-sessions", &[]);
+    let first = TestFolder::new("folders-first", &["app/src/main.rs", "app/readme.md"]);
+    let second = TestFolder::new(
+        "folders-second",
+        &["lib/a.txt", "lib/old/b.txt", "app/c.txt"],
+    );
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let explorer = explorer_of(&workspace, cx);
+    let real = |folder: &TestFolder, name: &str| folder.0.canonicalize().unwrap().join(name);
+    let add = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        let added = workspace.update_in(cx, |it, window, cx| it.add_folder(path, window, cx));
+        cx.run_until_parked();
+        added.map_err(|error| error.kind())
+    };
+
+    // With no folder open it is the project.
+    add(first.0.join("app"), cx).unwrap();
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    // The next ones are next to it, and each has a row then, open.
+    add(second.0.join("lib"), cx).unwrap();
+    let both = ["app/", "  src/", "  readme.md", "lib/", "  old/", "  a.txt"];
+    assert_eq!(explorer_rows(&explorer, cx), both);
+    let refused = Err(std::io::ErrorKind::AlreadyExists);
+    for path in [
+        second.0.join("lib/old"),
+        second.0.clone(),
+        first.0.join("app"),
+    ] {
+        assert_eq!(add(path, cx), refused);
+    }
+
+    // A new file goes in the folder of the selection, first in it while it is named.
+    cx.simulate_click(explorer_row(3), Modifiers::default());
+    cx.simulate_click(explorer_row(3), Modifiers::default());
+    cx.dispatch_action(NewFile);
+    assert_eq!(explorer_rows(&explorer, cx)[3..5], ["lib/", "  []"]);
+    cx.simulate_input("new.txt");
+    cx.simulate_keystrokes("enter");
+    let rows = ["lib/", "  old/", "  a.txt", "  new.txt"];
+    assert_eq!(explorer_rows(&explorer, cx)[3..], rows);
+    assert!(real(&second, "lib/new.txt").is_file());
+
+    // One of a folder is renamed there, and moved to another.
+    cx.simulate_click(explorer_row(1), Modifiers::default());
+    let id = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        let entry = workspace.update(cx, |it, cx| it.entry_at(&path, cx));
+        cx.run_until_parked();
+        entry.or_else(|| workspace.update(cx, |it, cx| it.entry_at(&path, cx)))
+    };
+    let lib = real(&second, "lib");
+    let (file, into) = (id(lib.join("a.txt"), cx), id(real(&first, "app/src"), cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let moved = workspace.move_entry(file.unwrap(), into.unwrap(), window, cx);
+        moved.unwrap();
+    });
+    cx.run_until_parked();
+    assert!(real(&first, "app/src/a.txt").is_file() && !lib.join("a.txt").exists());
+    let new = id(lib.join("new.txt"), cx).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.rename_entry(new, "b.txt", window, cx).unwrap();
+    });
+    let rows = [
+        "app/",
+        "  src/",
+        "    a.txt",
+        "    main.rs",
+        "  readme.md",
+        "lib/",
+        "  old/",
+        "  b.txt",
+    ];
+    assert_eq!(explorer_rows(&explorer, cx), rows);
+
+    // What the menu has for a folder of the project, for the first and for the empty space.
+    let menu = |row, cx: &mut gpui::VisualTestContext| {
+        right_click(explorer_row(row), cx);
+        let labels = explorer.read_with(cx, |explorer, cx| explorer.context_menu_labels(cx));
+        labels.unwrap()
+    };
+    let has = |labels: &[String], label: &str| labels.iter().any(|it| it == label);
+    let of_first = menu(0, cx);
+    assert!(has(&of_first, "Add Folder to Project..."));
+    assert!(!has(&of_first, "Remove Folder from Project") && !has(&of_first, "Delete"));
+    cx.simulate_keystrokes("escape");
+    let of_file = menu(4, cx);
+    assert!(has(&of_file, "Delete") && !has(&of_file, "Add Folder to Project..."));
+    cx.simulate_keystrokes("escape");
+    assert!(has(&menu(20, cx), "Add Folder to Project..."));
+    cx.simulate_keystrokes("escape");
+
+    // They come back with the project, also one that is not there now, which says so.
+    add(real(&second, "app"), cx).unwrap();
+    let names = |cx: &mut gpui::VisualTestContext| {
+        let rows = explorer_rows(&explorer, cx).into_iter();
+        rows.filter(|row| !row.starts_with(' ')).collect::<Vec<_>>()
+    };
+    let shown = names(cx);
+    assert_eq!((shown.len(), shown[1].as_str()), (3, "lib/"));
+    // Two of the same name say where they are.
+    assert!(shown[0].starts_with("app (") && shown[0].contains("folders-first"));
+    assert!(shown[2].starts_with("app (") && shown[2].contains("folders-second"));
+    std::fs::rename(&lib, second.0.join("away")).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&sessions.0, window, cx).unwrap();
+        workspace
+            .open_folder(first.0.join("app"), window, cx)
+            .unwrap();
+    });
+    assert_eq!(names(cx), shown);
+    let rows = explorer_rows(&explorer, cx);
+    let at = rows.iter().position(|row| row == "lib/").unwrap();
+    assert_eq!(rows[at + 1], "  (unreadable)");
+
+    // Taken away with the menu: the disk stays, and so does the first.
+    assert!(has(&menu(at, cx), "Remove Folder from Project"));
+    cx.simulate_keystrokes("escape");
+    // With a name being typed in it, which is given up.
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("late.txt");
+    cx.dispatch_action(RemoveFolder);
+    cx.run_until_parked();
+    assert_eq!(names(cx).len(), 2);
+    assert!(explorer.update_in(cx, |it, window, _| !it.is_naming()
+        && it.is_tree_focused(window)));
+    let last = explorer_rows(&explorer, cx).len() - 1;
+    cx.simulate_click(explorer_row(last), Modifiers::default());
+    cx.dispatch_action(RemoveFolder);
+    assert_eq!(explorer_rows(&explorer, cx), ["src/", "readme.md"]);
+    cx.simulate_click(explorer_row(0), Modifiers::default());
+    cx.dispatch_action(RemoveFolder);
+    let added = workspace.read_with(cx, |workspace, _| workspace.added_folders());
+    assert!(added.is_empty() && workspace.read_with(cx, |it, _| it.project().is_some()));
+    assert!(real(&second, "app/c.txt").is_file());
+}
+
 #[gpui::test]
 fn the_explorer_follows_the_folder_when_the_window_is_activated_or_refreshed(
     cx: &mut TestAppContext,
@@ -3291,7 +3431,8 @@ fn the_explorer_context_menu_acts_on_the_entry_right_clicked(cx: &mut TestAppCon
     // On empty space: only what applies to the root. A click outside closes it.
     let empty = explorer_row(8);
     right_click(empty, cx);
-    let root_items = [&entry_items[..2], &entry_items[5..]].concat();
+    let mut root_items = [&entry_items[..2], &entry_items[5..]].concat();
+    root_items.insert(2, "Add Folder to Project...".into());
     assert_eq!(menu(cx), Some(root_items));
     cx.simulate_click(point(px(700.0), px(300.0)), Modifiers::default());
     assert_eq!(menu(cx), None);

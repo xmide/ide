@@ -120,6 +120,9 @@ pub struct Session {
     /// The machine the folder is on, if it is not this one, as the window knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     machine: Option<String>,
+    /// The folders that were added next to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_folders: Vec<PathBuf>,
     /// Which of `tabs` the user was in.
     #[serde(default)]
     pub active: Option<usize>,

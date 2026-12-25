@@ -131,6 +131,7 @@ mod problem_patterns;
 mod problem_steps;
 mod problems_panel;
 mod project;
+mod project_folders;
 mod project_roots;
 mod rail;
 mod rail_order;
@@ -347,6 +348,8 @@ actions!(
         PreviousProblem,
         OpenFile,
         OpenFolder,
+        AddFolder,
+        RemoveFolder,
         OpenRemoteFolder,
         OpenContainerFolder,
         OpenFtpFolder,
@@ -480,6 +483,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.open_file", "Open File...", OpenFile)?;
     registry.register("workspace.open_folder", "Open Folder...", OpenFolder)?;
+    registry.register(
+        "workspace.add_folder",
+        "Add Folder to Project...",
+        AddFolder,
+    )?;
+    registry.register(
+        "workspace.remove_folder",
+        "Remove Folder from Project",
+        RemoveFolder,
+    )?;
     registry.register(
         "workspace.open_remote_folder",
         "Open Remote Folder...",
@@ -1558,6 +1571,14 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &AddFolder, window, cx| {
+                    this.prompt_to_add_folder(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &RemoveFolder, window, cx| this.remove_folder(window, cx)),
             )
             .on_action(cx.listener(|this, _: &OpenRemoteFolder, window, cx| {
                 this.choose_remote_machine(window, cx);

@@ -113,6 +113,8 @@ impl Workspace {
         let matched = files.iter().filter(|file| name(file).contains(&text));
         let mut shown = HashSet::new();
         let mut folders = HashSet::new();
+        // For its own row, when the project has several.
+        shown.insert(folder.clone());
         for file in matched.take(MOST) {
             shown.insert(folder.join(file));
             let above =
@@ -199,19 +201,16 @@ impl Workspace {
         else {
             return;
         };
-        let Some(root) = self
-            .project
-            .as_ref()
-            .map(|it| it.entry(it.root()).path().to_path_buf())
-        else {
+        let Some(project) = &self.project else {
             return;
         };
         // As the folder spells it, if the tab was opened by another name for the same file.
-        let path = match path.starts_with(&root) {
+        let path = match project.folder_of(&path).is_some() {
             true => path,
             false => self.real_path(&path).map(Path::to_path_buf).unwrap_or(path),
         };
-        let hidden = xm_project::Excludes::new(&root, &self.file_excludes(cx));
+        let folders = project.folders().iter().map(|id| project.entry(*id).path());
+        let hidden = xm_project::Excludes::in_folders(folders, &self.file_excludes(cx));
         if !self.show_excluded_files && hidden.excludes(&path, false) {
             return;
         }
@@ -742,6 +741,21 @@ impl Workspace {
     pub fn prompt_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The dialog is the system's and answers later, so this returns at once and the
         // rest runs when the answer arrives.
+        self.choose_folder(window, cx, |workspace, path, window, cx| {
+            if let Err(error) = workspace.open_folder(&path, window, cx) {
+                // There is no place in the window for messages yet.
+                eprintln!("xmide: cannot open {}: {error}", path.display());
+            }
+        });
+    }
+
+    /// Asks for a folder of this machine with the system's dialog, and does `then` with it.
+    pub(crate) fn choose_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -757,12 +771,8 @@ impl Workspace {
             };
             workspace
                 .update_in(cx, |workspace, window, cx| {
-                    if workspace.opens_elsewhere(std::slice::from_ref(&path), cx) {
-                        return;
-                    }
-                    if let Err(error) = workspace.open_folder(&path, window, cx) {
-                        // There is no place in the window for messages yet.
-                        eprintln!("xmide: cannot open {}: {error}", path.display());
+                    if !workspace.opens_elsewhere(std::slice::from_ref(&path), cx) {
+                        then(workspace, path, window, cx);
                     }
                 })
                 .ok();

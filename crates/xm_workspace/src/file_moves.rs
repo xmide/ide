@@ -508,7 +508,7 @@ impl Workspace {
     /// The project's entry at `path`, if the directories on the way to it were read.
     fn known_entry(&self, path: &Path) -> Option<EntryId> {
         let project = self.project.as_ref()?;
-        let mut entry = project.root();
+        let mut entry = project.folder_of(path)?;
         for name in path.strip_prefix(project.entry(entry).path()).ok()? {
             let named = |id: &&EntryId| name == project.entry(**id).name();
             entry = *project.children(entry).iter().find(named)?;
@@ -563,7 +563,7 @@ impl Workspace {
     /// the way is being read, or the tree is being read again after a change.
     fn look_for_entry(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<EntryId, bool> {
         let project = self.project.as_ref().ok_or(false)?;
-        let mut entry = project.root();
+        let mut entry = project.folder_of(path).ok_or(false)?;
         let inside = path.strip_prefix(project.entry(entry).path());
         for name in inside.map_err(|_| false)? {
             self.load_project_directory(entry, cx);

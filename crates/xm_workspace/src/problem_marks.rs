@@ -70,7 +70,7 @@ impl Workspace {
     }
 
     /// The marks of the files with errors or warnings and of the folders above them, up to
-    /// the open one, which has none. Empty if the setting turns them off.
+    /// the open one, which has none unless there are several. Empty if the setting turns them off.
     pub(crate) fn problem_marks(&self, cx: &App) -> HashMap<&Path, ProblemMark> {
         let project = self.settings_project.as_deref();
         let wanted = Settings::global(cx)
@@ -79,8 +79,8 @@ impl Workspace {
         if wanted == Some(false) {
             return marks;
         }
-        let root = self.project.as_ref();
-        let root = root.map(|project| project.entry(project.root()).path());
+        let project = self.project.as_ref();
+        let several = project.is_some_and(|project| project.folders().len() > 1);
         for (path, problems) in self.problems() {
             let severities = problems.iter().map(|it| it.problem.severity);
             let severities = severities.filter(|it| *it <= Severity::Warning);
@@ -88,8 +88,10 @@ impl Workspace {
                 continue;
             };
             let count = severities.count();
-            let inside =
-                |above: &&Path| root.is_some_and(|root| above.starts_with(root) && *above != root);
+            let root = project.and_then(|it| Some(it.entry(it.folder_of(path)?).path()));
+            let inside = |above: &&Path| {
+                root.is_some_and(|root| above.starts_with(root) && (several || *above != root))
+            };
             let above = path.ancestors().skip(1).take_while(inside);
             for marked in std::iter::once(path).chain(above) {
                 let mark = marks.entry(marked);

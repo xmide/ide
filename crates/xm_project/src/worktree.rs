@@ -1,6 +1,7 @@
 //! A folder as a tree in memory.
 //!
-//! A [`Worktree`] starts with only its root folder. The content of a directory is read when
+//! A [`Worktree`] starts with only its root folder; others can be added next to it, each a
+//! tree of its own ([`Worktree::add_folder`]). The content of a directory is read when
 //! someone asks for it, typically when the user expands it in the file tree, so opening a
 //! huge project costs the same as opening a small one.
 //!
@@ -58,6 +59,18 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// A folder of the worktree, not read yet.
+    fn folder(path: PathBuf) -> Self {
+        Self {
+            name: name_of(&path),
+            real_path: Some(path.clone()),
+            path,
+            kind: EntryKind::Directory,
+            parent: None,
+            listing: Listing::NotLoaded,
+        }
+    }
+
     /// The last part of the path, as shown in a file tree. Names that are not valid Unicode
     /// have the invalid parts replaced.
     pub fn name(&self) -> &str {
@@ -77,7 +90,7 @@ impl Entry {
         self.kind == EntryKind::Directory
     }
 
-    /// The directory this entry is in. `None` for the root.
+    /// The directory this entry is in. `None` for the folders of the worktree.
     pub fn parent(&self) -> Option<EntryId> {
         self.parent
     }
@@ -87,9 +100,11 @@ impl Entry {
     }
 }
 
-/// The folder of a project and what has been read of it so far.
+/// The folders of a project and what has been read of them so far.
 #[derive(Debug)]
 pub struct Worktree {
+    /// The folder the worktree was opened on, and those added after.
+    folders: Vec<EntryId>,
     /// Every entry seen so far. The root is the first; an entry is never removed, so an
     /// [`EntryId`] stays valid. An entry that is gone from the folder stays here too, only
     /// no directory lists it any more.
@@ -100,22 +115,63 @@ impl Worktree {
     /// Starts a worktree on the folder at `path`, which is its real, absolute path: links
     /// and `..` resolved. Nothing inside it is read yet.
     pub fn new(path: PathBuf) -> Self {
-        let root = Entry {
-            name: name_of(&path),
-            real_path: Some(path.clone()),
-            path,
-            kind: EntryKind::Directory,
-            parent: None,
-            listing: Listing::NotLoaded,
-        };
         Self {
-            entries: vec![root],
+            folders: vec![EntryId(0)],
+            entries: vec![Entry::folder(path)],
         }
     }
 
     /// The folder the worktree was opened on.
     pub fn root(&self) -> EntryId {
         EntryId(0)
+    }
+
+    /// Every folder: the root, and those added, in that order.
+    pub fn folders(&self) -> &[EntryId] {
+        &self.folders
+    }
+
+    /// Adds the folder at `path`, which is its real, absolute path. Fails if it is one of
+    /// the folders, is in one or has one in it: each file is in one place of the tree.
+    pub fn add_folder(&mut self, path: PathBuf) -> io::Result<EntryId> {
+        for folder in &self.folders {
+            let folder = &self.entry(*folder).path;
+            let (path, folder) = (path.as_path(), folder.as_path());
+            let how = match (path.starts_with(folder), folder.starts_with(path)) {
+                (true, true) => "is in the project already".to_owned(),
+                (true, false) => format!("is in {}, which is in the project", folder.display()),
+                (false, true) => format!("contains {}, of the project", folder.display()),
+                (false, false) => continue,
+            };
+            let message = format!("{} {how}", path.display());
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+        }
+        self.entries.push(Entry::folder(path));
+        let id = EntryId(self.entries.len() - 1);
+        self.folders.push(id);
+        Ok(id)
+    }
+
+    /// Takes away a folder that was added; nothing happens on disk. Whether it did: the
+    /// root stays, and any other entry.
+    pub fn remove_folder(&mut self, id: EntryId) -> bool {
+        let before = self.folders.len();
+        let root = self.root();
+        self.folders
+            .retain(|folder| *folder != id || *folder == root);
+        self.folders.len() < before
+    }
+
+    /// The folder that `path` is in, or is.
+    pub fn folder_of(&self, path: &Path) -> Option<EntryId> {
+        let mut folders = self.folders.iter().copied();
+        folders.find(|folder| path.starts_with(&self.entry(*folder).path))
+    }
+
+    /// The folder that the entry `id` is in, or is.
+    pub fn folder_with(&self, id: EntryId) -> EntryId {
+        let above = std::iter::successors(Some(id), |id| self.entry(*id).parent);
+        above.last().unwrap_or(id)
     }
 
     pub fn entry(&self, id: EntryId) -> &Entry {
@@ -151,11 +207,11 @@ impl Worktree {
         Some(entry.path.clone())
     }
 
-    /// The paths of the directories that were asked for, the root first: what a tree drawn
+    /// The paths of the directories that were asked for, and of the folders: what a tree drawn
     /// from the worktree may be showing, and so what is worth watching for changes.
     pub fn loaded_directories(&self) -> Vec<&Path> {
         let mut directories = Vec::new();
-        let mut pending = vec![self.root()];
+        let mut pending = self.folders.clone();
         while let Some(id) = pending.pop() {
             directories.push(self.entry(id).path());
             let loaded = |child: &&EntryId| self.entry(**child).listing != Listing::NotLoaded;
@@ -169,7 +225,7 @@ impl Worktree {
     /// stay unread, and one whose first answer has not come is not asked twice.
     pub fn to_refresh(&self) -> Vec<(EntryId, PathBuf)> {
         let mut directories = Vec::new();
-        let mut pending = vec![self.root()];
+        let mut pending = self.folders.clone();
         while let Some(id) = pending.pop() {
             let entry = self.entry(id);
             // An unreadable one is worth another try: it may be readable now.
@@ -360,6 +416,41 @@ mod tests {
             .iter()
             .find(|child| worktree.entry(**child).name() == name)
             .unwrap()
+    }
+
+    #[test]
+    fn folders_are_added_next_to_the_root_and_taken_away() {
+        let mut worktree = Worktree::new("/work/app".into());
+        let root = worktree.root();
+        let lib = worktree.add_folder("/work/lib".into()).unwrap();
+        assert_eq!(worktree.folders(), [root, lib]);
+        assert_eq!(worktree.entry(lib).name(), "lib");
+        assert_eq!(worktree.start_loading(lib), Some("/work/lib".into()));
+        let inside = Folder {
+            real_path: "/work/lib".into(),
+            entries: vec![crate::Listed {
+                name: "a.txt".into(),
+                is_directory: false,
+            }],
+        };
+        assert!(worktree.listed(lib, Path::new("/work/lib"), Ok(inside)));
+        let file = worktree.children(lib)[0];
+        assert_eq!(worktree.folder_with(file), lib);
+        assert_eq!(worktree.folder_of(Path::new("/work/lib/x/y")), Some(lib));
+        assert_eq!(worktree.folder_of(Path::new("/work/library")), None);
+        let refreshed: Vec<_> = worktree.to_refresh().into_iter().map(|it| it.0).collect();
+        assert_eq!(refreshed, [lib]);
+
+        // One place in the tree for each file.
+        for path in ["/work/lib", "/work/app/src", "/work"] {
+            let error = worktree.add_folder(path.into()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert!(!worktree.remove_folder(root) && !worktree.remove_folder(file));
+        assert!(worktree.remove_folder(lib));
+        assert_eq!(worktree.folders(), [root]);
+        assert_eq!(worktree.loaded_directories(), [Path::new("/work/app")]);
+        assert_ne!(worktree.add_folder("/work/lib".into()).unwrap(), lib);
     }
 
     #[test]
