@@ -101,6 +101,7 @@ mod language_servers_popup;
 mod languages;
 #[cfg(test)]
 mod large_project;
+mod line_actions;
 mod line_messages;
 mod local_history;
 mod lsp_call_hierarchy;
@@ -319,7 +320,8 @@ pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
 pub use settings_tab::Scope as SettingsScope;
 pub use settings_transfer::{InstalledPlugin, InstalledPlugins};
 pub use source_control_actions::{
-    ActionOn, ActionRun, ActionTarget, ProviderAction, finish_repository_action, run_message_action,
+    ActionOn, ActionRun, ActionTarget, ChosenLines, ProviderAction, finish_repository_action,
+    run_message_action,
 };
 pub use source_control_panel::SourceControlPanel;
 pub use terminal_panel::TerminalPanel;

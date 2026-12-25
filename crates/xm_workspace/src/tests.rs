@@ -26819,9 +26819,12 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
                 targets,
                 message,
             } => {
-                let targets = targets
-                    .iter()
-                    .map(|it| format!(" {}{:?}", it.group, it.files));
+                let targets = targets.iter().map(|it| {
+                    let blocks = it.lines.iter().flat_map(|it| &it.blocks);
+                    let blocks = blocks.map(|[old, new]| format!(" {old:?} as {new:?}"));
+                    let blocks: String = blocks.collect();
+                    format!(" {}{:?}{blocks}", it.group, it.files)
+                });
                 let targets: String = targets.collect();
                 let message = message.map_or(String::new(), |it| format!(" with {it:?}"));
                 format!(

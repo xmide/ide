@@ -20,16 +20,21 @@ use xm_theme::OneLine;
 use crate::Workspace;
 use crate::changed_lines::KnownChanges;
 use crate::compared_text::{AROUND, ComparedText, Lines, Side};
+use crate::line_actions::{ActOnLines, LineAction};
 
 /// How high what is over the text is, and how many lines of it are shown before it scrolls.
 const HEADER: Pixels = px(28.0);
 const MOST_LINES: usize = 14;
 
 /// What the user wants, with a button or a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PeekEvent {
-    Step { forward: bool },
+    Step {
+        forward: bool,
+    },
     Revert,
+    /// One of what its provider can do.
+    Act(SharedString),
     Close,
 }
 
@@ -41,6 +46,8 @@ struct ChangePeek {
     /// What it is of: the block, the version before, and the new lines with those around.
     of: Option<(Block, Arc<str>, String)>,
     can_revert: bool,
+    /// What the provider of the repository can do to it.
+    actions: Vec<LineAction>,
     /// Finds the colours of the text.
     _reading: Task<()>,
 }
@@ -77,6 +84,7 @@ impl ChangePeek {
             lines: 0,
             of: None,
             can_revert: false,
+            actions: Vec::new(),
             _reading: Task::ready(()),
         }
     }
@@ -136,16 +144,24 @@ impl ChangePeek {
 impl Render for ChangePeek {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
-        let button = |id: &'static str, label: &'static str, event: PeekEvent| {
-            let button = div().id(id).debug_selector(|| id.into()).flex_none();
+        let button = |id: &str, label: SharedString, event: PeekEvent| {
+            let id = SharedString::from(format!("change-peek-{id}"));
+            let button = div()
+                .id(id.clone())
+                .debug_selector(|| id.into())
+                .flex_none();
             let button = button.px_1p5().rounded_sm().cursor_pointer();
             let button = button
                 .hover(|it| it.bg(colors.list_selection_background))
                 .child(label);
-            button.on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
+            button.on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
         };
         let step = |forward| PeekEvent::Step { forward };
-        let revert = button("change-peek-revert", "Revert", PeekEvent::Revert);
+        let revert = button("revert", "Revert".into(), PeekEvent::Revert);
+        let actions = self.actions.iter().map(|it| {
+            let act = PeekEvent::Act(it.id.clone());
+            button(&format!("act-{}", it.id), it.title.clone(), act)
+        });
         let header = div()
             .h(HEADER)
             .flex_none()
@@ -155,10 +171,11 @@ impl Render for ChangePeek {
             .gap_1()
             .text_color(colors.text_muted)
             .child(div().flex_1().min_w_0().one_line(self.title.clone()))
+            .children(actions)
             .children(self.can_revert.then_some(revert))
-            .child(button("change-peek-previous", "↑", step(false)))
-            .child(button("change-peek-next", "↓", step(true)))
-            .child(button("change-peek-close", "×", PeekEvent::Close));
+            .child(button("previous", "↑".into(), step(false)))
+            .child(button("next", "↓".into(), step(true)))
+            .child(button("close", "×".into(), PeekEvent::Close));
         div()
             // Before the text of the two versions, which has uses of its own for the key.
             .capture_action(
@@ -296,6 +313,7 @@ impl Workspace {
                     }
                 }
                 PeekEvent::Revert => this.revert_peeked_change(window, cx),
+                PeekEvent::Act(id) => this.act_on_peeked_change(id.clone(), window, cx),
                 PeekEvent::Close => this.leave_change_peek(window, cx),
             }
         });
@@ -351,6 +369,50 @@ impl Workspace {
                 host.make_room_under(line, height, cx);
             }
         });
+        self.offer_peeked_actions(cx);
+    }
+
+    /// The provider said something of a repository, or is about to be asked: what it can do to
+    /// the change that is open may be other things.
+    pub(crate) fn offer_peeked_actions(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.change_peek else {
+            return;
+        };
+        let (peek, host) = (open.peek.clone(), open.host.upgrade());
+        let document = host.map(|host| host.read(cx).document().clone());
+        let actions = document.map(|it| self.line_actions_of_marks(&it, cx));
+        let actions = actions.unwrap_or_default();
+        peek.update(cx, |peek, cx| {
+            if peek.actions != actions {
+                peek.actions = actions;
+                cx.notify();
+            }
+        });
+    }
+
+    /// Has the provider do its action to the change that is open.
+    fn act_on_peeked_change(
+        &mut self,
+        action: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.change_peek.as_ref();
+        let Some((host, index)) = open.and_then(|it| Some((it.host.upgrade()?, it.index))) else {
+            return;
+        };
+        let document = host.read(cx).document().clone();
+        let known = self.known_changes(&document, cx);
+        let block = known.and_then(|it| it.blocks.get(index).cloned());
+        if let Some((block, change)) = block.zip(self.change_of_marks(&document, cx)) {
+            let version = document.read(cx).version();
+            let wanted = ActOnLines {
+                action,
+                blocks: vec![[block.before, block.after]],
+                document: Some((document, version)),
+            };
+            self.act_on_lines(change, wanted, window, cx);
+        }
     }
 
     /// Takes it away, if it is open.

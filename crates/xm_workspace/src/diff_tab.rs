@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Pixels,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, MouseButton, Pixels,
     SharedString, Subscription, Task, Window, canvas, div, prelude::*, px,
 };
 use xm_diff::{WhiteSpace, compare, compare_words};
@@ -28,6 +28,9 @@ use crate::compared_text::{ADDED, ADDED_WORDS, Lines, REMOVED, REMOVED_WORDS};
 use crate::custom_editors::CustomEditorView;
 use crate::file_tab::tab_title;
 use crate::icon_button::sign_row_button;
+use crate::line_actions::{
+    ActOnLines, LineAction, LineBlock, WantActOnLines, chosen_blocks, selected_lines,
+};
 use crate::{GrammarRegistry, Workspace};
 
 /// How many lines that are the same are shown on each side of those that differ.
@@ -78,12 +81,14 @@ struct Found {
     words: [Vec<Range<usize>>; 2],
     /// The colours of the language of each text. `None` for one that has its own already.
     spans: [Option<Vec<HighlightSpan>>; 2],
+    /// See [`DiffTab::has_other_lines`].
+    has_other_lines: bool,
 }
 
 pub(crate) struct DiffTab {
     sides: [DiffSide; 2],
     pub(crate) editors: [Entity<Editor>; 2],
-    pub(crate) blocks: Vec<[Range<usize>; 2]>,
+    pub(crate) blocks: Vec<LineBlock>,
     /// The versions of the documents that `blocks` are of.
     compared: Option<[u64; 2]>,
     /// The version of the new text when the tab was opened.
@@ -114,6 +119,13 @@ pub(crate) struct DiffTab {
     width: Pixels,
     /// It is a block of a page, which says how it is drawn. See `changes_page.rs`.
     in_page: bool,
+    /// What the provider of the file's repository can do to the lines that differ, and how it
+    /// is asked for.
+    line_actions: Vec<LineAction>,
+    act: Option<WantActOnLines>,
+    /// A text has a carriage return alone, where a line ends in an editor and not in a file:
+    /// the lines have other numbers for its provider.
+    has_other_lines: bool,
     /// The languages are others since the texts being compared were taken.
     is_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -198,6 +210,9 @@ impl DiffTab {
             in_one_column: false,
             width: px(0.0),
             in_page: false,
+            line_actions: Vec::new(),
+            act: None,
+            has_other_lines: false,
             is_stale: false,
             is_file,
             _subscriptions: subscriptions,
@@ -288,6 +303,170 @@ impl DiffTab {
         self.compared.map(|_| self.counts())
     }
 
+    /// What can be done to the lines that differ now, with `act`.
+    pub(crate) fn offer_line_actions(
+        &mut self,
+        actions: Vec<LineAction>,
+        act: WantActOnLines,
+        cx: &mut Context<Self>,
+    ) {
+        self.act = Some(act);
+        if self.line_actions != actions {
+            self.line_actions = actions;
+            cx.notify();
+        }
+    }
+
+    /// Which lines of those that differ are selected, on the side with the keyboard or else
+    /// the other.
+    fn selected_blocks(&self, window: &Window, cx: &App) -> Vec<LineBlock> {
+        let side = self.side_in_use(window, cx);
+        let sides = [side, 1 - side].into_iter().filter(|it| self.is_drawn(*it));
+        let mut selected = sides.map(|side| (side, selected_lines(self.editors[side].read(cx))));
+        let Some((side, lines)) = selected.find(|(_, lines)| !lines.is_empty()) else {
+            return Vec::new();
+        };
+        let count = self.editors[side].read(cx).buffer().line_count();
+        chosen_blocks(&self.blocks, side, &lines, count)
+    }
+
+    /// The buttons of the blocks in view: those of one are there while the pointer is on it or
+    /// the cursor in it. Where lines are selected, those for them take their place.
+    fn render_line_actions(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(compared) = self.compared.filter(|_| !self.has_other_lines) else {
+            return Vec::new();
+        };
+        if self.line_actions.is_empty() || self.is_being_compared(cx) {
+            return Vec::new();
+        }
+        let side = usize::from(!self.sides[1].is_nothing());
+        let editor = self.editors[side].read(cx);
+        let (line_height, scrolled) = (editor.options().line_height, editor.scrolled().y);
+        let rows = |block: &LineBlock| {
+            let rows = editor.rows_of_block(&block[side]);
+            [rows.start, rows.end].map(|row| line_height * row as f32 - scrolled)
+        };
+        let bottom = window.viewport_size().height;
+        let places = self.blocks.iter().map(rows).enumerate();
+        let places = places.skip_while(|(_, [_, end])| *end <= px(0.0));
+        let places: Vec<_> = places.take_while(|(_, [top, _])| *top < bottom).collect();
+
+        let selected = self.selected_blocks(window, cx);
+        // The buttons for them are on the first in view.
+        let is_selected = |index: usize| {
+            let block = &self.blocks[index];
+            let is_in = |side: usize, its: &LineBlock| {
+                block[side].start <= its[side].start && its[side].end <= block[side].end
+            };
+            selected.iter().any(|its| is_in(0, its) && is_in(1, its))
+        };
+        let mut of_selected = places.iter().map(|(index, _)| *index);
+        let of_selected = of_selected.find(|index| is_selected(*index));
+        let used = self.side_in_use(window, cx);
+        let last = self.editors[used].read(cx).buffer().line_count() - 1;
+        let cursor = {
+            let buffer = self.editors[used].read(cx).buffer();
+            let head = buffer.clip_offset(self.editors[used].read(cx).selection().head());
+            buffer.offset_to_point(head).unwrap_or_default().line
+        };
+        let blocks = places.into_iter().map(|(index, [top, end])| {
+            let own = &self.blocks[index][used];
+            // What was removed after the last line is at that.
+            let has_cursor =
+                own.contains(&cursor) || own.is_empty() && own.start.min(last) == cursor;
+            let is_selected = of_selected == Some(index);
+            let chosen = match is_selected {
+                true => selected.clone(),
+                false => vec![self.blocks[index].clone()],
+            };
+            let of = if is_selected {
+                "selected".to_owned()
+            } else {
+                index.to_string()
+            };
+            let group = SharedString::from(format!("diff-block-{index}"));
+            let colors = xm_theme::colors(cx);
+            let buttons = self.line_actions.iter().map(|action| {
+                let id = SharedString::from(format!("diff-lines-{}-{of}", action.id));
+                let title = match is_selected {
+                    true => format!("{} Selected Lines", action.title),
+                    false => action.title.to_string(),
+                };
+                let button = div().id(id.clone()).debug_selector(|| id.into());
+                let button = button.px_1p5().rounded_sm().cursor_pointer().child(title);
+                let (action, blocks) = (action.id.clone(), chosen.clone());
+                button
+                    .hover(|it| it.bg(colors.list_selection_background))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // They may be of texts that are others since it was drawn.
+                        if this.compared == Some(compared) && !this.is_being_compared(cx) {
+                            this.act_on(action.clone(), blocks.clone(), window, cx);
+                        }
+                    }))
+            });
+            // On the first of its rows in view.
+            let down = (-top)
+                .max(px(0.0))
+                .min(end - top - line_height)
+                .max(px(0.0));
+            let buttons = div()
+                .absolute()
+                .top(down)
+                .right(px(16.0))
+                .h(line_height)
+                .flex()
+                .items_center()
+                // The press is not the text's. What is over the block still is, as the wheel.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .text_size(px(11.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(colors.surface_border)
+                .bg(colors.elevated_background)
+                .text_color(colors.text)
+                .children(buttons.collect::<Vec<_>>())
+                .when(!(has_cursor || is_selected), |it| {
+                    it.invisible().group_hover(group.clone(), |it| it.visible())
+                });
+            let block = div().absolute().left_0().right_0().top(top).h(end - top);
+            let block = block.debug_selector(|| group.to_string());
+            block.group(group).child(buttons).into_any_element()
+        });
+        blocks.collect()
+    }
+
+    fn act_on(
+        &mut self,
+        action: SharedString,
+        mut blocks: Vec<LineBlock>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (side, other) in [(0, 1), (1, 0)] {
+            // A text with nothing in it has a line, which goes with the last of the other: one
+            // that does not end with a line break gets none.
+            let count = self.editors[other].read(cx).buffer().line_count();
+            let last = blocks.last_mut().filter(|it| it[other].end == count);
+            if let Some(last) = last.filter(|_| self.sides[side].is_nothing()) {
+                last[side] = 0..1;
+            }
+        }
+        let Some((act, [_, version])) = self.act.clone().zip(self.compared) else {
+            return;
+        };
+        let document = match &self.sides[1].content {
+            DiffContent::Edited(document) => Some((document.clone(), version)),
+            _ => None,
+        };
+        let wanted = ActOnLines {
+            action,
+            blocks,
+            document,
+        };
+        // Whoever does it looks at this tab.
+        window.defer(cx, move |window, cx| act(wanted, window, cx));
+    }
+
     /// A text changed. While two are being compared that is seen when it is done.
     fn compare_after(&mut self, cx: &mut Context<Self>) {
         if self.comparing.is_none() {
@@ -330,8 +509,13 @@ impl DiffTab {
             .map(|side| self.coloured[side] == Some(versions[side]) || self.is_file && side == 1);
         let white_space = self.white_space;
         let work = cx.background_spawn(async move {
+            let counts = buffers.each_ref().map(Buffer::line_count);
             let texts = buffers.map(|buffer| buffer.text());
             let mut found = find(&texts, is_nothing, white_space);
+            found.has_other_lines = texts
+                .iter()
+                .zip(counts)
+                .any(|(text, count)| text.split('\n').count() != count);
             found.spans = [0, 1].map(|side| {
                 let language = languages[side].as_ref();
                 let spans = || {
@@ -363,7 +547,9 @@ impl DiffTab {
             blocks,
             words,
             spans,
+            has_other_lines,
         } = found;
+        self.has_other_lines = has_other_lines;
         let looks = [(REMOVED, REMOVED_WORDS, "−"), (ADDED, ADDED_WORDS, "+")];
         for (side, ((words, spans), look)) in words.into_iter().zip(spans).zip(looks).enumerate() {
             let (color, behind_words, sign) = look;
@@ -893,8 +1079,9 @@ impl Render for DiffTab {
                 let is_gone = self.sides[1].is_nothing();
                 let old = (!self.hides_old()).then(|| self.render_side(0, cx));
                 let new = (!one || !is_gone).then(|| self.render_side(1, cx));
-                let body = div().flex_1().min_h_0().flex();
-                body.children(old).children(new)
+                let body = div().relative().flex_1().min_h_0().flex().overflow_hidden();
+                let acts = self.render_line_actions(window, cx);
+                body.children(old).children(new).children(acts)
             }
         };
         if self.in_page {

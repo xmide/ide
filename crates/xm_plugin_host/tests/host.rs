@@ -1429,6 +1429,7 @@ fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
     let hand = |files: &[&str]| scm::ActionTarget {
         group: "hand".into(),
         files: files.iter().map(ToString::to_string).collect(),
+        lines: None,
     };
     let log = |what: &str| format!("xmide.hello log LogLevel::Debug: {what}");
 
@@ -1449,6 +1450,38 @@ fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
             "action 3 ended: Some(\"it was stopped\")",
             "action 4 ended: None"
         ]
+    );
+    // Of lines of a file, with the versions they are of.
+    let range = |start, end| scm::LineRange { start, end };
+    let version = |id: &str| scm::FileVersion {
+        id: id.into(),
+        title: id.into(),
+        stamp: Some("1".into()),
+    };
+    let lines = scm::ChosenLines {
+        compare: scm::Comparison {
+            old: version("dealt"),
+            new: None,
+        },
+        blocks: vec![
+            scm::LineBlock {
+                old: range(2, 4),
+                new: range(2, 2),
+            },
+            scm::LineBlock {
+                old: range(7, 8),
+                new: range(5, 9),
+            },
+        ],
+    };
+    let target = scm::ActionTarget {
+        lines: Some(lines),
+        ..hand(&["a"])
+    };
+    let told = "turn in 1: [\"hand [\\\"a\\\"] 2..4 as 2..2, 7..8 as 5..9 since dealt 1\"]";
+    assert_eq!(
+        run(8, 1, "turn", &[target]),
+        [log(told), "action 8 ended: None".into()]
     );
     // Where there is no repository nothing is done.
     assert_eq!(run(5, 7, "play", &[]), ["action 5 ended: None"]);

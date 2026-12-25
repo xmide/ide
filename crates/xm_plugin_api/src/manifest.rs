@@ -188,7 +188,10 @@
 //! on = "file"                  # "repository", "group" or "file": what it is done to; or
 //!                              # "message": it is done with what the user writes in the
 //!                              # message box of a repository, which is there if one is.
-//!                              # The first that can be done is its main one (decision-99)
+//!                              # The first that can be done is its main one (decision-99);
+//!                              # or "lines": a block of changed lines of a file, or those
+//!                              # that are selected. The title is then a verb, "Stage", to
+//!                              # which the IDE adds "Selected Lines" (decision-101)
 //! groups = ["changes"]         # optional: the ids of the only groups it is for
 //! button = "plus"              # optional: it has a button on the row too, with this icon,
 //!                              # one of the IDE's; a row has at most 4
@@ -844,6 +847,8 @@ pub enum ScmActionOn {
     Head,
     /// How far the head is from what it follows, the same.
     Upstream,
+    /// Lines of a file that changed (decision-101): a block of them, or those that are selected.
+    Lines,
 }
 
 /// Something a provider of source control can do (decision-97).
@@ -1538,17 +1543,18 @@ const MAX_ACTION_BUTTONS: usize = 4;
 fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, ManifestError> {
     let mut checked: Vec<ScmAction> = Vec::new();
     // By what they are done to: one for a file and one for its group may be the same thing.
-    let mut seen: [HashSet<String>; 6] = Default::default();
+    let mut seen: [HashSet<String>; 7] = Default::default();
     for (index, raw) in actions.into_iter().enumerate() {
         let field = |key: &str| format!("contributes.scm.actions[{index}].{key}");
         check_local_id(field("id"), &raw.id, &mut seen[raw.on as usize])?;
         check_title(field("title"), &raw.title)?;
-        let of_groups = matches!(raw.on, ScmActionOn::Group | ScmActionOn::File);
+        let of_files = matches!(raw.on, ScmActionOn::Group | ScmActionOn::File);
+        let of_groups = of_files || raw.on == ScmActionOn::Lines;
         if !of_groups && !raw.groups.is_empty() {
-            let message = "only an action on a group or a file is for some groups";
+            let message = "only an action on a group, a file or lines is for some groups";
             return Err(invalid(field("groups"), message));
         }
-        let of_a_row = of_groups || raw.on == ScmActionOn::Repository;
+        let of_a_row = of_files || raw.on == ScmActionOn::Repository;
         if !of_a_row && raw.button.is_some() {
             let message = "only an action on a repository, a group or a file has a button on a row";
             return Err(invalid(field("button"), message));
@@ -4134,6 +4140,7 @@ name = "Debug"
             "id = \"stage\"\non = \"message\"",
             "id = \"stage\"\non = \"head\"",
             "id = \"stage\"\non = \"upstream\"",
+            "id = \"stage\"\non = \"lines\"\ngroups = [\"changes\"]",
         ]);
         let actions = manifest.unwrap().scm.unwrap().actions;
         let stage = ScmAction {
@@ -4150,6 +4157,8 @@ name = "Debug"
         assert_eq!(actions[3].on, ScmActionOn::Message);
         assert_eq!(actions[4].on, ScmActionOn::Head);
         assert_eq!(actions[5].on, ScmActionOn::Upstream);
+        assert_eq!(actions[6].on, ScmActionOn::Lines);
+        assert_eq!(actions[6].groups, ["changes"]);
 
         let wrong = |actions: &[&str]| match with(actions) {
             Err(ManifestError::Invalid { field, .. }) => field,
@@ -4159,6 +4168,8 @@ name = "Debug"
         assert_eq!(wrong(&[stage, stage]), "contributes.scm.actions[1].id");
         let of_group = "id = \"pull\"\non = \"repository\"\ngroups = [\"changes\"]";
         assert_eq!(wrong(&[of_group]), "contributes.scm.actions[0].groups");
+        let lines = "id = \"stage\"\non = \"lines\"\nbutton = \"plus\"";
+        assert_eq!(wrong(&[lines]), "contributes.scm.actions[0].button");
         let commit = "id = \"commit\"\non = \"message\"";
         let of_group = format!("{commit}\ngroups = [\"changes\"]");
         assert_eq!(wrong(&[&of_group]), "contributes.scm.actions[0].groups");

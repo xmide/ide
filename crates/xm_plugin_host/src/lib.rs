@@ -168,8 +168,9 @@ use language_servers::CommandOutcome;
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, Comparison, FileState, FileVersion,
-        Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind, VersionRequest,
+        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Comparison, FileState,
+        FileVersion, Head, LineBlock, LineRange, Repository, RepositoryChanges, RepositoryId,
+        RepositoryKind, VersionRequest,
     };
 }
 use scm::{ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryId, VersionRequest};

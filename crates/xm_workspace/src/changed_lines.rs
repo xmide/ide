@@ -17,6 +17,7 @@ use xm_editor::{ChangedLines, Document, DocumentEvent, LineChange};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
 use crate::Workspace;
+use crate::change_tabs::{ChangeOfFile, Versions, versions};
 use crate::file_tab::OpenFile;
 use crate::file_versions::{FileContent, FileInVersion};
 
@@ -84,6 +85,7 @@ impl Workspace {
     /// Reads the version that each open file is compared with, where it is another than the
     /// last time, or could not be read then and its provider said something since.
     pub(crate) fn sync_changed_lines(&mut self, cx: &mut Context<Self>) {
+        self.offer_peeked_actions(cx);
         let settings = Settings::global(cx);
         let project = self.settings_project.as_deref();
         let enabled = settings.and_then(|it| it.read(cx).get(ENABLED_KEY, project));
@@ -125,7 +127,7 @@ impl Workspace {
                         _ => None,
                     };
                     this.compare_with_base(&its, cx);
-                    // It may be another by now.
+                    // It may be another by now, and what can be done was not known.
                     this.sync_changed_lines(cx);
                 });
             });
@@ -141,6 +143,39 @@ impl Workspace {
         }
     }
 
+    /// The change of the Source Control view whose lines the marks of `document` are of: that
+    /// of the group that compares the same version with the file on disk. `None` also while
+    /// that version is read again.
+    pub(crate) fn change_of_marks(
+        &self,
+        document: &Entity<Document>,
+        cx: &App,
+    ) -> Option<(ChangeOfFile, Versions)> {
+        let mut files = self.open_files.iter();
+        let file = files.find(|it| self.document_of(&it.path, cx).as_ref() == Some(document))?;
+        let (base, _) = self.base_of(&file.path, cx)?;
+        let changes = &file.changes;
+        // The marks may be of the text that it was until now.
+        let of = changes.blocks.as_ref().map(|(_, text, _)| text);
+        let is_known = of.zip(changes.text.as_ref());
+        let is_known = is_known.is_some_and(|(of, text)| Arc::ptr_eq(of, text));
+        if !is_known || changes.reading.is_some() || changes.base.as_ref() != Some(&base) {
+            return None;
+        }
+        let repository = self.repository_of(&file.path, cx)?;
+        let compared = Versions::on_disk(base);
+        let changes = repository.groups.iter().flat_map(|group| {
+            let files = group.files.iter();
+            files.map(move |file| (group, file))
+        });
+        let mut its = changes.filter(|(group, changed)| {
+            let is_it = repository.root.join(&changed.path) == file.path;
+            is_it && versions(repository, group, changed).as_ref() == Some(&compared)
+        });
+        let (group, changed) = its.next()?;
+        Some((ChangeOfFile::new(repository, group, changed), compared))
+    }
+
     /// What the file at `path` is compared with, if its repository says so, and the revision
     /// that is at.
     fn base_of(&self, path: &Path, cx: &App) -> Option<(FileInVersion, u64)> {
@@ -153,7 +188,11 @@ impl Workspace {
         Some((its, repository.revision))
     }
 
-    fn file_of_document(&mut self, document: &Entity<Document>, cx: &App) -> Option<&mut OpenFile> {
+    pub(crate) fn file_of_document(
+        &mut self,
+        document: &Entity<Document>,
+        cx: &App,
+    ) -> Option<&mut OpenFile> {
         let mut files = self.open_files.iter();
         let at = files.position(|it| self.document_of(&it.path, cx).as_ref() == Some(document))?;
         self.open_files.get_mut(at)
@@ -200,6 +239,7 @@ impl Workspace {
                     if let Some(lines) = peeked {
                         this.follow_change_peek(lines, cx);
                     }
+                    this.offer_peeked_actions(cx);
                 }
             });
         }));

@@ -291,7 +291,9 @@ world plugin {
     /// Asks the plugin to do one of the actions of its manifest (`contributes.scm.actions`),
     /// which the user chose: `action` is its id. `targets` is empty for an action on the
     /// repository; for one on a group it has that group, and for one on files those that
-    /// were chosen, together, by their groups. `message` is what the user wrote, for one that is
+    /// were chosen, together, by their groups. One on lines has one file and its lines; if they
+    /// are compared with the file on disk, the IDE saved it before, so they are those of what
+    /// is on disk. `message` is what the user wrote, for one that is
     /// done with a message, and may be empty; the others have none. The plugin begins and
     /// returns, and says with `finish-action` when it has ended; if it crashes here, it has.
     /// Actions may be asked for while others are running.

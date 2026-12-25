@@ -482,9 +482,10 @@ pub mod profiling {
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, Comparison, FileState, FileVersion,
-        Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind, VersionRequest,
-        finish_action, give_file_version, set_changes, set_message, set_repository,
+        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Comparison, FileState,
+        FileVersion, Head, LineBlock, LineRange, Repository, RepositoryChanges, RepositoryId,
+        RepositoryKind, VersionRequest, finish_action, give_file_version, set_changes, set_message,
+        set_repository,
     };
 }
 

@@ -292,6 +292,12 @@ impl Editor {
         self.rows.first_row(line)
     }
 
+    /// The rows of `lines`, with those that are left empty or say something before the first
+    /// and where the last ends. Of no lines, only those: `lines.start` is after them.
+    pub fn rows_of_block(&self, lines: &Range<usize>) -> Range<usize> {
+        self.rows.of_block(lines)
+    }
+
     /// Scrolls the text down as far as another editor's is, in the rows it is drawn in next:
     /// for whoever changed them right before it is drawn. If it does not go so far it stays
     /// at its end.

@@ -27,7 +27,7 @@ use xm_plugin_api::guest::{
     questions,
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
-        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, Comparison, FileState,
+        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Comparison, FileState,
         FileVersion, Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind,
         VersionRequest,
     },
@@ -134,6 +134,18 @@ fn report_changes(repository: RepositoryId, drawn: u32) {
         },
     ];
     scm::set_changes(repository, &groups);
+}
+
+/// Which lines were chosen, and since when.
+fn chosen_lines(lines: &ChosenLines) -> String {
+    let blocks = lines.blocks.iter().map(|it| {
+        let [old, new] = [it.old, it.new].map(|it| format!("{}..{}", it.start, it.end));
+        format!("{old} as {new}")
+    });
+    let blocks: Vec<_> = blocks.collect();
+    let old = &lines.compare.old;
+    let stamp = old.stamp.as_deref().unwrap_or_default();
+    format!(" {} since {} {stamp}", blocks.join(", "), old.id)
 }
 
 // Node ids of the view. They never change, so the IDE keeps the typed text across updates.
@@ -1218,11 +1230,14 @@ impl Plugin for Hello {
             scm::set_message(repository, "", Some(&message));
             return scm::finish_action(run, None);
         }
-        let chosen = targets.iter().map(|it| format!("{} {:?}", it.group, it.files));
+        let chosen = targets.iter().map(|it| {
+            let lines = it.lines.as_ref().map(chosen_lines).unwrap_or_default();
+            format!("{} {:?}{lines}", it.group, it.files)
+        });
         let chosen: Vec<_> = chosen.collect();
         guest::log(LogLevel::Debug, &format!("{action} in {repository}: {chosen:?}"));
         match action.as_str() {
-            "play" => scm::finish_action(run, None),
+            "play" | "turn" => scm::finish_action(run, None),
             "shuffle" => SHUFFLED.lock().unwrap().push(run),
             "stop-shuffling" => {
                 for shuffled in SHUFFLED.lock().unwrap().drain(..) {

@@ -44,7 +44,7 @@ enum New {
 
 /// What is compared for a change.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Versions {
+pub(crate) struct Versions {
     old: FileInVersion,
     new: New,
 }
@@ -52,10 +52,10 @@ struct Versions {
 /// The tab of a change.
 pub(crate) struct ChangeTab {
     /// What the tab is known by.
-    view: EntityId,
-    of: ChangeOfFile,
+    pub(crate) view: EntityId,
+    pub(crate) of: ChangeOfFile,
     /// What it shows, or is to show once that is read.
-    versions: Versions,
+    pub(crate) versions: Versions,
     /// Not all of it could be read, when the repository had this revision: it is read again
     /// once that is another, or when the user asks for the tab again.
     failed: Option<u64>,
@@ -92,7 +92,7 @@ impl ChangeOfFile {
     }
 
     /// Where it is among the changes of `repositories`, if it is one still.
-    fn find<'a>(
+    pub(crate) fn find<'a>(
         &self,
         repositories: impl Iterator<Item = &'a Repository>,
     ) -> Option<(&'a Repository, &'a ChangeGroup, &'a ChangedFile)> {
@@ -104,7 +104,25 @@ impl ChangeOfFile {
     }
 }
 
+impl ChangeTab {
+    /// Whether its texts are those of its versions: not while they are read, nor if they
+    /// could not be, which leaves those there were.
+    pub(crate) fn is_as_it_says(&self) -> bool {
+        self.reading.is_none() && !self.has_failed()
+    }
+
+    pub(crate) fn has_failed(&self) -> bool {
+        self.failed.is_some()
+    }
+}
+
 impl Versions {
+    /// Those of a file whose marks are of what changed since it was `old`.
+    pub(crate) fn on_disk(old: FileInVersion) -> Self {
+        let new = New::OnDisk;
+        Self { old, new }
+    }
+
     /// With the file deleted, or there again, what there is to see is another thing.
     fn is_like(&self, other: &Self) -> bool {
         std::mem::discriminant(&self.new) == std::mem::discriminant(&other.new)
@@ -114,7 +132,11 @@ impl Versions {
 /// No revision that a repository has.
 const NEVER: u64 = u64::MAX;
 
-fn versions(repository: &Repository, group: &ChangeGroup, file: &ChangedFile) -> Option<Versions> {
+pub(crate) fn versions(
+    repository: &Repository,
+    group: &ChangeGroup,
+    file: &ChangedFile,
+) -> Option<Versions> {
     let compare = group.compare.as_ref()?;
     let old = file.original_path.as_ref().unwrap_or(&file.path);
     Some(Versions {
@@ -392,6 +414,7 @@ impl Workspace {
         let mut gone = Vec::new();
         for at in 0..self.change_tabs.len() {
             let tab = &self.change_tabs[at];
+            self.offer_line_actions(tab, cx);
             let found = tab.of.find(self.repositories(cx));
             let revision = found.map_or(NEVER, |(repository, ..)| repository.revision);
             let now = found.and_then(|(at, group, file)| versions(at, group, file));
@@ -479,7 +502,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui::{Entity, Modifiers, MouseDownEvent, TestAppContext, VisualTestContext};
     use xm_scm::{Comparison, FileVersion, RepositoryId, RepositoryInfo, RepositoryKind};
 
@@ -488,11 +511,11 @@ mod tests {
     use crate::{CloseActiveTab, Save, SourceControl, SourceControlPanel, VersionRequest};
 
     /// What changed, each with its state: staged, and not.
-    type Files<'a> = &'a [(&'a str, FileState)];
+    pub(crate) type Files<'a> = &'a [(&'a str, FileState)];
 
     /// What `acme` says of its repository 1: the staged files against `head`, and the others
     /// on disk against `index`.
-    fn say(staged: Files, changed: Files, cx: &mut VisualTestContext) {
+    pub(crate) fn say(staged: Files, changed: Files, cx: &mut VisualTestContext) {
         let version = |id: &str| FileVersion {
             id: id.into(),
             title: id.into(),
@@ -555,11 +578,11 @@ mod tests {
     }
 
     /// What a provider was asked, a line for each.
-    type Asked = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+    pub(crate) type Asked = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
     /// A window with a repository where `a`, `b` and `new` are on disk, and what its provider
     /// is asked.
-    fn open<'a>(
+    pub(crate) fn open<'a>(
         name: &str,
         cx: &'a mut TestAppContext,
     ) -> (
@@ -594,7 +617,7 @@ mod tests {
     }
 
     /// Presses what has this name, so many times in a row.
-    fn press(name: impl Into<String>, count: usize, cx: &mut VisualTestContext) {
+    pub(crate) fn press(name: impl Into<String>, count: usize, cx: &mut VisualTestContext) {
         cx.run_until_parked();
         let name: &'static str = name.into().leak();
         let at = cx.debug_bounds(name);
@@ -615,14 +638,19 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn row(index: usize) -> String {
+    pub(crate) fn row(index: usize) -> String {
         format!("source-control-row-{index}")
     }
 
     /// Answers the last that was asked, which are `reads` in any order: each with its own words and `more`,
     /// or that it is not known.
     #[track_caller]
-    fn answer_with(more: Option<&str>, reads: &[&str], asked: &Asked, cx: &mut VisualTestContext) {
+    pub(crate) fn answer_with(
+        more: Option<&str>,
+        reads: &[&str],
+        asked: &Asked,
+        cx: &mut VisualTestContext,
+    ) {
         cx.run_until_parked();
         let mut told = Vec::new();
         for line in asked.take() {
@@ -640,7 +668,7 @@ mod tests {
     }
 
     /// What the two sides of the diff that is shown have.
-    fn texts(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [String; 2] {
+    pub(crate) fn texts(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [String; 2] {
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
             let diff = workspace.active_diff(cx).unwrap();

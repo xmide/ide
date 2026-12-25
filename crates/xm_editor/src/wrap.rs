@@ -410,6 +410,20 @@ impl WrapMap {
         self.starts[line] + self.gap(line) + usize::from(self.has_above(line))
     }
 
+    /// The rows of `lines`, with the gaps before the first and after the last.
+    pub(crate) fn of_block(&self, lines: &Range<usize>) -> Range<usize> {
+        let (count, all) = (self.starts.len() - 1, self.row_count());
+        let start = match lines.start < count {
+            true => self.starts[lines.start],
+            false => all - self.tail,
+        };
+        let end = match lines.end < count {
+            true => self.starts[lines.end] + self.gap(lines.end),
+            false => all,
+        };
+        start..end
+    }
+
     /// How many rows the text of `line` is.
     pub(crate) fn rows_of(&self, line: usize) -> usize {
         let line = line.min(self.starts.len() - 2);

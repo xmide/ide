@@ -1301,6 +1301,47 @@ scm::set_message(repository, "Merge branch 'fix'", Some(""));
 
 While one of these actions runs in a repository no other of them can be begun there.
 
+An action on some lines of a file, as staging a part of it, is `on = "lines"` (decision-101):
+
+```toml
+[[contributes.scm.actions]]
+id = "stage"
+title = "Stage"              # a verb: the IDE adds "Selected Lines" where it is for those
+on = "lines"
+groups = ["changes"]         # the groups whose two versions it is for
+```
+
+It is a button on each block of lines that differ in the tab of a change, and on the lines that
+are selected there. What the gutter shows of a change has it too, if a group with the file
+compares the `base` of the repository with the file on disk. The action has one target, with one
+file and `lines`: the two versions that were compared, and for each block the lines of the old
+one and those in their place in the new one, from the first, which is 0, up to the end. Lines are
+what is between line breaks, so a text that ends with one has an empty line after it. Then to
+take the new lines into the old version, or to put the old ones back in the new, is:
+
+```rust,ignore
+/// `text` with the lines of each block replaced by those of `other`.
+fn replaced(text: &str, other: &str, blocks: &[(LineRange, LineRange)]) -> String {
+    let [lines, others] = [text, other].map(|it| it.split('\n').collect::<Vec<&str>>());
+    let (mut made, mut at) = (Vec::<&str>::new(), 0);
+    for (range, with) in blocks {
+        made.extend(&lines[at..range.start as usize]);
+        made.extend(&others[with.start as usize..with.end as usize]);
+        at = range.end as usize;
+    }
+    made.extend(&lines[at..]);
+    made.join("\n")
+}
+```
+
+If one of the two is the file on disk the IDE has saved it before, so its lines are those there.
+Where a part of a block is selected whose sides have as many lines, each line goes with the one in its
+place; where they do not, the first part goes with all the lines of the other side. The versions
+have the `stamp` they had for the user: with another the lines may be others, and an error is
+better than the wrong ones. Give the versions of these groups one. While such an action runs no
+other of them can be begun in the repository, so say what changed, with `set_changes`, before
+`finish_action`: the user may click on the next block at once.
+
 The status bar says the head of the repository of the active file, and how many versions it is
 ahead and behind. What a click on each does is an action too (decision-100), done to the
 repository, with no targets:

@@ -160,13 +160,45 @@ interface scm {
     /// One time the user chose an action. Chosen by the IDE and never used again.
     type action-run = u64;
 
-    /// What an action is done to: files of a group, or all of it.
+    /// What an action is done to: files of a group, all of it, or lines of a file.
     record action-target {
         /// The id of the group.
         group: string,
         /// Their paths from the folder of the repository, with `/`. Empty for an action on the group itself:
         /// what is in it now.
         files: list<string>,
+        /// Only for an action on lines (`on = "lines"`): which of those that changed in its
+        /// one file.
+        lines: option<chosen-lines>,
+    }
+
+    /// Lines of a file that are not the same in the two versions that its group compares.
+    record chosen-lines {
+        /// The two versions, as the provider named them when the user saw the lines: if one
+        /// has another `stamp` by now they may be others.
+        compare: comparison,
+        /// At least one, in the order of the text; no line is in two.
+        blocks: list<line-block>,
+    }
+
+    /// Lines of the old version and those that are in their place in the new one: either may
+    /// be none, for lines that were added or removed there.
+    ///
+    /// The lines of a text are what is between its line breaks (`\n`, with any `\r` before it),
+    /// so one that ends with a line break has an empty line after it. To put these lines of the new
+    /// version in the old one is to replace the ones with the others, and to join all with
+    /// line breaks again; and the other way round to take them back. A file that is not in one
+    /// of the versions counts there as a text with nothing in it, which is one empty line.
+    record line-block {
+        old: line-range,
+        new: line-range,
+    }
+
+    /// The lines from `start` up to `end`, which is not one of them. The first line is 0. With
+    /// both the same there are none, and it is the place before that line.
+    record line-range {
+        start: u32,
+        end: u32,
     }
 
     /// Says that an action that was asked for with `run-repository-action` has ended, or

@@ -3,13 +3,15 @@
 //! the actions of the rows of the Source Control view, the running of one, and how it ends.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{Action, AnyElement, App, Context, MouseButton, SharedString, prelude::*};
 use xm_icons::Icon;
-use xm_scm::{Repository, RepositoryId};
+use xm_scm::{ChangeGroup, Comparison, Repository, RepositoryId};
 
 use crate::icon_button::row_button;
+use crate::line_actions::LineAction;
 use crate::source_control_chosen::{RowKey, row_key};
 use crate::source_control_panel::SourceControlPanel;
 use crate::source_control_rows::{Row, RowKind};
@@ -34,6 +36,8 @@ pub enum ActionOn {
     Head,
     /// How far that is from what it follows, there too.
     Upstream,
+    /// Lines of a file that changed, a block or those that are selected.
+    Lines,
 }
 
 /// Something a provider can do.
@@ -62,6 +66,17 @@ pub struct ActionTarget {
     pub group: String,
     /// From the folder of the repository, with `/`.
     pub files: Vec<String>,
+    /// For an action on lines: which, of its one file.
+    pub lines: Option<ChosenLines>,
+}
+
+/// Lines of a file that changed, for an action on them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenLines {
+    /// The two versions they are of.
+    pub compare: Comparison,
+    /// Those of the old version and those in their place in the new one, in order.
+    pub blocks: Vec<[Range<usize>; 2]>,
 }
 
 pub(crate) struct Running {
@@ -72,6 +87,8 @@ pub(crate) struct Running {
     title: SharedString,
     /// It is done with the message of the repository.
     with_message: bool,
+    /// It is done to lines of a file.
+    to_lines: bool,
     /// It has run for long enough to be said.
     is_shown: bool,
 }
@@ -116,6 +133,20 @@ impl SourceControl {
         self.actions_now(repository, on).next()
     }
 
+    /// What can be done now to lines of the files of `group`.
+    pub(crate) fn line_actions(
+        &self,
+        repository: &Repository,
+        group: &ChangeGroup,
+    ) -> Vec<LineAction> {
+        let actions = self.actions_now(repository.id, ActionOn::Lines);
+        let actions = actions.filter(|it| is_for(it, group)).map(|it| LineAction {
+            id: it.id.clone(),
+            title: it.title.clone(),
+        });
+        actions.collect()
+    }
+
     fn actions_now(
         &self,
         repository: RepositoryId,
@@ -132,6 +163,12 @@ impl SourceControl {
     pub(crate) fn is_message_used(&self, repository: RepositoryId) -> bool {
         let mut running = self.running.all.iter();
         running.any(|it| it.repository == repository && it.with_message)
+    }
+
+    /// Whether something is being done to lines of a file of a repository.
+    pub(crate) fn is_done_to_lines(&self, repository: RepositoryId) -> bool {
+        let mut running = self.running.all.iter();
+        running.any(|it| it.repository == repository && it.to_lines)
     }
 
     /// What is said of what runs in a repository, for long enough to be: of several, of what
@@ -181,6 +218,10 @@ fn is_offered(action: &ProviderAction, repository: &Repository) -> bool {
     !action.when_offered || offers.iter().any(|it| it == action.id.as_ref())
 }
 
+fn is_for(action: &ProviderAction, group: &ChangeGroup) -> bool {
+    action.groups.is_empty() || action.groups.contains(&group.id)
+}
+
 /// Whether an action can be done now to the rows at `chosen`: they are of `repository`, and
 /// each is something it is for.
 fn can_be_done(
@@ -195,7 +236,7 @@ fn can_be_done(
     let of = chosen.first().map(|at| rows[*at].repository);
     let is_for = |group: usize| {
         let group = repository.groups.get(group);
-        group.is_some_and(|it| action.groups.is_empty() || action.groups.contains(&it.id))
+        group.is_some_and(|it| is_for(action, it))
     };
     chosen.iter().all(|at| {
         let row = &rows[*at];
@@ -244,6 +285,7 @@ fn targets(repository: &Repository, rows: &[Row], chosen: &[usize]) -> Vec<Actio
         ActionTarget {
             group: group.id.clone(),
             files: files.map(|(file, _)| file.path.clone()).collect(),
+            lines: None,
         }
     };
     marked.into_iter().map(of_group).collect()
@@ -373,7 +415,7 @@ pub(crate) fn run_status_action(repository: RepositoryId, on: ActionOn, cx: &mut
 }
 
 /// Tells the provider `owner` to do one of its actions, called this and with this title.
-fn begin(
+pub(crate) fn begin(
     repository: RepositoryId,
     owner: String,
     (id, title): (SharedString, SharedString),
@@ -395,6 +437,7 @@ fn begin(
         id: id.clone(),
         title,
         with_message: message.is_some(),
+        to_lines: targets.iter().any(|it| it.lines.is_some()),
         is_shown: false,
     });
     let request = SourceControlRequest::Act {

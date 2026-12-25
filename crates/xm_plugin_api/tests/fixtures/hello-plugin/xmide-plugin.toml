@@ -251,6 +251,13 @@ title = "Stop Shuffling"
 on = "repository"
 when_offered = true
 
+# To some lines of a card.
+[[contributes.scm.actions]]
+id = "turn"
+title = "Turn Over"
+on = "lines"
+groups = ["hand"]
+
 # And with what is written of them.
 [[contributes.scm.actions]]
 id = "bid"

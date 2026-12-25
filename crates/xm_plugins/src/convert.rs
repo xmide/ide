@@ -2,6 +2,8 @@
 //! (`xm_plugin_host::view`) and the ones `xm_ui_tree` holds and draws. The two sets say the
 //! same thing; they are separate so `xm_ui_tree` does not need the runtime.
 
+use std::ops::Range;
+
 use gpui::MouseButton;
 use xm_editor::{
     GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration, RangeStyle,
@@ -18,7 +20,8 @@ use xm_scm::{
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
 use xm_workspace::{
-    ActionOn, Answer, Choice, DocumentDecorations, ProviderAction, Question, TestState,
+    ActionOn, ActionTarget, Answer, Choice, DocumentDecorations, ProviderAction, Question,
+    TestState,
 };
 
 /// A question of a plugin, to choose from a list.
@@ -90,6 +93,38 @@ fn file_version(said: scm::FileVersion) -> FileVersion {
     }
 }
 
+/// What the user chose to have an action done to.
+pub(crate) fn action_target(chosen: ActionTarget) -> scm::ActionTarget {
+    let version = |it: FileVersion| scm::FileVersion {
+        id: it.id,
+        title: it.title,
+        stamp: it.stamp,
+    };
+    // An editor holds no text with more lines.
+    let range = |it: Range<usize>| scm::LineRange {
+        start: it.start.try_into().unwrap_or(u32::MAX),
+        end: it.end.try_into().unwrap_or(u32::MAX),
+    };
+    scm::ActionTarget {
+        group: chosen.group,
+        files: chosen.files,
+        lines: chosen.lines.map(|lines| scm::ChosenLines {
+            compare: scm::Comparison {
+                old: version(lines.compare.old),
+                new: lines.compare.new.map(version),
+            },
+            blocks: lines
+                .blocks
+                .into_iter()
+                .map(|[old, new]| scm::LineBlock {
+                    old: range(old),
+                    new: range(new),
+                })
+                .collect(),
+        }),
+    }
+}
+
 /// What a provider of source control says in its manifest that it can do.
 pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
     ProviderAction {
@@ -102,6 +137,7 @@ pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
             ScmActionOn::Message => ActionOn::Message,
             ScmActionOn::Head => ActionOn::Head,
             ScmActionOn::Upstream => ActionOn::Upstream,
+            ScmActionOn::Lines => ActionOn::Lines,
         },
         groups: declared.groups.clone(),
         button: declared.button.as_deref().and_then(Icon::named),

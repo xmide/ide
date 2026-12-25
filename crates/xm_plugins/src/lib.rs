@@ -47,7 +47,6 @@ use xm_plugin_api::{
     ViewLocation,
 };
 use xm_plugin_host::questions::{QuestionChange, QuestionId};
-use xm_plugin_host::scm::ActionTarget;
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, IconImage,
     MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
@@ -1952,10 +1951,7 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 targets,
                 message,
             } => {
-                let targets = targets.into_iter().map(|it| ActionTarget {
-                    group: it.group,
-                    files: it.files,
-                });
+                let targets = targets.into_iter().map(convert::action_target);
                 let (run, repository) = (run.0, repository.0);
                 runtime.run_repository_action(
                     &plugin_id,
