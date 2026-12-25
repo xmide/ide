@@ -61,6 +61,7 @@ mod decorators;
 mod delete;
 mod detached_window;
 mod diagnostics;
+mod diff_tab;
 mod disk_changes;
 mod dock;
 mod dock_resize;
@@ -237,6 +238,7 @@ pub use decorators::{
     unregister_decorator,
 };
 pub use diagnostics::{Diagnostic, ListedProblem, Problem, Severity};
+pub use diff_tab::{DiffContent, DiffSide};
 pub use dock::{Dock, DockLimits};
 pub use excludes::{PluginExcludes, register_exclude_settings};
 pub use explorer::Explorer;
@@ -387,6 +389,11 @@ actions!(
         ToggleExcludedFiles,
         /// The versions of the file of the active tab or, in the Explorer, of the selected one.
         ShowLocalHistory,
+        /// What was changed in the active file since it was saved, side by side.
+        CompareWithSaved,
+        /// The next block of lines that differs, in a tab that compares two texts.
+        NextChange,
+        PreviousChange,
         RevealActiveFile,
         NewFile,
         NewFolder,
@@ -605,6 +612,17 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_local_history",
         "Local History of File",
         ShowLocalHistory,
+    )?;
+    registry.register(
+        "workspace.compare_with_saved",
+        "Compare with Saved",
+        CompareWithSaved,
+    )?;
+    registry.register("workspace.next_change", "Next Change", NextChange)?;
+    registry.register(
+        "workspace.previous_change",
+        "Previous Change",
+        PreviousChange,
     )?;
     registry.register("workspace.new_file", "New File in Folder...", NewFile)?;
     registry.register("workspace.new_folder", "New Folder...", NewFolder)?;

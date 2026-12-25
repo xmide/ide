@@ -165,6 +165,9 @@ impl Editor {
         let start = start.ok()?;
         // In the row before the line: the texts above it, as `render` lays them out.
         let above = (y / f32::from(self.options.line_height)).floor() as usize;
+        if self.rows.is_gap(above) {
+            return None;
+        }
         if self.rows.is_above(above) {
             let tab_size = self.options.tab_size;
             let gap = crate::editor::ABOVE_SEPARATOR.chars().count();

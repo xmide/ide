@@ -14,6 +14,7 @@
 //! - `box_select`: selecting a rectangle of the text, as one selection per line.
 //! - `brackets`: the bracket at the cursor and the one it goes with.
 //! - `comment`: making lines, or what is selected, a comment and back.
+//! - `comparison`: what one editor shows of how its text differs from another's.
 //! - `completion`: asking what could be written at the cursor, and the list to choose from.
 //! - `find`: the bar to find and replace in the text.
 //! - `hover`: asking about the place the pointer rests on, and the popup with the answer.
@@ -31,6 +32,7 @@ mod auto_close;
 mod box_select;
 mod brackets;
 mod comment;
+mod comparison;
 mod completion;
 mod decorations;
 mod display;
@@ -62,6 +64,7 @@ mod wrap;
 
 pub use actions::*;
 pub use comment::CommentMarkers;
+pub use comparison::{ComparedLines, Comparison, DrawnRows};
 pub use completion::Completion;
 pub use decorations::{
     DecorationClicked, DecorationOwner, InlineText, LineText, RangeDecoration, RangeStyle,

@@ -5,13 +5,14 @@ use gpui::{
     App, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EventEmitter,
     FocusHandle, Focusable, HighlightStyle, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, SharedString, Size, StrikethroughStyle,
-    StyledText, Subscription, Task, UnderlineStyle, Window, WindowId, canvas, div, font, point,
-    prelude::*, px, size,
+    StyledText, Subscription, Task, UnderlineStyle, Window, WindowId, canvas, div, font,
+    pattern_slash, point, prelude::*, px, size,
 };
 use xm_text::{Buffer, HighlightSpan, Movement, Point, Selection, Selections};
 use xm_theme::Color;
 
 use crate::actions::{KEY_CONTEXT, handle_actions};
+use crate::comparison::Compared;
 use crate::decorations::RangeStyle;
 use crate::display::{
     column_at, display_lines, drawn_offset, line_parts, line_runs, merged_runs, selected_columns,
@@ -260,6 +261,12 @@ pub struct Editor {
     pub(crate) rows: WrapMap,
     /// What `rows` was made for: the version of the text, the width and the tab size.
     pub(crate) rows_key: (u64, Option<usize>, usize),
+    /// How many times the rows were made.
+    pub(crate) rows_made: u64,
+    /// What it shows of how its text differs from another.
+    pub(crate) compared: Option<Compared>,
+    /// The rows that are left empty are others since the rows were made.
+    pub(crate) gaps_changed: bool,
     /// The texts features put inside lines, as the rows count them: for each line that
     /// has some, the byte column each is before and the cells it takes, by column. And
     /// how many times they changed.
@@ -419,6 +426,9 @@ impl Editor {
             dragging_box: false,
             rows,
             rows_key,
+            rows_made: 0,
+            compared: None,
+            gaps_changed: false,
             insets: Insets::new(),
             after_cells: BTreeMap::new(),
             insets_version: 0,
@@ -751,13 +761,18 @@ impl Editor {
             .update(cx, |document, _| document.close_undo_group());
     }
 
+    /// The rows are others: they are made again when next they are needed.
+    pub(crate) fn remake_rows(&mut self) {
+        self.rows_key.0 = u64::MAX;
+    }
+
     /// Takes from the document which lines have texts above them. If they are others the
     /// rows are too, and are made again when next they are needed.
     fn follow_lines_above(&mut self, cx: &App) {
         let lines = self.document.read(cx).decorations.lines_above();
         if lines != self.above_lines {
             self.above_lines = lines;
-            self.rows_key.0 = u64::MAX;
+            self.remake_rows();
         }
     }
 
@@ -787,7 +802,7 @@ impl Editor {
         if after != self.after_cells {
             self.after_cells = after;
             self.insets_changed.1 = true;
-            self.rows_key.0 = u64::MAX;
+            self.remake_rows();
         }
         if insets == self.insets {
             return;
@@ -800,7 +815,7 @@ impl Editor {
         self.insets_changed.1 = true;
         self.insets = insets;
         self.insets_version += 1;
-        self.rows_key.0 = u64::MAX;
+        self.remake_rows();
     }
 
     /// The texts put inside `line`, as the rows count them.
@@ -816,7 +831,7 @@ impl Editor {
     ) {
         match event {
             DocumentEvent::ModifiedChanged => cx.emit(EditorEvent::ModifiedChanged),
-            DocumentEvent::MarkersChanged => {}
+            DocumentEvent::MarkersChanged | DocumentEvent::SavedChanged => {}
             DocumentEvent::LanguageChanged => self.update_options(cx),
             DocumentEvent::DecorationsChanged => {
                 self.follow_lines_above(cx);
@@ -825,6 +840,10 @@ impl Editor {
             }
             DocumentEvent::Changed(change) => {
                 self.follow_lines_above(cx);
+                if let Some(compared) = &mut self.compared {
+                    compared.follow(change.as_deref());
+                    self.rows_key.0 = u64::MAX;
+                }
                 let document = document.read(cx);
                 self.follow_folds(change.as_deref(), document.buffer());
                 if document.version() == self.document_version {
@@ -983,12 +1002,24 @@ impl Editor {
             }
             None => WrapMap::unwrapped(lines, &hidden, above),
         };
-        if any_changed && wrap_width.is_some() && wrap_width == self.wrap_width {
+        let rows = match &self.compared {
+            Some(compared) => {
+                let (gaps, tail) = compared.gaps(&self.buffer);
+                rows.with_gaps(&gaps, tail)
+            }
+            None => rows,
+        };
+        let gaps_changed = std::mem::take(&mut self.gaps_changed);
+        // What is before the first line is in view with it.
+        let gaps_changed = gaps_changed && self.scroll.y > 0.0;
+        let moves = any_changed && wrap_width.is_some() || gaps_changed;
+        if moves && wrap_width == self.wrap_width {
             let line_height = f32::from(self.options.line_height);
             let (top, _) = self.rows.line_at((self.scroll.y / line_height) as usize);
             let moved = rows.first_row(top) as f32 - self.rows.first_row(top) as f32;
             self.scroll.y = (self.scroll.y + moved * line_height).max(0.0);
         }
+        self.rows_made += 1;
         rows
     }
 
@@ -1547,15 +1578,12 @@ impl Editor {
     }
 }
 
-impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.update_matches(cx);
-        let colors = xm_theme::colors(cx);
-        let options = self.options.clone();
-        let (row_height, tab_size) = (options.line_height, options.tab_size);
-        let line_height = f32::from(row_height);
-        let line_count = self.buffer.line_count();
-
+impl Editor {
+    /// Makes the rows again if something they depend on is another. Whoever draws the editor
+    /// needs not: it does before it is drawn.
+    pub(crate) fn update_rows(&mut self, window: &Window) {
+        let options = &self.options;
+        let line_height = f32::from(options.line_height);
         // Width of one character. The font is monospace, so one measurement is enough.
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font(options.font_family.clone()));
@@ -1579,7 +1607,7 @@ impl Render for Editor {
         });
         // A cursor is never in a line that is folded away: what hides one is unfolded.
         self.reveal_cursors();
-        let rows_key = (self.document_version, wrap_width, tab_size);
+        let rows_key = (self.document_version, wrap_width, self.options.tab_size);
         if rows_key != self.rows_key {
             let rows = self.make_rows(wrap_width);
             // Wrapped another way, the line at the top stays there.
@@ -1589,6 +1617,20 @@ impl Render for Editor {
             }
             (self.rows, self.rows_key, self.wrap_width) = (rows, rows_key, wrap_width);
         }
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_matches(cx);
+        let colors = xm_theme::colors(cx);
+        let options = self.options.clone();
+        let (row_height, tab_size) = (options.line_height, options.tab_size);
+        let line_height = f32::from(row_height);
+        let line_count = self.buffer.line_count();
+        let scrolled = self.scroll;
+        self.update_rows(window);
+        let (char_width, wrap_width) = (self.char_width, self.wrap_width);
         let row_count = self.rows.row_count();
         // How many lines would be fixed over the cursor the view is to follow.
         let fixed_over = match self.reveal_cursor.is_some() {
@@ -1695,6 +1737,17 @@ impl Render for Editor {
                 let (line, of_line) = self.rows.line_at(row);
                 let at = line.checked_sub(first_line)?;
                 let (text, breaks) = (raw_lines.get(at)?, breaks.get(at)?);
+                if self.rows.is_gap(row) {
+                    return Some(DrawnRow {
+                        line,
+                        columns: 0..0,
+                        first: false,
+                        last: false,
+                        above: false,
+                        below: false,
+                        gap: true,
+                    });
+                }
                 // The row before a line that is not of its text shows none of it.
                 if self.rows.is_above(row) {
                     return Some(DrawnRow {
@@ -1704,6 +1757,7 @@ impl Render for Editor {
                         last: false,
                         above: true,
                         below: false,
+                        gap: false,
                     });
                 }
                 // Nor does the one after it.
@@ -1715,6 +1769,7 @@ impl Render for Editor {
                         last: false,
                         above: false,
                         below: true,
+                        gap: false,
                     });
                 }
                 Some(DrawnRow {
@@ -1724,6 +1779,7 @@ impl Render for Editor {
                     last: of_line >= breaks.len(),
                     above: false,
                     below: false,
+                    gap: false,
                 })
             })
             .collect();
@@ -1760,7 +1816,23 @@ impl Render for Editor {
         let plain =
             highlights.is_empty() && underlines.is_empty() && faded.is_empty() && struck.is_empty();
         let document = self.document.read(cx);
-        let decorated = document.decorations.has_ranges();
+        let compared = self.compared.as_ref();
+        let words: Vec<(Range<usize>, RangeStyle)> = compared
+            .into_iter()
+            .flat_map(|it| it.words(visible_start..visible_end))
+            .map(|(range, color)| {
+                let background = Some(color);
+                let style = RangeStyle::default();
+                (
+                    range,
+                    RangeStyle {
+                        background,
+                        ..style
+                    },
+                )
+            })
+            .collect();
+        let decorated = document.decorations.has_ranges() || !words.is_empty();
         let inlaid = document.decorations.has_inline();
         #[cfg(test)]
         self.drawn_inlaid.borrow_mut().clear();
@@ -1796,6 +1868,14 @@ impl Render for Editor {
                     .map(|(range, kind, line)| (range, (kind, line)))
                     .collect();
                 let decorations = document.decorations.line_styles(&text, start, tab_size);
+                let words = line_parts(&text, start, words.iter().cloned(), tab_size);
+                let decorations = merged_runs(&words, &decorations).into_iter();
+                let decorations: Vec<_> = decorations
+                    .map(|(range, under, over)| {
+                        let under = under.unwrap_or_default();
+                        (range, under.under(over.unwrap_or_default()))
+                    })
+                    .collect();
                 let selected = selected.iter().map(|range| (range.clone(), ()));
                 let selected = line_parts(&text, start, selected, tab_size);
                 let decorations = merged_runs(&decorations, &selected).into_iter();
@@ -1893,6 +1973,11 @@ impl Render for Editor {
         #[cfg(test)]
         self.drawn_rows.borrow_mut().clear();
         let row_texts = drawn_rows.iter().map(|row| {
+            if row.gap {
+                #[cfg(test)]
+                self.drawn_rows.borrow_mut().push("/".into());
+                return StyledText::new(String::new());
+            }
             if row.above {
                 #[cfg(test)]
                 {
@@ -2044,6 +2129,11 @@ impl Render for Editor {
         );
         // The limits may have shrunk since the last wheel event (window resized).
         self.scroll = self.scroll.clamped(self.scroll_limits);
+        // Whoever scrolls another with it hears of what drawing it did.
+        if self.compared.is_some() && self.scroll != scrolled {
+            let id = cx.entity_id();
+            cx.defer(move |cx| cx.notify(id));
+        }
 
         // Every row, in both columns, has the same fixed height, which keeps a number next
         // to its line even when the line is empty.
@@ -2055,7 +2145,24 @@ impl Render for Editor {
         // width while scrolling. It is not affected by horizontal scrolling. Left of the
         // numbers it has the lanes of the markers.
         let digits = self.gutter_characters();
+        // One more for the signs of the lines that differ.
+        let digits = digits + usize::from(self.compared.is_some());
         self.gutter_width = self.lanes_width(cx) + char_width * digits as f32 + FOLD_COLUMN;
+        // The lines that differ from another text, with the row each is in.
+        let differ = |row: &DrawnRow| {
+            let shown = !row.above && !row.gap;
+            let compared = self.compared.as_ref().filter(|_| shown)?;
+            compared.line(offset_of_line(row.line))
+        };
+        let behind_gutter: Vec<_> = drawn_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| {
+                let behind = div().absolute().left_0().w_full().h(row_height);
+                let color = differ(row)?.0.resolve(&colors);
+                Some(behind.top(row_height * at as f32).bg(color))
+            })
+            .collect();
         let foldable = self.foldable_lines();
         let rows = drawn_rows.iter().map(|row| (row.line, row.first));
         let markers = self.render_markers(&rows.collect::<Vec<_>>(), cx);
@@ -2086,6 +2193,7 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .items_end()
+                    .children(behind_gutter)
                     // A line has its number on its first row, and after it what folds it.
                     .children(drawn_rows.iter().map(|drawn| {
                         let number = drawn.first.then(|| self.line_label(drawn.line));
@@ -2093,7 +2201,12 @@ impl Render for Editor {
                             true => self.fold_chevron(drawn.line, &foldable, cx),
                             false => div().id("no-fold").w(FOLD_COLUMN),
                         };
-                        row().flex().children(number).child(fold)
+                        let sign = self.compared.as_ref().map(|_| {
+                            let sign = differ(drawn).filter(|_| drawn.first);
+                            let sign = sign.map(|(_, sign)| sign.clone());
+                            div().w(char_width).children(sign)
+                        });
+                        row().flex().children(number).children(sign).child(fold)
                     })),
             );
 
@@ -2239,8 +2352,11 @@ impl Render for Editor {
         let line_backgrounds: Vec<(usize, Color)> = drawn_rows
             .iter()
             .enumerate()
-            .filter(|(_, drawn)| !drawn.above)
-            .filter_map(|(row, drawn)| Some((row, markers.line_background(drawn.line)?)))
+            .filter(|(_, drawn)| !drawn.above && !drawn.gap)
+            .filter_map(|(row, drawn)| {
+                let of_marker = markers.line_background(drawn.line);
+                Some((row, of_marker.or(differ(drawn).map(|(color, _)| color))?))
+            })
             .collect();
         #[cfg(test)]
         {
@@ -2257,6 +2373,16 @@ impl Render for Editor {
                 .h(row_height)
                 .bg(color.resolve(&colors))
         });
+
+        let gaps = drawn_rows.iter().enumerate().filter(|(_, row)| row.gap);
+        let hatched = pattern_slash(colors.text_muted.opacity(0.2), 1.0, 5.0);
+        let gaps: Vec<_> = gaps
+            .map(|(row, _)| {
+                let top = row_height * row as f32 + shift_up;
+                let gap = div().absolute().top(top).left_0().w_full();
+                gap.h(row_height).bg(hatched)
+            })
+            .collect();
 
         let matches = self.render_matches(visible_lines.clone(), char_width, window, cx);
         let brackets = self.render_brackets(visible_lines.clone(), char_width, window, cx);
@@ -2297,6 +2423,7 @@ impl Render for Editor {
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .child(measure)
+            .children(gaps)
             .children(line_backgrounds)
             .child(
                 div()
@@ -2391,6 +2518,8 @@ struct DrawnRow {
     last: bool,
     above: bool,
     below: bool,
+    /// It is left empty, for the text to be beside another.
+    gap: bool,
 }
 
 /// What is between two texts above a line.

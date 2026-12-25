@@ -61,7 +61,7 @@ pub struct RangeStyle {
 
 impl RangeStyle {
     /// This style with `over` laid on it: what `over` says wins.
-    fn under(self, over: Self) -> Self {
+    pub(crate) fn under(self, over: Self) -> Self {
         Self {
             foreground: over.foreground.or(self.foreground),
             background: over.background.or(self.background),

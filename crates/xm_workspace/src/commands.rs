@@ -89,6 +89,15 @@ impl Workspace {
         let elsewhere = view.is_some_and(|view| self.view_document(view, cx).is_some());
         let save_as: Act = |it, w, cx| it.save_active_tab_as(w, cx);
         let root = on::<SaveAs>(root, elsewhere, save_as, cx);
+        let compared = self.active_text_file(cx).is_some();
+        let compare: Act = |it, w, cx| it.compare_with_saved(w, cx);
+        let root = on::<CompareWithSaved>(root, compared, compare, cx);
+        let differs = self.active_diff(cx);
+        let differs = differs.is_some_and(|diff| diff.read(cx).has_changes());
+        let next: Act = |it, w, cx| it.step_change(true, w, cx);
+        let previous: Act = |it, w, cx| it.step_change(false, w, cx);
+        let root = on::<NextChange>(root, differs, next, cx);
+        let root = on::<PreviousChange>(root, differs, previous, cx);
         let modified = !self.modified_views(cx).is_empty();
         let root = on::<SaveAll>(root, modified, |it, w, cx| it.save_all(w, cx), cx);
         let reopen: Act = |it, w, cx| it.show_reopen_with(w, cx);

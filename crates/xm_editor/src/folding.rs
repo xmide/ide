@@ -196,7 +196,7 @@ impl Editor {
     /// now goes to the end of the line its fold shows.
     fn folds_changed(&mut self, cx: &mut Context<Self>) {
         self.folds_text = self.buffer.clone();
-        self.rows_key.0 = u64::MAX;
+        self.remake_rows();
         let out = |offset: usize| self.out_of_hidden(offset, false);
         let out = |it: Selection| match (out(it.anchor()), out(it.head())) {
             ends if ends == (it.anchor(), it.head()) => it,
@@ -253,7 +253,7 @@ impl Editor {
             }
         }
         if revealed {
-            self.rows_key.0 = u64::MAX;
+            self.remake_rows();
         }
         revealed
     }
@@ -272,7 +272,7 @@ impl Editor {
                 .folds
                 .follow(&old, &[change_between(&old.text(), &new.text())], new),
         }
-        self.rows_key.0 = u64::MAX;
+        self.remake_rows();
     }
 }
 

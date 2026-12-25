@@ -31254,3 +31254,222 @@ fn a_run_configuration_is_recorded_and_its_profile_shown(cx: &mut TestAppContext
     assert_eq!(asked.borrow()[..], [ProfileRequest::Stop(profile)]);
     cx.update(|_, cx| finish_profile("acme", profile, Ok(found.clone()), cx));
 }
+
+/// The comparison of the active tab.
+fn active_diff(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<crate::diff_tab::DiffTab> {
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| workspace.active_diff(cx).unwrap())
+}
+
+#[gpui::test]
+fn the_active_file_is_compared_with_what_was_saved_of_it(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("compare-saved", &["a.txt"]);
+    let path = folder.0.join("a.txt");
+    let lines: Vec<String> = (0..200).map(|line| format!("line {line}")).collect();
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+    });
+    cx.run_until_parked();
+    let document = workspace.read_with(cx, |it, cx| it.active_text_file(cx).unwrap().1);
+    let replace = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
+        document.update(cx, |document, cx| {
+            let at = document.buffer().text().find(from).unwrap();
+            document.replace(&[(at..at + from.len(), to)], cx);
+        });
+        cx.run_until_parked();
+    };
+    replace("line 2\n", "line two\nnew\n", cx);
+    replace("line 150\n", "", cx);
+
+    cx.dispatch_action(CompareWithSaved);
+    let diff = active_diff(&workspace, cx);
+    let blocks = |cx: &mut gpui::VisualTestContext| diff.read_with(cx, |it, _| it.blocks.clone());
+    assert_eq!(blocks(cx), [[2..3, 2..4], [150..151, 151..151]]);
+    let title = workspace.read_with(cx, |it, cx| it.area.pane.read(cx).active_title().cloned());
+    let title = title.unwrap();
+    assert!(title.ends_with("a.txt (Saved ↔ Edited)"), "{title}");
+
+    // Going from change to change, around; and both sides scroll.
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        diff.read_with(cx, |diff, cx| {
+            let editor = diff.editors[1].read(cx);
+            let head = editor.selection().head();
+            let line = editor.buffer().offset_to_point(head).unwrap().line;
+            let scrolled = diff.editors.each_ref().map(|it| it.read(cx).scrolled().y);
+            assert_eq!(scrolled[0], scrolled[1]);
+            (line, scrolled[0] > gpui::px(0.0))
+        })
+    };
+    assert_eq!(state(cx), (2, false));
+    cx.dispatch_action(NextChange);
+    assert_eq!(state(cx), (151, true));
+    cx.dispatch_action(NextChange);
+    assert_eq!(state(cx), (2, false));
+    cx.dispatch_action(PreviousChange);
+    assert_eq!(state(cx), (151, true));
+
+    // What is typed in the file is compared, and what is saved of it.
+    replace("line 0\n", "zero\n", cx);
+    assert_eq!(blocks(cx)[0], [0..1, 0..1]);
+    document.update(cx, |document, cx| document.mark_saved(cx));
+    cx.run_until_parked();
+    assert_eq!(blocks(cx), [] as [[std::ops::Range<usize>; 2]; 0]);
+    let saved = diff.read_with(cx, |it, cx| it.editors[0].read(cx).buffer().text());
+    assert!(saved.starts_with("zero\n"));
+    // Asked for again, it is the tab there is.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.area.pane.read(cx).tab_count())
+    };
+    let count = tabs(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+        workspace.compare_with_saved(window, cx);
+    });
+    assert_eq!(
+        (active_diff(&workspace, cx), tabs(cx)),
+        (diff.clone(), count)
+    );
+    // Nothing is typed in the comparison itself.
+    cx.simulate_input("typed");
+    assert!(!document.read_with(cx, |it, _| it.is_modified()));
+}
+
+#[gpui::test]
+fn what_is_the_same_stays_beside_itself_while_the_text_changes(cx: &mut TestAppContext) {
+    use crate::{DiffContent, DiffSide};
+    let (workspace, cx) = open_workspace(cx);
+    // The lines of the left side are wider than its editor, and those of the other are not.
+    let wide = "word ".repeat(100);
+    let old: Vec<String> = (0..300).map(|line| format!("{line} {wide}")).collect();
+    let text = format!("a\nb\nc\n{}", old.join("\n"));
+    let document = cx.new(|_| xm_editor::Document::new(xm_text::Buffer::from(text.as_str())));
+    let side = |content| DiffSide {
+        title: "".into(),
+        path: "a.txt".into(),
+        content,
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        let sides = [
+            DiffContent::Text(old.join("\n")),
+            DiffContent::Edited(document.clone()),
+        ];
+        workspace.open_diff(sides.map(side), window, cx);
+    });
+    let diff = active_diff(&workspace, cx);
+    let editors = diff.read_with(cx, |diff, _| diff.editors.clone());
+    let row_height = cx.update(|window, cx| {
+        let window = window.window_handle().window_id();
+        xm_editor::EditorOptions::of_window(window, None, cx).line_height
+    });
+    // Where the rows of a line of the left side and its own on the right side start, and how
+    // far down both are scrolled, in rows.
+    let state = |left: usize, right: usize, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let rows = [(0, left), (1, right)].map(|(side, line): (usize, usize)| {
+            editors[side].read_with(cx, |editor, _| {
+                (
+                    editor.row_of(line),
+                    (editor.scrolled().y / row_height).round(),
+                )
+            })
+        });
+        assert_eq!(rows[0], rows[1]);
+        rows[0]
+    };
+    // What was added before the first line is in view.
+    assert_eq!(state(0, 3, cx), (3, 0.0));
+    let scroll = |side: usize, x: f32, rows: f32, cx: &mut gpui::VisualTestContext| {
+        editors[side].update(cx, |editor, cx| {
+            editor.scroll_to(gpui::point(gpui::px(x), row_height * rows), cx);
+        });
+        cx.run_until_parked();
+    };
+    scroll(1, 0.0, 100.0, cx);
+    assert_eq!(state(200, 203, cx), (203, 100.0));
+    // Lines added above what is in view move the one they are added to, as in any editor, and
+    // the other with it.
+    document.update(cx, |document, cx| document.replace(&[(0..0, "x\ny\n")], cx));
+    assert_eq!(state(200, 205, cx), (205, 100.0));
+    // Wrapped, a line takes the same rows on both; and those above it on one side only.
+    for editor in &editors {
+        editor.update(cx, |editor, cx| editor.toggle_word_wrap(cx));
+    }
+    let (row, _) = state(200, 205, cx);
+    assert!(row > 600, "{row}");
+    for editor in &editors {
+        editor.update(cx, |editor, cx| editor.toggle_word_wrap(cx));
+    }
+    state(200, 205, cx);
+
+    // The narrower side does not take the wider one back when it goes down.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let sides = [old.join("\n"), "short\n".repeat(300)];
+        workspace.open_diff(sides.map(|it| side(DiffContent::Text(it))), window, cx);
+    });
+    let diff = active_diff(&workspace, cx);
+    let editors = diff.read_with(cx, |diff, _| diff.editors.clone());
+    for (side, across, rows) in [(0, 200.0, 10.0), (1, 0.0, 20.0)] {
+        editors[side].update(cx, |editor, cx| {
+            editor.scroll_to(gpui::point(gpui::px(across), row_height * rows), cx);
+        });
+        cx.run_until_parked();
+    }
+    let scrolled = editors.map(|it| it.read_with(cx, |editor, _| editor.scrolled()));
+    let down = row_height * 20.0;
+    let expected = [200.0, 0.0].map(|across| gpui::point(gpui::px(across), down));
+    assert_eq!(scrolled, expected);
+}
+
+#[gpui::test]
+fn a_file_that_is_not_in_a_version_or_not_text_is_said_so(cx: &mut TestAppContext) {
+    use crate::{DiffContent, DiffSide};
+    let (workspace, cx) = open_workspace(cx);
+    let side = |path: &str, content| DiffSide {
+        title: "A version".into(),
+        path: path.into(),
+        content,
+    };
+    let text = |text: &str| DiffContent::Text(text.into());
+    let open = |old, new, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_diff([old, new], window, cx);
+        });
+        let diff = active_diff(&workspace, cx);
+        let message = diff.read_with(cx, |diff, cx| diff.message(cx));
+        let is_said = cx.debug_bounds("diff-message").is_some();
+        assert_eq!(message.is_some(), is_said);
+        let title = workspace.read_with(cx, |workspace, cx| {
+            let pane = workspace.area.pane.read(cx);
+            pane.active_title().unwrap().to_string()
+        });
+        let blocks = diff.read_with(cx, |diff, _| diff.blocks.len());
+        (title, blocks, message.map(String::from).unwrap_or_default())
+    };
+    let (_, blocks, message) = open(side("a", DiffContent::Nothing), side("a", text("x\ny")), cx);
+    assert_eq!((blocks, message.as_str()), (1, ""));
+    let (_, blocks, message) = open(side("a", text("x")), side("a", DiffContent::Nothing), cx);
+    assert_eq!((blocks, message.as_str()), (1, ""));
+    let renamed = open(side("d/a", text("x")), side("d/b", text("x")), cx);
+    assert_eq!(renamed, ("a ↔ b".into(), 0, "".into()));
+    let (.., message) = open(side("a", DiffContent::Nothing), side("a", text("")), cx);
+    assert_eq!(message, "The file is new, and empty.");
+    let (.., message) = open(side("a", text("")), side("a", text("")), cx);
+    assert_eq!(message, "The file is empty in both versions.");
+    let not_text = DiffContent::NotShown("it is not text".into());
+    let (_, blocks, message) = open(side("a", text("x")), side("a", not_text), cx);
+    assert_eq!((blocks, message.as_str()), (0, "A version: it is not text"));
+    // The keyboard is in what is drawn: commands go through it.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, cx| it.area.pane.read(cx).tab_count())
+    };
+    let before = tabs(cx);
+    cx.dispatch_action(CloseActiveTab);
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), before - 1);
+}

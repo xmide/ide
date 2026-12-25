@@ -17,6 +17,8 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 use xm_text::Buffer;
 
+use crate::comparison::DrawnRows;
+
 /// The byte columns of `line` at which a new row begins, in order: none for a line that
 /// fits in `width` cells. A row has at least one character, however narrow `width` is.
 ///
@@ -175,6 +177,11 @@ pub(crate) struct WrapMap {
     /// The lines that have such a row after their own: what features put after them is
     /// drawn there when it does not fit in their last. In order; none of them is hidden.
     below: Vec<usize>,
+    /// The lines that have empty rows before all of theirs, and how many: what keeps two
+    /// texts side by side. In order; none of them is hidden.
+    gaps: Vec<(usize, usize)>,
+    /// How many empty rows there are after the last line. They count as rows of it.
+    tail: usize,
 }
 
 impl WrapMap {
@@ -231,7 +238,62 @@ impl WrapMap {
             starts,
             above: with_above,
             below: with_below,
+            gaps: Vec::new(),
+            tail: 0,
         }
+    }
+
+    /// The same with so many empty rows before each line of `gaps`, in order, but for those
+    /// that are hidden, and `tail` after the last.
+    pub(crate) fn with_gaps(mut self, gaps: &[(usize, usize)], tail: usize) -> Self {
+        let is_drawn = |line: usize| {
+            let next = self.starts.get(line + 1);
+            next.is_some_and(|next| *next > self.starts[line])
+        };
+        let gaps = gaps
+            .iter()
+            .filter(|(line, rows)| *rows > 0 && is_drawn(*line));
+        self.gaps = gaps.copied().collect();
+        self.tail = tail;
+        let (mut added, mut gaps) = (0, self.gaps.iter().peekable());
+        for (line, start) in self.starts.iter_mut().enumerate() {
+            *start += added;
+            if let Some((_, rows)) = gaps.next_if(|(at, _)| *at == line) {
+                added += rows;
+            }
+        }
+        *self.starts.last_mut().expect("one more than lines") += tail;
+        self
+    }
+
+    /// How many empty rows are before those of `line`.
+    fn gap(&self, line: usize) -> usize {
+        let at = self.gaps.binary_search_by_key(&line, |(line, _)| *line);
+        at.map_or(0, |at| self.gaps[at].1)
+    }
+
+    /// How many are after those of `line`.
+    fn tail_of(&self, line: usize) -> usize {
+        match line + 2 == self.starts.len() {
+            true => self.tail,
+            false => 0,
+        }
+    }
+
+    /// Whether `row` is one that is left empty.
+    pub(crate) fn is_gap(&self, row: usize) -> bool {
+        if row >= self.row_count() || (self.gaps.is_empty() && self.tail == 0) {
+            return false;
+        }
+        let line = self.starts.partition_point(|start| *start <= row) - 1;
+        row < self.starts[line] + self.gap(line) || row >= self.row_count() - self.tail
+    }
+
+    /// The rows of `line`, those that are left empty not counted.
+    pub(crate) fn rows_with_texts(&self, line: usize) -> DrawnRows {
+        let above = usize::from(self.has_above(line));
+        let own = self.rows_of(line) + usize::from(self.has_below(line));
+        DrawnRows { above, own }
     }
 
     /// Whether `line` has a row after its own that is not of the text.
@@ -245,12 +307,13 @@ impl WrapMap {
             return false;
         }
         let line = self.starts.partition_point(|start| *start <= row) - 1;
-        self.has_below(line) && row + 1 == self.starts[line + 1]
+        self.has_below(line) && row + 1 + self.tail_of(line) == self.starts[line + 1]
     }
 
-    /// Whether `row` is not of the text: [`Self::is_above`] or [`Self::is_below`].
+    /// Whether `row` is not of the text: [`Self::is_above`], [`Self::is_below`] or
+    /// [`Self::is_gap`].
     pub(crate) fn is_extra(&self, row: usize) -> bool {
-        self.is_above(row) || self.is_below(row)
+        self.is_above(row) || self.is_below(row) || self.is_gap(row)
     }
 
     /// Whether `line` has a row before its own that is not of the text.
@@ -264,7 +327,7 @@ impl WrapMap {
             return false;
         }
         let line = self.starts.partition_point(|start| *start <= row) - 1;
-        self.has_above(line) && row == self.starts[line]
+        self.has_above(line) && row == self.starts[line] + self.gap(line)
     }
 
     /// How many rows the whole text is.
@@ -276,13 +339,14 @@ impl WrapMap {
     /// its last. For a hidden line it is the row of what comes after it.
     pub(crate) fn first_row(&self, line: usize) -> usize {
         let line = line.min(self.starts.len() - 2);
-        self.starts[line] + usize::from(self.has_above(line))
+        self.starts[line] + self.gap(line) + usize::from(self.has_above(line))
     }
 
     /// How many rows the text of `line` is.
     pub(crate) fn rows_of(&self, line: usize) -> usize {
         let line = line.min(self.starts.len() - 2);
         let extra = usize::from(self.has_above(line)) + usize::from(self.has_below(line));
+        let extra = extra + self.gap(line) + self.tail_of(line);
         self.starts[line + 1] - self.starts[line] - extra
     }
 
@@ -296,7 +360,7 @@ impl WrapMap {
         let of_line = row - self.starts[line];
         (
             line,
-            of_line.saturating_sub(usize::from(self.has_above(line))),
+            of_line.saturating_sub(self.gap(line) + usize::from(self.has_above(line))),
         )
     }
 }
@@ -394,6 +458,32 @@ mod tests {
         assert_eq!(rows("cafe\u{301}s", 5), ["cafe\u{301}s"]);
         // A wide character that does not fit after the word carried with it.
         assert_eq!(rows("a bc日", 3), ["a ", "bc", "日"]);
+    }
+
+    #[test]
+    fn rows_are_left_empty_before_lines_and_after_the_last() {
+        // The second line wraps and has texts before and after it, the third is hidden, as
+        // the last is.
+        let rows = WrapMap::of_rows([1, 2, 1, 1, 1].into_iter(), &[2..3, 4..5], &[1], &[1]);
+        let gaps = [(0, 1), (1, 2), (2, 5), (3, 1), (4, 5)];
+        let rows = rows.with_gaps(&gaps, 2);
+        // The empty rows of a hidden line are not there, but those at the end are.
+        let is_gap = |row: usize| rows.is_gap(row);
+        let empty: Vec<usize> = (0..rows.row_count()).filter(|it| is_gap(*it)).collect();
+        assert_eq!(empty, [0, 2, 3, 8, 10, 11]);
+        assert_eq!(rows.row_count(), 12);
+        assert!(rows.is_above(4) && rows.is_below(7) && !rows.is_above(3));
+        let firsts = [0, 1, 3].map(|line| rows.first_row(line));
+        assert_eq!(firsts, [1, 5, 9]);
+        for (line, first) in [(0, 1), (1, 5), (3, 9)] {
+            assert_eq!(rows.line_at(first), (line, 0));
+        }
+        assert_eq!(rows.line_at(6), (1, 1));
+        let own = |line: usize| {
+            let rows = rows.rows_with_texts(line);
+            (rows.above, rows.own)
+        };
+        assert_eq!([0, 1, 2, 3].map(own), [(0, 1), (1, 3), (0, 0), (0, 1)]);
     }
 
     #[test]

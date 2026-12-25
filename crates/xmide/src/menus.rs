@@ -90,6 +90,7 @@ fn file(recent: &[RecentFolder]) -> Menu {
         MenuItem::action("Save", Save),
         MenuItem::action("Save As...", SaveAs),
         MenuItem::action("Save All", SaveAll),
+        MenuItem::action("Compare with Saved", CompareWithSaved),
         MenuItem::separator(),
         MenuItem::action("Close Tab", CloseActiveTab),
         MenuItem::action("Close Folder", CloseFolder),

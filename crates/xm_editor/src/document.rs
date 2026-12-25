@@ -48,6 +48,8 @@ pub enum DocumentEvent {
     Changed(Option<Vec<Change>>),
     /// [`Document::is_modified`] now answers differently.
     ModifiedChanged,
+    /// [`Document::saved`] is another text.
+    SavedChanged,
     /// A feature changed its markers in the gutter. See `markers.rs`.
     MarkersChanged,
     /// A feature changed how it decorates the text. See `decorations.rs`.
@@ -226,7 +228,11 @@ impl Document {
     /// Takes `saved` as the saved text: what was written to disk, which is not the current
     /// text if that was changed while it was being written.
     pub fn mark_saved_as(&mut self, saved: Buffer, cx: &mut Context<Self>) {
+        let is_another = self.saved != saved;
         self.change(cx, |document| document.saved = saved);
+        if is_another {
+            cx.emit(DocumentEvent::SavedChanged);
+        }
     }
 
     /// Takes `text` as the document's text and as the saved one: for when the file was
@@ -238,6 +244,7 @@ impl Document {
         let before = self.before_change();
         let old = self.buffer.text();
         let difference = difference(&old, text);
+        let saved = self.saved.clone();
         self.change(cx, |document| {
             if difference.is_some() {
                 document.buffer = Buffer::from(text);
@@ -251,6 +258,9 @@ impl Document {
             let changes = vec![change];
             self.move_markers(before, Some(&changes));
             cx.emit(DocumentEvent::Changed(Some(changes)));
+        }
+        if self.saved != saved {
+            cx.emit(DocumentEvent::SavedChanged);
         }
     }
 

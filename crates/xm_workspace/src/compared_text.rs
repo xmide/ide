@@ -17,10 +17,10 @@ use xm_theme::Color;
 const AROUND: usize = 3;
 
 /// Behind a line that was removed or added, and behind the words that differ in it.
-const REMOVED: Color = Color::Rgba(0xf8514926);
-const ADDED: Color = Color::Rgba(0x2ea04326);
-const REMOVED_WORDS: Color = Color::Rgba(0xf8514959);
-const ADDED_WORDS: Color = Color::Rgba(0x2ea04359);
+pub(crate) const REMOVED: Color = Color::Rgba(0xf8514926);
+pub(crate) const ADDED: Color = Color::Rgba(0x2ea04326);
+pub(crate) const REMOVED_WORDS: Color = Color::Rgba(0xf8514959);
+pub(crate) const ADDED_WORDS: Color = Color::Rgba(0x2ea04359);
 
 /// Whose the marks and the decorations of the text are.
 const OWNER: &str = "compared";
@@ -55,19 +55,24 @@ pub(crate) struct ComparedText {
     pub(crate) spans: Vec<HighlightSpan>,
 }
 
-/// A side, by its lines.
-struct Lines<'a> {
-    side: &'a Side,
+/// A text, by its lines.
+pub(crate) struct Lines<'a> {
+    text: &'a str,
+    spans: &'a [HighlightSpan],
     /// Where each starts, and one past the end of the text.
     starts: Vec<usize>,
 }
 
 impl<'a> Lines<'a> {
-    fn of(side: &'a Side) -> Self {
-        let breaks = side.text.match_indices('\n').map(|(at, _)| at + 1);
+    pub(crate) fn new(text: &'a str, spans: &'a [HighlightSpan]) -> Self {
+        let breaks = text.match_indices('\n').map(|(at, _)| at + 1);
         let starts = std::iter::once(0).chain(breaks);
-        let starts = starts.chain([side.text.len() + 1]).collect();
-        Self { side, starts }
+        let starts = starts.chain([text.len() + 1]).collect();
+        Self {
+            text,
+            spans,
+            starts,
+        }
     }
 
     fn count(&self) -> usize {
@@ -80,7 +85,7 @@ impl<'a> Lines<'a> {
     }
 
     /// Where the lines are, without the last line break.
-    fn ranges(&self, lines: &Range<usize>) -> Range<usize> {
+    pub(crate) fn ranges(&self, lines: &Range<usize>) -> Range<usize> {
         match lines.is_empty() {
             true => 0..0,
             false => self.starts[lines.start]..self.starts[lines.end] - 1,
@@ -92,7 +97,10 @@ impl ComparedText {
     /// The two versions, whose line breaks are all `\n`. With no difference there is no text.
     pub(crate) fn new(before: &Side, after: &Side) -> Self {
         let blocks = compare(&before.text, &after.text, WhiteSpace::Counts);
-        let (old, new) = (Lines::of(before), Lines::of(after));
+        let (old, new) = (
+            Lines::new(&before.text, &before.spans),
+            Lines::new(&after.text, &after.spans),
+        );
         let mut this = Self::default();
         // The next line that was not shown, on each side: between blocks they are the same.
         let (mut old_at, mut new_at) = (0, 0);
@@ -170,8 +178,8 @@ impl ComparedText {
         for index in 0..count {
             let numbers = (Some(at.0 + index), Some(at.1 + index));
             debug_assert_eq!(
-                old.side.text[old.range(at.0 + index)],
-                new.side.text[new.range(at.1 + index)]
+                old.text[old.range(at.0 + index)],
+                new.text[new.range(at.1 + index)]
             );
             self.push(new, at.1 + index, LineKind::Same, numbers);
         }
@@ -188,11 +196,11 @@ impl ComparedText {
             self.text.push('\n');
         }
         let (at, range) = (self.text.len(), lines.range(line));
-        self.text.push_str(&lines.side.text[range.clone()]);
+        self.text.push_str(&lines.text[range.clone()]);
         self.kinds.push(kind);
         self.numbers.push(numbers);
         // The pieces do not overlap and are in order, so those of the line are together.
-        let spans = &lines.side.spans;
+        let spans = lines.spans;
         let first = spans.partition_point(|span| span.range.end <= range.start);
         let of_line = spans[first..].iter();
         let of_line = of_line.take_while(|span| span.range.start < range.end);

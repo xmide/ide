@@ -145,7 +145,7 @@ pub(crate) fn row_blocks(
 pub(crate) struct MapKey {
     document: u64,
     highlights: u64,
-    rows: (u64, Option<usize>, usize),
+    rows: u64,
     insets: u64,
     shown: Range<usize>,
 }
@@ -191,7 +191,7 @@ impl Editor {
         let key = MapKey {
             document: self.document_version,
             highlights: self.highlights_version,
-            rows: self.rows_key,
+            rows: self.rows_made,
             insets: self.insets_version,
             shown: shown.clone(),
         };
