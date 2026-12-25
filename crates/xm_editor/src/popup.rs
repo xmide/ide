@@ -19,6 +19,9 @@ pub(crate) enum Side {
     /// Below, if a popup this tall has the room. One that changes its size gives the
     /// largest, not to jump from one side to the other.
     Below(Pixels),
+    /// Below if there is this much room, or more than above in the editor: for a popup that
+    /// grows while it is used, which stays on that side whatever its size.
+    Kept(Pixels),
 }
 
 /// The line a popup is about and the room around it, in the window.
@@ -37,7 +40,22 @@ impl LinePlace {
     /// The tallest a popup can be in a window `height` tall and still not cover the line.
     pub(crate) fn max_height(&self, height: Pixels) -> Pixels {
         let (above, below) = (self.line.start, height - self.line.end);
-        (above.max(below) - MARGIN).max(px(0.0))
+        let room = match self.keeps_above(height) {
+            Some(true) => self.line.start - self.editor_top,
+            Some(false) => below - MARGIN,
+            None => above.max(below) - MARGIN,
+        };
+        room.max(px(0.0))
+    }
+
+    /// For a popup that keeps its side, whether that is above.
+    fn keeps_above(&self, height: Pixels) -> Option<bool> {
+        let Side::Kept(enough) = self.side else {
+            return None;
+        };
+        let above = self.line.start - self.editor_top;
+        let below = height - MARGIN - self.line.end;
+        Some(below < enough && below < above)
     }
 
     /// The top of a popup `popup` tall in a window `height` tall: on the side it prefers,
@@ -46,8 +64,13 @@ impl LinePlace {
     fn top(&self, popup: Pixels, height: Pixels) -> Pixels {
         let above = self.line.start - popup;
         let fits_below = |popup| self.line.end + popup <= height - MARGIN;
+        match self.keeps_above(height) {
+            Some(true) => return above,
+            Some(false) => return self.line.end,
+            None => {}
+        }
         let prefers_below = match self.side {
-            Side::Above => false,
+            Side::Above | Side::Kept(_) => false,
             Side::Below(tallest) => fits_below(popup.max(tallest)),
         };
         if prefers_below || (above < self.editor_top && fits_below(popup)) {
@@ -200,5 +223,21 @@ mod tests {
         // It stays on that side of the line, and by it, when it is shorter.
         assert_eq!(top(476.0, 30.0), 496.0);
         assert_eq!(top(477.0, 30.0), 447.0);
+
+        // One that keeps its side is on the same whatever its size, and fits there.
+        for (line, is_above) in [(60.0, false), (300.0, false), (476.0, false), (477.0, true)] {
+            let side = Side::Kept(px(100.0));
+            let place = LinePlace {
+                side,
+                ..place(line)
+            };
+            let tallest = f32::from(place.max_height(height));
+            for popup in [30.0, tallest] {
+                let top = f32::from(place.top(px(popup), height));
+                let expected = if is_above { line - popup } else { line + 20.0 };
+                assert_eq!(top, expected);
+                assert!(top >= 60.0 && top + popup <= 596.0, "{line}: {top}");
+            }
+        }
     }
 }

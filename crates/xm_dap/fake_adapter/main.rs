@@ -11,6 +11,7 @@
 //! - `--chatty`: once started, the adapter warns twice without ending the line (`output`
 //!   events), the program prints `hello` in two pieces, the adapter sends a telemetry
 //!   `output` event, and, once its question is answered, prints a line on its standard error.
+//! - `--no-hovers`: says that it does not answer `evaluate` for what the pointer is on.
 //! - `--stop=<file>:<line>`: once started, the program it debugs stops there (`stopped`,
 //!   in thread 1 of two, for a breakpoint), in `inner`, called from the first line of the
 //!   file in `outer`, called from `start`, which is in no file. Thread 2 is in `wait`,
@@ -35,7 +36,8 @@
 //!
 //! The frame `inner` has two scopes: `Locals`, with `count` and `point`, in which are `x`
 //! and `y`; and `Globals`, costly, with `LIMIT`. The other frames have `Locals` with
-//! `total`.
+//! `total`. Asked to `evaluate` something for a hover, it knows `count`, `point`, `point.x`
+//! and `total`, each in the frames that have it, and does not take `point.y`.
 //!
 //! Asked to `continue`, the program runs, and it says no more of it. Asked to `pause` it
 //! stops where it was. A step stops it again at once, in the same thread: `next` a line
@@ -123,6 +125,7 @@ fn main() {
                         "supportsHitConditionalBreakpoints": true,
                         "supportsLogPoints": true,
                         "supportTerminateDebuggee": true,
+                        "supportsEvaluateForHovers": !told("--no-hovers"),
                         "supportsTerminateRequest": told("--terminate"),
                     }),
                 };
@@ -270,6 +273,22 @@ fn main() {
                     _ => json!([]),
                 };
                 sender.respond(&message, Ok(json!({"variables": variables})));
+            }
+            Some("evaluate") => {
+                let arguments = &message["arguments"];
+                let expression = arguments["expression"].as_str().unwrap_or_default();
+                let result = match (arguments["frameId"].as_i64(), expression) {
+                    _ if arguments["context"] != "hover" => Value::Null,
+                    (Some(10), "count") => json!({"result": "3", "type": "int"}),
+                    (Some(10), "point") => json!({"result": "Point", "type": "Point",
+                        "variablesReference": 101}),
+                    (Some(10), "point.x") => json!({"result": "1"}),
+                    (Some(11 | 12), "total") => json!({"result": "7"}),
+                    _ => Value::Null,
+                };
+                let failure = json!({"message": "there is nothing called that"});
+                let result = Some(result).filter(|result| !result.is_null());
+                sender.respond(&message, result.ok_or(failure));
             }
             Some("echo") => sender.respond(&message, Ok(message["arguments"].clone())),
             Some("finish") => {

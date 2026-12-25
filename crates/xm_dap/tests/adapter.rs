@@ -144,7 +144,8 @@ fn an_adapter_is_started_in_its_folder_greeted_configured_talked_to_and_stopped(
     assert_eq!(name, "output");
     assert_eq!(body["output"].as_str(), folder().to_str());
     let greeting = json!({"clientID": "xmide", "clientName": "xmide", "adapterID": "fake",
-        "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path"});
+        "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
+        "supportsVariableType": true});
     let expected = json!({"command": "launch", "greeting": greeting,
         "arguments": {"program": "app", "stopOnEntry": true}});
     assert_eq!(body["data"], expected);

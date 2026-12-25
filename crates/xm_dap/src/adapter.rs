@@ -165,6 +165,7 @@ impl DebugAdapter {
             "linesStartAt1": true,
             "columnsStartAt1": true,
             "pathFormat": "path",
+            "supportsVariableType": true,
         });
         let configuration = spec.configuration;
         connection.request("initialize", arguments, move |answer| {

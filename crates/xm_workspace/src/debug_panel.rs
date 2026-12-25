@@ -29,14 +29,13 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AnyView, App, Context, ScrollHandle, SharedString, Subscription, WeakEntity,
-    Window, div, prelude::*, px, relative,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, ScrollHandle, SharedString, Stateful,
+    Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use xm_project::{Breakpoint, BreakpointId, BreakpointShown, DebugSessionId};
 
 use crate::debug_sessions::DebugSessionState;
 use crate::debug_stop::{DebugFrame, DebugThread};
-use crate::debug_variables::DebugVariables;
 use crate::icon_button::{no_row_button, row_button};
 use crate::{PanelButton, RunConfigurations, RunStatus, Workspace, breakpoints::breakpoint_says};
 use xm_icons::Icon;
@@ -507,24 +506,6 @@ impl DebugPanel {
     /// The variables of the frame chosen in the call stack: its scopes and, under each
     /// scope or variable that is open, what is in it. Empty unless the program is stopped.
     pub fn variables(&self, cx: &App) -> Vec<VariableRow> {
-        // Adapters give each thing a reference of its own, but nothing makes them.
-        const DEEPEST: usize = 64;
-        fn add(rows: &mut Vec<VariableRow>, all: &DebugVariables, reference: i64, depth: usize) {
-            for variable in all.children.get(&reference).into_iter().flatten() {
-                let holds = variable.reference != 0 && depth < DEEPEST;
-                let open = holds.then(|| all.children.contains_key(&variable.reference));
-                rows.push(VariableRow {
-                    depth,
-                    reference: variable.reference,
-                    open,
-                    name: variable.name.clone(),
-                    value: variable.value.clone(),
-                });
-                if open == Some(true) {
-                    add(rows, all, variable.reference, depth + 1);
-                }
-            }
-        }
         let workspace = self.workspace.upgrade();
         let Some(stop) = workspace.as_ref().and_then(|it| it.read(cx).debug_stop()) else {
             return Vec::new();
@@ -541,46 +522,23 @@ impl DebugPanel {
                 value: String::new(),
             });
             if open {
-                add(&mut rows, all, scope.reference, 1);
+                rows.extend(all.rows_in(scope.reference, 1));
             }
         }
         rows
     }
 
-    /// A row of the variables: indented by its depth, with a mark if it can be opened,
-    /// which a click does, or closes it.
     fn render_variable_row(&self, index: usize, row: &VariableRow, cx: &App) -> AnyElement {
-        let colors = xm_theme::colors(cx);
-        let mark = match row.open {
-            Some(true) => "\u{25be}",
-            Some(false) => "\u{25b8}",
-            None => "",
-        };
         let reference = row.reference;
         let workspace = self.workspace.clone();
-        #[allow(clippy::cast_precision_loss)]
-        let indent = px(8.0 + 12.0 * row.depth as f32);
-        div()
-            .id(SharedString::from(format!("variable-{index}")))
-            .debug_selector(move || format!("variable-{index}"))
-            .pl(indent)
-            .pr_2()
-            .flex()
-            .gap_1()
-            .overflow_hidden()
+        let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.open_variables(reference, cx);
+            });
+        };
+        render_variable("variable", index, row, open, cx)
+            .px_2()
             .whitespace_nowrap()
-            .when(row.open.is_some(), |element| {
-                element
-                    .hover(|row| row.bg(colors.list_selection_background))
-                    .on_click(move |_, _, cx| {
-                        let _ = workspace.update(cx, |workspace, cx| {
-                            workspace.open_variables(reference, cx);
-                        });
-                    })
-            })
-            .child(div().w_3().flex_none().child(mark))
-            .child(row.name.clone())
-            .child(div().text_color(colors.text_muted).child(row.value.clone()))
             .into_any_element()
     }
 
@@ -793,6 +751,40 @@ impl DebugPanel {
             .child(remove)
             .into_any_element()
     }
+}
+
+/// A row of the variables, the `index`th of the list `name`: indented by its depth, with a
+/// mark if something is in it, which a click opens or closes with `open`.
+pub(crate) fn render_variable(
+    name: &'static str,
+    index: usize,
+    row: &VariableRow,
+    open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = xm_theme::colors(cx);
+    let mark = match row.open {
+        Some(true) => "\u{25be}",
+        Some(false) => "\u{25b8}",
+        None => "",
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let indent = px(12.0 * row.depth as f32);
+    let value = div().min_w_0().text_color(colors.text_muted);
+    div()
+        .id(SharedString::from(format!("{name}-{index}")))
+        .debug_selector(move || format!("{name}-{index}"))
+        .flex()
+        .gap_1()
+        .overflow_hidden()
+        .when(row.open.is_some(), |element| {
+            element
+                .hover(|row| row.bg(colors.list_selection_background))
+                .on_click(open)
+        })
+        .child(div().ml(indent).w_3().flex_none().child(mark))
+        .child(div().flex_none().child(row.name.clone()))
+        .child(value.child(row.value.clone()))
 }
 
 impl Render for DebugPanel {

@@ -15923,6 +15923,179 @@ fn the_call_stack_of_a_stopped_program_is_listed_and_a_frame_goes_to_its_line(
     assert_eq!(marked(cx), Vec::<usize>::new());
 }
 
+/// Has a debugger for `.card` files whose adapter is given `args`.
+fn declare_card_debugger(args: Vec<String>, cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, cx| {
+        let languages = cx.default_global::<LanguageIdRegistry>();
+        languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        let debugger = DeclaredDebugger {
+            owner: "cards".into(),
+            owner_name: "Cards".into(),
+            id: "card-debug".into(),
+            languages: vec!["card".into()],
+            program: fake_debug_adapter().to_string_lossy().into_owned(),
+            install: None,
+            args,
+            configurations: vec![DeclaredDebugConfiguration {
+                name: "Debug card".into(),
+                start: DebugStart::Launch,
+                arguments: std::rc::Rc::new(|_| serde_json::Value::Null),
+            }],
+            launch: DebugLaunchFields::default(),
+            attach: None,
+            ready: None,
+        };
+        cx.default_global::<DebuggerRegistry>().register(debugger);
+    });
+}
+
+/// Hover on a variable while the program is stopped: with an adapter that answers for it,
+/// or one whose variables are looked at instead.
+fn hover_says_what_a_variable_contains(name: &str, args: &[&str], cx: &mut TestAppContext) {
+    let folder = TestFolder::new(name, &["a.card", "notes.txt"]);
+    let real = folder.0.canonicalize().unwrap();
+    let a = real.join("a.card");
+    let evaluates = args.is_empty();
+    std::fs::write(&a, "total\ncount point.x point.y\nword\n").unwrap();
+    std::fs::write(real.join("notes.txt"), "count").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let mut args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    args.push(format!("--stop={}:3", a.display()));
+    declare_card_debugger(args, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&real, window, cx).unwrap();
+        workspace.open_file(&a, window, cx);
+    });
+    cx.run_until_parked();
+    let wait = |done: &dyn Fn(&mut gpui::VisualTestContext) -> bool,
+                cx: &mut gpui::VisualTestContext| {
+        let start = std::time::Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    };
+    let editor = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.active_editor(cx).unwrap())
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        editor(cx).read_with(cx, |editor, _| editor.hover_text())
+    };
+    // Asks about the character `column` of `line`.
+    let ask = |line: usize, column: usize, cx: &mut gpui::VisualTestContext| {
+        editor(cx).update(cx, |editor, cx| {
+            let place = xm_text::Point::new(line, column);
+            let place = editor.buffer().point_to_offset(place).unwrap();
+            editor.set_selections(xm_text::Selection::cursor(place).into(), cx);
+            editor.ask_hover_at_cursor(cx);
+        });
+    };
+    let says = |text: &'static str| {
+        move |cx: &mut gpui::VisualTestContext| shown(cx).as_deref() == Some(text)
+    };
+    // What there would be time for.
+    let nothing = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            assert_eq!(shown(cx), None);
+        }
+    };
+
+    // Nothing is debugged: nobody knows.
+    ask(1, 0, cx);
+    nothing(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debugging(window, cx)
+    });
+    let listed = |of: i64, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            let stop = workspace.debug_stop();
+            let parts = stop.and_then(|stop| stop.variables.children.get(&of));
+            parts.is_some_and(|parts| !parts.is_empty())
+        })
+    };
+    wait(&|cx| listed(100, cx), cx);
+
+    // Stopped: its value, also from the middle of its name, and that of a field on the
+    // name of the field.
+    ask(1, 2, cx);
+    wait(&says("count = 3"), cx);
+    ask(1, 6, cx);
+    wait(&says("point = Point"), cx);
+    // Its parts are asked for when it is opened, and it is closed again.
+    let row = |index: usize, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds(format!("hover-value-{index}").leak())
+    };
+    assert_eq!(row(1, cx), None);
+    let first = row(0, cx).expect("the value is drawn");
+    cx.simulate_click(first.center(), Modifiers::default());
+    wait(&|cx| row(2, cx).is_some(), cx);
+    assert!(says("point = Point")(cx));
+    if !evaluates {
+        // Known once it is listed.
+        ask(1, 12, cx);
+        nothing(cx);
+        workspace.update(cx, |workspace, cx| workspace.open_variables(101, cx));
+        wait(&|cx| listed(101, cx), cx);
+    }
+    ask(1, 12, cx);
+    wait(&says("point.x = 1"), cx);
+    // A field the adapter does not take as it is written is found in what it is of.
+    ask(1, 20, cx);
+    wait(&says("point.y = 2"), cx);
+    // What is of another frame has no value here, nor does a word that is no variable.
+    ask(0, 0, cx);
+    nothing(cx);
+    ask(2, 0, cx);
+    nothing(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.go_to_frame(1, 1, window, cx)
+    });
+    wait(&|cx| listed(110, cx), cx);
+    ask(0, 0, cx);
+    wait(&says("total = 7"), cx);
+
+    // Another frame, or the program going on, takes the value away.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.go_to_frame(1, 0, window, cx)
+    });
+    assert_eq!(shown(cx), None);
+    wait(&|cx| listed(100, cx), cx);
+    ask(1, 0, cx);
+    wait(&says("count = 3"), cx);
+    // Nor is there any in a file its debugger does not debug.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(real.join("notes.txt"), window, cx)
+    });
+    cx.run_until_parked();
+    ask(0, 0, cx);
+    nothing(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&a, window, cx)
+    });
+    cx.run_until_parked();
+    ask(1, 0, cx);
+    wait(&says("count = 3"), cx);
+    workspace.update(cx, |workspace, _| {
+        workspace.debug_control(DebugControl::Continue)
+    });
+    wait(&|cx| shown(cx).is_none(), cx);
+    workspace.update(cx, |workspace, cx| workspace.stop_debug_sessions(cx));
+}
+
+#[gpui::test]
+fn hover_on_a_variable_of_the_stopped_program_says_its_value(cx: &mut TestAppContext) {
+    hover_says_what_a_variable_contains("debug-hover", &[], cx);
+}
+
+#[gpui::test]
+fn hover_finds_the_value_among_the_listed_variables_if_the_adapter_cannot(cx: &mut TestAppContext) {
+    hover_says_what_a_variable_contains("debug-hover-listed", &["--no-hovers"], cx);
+}
+
 #[gpui::test]
 fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_tabs(
     cx: &mut TestAppContext,

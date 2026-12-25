@@ -338,6 +338,7 @@ impl Workspace {
             top = in_file.filter(|_| stop.thread == Some(thread));
         }
         self.ask_scopes();
+        self.hide_value(cx);
         cx.notify();
         if !self.show_line(&file, line, window, cx) || top == Some(index) {
             return;
@@ -426,6 +427,7 @@ impl Workspace {
 
     /// Takes away the mark of the line the program was stopped on, if there is one.
     pub(crate) fn clear_stopped_line(&mut self, cx: &mut Context<Self>) {
+        self.hide_value(cx);
         let Some(file) = self.stopped_line.take() else {
             return;
         };

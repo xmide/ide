@@ -48,6 +48,7 @@ mod custom_editors;
 mod debug_attach;
 mod debug_builds;
 mod debug_control;
+mod debug_hover;
 mod debug_panel;
 mod debug_sessions;
 mod debug_stop;
@@ -810,6 +811,8 @@ pub struct Workspace {
     debug_choices: Vec<xm_project::DebugChoice>,
     /// The file that has the mark of the line the program being debugged is stopped on.
     stopped_line: Option<std::path::PathBuf>,
+    /// The editor whose hover popup was last given the value of a variable.
+    value_shown: Option<gpui::WeakEntity<Editor>>,
     /// The roots this workspace has in the model of the tests.
     test_roots: test_explorer::TestRoots,
     /// The roots this workspace has among the run configurations.
@@ -1067,6 +1070,7 @@ impl Workspace {
             selected_debug_session: None,
             debug_choices: Vec::new(),
             stopped_line: None,
+            value_shown: None,
             chosen_frame_line: None,
             ended_debug_channels: Vec::new(),
             test_roots: test_explorer::TestRoots::default(),

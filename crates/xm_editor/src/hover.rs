@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, MouseMoveEvent, Pixels, ScrollHandle, SharedString,
-    Subscription, Task, Window, deferred, div, prelude::*, px,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, MouseMoveEvent, Pixels, ScrollHandle,
+    SharedString, Subscription, Task, Window, deferred, div, prelude::*, px,
 };
 use xm_markdown::{CodeHighlighter, Look, Markdown, Shown, is_for_the_system, link_tooltip};
 use xm_text::Selection;
@@ -40,6 +40,9 @@ pub const HOVER_DELAY: Duration = Duration::from_millis(400);
 
 /// The tallest the popup is, even with more room. What does not fit is scrolled.
 const MAX_HEIGHT: Pixels = px(400.0);
+
+/// The room under the line that is enough for a popup with a view: some eight rows.
+const ROOM_FOR_VIEW: Pixels = px(200.0);
 
 /// The most lines of an answer that are shown: all are laid out each time the editor is
 /// drawn, so one without an end would stop it.
@@ -71,6 +74,8 @@ struct Answer {
     text: String,
     /// The text, read, if it is Markdown.
     markdown: Option<Markdown>,
+    /// What is drawn instead of the text, if whoever answered draws it.
+    view: Option<AnyView>,
 }
 
 /// Where an editor is with hover.
@@ -378,6 +383,36 @@ impl Editor {
         self.hover.place == Some(place) && !self.hover.own && self.add_answer(text, true, cx)
     }
 
+    /// Like [`Self::show_hover`], with a `view` that is drawn over the other answers;
+    /// `text` is what it says. For what changes while it is shown.
+    pub fn show_hover_view(
+        &mut self,
+        place: usize,
+        text: &str,
+        view: AnyView,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.hover.place != Some(place) || self.hover.own {
+            return false;
+        }
+        let answer = Answer {
+            text: text.to_owned(),
+            markdown: None,
+            view: Some(view),
+        };
+        // Asked twice for the same place, it can be answered twice.
+        self.hover.answers.retain(|answer| answer.view.is_none());
+        self.hover.answers.insert(0, answer);
+        cx.notify();
+        true
+    }
+
+    /// Takes the views away from the hover popup, which stays if it has something else.
+    pub fn remove_hover_views(&mut self, cx: &mut Context<Self>) {
+        self.hover.answers.retain(|answer| answer.view.is_none());
+        cx.notify();
+    }
+
     /// Shows one more answer, unless it is empty. Returns whether it does.
     fn add_answer(&mut self, text: &str, markdown: bool, cx: &mut Context<Self>) -> bool {
         let text = text.trim();
@@ -400,7 +435,12 @@ impl Editor {
             self.hover._code_colours = Some(again);
         }
         let markdown = markdown.then(|| Markdown::new(&text, cx));
-        self.hover.answers.push(Answer { text, markdown });
+        let view = None;
+        self.hover.answers.push(Answer {
+            text,
+            markdown,
+            view,
+        });
         cx.notify();
         true
     }
@@ -446,7 +486,18 @@ impl Editor {
         let line_text = self.buffer.line_text(place.line).ok()?;
         let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
         let (row, x) = self.row_place(place.line, place.column, &line_text, &measure);
-        let place = self.line_place(row, x, Side::Above);
+        // A view can grow under the pointer: it does so downwards, and the popup does not
+        // go to another side then.
+        let side = match self
+            .hover
+            .answers
+            .iter()
+            .any(|answer| answer.view.is_some())
+        {
+            true => Side::Kept(ROOM_FOR_VIEW),
+            false => Side::Above,
+        };
+        let place = self.line_place(row, x, side);
 
         let colors = xm_theme::colors(cx);
         let font = window.text_style().font();
@@ -461,6 +512,10 @@ impl Editor {
         for answer in &self.hover.answers {
             if !lines.is_empty() {
                 lines.push(div().h(LINE_HEIGHT));
+            }
+            if let Some(view) = &answer.view {
+                lines.push(div().child(view.clone()));
+                continue;
             }
             match &answer.markdown {
                 Some(markdown) => {
@@ -622,6 +677,26 @@ mod tests {
         assert_eq!(popup.size.height, MAX_HEIGHT);
         assert!(lines.height > MAX_HEIGHT * 2.0);
         assert_eq!(cx.debug_bounds("hover-lines").unwrap().size, lines);
+    }
+
+    #[gpui::test]
+    fn a_view_is_over_the_answers_and_can_be_taken_away(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor("a word", cx);
+        editor.update(cx, |editor, cx| {
+            let view = |cx: &mut Context<Editor>| AnyView::from(cx.new(|_| gpui::Empty));
+            let shown = view(cx);
+            assert!(!editor.show_hover_view(2, "word = 1", shown, cx));
+            editor.ask_hover(2, cx);
+            assert!(editor.show_hover(2, "a noun", cx));
+            let (late, shown) = (view(cx), view(cx));
+            assert!(!editor.show_hover_view(0, "a = 1", late, cx));
+            assert!(editor.show_hover_view(2, "word = 1", shown, cx));
+            let again = view(cx);
+            assert!(editor.show_hover_view(2, "word = 1", again, cx));
+            assert_eq!(editor.hover_text().unwrap(), "word = 1\n\na noun");
+            editor.remove_hover_views(cx);
+            assert_eq!(editor.hover_text().unwrap(), "a noun");
+        });
     }
 
     #[gpui::test]

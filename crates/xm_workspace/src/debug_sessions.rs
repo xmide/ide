@@ -1042,7 +1042,12 @@ impl DebugSession {
     /// Whether it stops in `file`, named as by `Workspace::debug_place` and written in
     /// `language`: a language of its debugger, and a file inside the folder it runs in.
     fn stops_in(&self, language: &str, file: &Path) -> bool {
-        file.starts_with(&self.root) && self.languages.iter().any(|id| id == language)
+        file.starts_with(&self.root) && self.debugs(language)
+    }
+
+    /// Whether `language` is one of its debugger's.
+    pub(crate) fn debugs(&self, language: &str) -> bool {
+        self.languages.iter().any(|id| id == language)
     }
 }
 

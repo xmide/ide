@@ -22,6 +22,7 @@ impl Workspace {
     ) {
         // The servers must have the text the place is in.
         self.sync_documents(cx);
+        self.request_value(editor, place, cx);
         let view = editor.entity_id();
         let of_view = |file: &&crate::file_tab::OpenFile| file.views.contains(&view);
         let Some(file) = self.open_files.iter().find(of_view) else {
