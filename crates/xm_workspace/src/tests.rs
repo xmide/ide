@@ -27289,6 +27289,65 @@ fn a_remote_session_with_a_split_comes_back_whole_whichever_file_is_read_first(
     }
 }
 
+/// A folder of another machine is left while its session is coming back, and another is
+/// opened, whose session comes back too: the first has nothing to do with it.
+#[gpui::test]
+fn a_remote_folder_that_is_left_does_not_touch_the_session_of_the_next(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "left-session",
+        &["one/x.txt", "two/kept.txt", "two/new.txt"],
+    );
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let sessions = TestFolder::new("left-session-sessions", &[]);
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (one, two) = (root.join("one"), root.join("two"));
+    // Each with a file that is gone, which takes longer to be sure of.
+    for (folder, name) in [(&one, "x.txt"), (&two, "kept.txt")] {
+        let mut session = xm_project::Session::default();
+        let tab = |name: &str| xm_project::SessionTab::File {
+            file: folder.join(name),
+        };
+        session.tabs = vec![tab(name), tab("gone.txt")];
+        session.save_there(&sessions.0, "ssh:test", folder).unwrap();
+    }
+    let saved = |folder: &std::path::Path| -> Vec<String> {
+        let saved = xm_project::Session::load_there(&sessions.0, "ssh:test", folder).unwrap();
+        let files = saved.tabs.iter().filter_map(xm_project::SessionTab::file);
+        let names = files.map(|file| file.file_name().unwrap().display().to_string());
+        names.collect()
+    };
+    let (workspace, cx) = open_new_window(cx);
+    let open_folder = |folder: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        let files = std::sync::Arc::new(SlowFiles::elsewhere(cx.executor()));
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_remote_folder(files, "test", folder, window, cx)
+        });
+        while workspace.read_with(cx, |workspace, _| workspace.project.is_none()) {
+            pass_time(50, cx);
+        }
+        assert!(at_once(opened).is_ok());
+        assert!(workspace.read_with(cx, |it, _| it.restoring_session));
+    };
+    open_folder(&one, cx);
+    cx.dispatch_action(CloseFolder);
+    cx.run_until_parked();
+    assert_eq!(saved(&one), ["x.txt", "gone.txt"]);
+
+    open_folder(&two, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(two.join("new.txt"), window, cx)
+    });
+    for _ in 0..40 {
+        pass_time(50, cx);
+        workspace.update(cx, |workspace, cx| workspace.save_session(cx));
+        assert!(saved(&two).contains(&"kept.txt".to_owned()));
+    }
+    assert_eq!(saved(&one), ["x.txt", "gone.txt"]);
+    let mut now = saved(&two);
+    now.sort();
+    assert_eq!(now, ["kept.txt", "new.txt"]);
+}
+
 #[gpui::test]
 fn a_file_is_shown_though_the_window_that_asked_for_it_is_closed(cx: &mut TestAppContext) {
     let folder = TestFolder::new("asked-elsewhere", &["quick.txt", "slow.txt"]);

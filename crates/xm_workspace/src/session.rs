@@ -208,7 +208,7 @@ impl Workspace {
         let there = files_there(self.files.clone(), folder.clone(), files);
         let there = cx.background_spawn(there);
         self.restoring_session = true;
-        cx.spawn_in(window, async move |this, cx| {
+        self.remote_session = Some(cx.spawn_in(window, async move |this, cx| {
             let there = there.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.restoring_session = false;
@@ -220,8 +220,7 @@ impl Workspace {
                 this.restore_session(window, cx);
                 this.session_files = None;
             });
-        })
-        .detach();
+        }));
     }
 
     /// Gives the tab showing `view`, one that is not for a file, what it is opened again

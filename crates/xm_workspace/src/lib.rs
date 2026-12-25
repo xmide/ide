@@ -975,6 +975,9 @@ pub struct Workspace {
     /// While the files of the last time are being opened again: not the time to write down
     /// what is open.
     restoring_session: bool,
+    /// Asking another machine which files of its folder's session are there, to open them.
+    /// Dropped with the folder: the next one has its own.
+    remote_session: Option<gpui::Task<()>>,
     /// The window is closing, with those detached from it: what was open stays written down
     /// as it was, not as its windows go one by one.
     closing: bool,
@@ -1238,6 +1241,7 @@ impl Workspace {
             rename_edit: None,
             edit_preview: None,
             restoring_session: false,
+            remote_session: None,
             closing: false,
             session_files: None,
             place_writer: None,

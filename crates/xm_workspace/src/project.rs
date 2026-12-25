@@ -611,6 +611,9 @@ impl Workspace {
     /// The window has no folder any more, once its session is written down. The tabs stay.
     pub(crate) fn leave_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_session(cx);
+        // If it was still coming back, what is written down of it stays as it is.
+        self.remote_session = None;
+        self.restoring_session = false;
         self.project = None;
         // The window is of this machine again: whoever calls this closes its tabs.
         if self.machine.take().is_some() {
