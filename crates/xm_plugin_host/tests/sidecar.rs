@@ -138,6 +138,24 @@ fn a_sidecar_is_killed_on_request_and_the_rest_when_the_manager_is_dropped() {
     assert_eq!(run_to_end(second, &events).2, None);
 }
 
+#[test]
+fn a_sidecar_that_is_interrupted_can_go_on_until_it_is_killed() {
+    let (mut sidecars, events) = sidecars();
+    let printed = |events: &Receiver<SidecarEvent>| match events.recv_timeout(TIMEOUT) {
+        Ok(SidecarEvent::Output { bytes, .. }) => String::from_utf8(bytes).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let deaf = "trap 'echo no' INT; echo ready; while :; do sleep 0.05; done";
+    let id = sidecars.start(&shell(deaf)).unwrap();
+    assert_eq!(printed(&events), "ready\n");
+    sidecars.interrupt(id);
+    assert_eq!(printed(&events), "no\n");
+    sidecars.kill(id);
+    assert_eq!(run_to_end(id, &events).2, None);
+    // It ended: there is nobody to ask.
+    sidecars.interrupt(id);
+}
+
 /// Whether a process with this id exists.
 fn alive(pid: &str) -> bool {
     let probe = std::process::Command::new("kill")

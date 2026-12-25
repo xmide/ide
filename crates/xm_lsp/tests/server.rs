@@ -34,11 +34,11 @@ impl<F: Fn() + Clone + Send + Sync + 'static> Programs for BeforeKilling<F> {
         let mut command = Command::new(program);
         command.args(args).current_dir(folder);
         let first = self.0.clone();
-        let before_kill = move || {
+        let there = move |_| {
             first();
             Ok(())
         };
-        Program::start_command(command, program, Some(Box::new(before_kill)))
+        Program::start_command(command, program, Some(Box::new(there)))
     }
 }
 

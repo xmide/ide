@@ -98,6 +98,18 @@ enum Process {
 }
 
 impl Process {
+    /// Asks it and what it started to end, where it runs.
+    fn interrupt(&self) {
+        match self {
+            Self::Here(child) => xm_process::interrupt_tree(child),
+            // As when it is ended.
+            Self::There(program) => {
+                let program = program.clone();
+                thread::spawn(move || program.interrupt());
+            }
+        }
+    }
+
     /// Ends it and what it started, where it runs.
     fn kill(&mut self) {
         match self {
@@ -266,6 +278,14 @@ impl Sidecars {
     pub fn close_stdin(&self, id: SidecarId) {
         if let Some(running) = lock(&self.running).get_mut(&id) {
             running.stdin.take();
+        }
+    }
+
+    /// Asks a sidecar and the processes it started to end, as Ctrl-C does in a terminal: it
+    /// can write what it has first, or go on. Nothing happens if it already ended.
+    pub fn interrupt(&self, id: SidecarId) {
+        if let Some(running) = lock(&self.running).get(&id) {
+            running.child.interrupt();
         }
     }
 

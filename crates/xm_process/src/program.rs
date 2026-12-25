@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
-use crate::{kill_tree, own_group};
+use crate::{interrupt_tree, kill_tree, own_group};
 
 /// How long a program has to end after it was told to before it is ended by force
 /// ([`Program::kill_later`]).
@@ -91,14 +91,23 @@ struct Shared {
     stopping: AtomicBool,
     /// What went wrong, for [`Exit::error`]. The first thing that did.
     failure: Mutex<Option<String>>,
-    /// What ends it where it really runs, before its process here is ended.
-    before_kill: Option<BeforeKill>,
+    /// What ends it where it really runs, if that is not here.
+    there: Option<EndThere>,
 }
 
-/// What is done before the process of a program is ended, for one that only stands here
-/// for a program somewhere else: ends that one, or says why it could not, which is then
-/// what went wrong ([`Exit::error`]).
-pub type BeforeKill = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+/// How a program is ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// It is asked to, as with Ctrl-C ([`Program::interrupt`]).
+    Interrupt,
+    /// By force ([`Program::kill`]).
+    Kill,
+}
+
+/// Ends a program that runs somewhere else, for which a process stands here, with those it
+/// started. By force, it is done before the process here is ended, and why it could not be
+/// is what went wrong ([`Exit::error`]).
+pub type EndThere = Box<dyn Fn(End) -> Result<(), String> + Send + Sync>;
 
 /// Where programs are started: this machine ([`LocalPrograms`]), or another one that is
 /// reached through a program of this one. Whatever starts a program of the user's
@@ -160,15 +169,15 @@ impl Program {
     }
 
     /// Starts `command`, which is known to the user as `program`, with pipes for its
-    /// input and output. `before_kill` is for a command that stands for a program
-    /// somewhere else.
+    /// input and output. `there` is for a command that stands for a program somewhere
+    /// else.
     ///
     /// # Errors
     /// If the command cannot be run.
     pub fn start_command(
         mut command: Command,
         program: &str,
-        before_kill: Option<BeforeKill>,
+        there: Option<EndThere>,
     ) -> Result<(Self, Pipes), StartError> {
         command
             .stdin(Stdio::piped())
@@ -181,7 +190,7 @@ impl Program {
             // The system says the same of a folder that is not there; and what is missing
             // of a command that stands for the program is not the program.
             not_found: error.kind() == ErrorKind::NotFound
-                && before_kill.is_none()
+                && there.is_none()
                 && command.get_current_dir().is_none_or(Path::is_dir),
         })?;
         // All three were asked for just above.
@@ -198,7 +207,7 @@ impl Program {
             stderr_read: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             failure: Mutex::default(),
-            before_kill,
+            there,
         });
         Ok((Self { shared }, pipes))
     }
@@ -224,6 +233,25 @@ impl Program {
         lock(&self.shared.failure).get_or_insert(reason);
     }
 
+    /// Asks the process and those it started to end, as Ctrl-C does in a terminal, if it is
+    /// still running: it can write what it has first, or go on. One that runs somewhere else
+    /// is asked there, which takes a moment.
+    pub fn interrupt(&self) {
+        let process = lock(&self.shared.process);
+        if process.exited {
+            return;
+        }
+        match &self.shared.there {
+            // Not under the lock, as when it is ended. That it could not be is not what the
+            // program ends of: it goes on.
+            Some(end) => {
+                drop(process);
+                let _ = end(End::Interrupt);
+            }
+            None => interrupt_tree(&process.child),
+        }
+    }
+
     /// Ends the process and those it started, if it is still running. Its output closes
     /// with it, which is how its end gets noticed.
     pub fn kill(&self) {
@@ -231,7 +259,7 @@ impl Program {
             return;
         }
         // Not under the lock: it may take a moment, and the program may end meanwhile.
-        if let Some(Err(why)) = self.shared.before_kill.as_ref().map(|end| end()) {
+        if let Some(Err(why)) = self.shared.there.as_ref().map(|end| end(End::Kill)) {
             self.fail(why);
         }
         let mut process = lock(&self.shared.process);

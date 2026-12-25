@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::process::Stdio;
 
-use xm_process::{Pipes, Program, Programs, StartError, is_variable, token};
+use xm_process::{End, Pipes, Program, Programs, StartError, is_variable, token};
 
 use crate::Connection;
 
@@ -72,6 +72,16 @@ rm -f {file}
     )
 }
 
+/// What interrupts the group noted in `file`, as Ctrl-C does in a terminal.
+fn interrupt_script(file: &str) -> String {
+    format!(
+        r#"p=$(cat {file} 2>/dev/null) || exit 0
+kill -s INT -- "-$p" 2>/dev/null
+exit 0
+"#
+    )
+}
+
 /// Starts programs on the machine of a connection.
 pub struct SshPrograms {
     connection: Connection,
@@ -109,6 +119,8 @@ impl Programs for SshPrograms {
         }
         let file = format!("\"${{TMPDIR:-/tmp}}/xmide-program-{}\"", token());
         let mut script = format!("cd -- {} || exit 126\n", quoted(folder));
+        // Interrupted with the program, the shell still says how that one ended.
+        script += "trap xmide_interrupted=1 INT\n";
         // Where it runs, for whoever stops it: the shell leads the group of all it starts.
         script += &format!("(umask 077; echo $$ > {file})\n");
         for (name, value) in env {
@@ -118,7 +130,11 @@ impl Programs for SshPrograms {
             .chain(args.iter().map(String::as_str))
             .collect();
         let words: Vec<_> = words.into_iter().map(quoted).collect();
-        script += &format!("{}\ncode=$?\nrm -f {file}\nexit $code\n", words.join(" "));
+        // One that it started may go on after an interrupt, and has to be found to be stopped.
+        script += &format!(
+            "{}\ncode=$?\n[ -n \"$xmide_interrupted\" ] || rm -f {file}\nexit $code\n",
+            words.join(" ")
+        );
         let mut command = self.connection.ssh(&[]);
         command.arg(line(&script));
 
@@ -126,10 +142,14 @@ impl Programs for SshPrograms {
             self.connection.clone(),
             self.connection.destination().to_string(),
         );
-        let stop = stop_script(&file);
-        let before_kill = move || {
+        let (interrupt, stop) = (interrupt_script(&file), stop_script(&file));
+        let there = move |end| {
+            let script = match end {
+                End::Interrupt => &interrupt,
+                End::Kill => &stop,
+            };
             let mut ssh = connection.ssh(&[]);
-            ssh.arg(line(&stop))
+            ssh.arg(line(script))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -140,7 +160,7 @@ impl Programs for SshPrograms {
                 )),
             }
         };
-        Program::start_command(command, program, Some(Box::new(before_kill)))
+        Program::start_command(command, program, Some(Box::new(there)))
     }
 }
 
@@ -312,6 +332,31 @@ mod tests {
         program.kill();
         let exit = program.wait_for_exit();
         assert_eq!((exit.requested, exit.error), (true, None));
+        assert_eq!(running(&mark), 0);
+
+        // Interrupted, it can do something first, and how it ends is known.
+        let script = "trap 'echo written; exit 4' INT; echo ready; while :; do sleep 0.1; done";
+        let args_of = ["-c".to_owned(), script.to_owned()];
+        let started_one = programs.start("sh", &args_of, &[], &server.folder);
+        let (program, mut pipes) = started_one.unwrap();
+        let mut ready = [0; 6];
+        pipes.stdout.read_exact(&mut ready).unwrap();
+        program.interrupt();
+        let mut printed = String::new();
+        pipes.stdout.read_to_string(&mut printed).unwrap();
+        assert_eq!(printed, "written\n");
+        assert_eq!(program.wait_for_exit().code, Some(4));
+
+        // One that it started and goes on is still ended with it.
+        let args_of = ["-c".to_owned(), format!("{mark} & echo ready; wait")];
+        let started_one = programs.start("sh", &args_of, &[], &server.folder);
+        let (program, mut pipes) = started_one.unwrap();
+        pipes.stdout.read_exact(&mut ready).unwrap();
+        program.interrupt();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(running(&mark) >= 1, "it goes on there");
+        program.kill();
+        assert_eq!(program.wait_for_exit().error, None);
         assert_eq!(running(&mark), 0);
 
         // The connection goes first: it cannot be stopped there, and its end says so.

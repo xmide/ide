@@ -96,6 +96,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "spawn-background",
             "write-stdin",
             "close-stdin",
+            "interrupt",
             "kill"
         ]
     );

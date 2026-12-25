@@ -51,6 +51,12 @@ interface process {
     /// ended.
     close-stdin: func(process: process-id);
 
+    /// Asks a process and the processes it started to end, as Ctrl-C does in a terminal
+    /// (decision-94): they get the signal SIGINT. One that handles it, as a profiler or a
+    /// server, can write what it has first, or go on: `kill` it then. Its exit is reported
+    /// whenever it ends. Does nothing if it already ended, nor on Windows, for now.
+    interrupt: func(process: process-id);
+
     /// Stops a process and the processes it started. Its exit is still reported. Does
     /// nothing if it already ended.
     kill: func(process: process-id);

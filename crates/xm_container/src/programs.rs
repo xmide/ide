@@ -11,19 +11,21 @@
 use std::path::Path;
 use std::process::Command;
 
-use xm_process::{Pipes, Program, Programs, StartError, is_variable, token};
+use xm_process::{End, Pipes, Program, Programs, StartError, is_variable, token};
 
 use crate::Docker;
 
 /// Goes to `$1`, notes where it runs in `$2`, and runs the rest of its words: how they
-/// end is how it ends.
+/// end is how it ends, also when all are interrupted (`trap`, which is not for the words).
+/// Then the file is left: one of those it started may go on, and be ended with [`STOP`].
 const RUN: &str = r#"cd -- "$1" || exit 126
 file=${TMPDIR:-/tmp}/$2
 shift 2
+trap xmide_interrupted=1 INT
 (umask 077; echo $$ > "$file")
 "$@"
 code=$?
-rm -f "$file"
+[ -n "$xmide_interrupted" ] || rm -f "$file"
 exit $code"#;
 
 /// Ends by force the group noted in `$1`, or the process alone. No file: it ended by
@@ -32,6 +34,11 @@ const STOP: &str = r#"file=${TMPDIR:-/tmp}/$1
 p=$(cat "$file" 2>/dev/null) || exit 0
 kill -s KILL -- "-$p" 2>/dev/null || kill -s KILL "$p" 2>/dev/null
 rm -f "$file""#;
+
+/// Interrupts the group noted in `$1`, as Ctrl-C does in a terminal.
+const INTERRUPT: &str = r#"p=$(cat "${TMPDIR:-/tmp}/$1" 2>/dev/null) || exit 0
+kill -s INT -- "-$p" 2>/dev/null
+exit 0"#;
 
 /// What a terminal in a container is: notes where it runs in `$1`, goes to `$2` and
 /// becomes the shell `$3`, or with none the one the container names in `SHELL`, or bash
@@ -139,8 +146,12 @@ impl Programs for ContainerPrograms {
         command.arg(program).args(args);
 
         let (docker, container) = (self.docker.clone(), self.container.clone());
-        let before_kill = move || {
-            let stopped = docker.exec(&container, STOP, &[&file], None);
+        let there = move |end| {
+            let script = match end {
+                End::Interrupt => INTERRUPT,
+                End::Kill => STOP,
+            };
+            let stopped = docker.exec(&container, script, &[&file], None);
             match stopped {
                 Ok(stopped) if stopped.status.success() => Ok(()),
                 _ => Err(
@@ -149,7 +160,7 @@ impl Programs for ContainerPrograms {
                 ),
             }
         };
-        Program::start_command(command, program, Some(Box::new(before_kill)))
+        Program::start_command(command, program, Some(Box::new(there)))
     }
 }
 
@@ -293,6 +304,31 @@ mod tests {
         program.kill();
         let exit = program.wait_for_exit();
         assert_eq!((exit.requested, exit.error), (true, None));
+        assert_eq!(running(&container, mark, |found| found == 0), 0);
+
+        // Interrupted, it can do something first, and how it ends is known.
+        let script = "trap 'echo written; exit 4' INT; echo ready; while :; do sleep 0.1; done";
+        let args_of = ["-c".to_owned(), script.to_owned()];
+        let started = programs.start("sh", &args_of, &[], Path::new("/"));
+        let (program, mut pipes) = started.unwrap();
+        let mut ready = [0; 6];
+        pipes.stdout.read_exact(&mut ready).unwrap();
+        program.interrupt();
+        let mut printed = String::new();
+        pipes.stdout.read_to_string(&mut printed).unwrap();
+        assert_eq!(printed, "written\n");
+        assert_eq!(program.wait_for_exit().code, Some(4));
+
+        // One that it started and goes on is still ended with it.
+        let args_of = ["-c".to_owned(), format!("{mark} & echo ready; wait")];
+        let started = programs.start("sh", &args_of, &[], Path::new("/"));
+        let (program, mut pipes) = started.unwrap();
+        pipes.stdout.read_exact(&mut ready).unwrap();
+        program.interrupt();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(running(&container, mark, |found| found == 1), 1);
+        program.kill();
+        assert_eq!(program.wait_for_exit().error, None);
         assert_eq!(running(&container, mark, |found| found == 0), 0);
 
         // The container goes first: it cannot be stopped there, and its end says so.

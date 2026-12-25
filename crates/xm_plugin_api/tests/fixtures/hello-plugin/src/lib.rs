@@ -327,6 +327,9 @@ static TEXTS: Mutex<Vec<(InstanceId, u64, u32)>> = Mutex::new(Vec::new());
 /// The last project the IDE asked the tests of.
 static PROJECT: Mutex<String> = Mutex::new(String::new());
 
+/// The process that writes when it is interrupted, while it was not.
+static WRITER: Mutex<Option<ProcessId>> = Mutex::new(None);
+
 /// What the processes started so far have printed, both outputs together.
 static PRINTED: Mutex<Vec<(ProcessId, Vec<u8>)>> = Mutex::new(Vec::new());
 
@@ -562,6 +565,18 @@ impl Plugin for Hello {
             // For the host's tests: a process that does not end by itself.
             // It prints its process id first, so a test can see whether it is still there.
             "run-sleep" => spawn("sh", &["-c", "echo $$; exec sleep 600"]).map(|_| ()),
+            // A process that writes what it has when it is asked to end; and asking it.
+            "run-writer" => {
+                let script = "trap 'echo written; exit 0' INT; echo ready; \
+                              while :; do sleep 0.05; done";
+                *WRITER.lock().unwrap() = Some(spawn("sh", &["-c", script])?);
+                Ok(())
+            }
+            "interrupt-writer" => {
+                let writer = WRITER.lock().unwrap().take().ok_or("it does not run")?;
+                process::interrupt(writer);
+                Ok(())
+            }
             // For the host's tests: what a plugin that fails looks like from outside.
             "crash" => panic!("the crash command always panics"),
             // For the host's tests: a plugin that never answers.

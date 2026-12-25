@@ -3,7 +3,8 @@
 //!
 //! For everything the IDE runs: language servers, debug adapters, the sidecars of plugins and
 //! the user's own programs. How a process is ended depends on the operating system; nothing
-//! outside this crate does. It is started after [`own_group`] and ended with [`kill_tree`].
+//! outside this crate does. It is started after [`own_group`], asked to end with
+//! [`interrupt_tree`] and ended with [`kill_tree`].
 //!
 //! Language servers and debug adapters are talked to in different protocols, but alike:
 //!
@@ -15,7 +16,7 @@ mod program;
 
 pub use frame::{Error, MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
 pub use program::{
-    BeforeKill, Exit, LocalPrograms, Pipes, Program, Programs, STOP_TIMEOUT, StartError,
+    End, EndThere, Exit, LocalPrograms, Pipes, Program, Programs, STOP_TIMEOUT, StartError,
 };
 
 use std::process::{Child, Command};
@@ -29,6 +30,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub fn own_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
+}
+
+/// Asks a process started after [`own_group`], and those it started that are still in its
+/// group, to end, as Ctrl-C does in a terminal: it can write what it has first, or go on.
+/// Returns at once. The process must not have been waited for, as with [`kill_tree`].
+#[cfg(unix)]
+pub fn interrupt_tree(child: &Child) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    if let Some(group) = group {
+        // Fails only if it has just ended by itself.
+        let _ = kill_process_group(group, Signal::INT);
+    }
 }
 
 /// Ends a process started after [`own_group`] and the processes it started, except those
@@ -89,6 +103,10 @@ pub fn is_variable(name: &str) -> bool {
 #[cfg(not(unix))]
 pub fn own_group(_command: &mut Command) {}
 
+/// Not done on this system yet: the process goes on until it is ended with [`kill_tree`].
+#[cfg(not(unix))]
+pub fn interrupt_tree(_child: &Child) {}
+
 /// Ends a process. Not done on this system yet: the processes it started go on.
 #[cfg(not(unix))]
 pub fn kill_tree(child: &mut Child) {
@@ -120,6 +138,24 @@ mod tests {
         output.read_to_string(&mut line).unwrap();
         assert!(killed.elapsed() < Duration::from_secs(20));
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn it_and_those_it_started_are_asked_to_end_and_can_do_something_first() {
+        let mut command = Command::new("sh");
+        // The one it starts says so too, and is in its group. Its `sleep` ends with it.
+        let one = "trap 'echo one; exit 0' INT; echo ready; while :; do sleep 0.05; done";
+        let script = format!("trap 'wait; echo both; exit 3' INT; sh -c \"{one}\"");
+        command.args(["-c", &script]);
+        own_group(&mut command);
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        interrupt_tree(&child);
+        output.read_to_string(&mut line).unwrap();
+        assert_eq!(line, "ready\none\nboth\n");
+        assert_eq!(child.wait().unwrap().code(), Some(3));
     }
 
     #[test]

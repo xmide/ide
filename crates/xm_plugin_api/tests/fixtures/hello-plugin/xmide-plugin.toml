@@ -57,6 +57,14 @@ id = "run-sleep"
 title = "Hello: Run sleep (test)"
 
 [[contributes.commands]]
+id = "run-writer"
+title = "Hello: Run what writes when it is interrupted (test)"
+
+[[contributes.commands]]
+id = "interrupt-writer"
+title = "Hello: Interrupt it (test)"
+
+[[contributes.commands]]
 id = "crash"
 title = "Hello: Crash (test)"
 

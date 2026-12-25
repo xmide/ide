@@ -304,6 +304,25 @@ fn a_plugin_with_the_capability_runs_processes_and_gets_their_output_and_exit() 
 }
 
 #[test]
+fn a_process_that_is_interrupted_writes_what_it_has() {
+    let (mut plugin, shown, events) = load(true);
+    plugin.run_command("run-writer").unwrap();
+    // Once it is ready for it.
+    match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+        SidecarEvent::Output { id, stream, bytes } => {
+            plugin.process_output(id, stream, &bytes).unwrap();
+        }
+        exited => panic!("{exited:?}"),
+    }
+    plugin.run_command("interrupt-writer").unwrap();
+    deliver_until_exit(&mut plugin, &events);
+    assert_eq!(
+        shown.try_recv().as_deref(),
+        Ok("The process printed \"ready\\nwritten\" and ended with Some(0)")
+    );
+}
+
+#[test]
 fn a_failed_plugin_is_not_given_process_events_and_its_processes_stop_with_it() {
     let (mut plugin, _shown, events) = load(true);
     plugin.run_command("run-sleep").unwrap();

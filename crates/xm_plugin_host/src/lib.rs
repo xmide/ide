@@ -1170,6 +1170,10 @@ impl bindings::xmide::plugin::process::Host for State {
         self.sidecars.close_stdin(process);
     }
 
+    fn interrupt(&mut self, process: u64) {
+        self.sidecars.interrupt(process);
+    }
+
     fn kill(&mut self, process: u64) {
         self.sidecars.kill(process);
     }

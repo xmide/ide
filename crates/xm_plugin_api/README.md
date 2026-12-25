@@ -489,8 +489,9 @@ What the process prints arrives in `handle_process_output(id, output, bytes)`, w
 is `Stdout` or `Stderr`. The bytes of one output come in order but split anywhere: collect them
 and cut the lines or messages yourself. `handle_process_exit(id, exit_code)` is the last call
 for a process; `exit_code` is `None` if it was killed. `process::close_stdin(id)` tells the
-process its input is over and `process::kill(id)` stops it. The IDE stops the processes of a
-plugin when the plugin stops.
+process its input is over, `process::interrupt(id)` asks it to end, as Ctrl-C does in a
+terminal, so that it can write what it has first, and `process::kill(id)` stops it, with the
+processes it started. The IDE stops the processes of a plugin when the plugin stops.
 
 The user can read what a process prints in a channel of its own in the Output panel. For one
 that is of no use to them, such as a tool the plugin asks what is in the project, start it with
@@ -1349,4 +1350,5 @@ away.
 | `process::spawn_background(options)` | The same, without a channel in the Output panel |
 | `process::write_stdin(id, bytes)` | Writes to its standard input |
 | `process::close_stdin(id)` | Closes its standard input |
+| `process::interrupt(id)` | Asks it to end, as Ctrl-C does |
 | `process::kill(id)` | Stops it |
