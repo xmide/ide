@@ -22,7 +22,7 @@ use crate::{
     run::{RunConfiguration, RunDebug},
     scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery, HistoryRequest,
-        Repository, RepositoryChanges, RepositoryId, SetEvent, VersionRequest,
+        HistoryTarget, Repository, RepositoryChanges, RepositoryId, SetEvent, VersionRequest,
     },
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
@@ -961,6 +961,13 @@ enum Request {
         targets: Vec<ActionTarget>,
         message: Option<String>,
     },
+    RunHistoryAction {
+        plugin_id: String,
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        target: HistoryTarget,
+    },
     ReadFileVersion {
         plugin_id: String,
         request: VersionRequest,
@@ -1546,6 +1553,25 @@ impl PluginRuntime {
         });
     }
 
+    /// Asks the plugin to do one of its actions to something of a history, as
+    /// [`Plugin::run_history_action`]. Its end is told as that of the others.
+    pub fn run_history_action(
+        &self,
+        plugin_id: &str,
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        target: HistoryTarget,
+    ) {
+        let _ = self.requests.send(Request::RunHistoryAction {
+            plugin_id: plugin_id.into(),
+            run,
+            repository,
+            action,
+            target,
+        });
+    }
+
     /// Asks the plugin what a file is in one of its versions, as
     /// [`Plugin::read_file_version`]. The answer is always told, once, as
     /// [`PluginEvent::FileVersionRead`], unless the plugin is unloaded meanwhile.
@@ -2110,6 +2136,25 @@ impl Plugins {
                 let asked = |plugin: &mut Plugin| {
                     let message = message.as_deref();
                     plugin.run_repository_action(run, repository, &action, &targets, message);
+                    Ok(())
+                };
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::RepositoryActionFinished {
+                        plugin_id,
+                        run,
+                        error: Some(error),
+                    });
+                }
+            }
+            Request::RunHistoryAction {
+                plugin_id,
+                run,
+                repository,
+                action,
+                target,
+            } => {
+                let asked = |plugin: &mut Plugin| {
+                    plugin.run_history_action(run, repository, &action, &target);
                     Ok(())
                 };
                 if let Err(error) = self.call(&plugin_id, asked) {

@@ -29,8 +29,8 @@ use xm_plugin_api::guest::{
     scm::{
         self, ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
         CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
-        HistoryRequest, LineCounts, NameKind, Repository, RepositoryChanges, RepositoryId,
-        RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest,
+        HistoryRequest, HistoryTarget, LineCounts, NameKind, Repository, RepositoryChanges,
+        RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest,
     },
     tab,
     tests::{self, TestItem, TestResult, TestState},
@@ -178,6 +178,15 @@ fn hands(with_joker: bool) -> ChangeSet {
             label: "With the Joker".into(),
             is_on: with_joker,
         }],
+    }
+}
+
+/// What is not the same after a game, or between two.
+fn changes_of(games: &[String]) -> ChangeSet {
+    ChangeSet {
+        id: games.join(" to "),
+        title: games.join(" to "),
+        ..hands(false)
     }
 }
 
@@ -1420,6 +1429,25 @@ impl Plugin for Hello {
         let is_there = path != "joker.greeting";
         scm::give_file_version(request, Ok(is_there.then_some(card.as_bytes())));
         scm::give_file_version(request, Ok(Some(b"said twice")));
+    }
+    fn run_history_action(
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        target: HistoryTarget,
+    ) {
+        guest::log(
+            LogLevel::Debug,
+            &format!("{action} in {repository}: {target:?}"),
+        );
+        match (action.as_str(), target) {
+            ("show" | "compare", HistoryTarget::Commits(games)) => {
+                scm::show_changes(repository, &changes_of(&games));
+                scm::finish_action(run, None);
+            }
+            ("crash", _) => panic!("the game fell off the table"),
+            _ => scm::finish_action(run, Some("the cards are too thick")),
+        }
     }
 
     /// A page is said to go on from its last game.

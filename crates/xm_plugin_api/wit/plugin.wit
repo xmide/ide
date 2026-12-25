@@ -98,7 +98,7 @@ world plugin {
     use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
-    use scm.{action-run, action-target, history-query, history-request, repository-changes, repository-id, version-request, set-event};
+    use scm.{action-run, action-target, history-query, history-request, history-target, repository-changes, repository-id, version-request, set-event};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
 
@@ -298,6 +298,11 @@ world plugin {
     /// returns, and says with `finish-action` when it has ended; if it crashes here, it has.
     /// Actions may be asked for while others are running.
     export run-repository-action: func(run: action-run, repository: repository-id, action: string, targets: list<action-target>, message: option<string>);
+
+    /// Asks the plugin to do one of the actions of its manifest to something of the history of a
+    /// repository (`on` is `commit`, `commits` or `name`). It ends as the others do, with
+    /// `finish-action`. To show what the commits changed, `show-changes` is called before that.
+    export run-history-action: func(run: action-run, repository: repository-id, action: string, target: history-target);
 
     /// Asks the plugin what a file of a repository is in one of its versions: `version` is the
     /// id of one it named there, and `path` is from the folder of the repository, with `/`.

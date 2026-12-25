@@ -386,6 +386,8 @@ mod tests {
                 on,
                 groups: Vec::new(),
                 button: None,
+                names: Vec::new(),
+                opens: false,
                 when_offered,
             };
             let actions = vec![
@@ -595,6 +597,8 @@ mod tests {
                 on: ActionOn::Message,
                 groups: Vec::new(),
                 button: None,
+                names: Vec::new(),
+                opens: false,
                 when_offered: false,
             };
             let model = cx.global_mut::<SourceControl>();

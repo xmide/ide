@@ -82,6 +82,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "open-repository",
             "repository-changed",
             "run-repository-action",
+            "run-history-action",
             "read-file-version",
             "read-history",
             "handle-change-set",

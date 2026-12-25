@@ -359,7 +359,17 @@ interface scm {
         end: u32,
     }
 
-    /// Says that an action that was asked for with `run-repository-action` has ended, or
+    /// What an action on the history is done to.
+    variant history-target {
+        /// The ids of the commits: one for an action on a commit, and two for one on commits,
+        /// the one that is further down in the history first.
+        commits(list<string>),
+        /// The id of a name that points at a commit.
+        name(string),
+    }
+
+    /// Says that an action that was asked for with `run-repository-action` or
+    /// `run-history-action` has ended, or
     /// with `error` why it failed, for the user: "Push: " and then this. Until then the IDE
     /// shows it as running. Ignored for one that has ended.
     ///

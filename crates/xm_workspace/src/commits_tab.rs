@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, DismissEvent, Div, Entity,
-    FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent, PathBuilder, Pixels, Point,
-    ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity,
-    Window, canvas, div, point, prelude::*, px, relative, uniform_list,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    PathBuilder, Pixels, Point, ScrollStrategy, SharedString, Stateful, Subscription,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, relative,
+    uniform_list,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -20,9 +21,12 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::custom_editors::CustomEditorView;
 use crate::icon_button::row_button;
+use crate::source_control_actions::{HistoryTarget, RunHistoryAction, run_history_action};
 use crate::{ContextMenu, ContextMenuItem, History, HistoryEvent, SourceControl, Workspace};
 
 const ROW_HEIGHT: Pixels = px(26.0);
+/// How high the part is that says all of a commit.
+const ABOUT_HEIGHT: Pixels = px(190.0);
 /// How wide a lane of the graph is, and how many are drawn: what is in others is cut off.
 const LANE: f32 = 14.0;
 const MOST_LANES: usize = 24;
@@ -34,6 +38,10 @@ const AHEAD: usize = 250;
 #[action(namespace = history, no_json)]
 struct ShowRepository(Arc<str>, PathBuf);
 
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = history, no_json)]
+struct CopyWords(String);
+
 pub(crate) struct CommitsTab {
     workspace: WeakEntity<Workspace>,
     /// Whose history it is: the provider and the folder.
@@ -44,6 +52,8 @@ pub(crate) struct CommitsTab {
     history: Option<Shown>,
     /// The commit that is chosen, by its id, and where it is if it was read.
     chosen: Option<(String, Option<usize>)>,
+    /// Another that is chosen with it, to compare the two.
+    second: Option<(String, usize)>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     menu: Option<(Entity<ContextMenu>, Subscription)>,
@@ -95,6 +105,7 @@ impl CommitsTab {
             name: String::new(),
             history: None,
             chosen: None,
+            second: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             menu: None,
@@ -158,6 +169,8 @@ impl CommitsTab {
             if let Some((id, Some(_))) = &self.chosen {
                 self.chosen = find(id).map(|at| (id.clone(), Some(at)));
             }
+            let second = self.second.take().filter(|_| self.chosen.is_some());
+            self.second = second.and_then(|(id, _)| find(&id).map(|at| (id, at)));
             // What was looked at stays where it is, unless it was the last one.
             if let Some((id, before)) = self.top.take().filter(|it| it.1 > 0)
                 && let Some(now) = find(&id)
@@ -201,16 +214,153 @@ impl CommitsTab {
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.commit(index, cx).map(|it| it.id.clone()) {
             self.chosen = Some((id, Some(index)));
-            // At the end it comes from. What is said of it may cover the last ones.
-            let is_above = self.top.as_ref().is_some_and(|it| index <= it.1);
-            let end = if is_above {
-                ScrollStrategy::Top
-            } else {
-                ScrollStrategy::Bottom
-            };
-            self.scroll.scroll_to_item(index, end);
+            self.second = None;
+            self.show_row(index);
             cx.notify();
         }
+    }
+
+    /// A click with the key held that adds to what is chosen, or takes one of two from it.
+    fn choose_too(&mut self, index: usize, cx: &mut Context<Self>) {
+        let first = self.chosen.as_ref().and_then(|it| it.1);
+        let second = self.second.as_ref().map(|it| it.1);
+        match (first, second) {
+            (Some(first), Some(second)) if index == second => self.choose(first, cx),
+            (Some(first), Some(second)) if index == first => self.choose(second, cx),
+            _ => self.choose_second(index, cx),
+        }
+    }
+
+    /// Chooses another commit beside the one that is chosen. Only if the provider can do
+    /// something to two.
+    fn choose_second(&mut self, index: usize, cx: &mut Context<Self>) {
+        let id = self.commit(index, cx).map(|it| it.id.clone());
+        let first = self.chosen.as_ref().and_then(|it| it.1);
+        if first.is_none_or(|it| it == index) || self.actions_on_commits(true, cx).is_empty() {
+            return self.choose(index, cx);
+        }
+        self.second = id.map(|id| (id, index));
+        self.show_row(index);
+        cx.notify();
+    }
+
+    /// The commits that are chosen, the one further down first.
+    fn chosen_commits(&self) -> Vec<String> {
+        let first = self.chosen.as_ref();
+        let first = first.and_then(|(id, at)| Some((at.as_ref()?, id)));
+        let second = self.second.as_ref().map(|(id, at)| (at, id));
+        let mut both: Vec<_> = first.into_iter().chain(second).collect();
+        both.sort_by(|a, b| b.0.cmp(a.0));
+        both.into_iter().map(|(_, id)| id.clone()).collect()
+    }
+
+    /// The first thing that can be done to what is chosen that shows what that changed.
+    fn opening(&self, cx: &App) -> Option<(SharedString, SharedString)> {
+        let count = self.chosen_commits().len();
+        let id = self.repository(cx).filter(|_| count > 0)?.id;
+        let mut actions = cx.global::<SourceControl>().commit_actions(id, count > 1);
+        let action = actions.find(|it| it.opens)?;
+        Some((action.id.clone(), action.title.clone()))
+    }
+
+    /// What the provider can do now to a commit, or to two: the id and the title of each.
+    fn actions_on_commits(&self, two: bool, cx: &App) -> Vec<(SharedString, SharedString)> {
+        let Some(id) = self.repository(cx).map(|it| it.id) else {
+            return Vec::new();
+        };
+        let actions = cx.global::<SourceControl>().commit_actions(id, two);
+        actions
+            .map(|it| (it.id.clone(), it.title.clone()))
+            .collect()
+    }
+
+    fn run(&mut self, asked: &RunHistoryAction, cx: &mut Context<Self>) {
+        if let Some(id) = self.repository(cx).map(|it| it.id) {
+            run_history_action(id, asked, cx);
+        }
+    }
+
+    /// Shows what the chosen commit changed, or what is not the same in the two.
+    fn open(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, _)) = self.opening(cx) {
+            let target = HistoryTarget::Commits(self.chosen_commits());
+            self.run(&RunHistoryAction { id, target }, cx);
+        }
+    }
+
+    /// The menu of what is chosen, or that of the names of a commit.
+    fn open_commit_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.chosen_commits();
+        let actions = self.actions_on_commits(ids.len() > 1, cx).into_iter();
+        let items = actions.map(|(id, title)| {
+            let target = HistoryTarget::Commits(ids.clone());
+            ContextMenuItem::new(title, RunHistoryAction { id, target })
+        });
+        let mut items: Vec<_> = items.collect();
+        let commit = self.chosen.as_ref().and_then(|it| self.commit(it.1?, cx));
+        if let Some(commit) = commit.filter(|_| ids.len() == 1) {
+            let message = [&*commit.summary, &*commit.body].join("\n\n");
+            let message = message.trim_end().to_owned();
+            items.push(ContextMenuItem::new(
+                "Copy Id",
+                CopyWords(commit.id.clone()),
+            ));
+            items.push(ContextMenuItem::new("Copy Message", CopyWords(message)));
+        }
+        self.open_menu(items, at, window, cx);
+    }
+
+    fn open_name_menu(
+        &mut self,
+        name: &CommitName,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = Vec::new();
+        if let Some(repository) = self.repository(cx).map(|it| it.id) {
+            let all = cx.global::<SourceControl>();
+            items.extend(all.name_actions(repository, name).map(|it| {
+                let (id, target) = (it.id.clone(), HistoryTarget::Name(name.id.clone()));
+                ContextMenuItem::new(it.title.clone(), RunHistoryAction { id, target })
+            }));
+        }
+        items.push(ContextMenuItem::new(
+            "Copy Name",
+            CopyWords(name.title.clone()),
+        ));
+        self.open_menu(items, at, window, cx);
+    }
+
+    /// A name with its menu: the one at `at` of those of a commit, in the part `place`.
+    fn render_name_of(
+        &self,
+        name: &CommitName,
+        (place, row, at): (&'static str, usize, usize),
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let its = name.clone();
+        let menu = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.open_name_menu(&its, event.position, window, cx);
+        });
+        let selector = format!("{place}-{row}-{at}");
+        render_name(name, &colors)
+            .debug_selector(|| selector)
+            .hover(|it| it.bg(colors.border))
+            .on_mouse_down(MouseButton::Right, menu)
+            .into_any_element()
+    }
+
+    /// Brings a row into view at the end it comes from: what is said of it may cover the last ones.
+    fn show_row(&self, index: usize) {
+        let is_above = self.top.as_ref().is_some_and(|it| index <= it.1);
+        let end = match is_above {
+            true => ScrollStrategy::Top,
+            false => ScrollStrategy::Bottom,
+        };
+        self.scroll.scroll_to_item(index, end);
     }
 
     /// Goes to a commit, reading on until it is there.
@@ -238,10 +388,17 @@ impl CommitsTab {
         let Some(last) = self.count().checked_sub(1) else {
             return;
         };
-        if event.keystroke.modifiers.modified() {
+        let extends = event.keystroke.modifiers == Modifiers::shift();
+        if event.keystroke.modifiers.modified() && !extends {
             return;
         }
-        let at = self.chosen.as_ref().and_then(|it| it.1);
+        if event.keystroke.key == "enter" {
+            cx.stop_propagation();
+            return self.open(cx);
+        }
+        let first = self.chosen.as_ref().and_then(|it| it.1);
+        let second = self.second.as_ref().map(|it| it.1);
+        let at = second.filter(|_| extends).or(first);
         let list = self.scroll.0.borrow().base_handle.bounds().size.height;
         let page = ((list / ROW_HEIGHT) as usize).saturating_sub(1).max(1);
         let next = match (event.keystroke.key.as_str(), at) {
@@ -254,7 +411,10 @@ impl CommitsTab {
             _ => return,
         };
         cx.stop_propagation();
-        self.choose(next.min(last), cx);
+        match extends {
+            true => self.choose_second(next.min(last), cx),
+            false => self.choose(next.min(last), cx),
+        }
     }
 
     /// Shows the history of another repository of the window.
@@ -262,12 +422,19 @@ impl CommitsTab {
         if (&owner, &root) != (&self.owner, &self.root) {
             (self.owner, self.root) = (owner, root);
             (self.history, self.chosen, self.top) = (None, None, None);
+            self.second = None;
+            self.menu = None;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             cx.notify();
         }
     }
 
-    fn open_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_repositories(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -276,13 +443,28 @@ impl CommitsTab {
             let show = ShowRepository(it.owner.clone(), it.root.clone());
             ContextMenuItem::new(name_of(it), show)
         });
-        let items = items.collect();
+        self.open_menu(items.collect(), at, window, cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        items: Vec<ContextMenuItem>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
         let menu = cx.new(|cx| ContextMenu::new(items, at, window, cx));
         let closed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.menu = None;
             this.focus.focus(window);
             cx.notify();
         });
+        // The press that opened it gives the keyboard to the tab after this.
+        let focus = menu.focus_handle(cx);
+        cx.defer_in(window, move |_, window, _| focus.focus(window));
         self.menu = Some((menu, closed));
         cx.notify();
     }
@@ -327,7 +509,7 @@ impl CommitsTab {
                     .hover(|it| it.bg(colors.list_selection_background))
                     .child(icon(Icon::ChevronDown, px(12.0), colors.text_muted))
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                        this.open_menu(event.position(), window, cx);
+                        this.open_repositories(event.position(), window, cx);
                     }))
             });
         let shown = self.history.as_ref().map(|it| it.history.read(cx));
@@ -367,9 +549,12 @@ impl CommitsTab {
         let colors = xm_theme::colors(cx);
         let row = self.history.as_ref()?.rows.get(index)?;
         let commit = self.commit(index, cx)?;
-        let is_chosen = self.chosen.as_ref().is_some_and(|it| it.1 == Some(index));
-        let names = commit.names.iter().take(4);
-        let names: Vec<_> = names.map(|name| render_name(name, &colors)).collect();
+        let is_first = self.chosen.as_ref().is_some_and(|it| it.1 == Some(index));
+        let is_chosen = is_first || self.second.as_ref().is_some_and(|it| it.1 == index);
+        let names = commit.names.iter().take(4).enumerate();
+        let names =
+            names.map(|(at, name)| self.render_name_of(name, ("commit-name", index, at), cx));
+        let names: Vec<_> = names.collect();
         let more = commit.names.len().saturating_sub(4);
         let more = (more > 0).then(|| muted(format!("+{more}"), &colors).flex_none());
         // They give way to the rest.
@@ -398,10 +583,26 @@ impl CommitsTab {
             .cursor_pointer()
             .when(is_chosen, |it| it.bg(colors.list_selection_background))
             .hover(|it| it.bg(colors.list_selection_background))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window);
-                this.choose(index, cx);
+                match (event.modifiers().secondary(), event.click_count()) {
+                    (true, _) => this.choose_too(index, cx),
+                    (false, 2) => this.open(cx),
+                    _ => this.choose(index, cx),
+                }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    // Of the two that are chosen it is the menu of both.
+                    let is_of_two = is_chosen && this.second.is_some();
+                    if !is_chosen || is_of_two && this.actions_on_commits(true, cx).is_empty() {
+                        this.choose(index, cx);
+                    }
+                    this.open_commit_menu(event.position, window, cx);
+                }),
+            )
             .child(render_graph(row.clone(), commit.is_head, &colors))
             .children(unsent)
             .children(names)
@@ -424,13 +625,30 @@ impl CommitsTab {
     /// All that is known of the chosen commit.
     fn render_chosen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = xm_theme::colors(cx);
-        let (id, at) = self.chosen.as_ref()?;
+        let Some((id, at)) = self.chosen.as_ref() else {
+            // It has its place from the start: the rows do not move under a second click.
+            let about = div().flex_none().h(ABOUT_HEIGHT).p_3();
+            let about = about.border_t_1().border_color(colors.surface_border);
+            let words = muted("Choose a commit to read all of it.".into(), &colors);
+            return (self.count() > 0).then(|| about.child(words).into_any_element());
+        };
+        let ids = self.chosen_commits();
+        // What Enter does, for who does not know.
+        let open = self.opening(cx).map(|(_, title)| {
+            let open = xm_theme::button(false, cx).id("commit-open");
+            let open = open.debug_selector(|| "commit-open".into()).flex_none();
+            let open = open.on_click(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window);
+                this.open(cx);
+            }));
+            open.child(div().max_w(px(220.0)).one_line(title))
+        });
         let commit = at.and_then(|at| self.commit(at, cx));
         let about = div()
             .id(SharedString::from(format!("commit-about-{id}")))
             .debug_selector(|| "commit-about".into())
             .flex_none()
-            .h(px(190.0))
+            .h(ABOUT_HEIGHT)
             .border_t_1()
             .border_color(colors.surface_border)
             .p_3()
@@ -438,6 +656,19 @@ impl CommitsTab {
             .flex_col()
             .gap_2()
             .overflow_y_scroll();
+        if let [old, new] = &ids[..] {
+            let of = |id: &String| {
+                let at = [*at, self.second.as_ref().map(|it| it.1)]
+                    .into_iter()
+                    .flatten();
+                let mut both = at.filter_map(|at| self.commit(at, cx));
+                let commit = both.find(|it| it.id == *id);
+                commit.map(|it| format!("{} {}", it.short_id, it.summary))
+            };
+            let lines = [old, new].map(|id| div().one_line(of(id).unwrap_or_default()));
+            let open = div().flex().children(open);
+            return Some(about.children(lines).child(open).into_any_element());
+        }
         let Some(commit) = commit else {
             let words = match self.is_sought(cx) {
                 true => format!("Looking for {id}…"),
@@ -476,14 +707,28 @@ impl CommitsTab {
             let line = div().flex().flex_wrap().gap_2();
             line.child(muted(title.into(), &colors)).children(parents)
         });
+        let names = commit.names.iter().enumerate();
+        let names =
+            names.map(|(at, name)| self.render_name_of(name, ("commit-about-name", 0, at), cx));
+        let names: Vec<_> = names.collect();
+        let names = (!names.is_empty()).then(|| div().flex().flex_wrap().gap_1().children(names));
         let id = div().flex().items_center().gap_1();
         let id = id.child(muted(commit.id.clone(), &colors)).child(copy);
         let about = about
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(commit.summary.clone()),
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(commit.summary.clone()),
+                    )
+                    .children(open),
             )
+            .children(names)
             .child(muted(format!("{who}, {when}"), &colors))
             .child(id)
             .children(parents)
@@ -635,7 +880,8 @@ impl Render for CommitsTab {
             if let Some(shown) = &this.history {
                 let (history, end) = (shown.history.clone(), range.end);
                 let chosen = this.chosen.as_ref().and_then(|it| it.1);
-                let used = chosen.map_or(0, |at| at + 1);
+                let second = this.second.as_ref().map(|it| it.1);
+                let used = chosen.max(second).map_or(0, |at| at + 1);
                 // Not while it is being drawn.
                 cx.defer(move |cx| {
                     history.update(cx, |history, cx| history.look_at(end, AHEAD, used, cx));
@@ -655,6 +901,10 @@ impl Render for CommitsTab {
             .on_action(cx.listener(|this, action: &ShowRepository, window, cx| {
                 this.show(action.0.clone(), action.1.clone(), cx);
                 this.focus.focus(window);
+            }))
+            .on_action(cx.listener(|this, asked: &RunHistoryAction, _, cx| this.run(asked, cx)))
+            .on_action(cx.listener(|_, CopyWords(words): &CopyWords, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
             }))
             .bg(colors.editor_background)
             .text_color(colors.text)
@@ -721,7 +971,9 @@ mod tests {
     use super::*;
     use crate::change_tabs::tests::{Asked, press};
     use crate::tests::{TestFolder, deck_provider, open_workspace, wait_until};
-    use crate::{HistoryRequest, SourceControlPanel, give_history};
+    use crate::{
+        ActionOn, ActionRun, HistoryRequest, ProviderAction, SourceControlPanel, give_history,
+    };
 
     /// The provider says that a repository has this history.
     fn holds(id: u64, history: Option<&str>, cx: &mut VisualTestContext) {
@@ -919,6 +1171,137 @@ mod tests {
         give("in 1: 500", line(1000, 3), None, &asked, cx);
         assert_eq!(chosen(&tab, cx), None);
         assert!(asked.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn what_is_done_to_commits_and_names_is_what_the_provider_says(cx: &mut TestAppContext) {
+        let (_folder, workspace, asked, cx) = open("history-actions", cx);
+        let can = |actions: &[(&str, ActionOn)], cx: &mut VisualTestContext| {
+            let action = |(id, on): &(&str, ActionOn)| ProviderAction {
+                id: (*id).to_owned().into(),
+                title: format!("Do {id}").into(),
+                on: *on,
+                groups: Vec::new(),
+                names: match *id {
+                    "switch" => vec![(NameKind::Branch, false)],
+                    _ => Vec::new(),
+                },
+                opens: matches!(*id, "abort" | "show" | "compare"),
+                button: None,
+                when_offered: *id == "abort",
+            };
+            let actions = actions.iter().map(action).collect();
+            cx.update(|_, cx| {
+                cx.global_mut::<SourceControl>()
+                    .set_actions("acme", actions);
+            });
+        };
+        let (commit, commits, name) = (ActionOn::Commit, ActionOn::Commits, ActionOn::Name);
+        let all = [
+            ("abort", commit),
+            ("show", commit),
+            ("revert", commit),
+            ("switch", name),
+            ("delete", name),
+            ("pull", ActionOn::Repository),
+        ];
+        can(&all, cx);
+        holds(1, Some("one"), cx);
+        cx.dispatch_action(crate::ShowRepositoryHistory);
+        let tab = tab(&workspace, cx);
+        let mut read = line(5, 4);
+        let name = |title: &str, is_current| CommitName {
+            id: format!("heads/{title}"),
+            title: title.into(),
+            kind: NameKind::Branch,
+            is_current,
+        };
+        read[0].names = vec![name("main", true)];
+        read[1].names = vec![name("side", false)];
+        give("in 1: 500", read, None, &asked, cx);
+        let right = |on: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let at = cx.debug_bounds(on).unwrap_or_else(|| panic!("no {on}"));
+            cx.simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::default());
+            cx.run_until_parked();
+            tab.read_with(cx, |tab, cx| tab.menu.as_ref().unwrap().0.read(cx).labels())
+        };
+        let copies = ["Copy Id", "Copy Message"].map(String::from);
+        let of_commit = [&["Do show".into(), "Do revert".into()][..], &copies].concat();
+
+        // The menu is that of the commit it is opened on, which is chosen.
+        assert_eq!(right("commit-2", cx), of_commit);
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(chosen(&tab, cx), Some(("c3".into(), true)));
+        assert_eq!(asked.take(), [r#"run 1 revert in 1 on Commits(["c3"])"#]);
+        // The first there is now is what opens one. The same is not begun twice.
+        press("commit-1", 2, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asked.take(), [r#"run 2 show in 1 on Commits(["c4"])"#]);
+        cx.update(|_, cx| crate::finish_repository_action("acme", ActionRun(2), None, cx));
+        press("commit-open", 1, cx);
+        assert_eq!(asked.take(), [r#"run 3 show in 1 on Commits(["c4"])"#]);
+        cx.update(|_, cx| crate::finish_repository_action("acme", ActionRun(3), None, cx));
+        // Of a name, those for its kind; what is under it is not chosen.
+        assert_eq!(right("commit-name-0-0", cx), ["Do delete", "Copy Name"]);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(chosen(&tab, cx), Some(("c4".into(), true)));
+        let of_side = ["Do switch", "Do delete", "Copy Name"];
+        assert_eq!(right("commit-about-name-0-0", cx), of_side);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(asked.take(), [r#"run 4 switch in 1 on Name("heads/side")"#]);
+        right("commit-name-1-0", cx);
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard()?.text());
+        assert_eq!(copied.as_deref(), Some("side"));
+
+        // Two are chosen only if something can be done to them.
+        let both = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            tab.read_with(cx, |tab, _| tab.chosen_commits())
+        };
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(both(cx), ["c3"]);
+        can(&[&all[..], &[("compare", commits)]].concat(), cx);
+        cx.simulate_keystrokes("up up shift-down shift-down");
+        assert_eq!(both(cx), ["c3", "c5"]);
+        cx.simulate_keystrokes("shift-end shift-down");
+        assert_eq!(both(cx), ["c2", "c5"]);
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(both(cx), ["c3", "c5"]);
+        assert_eq!(right("commit-0", cx), ["Do compare"]);
+        cx.simulate_keystrokes("escape enter");
+        assert_eq!(
+            asked.take(),
+            [r#"run 5 compare in 1 on Commits(["c3", "c5"])"#]
+        );
+        let at = cx.debug_bounds("commit-3").unwrap().center();
+        cx.simulate_click(at, Modifiers::secondary_key());
+        assert_eq!(both(cx), ["c2", "c5"]);
+        cx.simulate_click(at, Modifiers::secondary_key());
+        assert_eq!(both(cx), ["c5"]);
+        // The first of two is taken from them as well.
+        cx.simulate_click(at, Modifiers::secondary_key());
+        let first = cx.debug_bounds("commit-0").unwrap().center();
+        cx.simulate_click(first, Modifiers::secondary_key());
+        assert_eq!(both(cx), ["c2"]);
+        cx.simulate_keystrokes("home");
+        // One that is gone when the history is read again is not chosen any more.
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(both(cx), ["c4", "c5"]);
+        holds(1, Some("two"), cx);
+        give("in 1: 500", vec![line(5, 1).remove(0)], None, &asked, cx);
+        assert_eq!(both(cx), ["c5"]);
+        // One that changes something is never what opens a commit.
+        can(&all[2..], cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asked.take(), [""; 0]);
+        can(&all, cx);
+        // The menu of another is only for that one.
+        assert_eq!(right("commit-0", cx), of_commit);
     }
 
     #[gpui::test]

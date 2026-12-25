@@ -1587,6 +1587,41 @@ fn a_set_of_changes_is_shown_and_followed_until_its_page_is_closed() {
 }
 
 #[test]
+fn an_action_on_a_commit_or_a_name_ends_once_as_the_others_do() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let red = Path::new("/decks/red");
+    plugin.open_repository(1, red, ".deck").unwrap();
+    let mut run = |run, repository, action: &str, target: scm::HistoryTarget| {
+        let before = recorder.calls().len();
+        plugin.run_history_action(run, repository, action, &target);
+        recorder.calls().split_off(before)
+    };
+    let two = || scm::HistoryTarget::Commits(vec!["game-1".into(), "game-3".into()]);
+    let hands = r#"["hearts/queen.greeting", "score.greeting generated", "spades/ace.greeting"]"#;
+    let shown = [
+        r#"xmide.hello log LogLevel::Debug: compare in 1: HistoryTarget::Commits(["game-1", "game-3"])"#.to_owned(),
+        format!(r#"show game-1 to game-3 in 1: {hands} [("joker", false)]"#),
+        "action 1 ended: None".to_owned(),
+    ];
+    assert_eq!(run(1, 1, "compare", two()), shown);
+    let name = scm::HistoryTarget::Name("decks/half".into());
+    let taken = [
+        r#"xmide.hello log LogLevel::Debug: take in 1: HistoryTarget::Name("decks/half")"#,
+        r#"action 2 ended: Some("the cards are too thick")"#,
+    ];
+    assert_eq!(run(2, 1, "take", name), taken);
+    // Where there is no repository nothing is done.
+    assert_eq!(run(3, 7, "compare", two()), ["action 3 ended: None"]);
+    let ended = run(4, 1, "crash", two());
+    let ended: Vec<_> = ended.iter().filter(|it| it.starts_with("action")).collect();
+    assert!(
+        ended.len() == 1 && ended[0].starts_with("action 4 ended: Some("),
+        "{ended:?}"
+    );
+}
+
+#[test]
 fn the_history_of_a_repository_is_read_in_pages() {
     let (mut plugin, recorder) = load_fixture();
     plugin.activate().unwrap();

@@ -534,6 +534,8 @@ mod tests {
                 on: ActionOn::Lines,
                 groups: vec!["changes".into()],
                 button: None,
+                names: Vec::new(),
+                opens: false,
                 when_offered: false,
             };
             let all = cx.global_mut::<SourceControl>();

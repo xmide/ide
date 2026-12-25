@@ -137,6 +137,8 @@ mod tests {
             on,
             groups: Vec::new(),
             button: None,
+            names: Vec::new(),
+            opens: false,
             when_offered: false,
         };
         workspace.update_in(cx, |workspace, window, cx| {

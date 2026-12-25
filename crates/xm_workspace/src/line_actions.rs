@@ -301,6 +301,8 @@ mod tests {
             on: ActionOn::Lines,
             groups: groups.iter().map(ToString::to_string).collect(),
             button: None,
+            names: Vec::new(),
+            opens: false,
             when_offered,
         }
     }

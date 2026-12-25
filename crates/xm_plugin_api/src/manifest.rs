@@ -851,6 +851,25 @@ pub enum ScmActionOn {
     Upstream,
     /// Lines of a file that changed (decision-101): a block of them, or those that are selected.
     Lines,
+    /// A commit of the history (decision-105).
+    Commit,
+    /// Two commits that are chosen together, the same.
+    Commits,
+    /// A name that points at a commit, as a branch.
+    Name,
+}
+
+/// Which names of a history an action is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScmName {
+    /// The branch that the head is on.
+    CurrentBranch,
+    /// Any other.
+    Branch,
+    RemoteBranch,
+    Tag,
+    Other,
 }
 
 /// Something a provider of source control can do (decision-97).
@@ -862,6 +881,10 @@ pub struct ScmAction {
     pub on: ScmActionOn,
     /// The ids of the groups it is for; empty for all.
     pub groups: Vec<String>,
+    /// Which names it is for, if it is on one; empty for all.
+    pub names: Vec<ScmName>,
+    /// Whether Enter and a double click on a commit do it: it only shows something.
+    pub opens: bool,
     /// The icon of its button, one of [`ICONS`], if it has one.
     pub button: Option<String>,
     /// Only while the plugin says so (`offers` of `scm.set-repository`).
@@ -1533,6 +1556,10 @@ struct RawScmAction {
     on: ScmActionOn,
     #[serde(default)]
     groups: Vec<String>,
+    #[serde(default)]
+    names: Vec<ScmName>,
+    #[serde(default)]
+    opens: bool,
     button: Option<String>,
     #[serde(default)]
     when_offered: bool,
@@ -1545,7 +1572,7 @@ const MAX_ACTION_BUTTONS: usize = 4;
 fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, ManifestError> {
     let mut checked: Vec<ScmAction> = Vec::new();
     // By what they are done to: one for a file and one for its group may be the same thing.
-    let mut seen: [HashSet<String>; 7] = Default::default();
+    let mut seen: [HashSet<String>; 10] = Default::default();
     for (index, raw) in actions.into_iter().enumerate() {
         let field = |key: &str| format!("contributes.scm.actions[{index}].{key}");
         check_local_id(field("id"), &raw.id, &mut seen[raw.on as usize])?;
@@ -1555,6 +1582,14 @@ fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, Manif
         if !of_groups && !raw.groups.is_empty() {
             let message = "only an action on a group, a file or lines is for some groups";
             return Err(invalid(field("groups"), message));
+        }
+        if raw.on != ScmActionOn::Name && !raw.names.is_empty() {
+            let message = "only an action on a name is for some names";
+            return Err(invalid(field("names"), message));
+        }
+        if !matches!(raw.on, ScmActionOn::Commit | ScmActionOn::Commits) && raw.opens {
+            let message = "only an action on a commit or two opens what it is on";
+            return Err(invalid(field("opens"), message));
         }
         let of_a_row = of_files || raw.on == ScmActionOn::Repository;
         if !of_a_row && raw.button.is_some() {
@@ -1572,6 +1607,8 @@ fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, Manif
             title: raw.title,
             on: raw.on,
             groups: raw.groups,
+            names: raw.names,
+            opens: raw.opens,
             button: raw.button,
             when_offered: raw.when_offered,
         });
@@ -4143,6 +4180,9 @@ name = "Debug"
             "id = \"stage\"\non = \"head\"",
             "id = \"stage\"\non = \"upstream\"",
             "id = \"stage\"\non = \"lines\"\ngroups = [\"changes\"]",
+            "id = \"stage\"\non = \"commit\"\nopens = true",
+            "id = \"stage\"\non = \"commits\"",
+            "id = \"stage\"\non = \"name\"\nnames = [\"current-branch\", \"tag\"]",
         ]);
         let actions = manifest.unwrap().scm.unwrap().actions;
         let stage = ScmAction {
@@ -4150,6 +4190,8 @@ name = "Debug"
             title: "Do".into(),
             on: ScmActionOn::File,
             groups: vec!["changes".into()],
+            names: Vec::new(),
+            opens: false,
             button: Some("plus".into()),
             when_offered: false,
         };
@@ -4161,6 +4203,11 @@ name = "Debug"
         assert_eq!(actions[5].on, ScmActionOn::Upstream);
         assert_eq!(actions[6].on, ScmActionOn::Lines);
         assert_eq!(actions[6].groups, ["changes"]);
+        assert_eq!(actions[7].on, ScmActionOn::Commit);
+        assert!(actions[7].opens && !actions[8].opens);
+        assert_eq!(actions[8].on, ScmActionOn::Commits);
+        assert_eq!(actions[9].on, ScmActionOn::Name);
+        assert_eq!(actions[9].names, [ScmName::CurrentBranch, ScmName::Tag]);
 
         let wrong = |actions: &[&str]| match with(actions) {
             Err(ManifestError::Invalid { field, .. }) => field,
@@ -4170,6 +4217,12 @@ name = "Debug"
         assert_eq!(wrong(&[stage, stage]), "contributes.scm.actions[1].id");
         let of_group = "id = \"pull\"\non = \"repository\"\ngroups = [\"changes\"]";
         assert_eq!(wrong(&[of_group]), "contributes.scm.actions[0].groups");
+        let names = "id = \"pull\"\non = \"commit\"\nnames = [\"tag\"]";
+        assert_eq!(wrong(&[names]), "contributes.scm.actions[0].names");
+        let opens = "id = \"pull\"\non = \"name\"\nopens = true";
+        assert_eq!(wrong(&[opens]), "contributes.scm.actions[0].opens");
+        let commit = "id = \"pull\"\non = \"commit\"\nbutton = \"plus\"";
+        assert_eq!(wrong(&[commit]), "contributes.scm.actions[0].button");
         let lines = "id = \"stage\"\non = \"lines\"\nbutton = \"plus\"";
         assert_eq!(wrong(&[lines]), "contributes.scm.actions[0].button");
         let commit = "id = \"commit\"\non = \"message\"";

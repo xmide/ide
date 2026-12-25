@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{Action, AnyElement, App, Context, MouseButton, SharedString, prelude::*};
 use xm_icons::Icon;
-use xm_scm::{ChangeGroup, Comparison, Repository, RepositoryId};
+use xm_scm::{ChangeGroup, CommitName, Comparison, NameKind, Repository, RepositoryId};
 
 use crate::icon_button::row_button;
 use crate::line_actions::LineAction;
@@ -38,6 +38,12 @@ pub enum ActionOn {
     Upstream,
     /// Lines of a file that changed, a block or those that are selected.
     Lines,
+    /// A commit of the history.
+    Commit,
+    /// Two of them, the same.
+    Commits,
+    /// A name that points at a commit.
+    Name,
 }
 
 /// Something a provider can do.
@@ -49,6 +55,11 @@ pub struct ProviderAction {
     pub on: ActionOn,
     /// The ids of the groups it is for; none, for all.
     pub groups: Vec<String>,
+    /// Which names it is for, each kind with whether it is the branch the head is on; none, for
+    /// all.
+    pub names: Vec<(NameKind, bool)>,
+    /// Whether it is what opening a commit does, or two: it shows something.
+    pub opens: bool,
     /// That of its button on the row, if it has one. It is in the menu either way.
     pub button: Option<Icon>,
     /// Only while the provider says so, in what it says of the repository
@@ -79,6 +90,23 @@ pub struct ChosenLines {
     pub blocks: Vec<[Range<usize>; 2]>,
 }
 
+/// What an action on the history is done to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryTarget {
+    /// One, or two with the one that is further down in the history first, by their ids.
+    Commits(Vec<String>),
+    /// By its id.
+    Name(String),
+}
+
+/// Runs an action on something of the history: what an item of a menu there does.
+#[derive(Clone, Debug, PartialEq, Eq, Action)]
+#[action(namespace = history, no_json)]
+pub(crate) struct RunHistoryAction {
+    pub(crate) id: SharedString,
+    pub(crate) target: HistoryTarget,
+}
+
 pub(crate) struct Running {
     run: ActionRun,
     owner: String,
@@ -89,6 +117,8 @@ pub(crate) struct Running {
     with_message: bool,
     /// It is done to lines of a file.
     to_lines: bool,
+    /// What of the history it is done to, if it is.
+    on_history: Option<HistoryTarget>,
     /// It has run for long enough to be said.
     is_shown: bool,
 }
@@ -145,6 +175,31 @@ impl SourceControl {
             title: it.title.clone(),
         });
         actions.collect()
+    }
+
+    /// What can be done now to one commit of a history, or to two.
+    pub(crate) fn commit_actions(
+        &self,
+        repository: RepositoryId,
+        two: bool,
+    ) -> impl Iterator<Item = &ProviderAction> {
+        let on = if two {
+            ActionOn::Commits
+        } else {
+            ActionOn::Commit
+        };
+        self.actions_now(repository, on)
+    }
+
+    /// What can be done now to a name that points at a commit.
+    pub(crate) fn name_actions(
+        &self,
+        repository: RepositoryId,
+        name: &CommitName,
+    ) -> impl Iterator<Item = &ProviderAction> {
+        let kind = (name.kind, name.is_current);
+        let actions = self.actions_now(repository, ActionOn::Name);
+        actions.filter(move |it| it.names.is_empty() || it.names.contains(&kind))
     }
 
     fn actions_now(
@@ -414,6 +469,35 @@ pub(crate) fn run_status_action(repository: RepositoryId, on: ActionOn, cx: &mut
     }
 }
 
+/// Tells the provider to do its action `asked` to something of the history of a repository.
+/// Nothing happens if it cannot be done any more, or the same is being done to anything there:
+/// it was asked for twice.
+pub(crate) fn run_history_action(repository: RepositoryId, asked: &RunHistoryAction, cx: &mut App) {
+    let all = cx.default_global::<SourceControl>();
+    let on = match &asked.target {
+        HistoryTarget::Commits(ids) if ids.len() > 1 => ActionOn::Commits,
+        HistoryTarget::Commits(_) => ActionOn::Commit,
+        HistoryTarget::Name(_) => ActionOn::Name,
+    };
+    let action = all
+        .actions_now(repository, on)
+        .find(|it| it.id == asked.id)
+        .map(|it| (it.id.clone(), it.title.clone()));
+    let its = all.repositories().get(repository);
+    let Some((what, owner)) = action.zip(its.map(|it| it.owner.to_string())) else {
+        return;
+    };
+    let is_it = |it: &Running| {
+        it.repository == repository
+            && it.id == asked.id
+            && it.on_history.as_ref() == Some(&asked.target)
+    };
+    if !all.running.all.iter().any(is_it) {
+        let of = Of::History(asked.target.clone());
+        start(repository, owner, what, of, cx);
+    }
+}
+
 /// Tells the provider `owner` to do one of its actions, called this and with this title.
 pub(crate) fn begin(
     repository: RepositoryId,
@@ -421,6 +505,29 @@ pub(crate) fn begin(
     (id, title): (SharedString, SharedString),
     targets: Vec<ActionTarget>,
     message: Option<String>,
+    cx: &mut App,
+) {
+    start(
+        repository,
+        owner,
+        (id, title),
+        Of::Changes(targets, message),
+        cx,
+    );
+}
+
+/// What an action that begins is told.
+enum Of {
+    /// What of the changes it is done to, and what the user wrote for it.
+    Changes(Vec<ActionTarget>, Option<String>),
+    History(HistoryTarget),
+}
+
+fn start(
+    repository: RepositoryId,
+    owner: String,
+    (id, title): (SharedString, SharedString),
+    of: Of,
     cx: &mut App,
 ) {
     let all = cx.default_global::<SourceControl>();
@@ -436,16 +543,30 @@ pub(crate) fn begin(
         repository,
         id: id.clone(),
         title,
-        with_message: message.is_some(),
-        to_lines: targets.iter().any(|it| it.lines.is_some()),
+        with_message: matches!(&of, Of::Changes(_, Some(_))),
+        to_lines: matches!(&of, Of::Changes(targets, _)
+            if targets.iter().any(|it| it.lines.is_some())),
+        on_history: match &of {
+            Of::History(target) => Some(target.clone()),
+            Of::Changes(..) => None,
+        },
         is_shown: false,
     });
-    let request = SourceControlRequest::Act {
-        run,
-        repository,
-        action: id.to_string(),
-        targets,
-        message,
+    let action = id.to_string();
+    let request = match of {
+        Of::Changes(targets, message) => SourceControlRequest::Act {
+            run,
+            repository,
+            action,
+            targets,
+            message,
+        },
+        Of::History(target) => SourceControlRequest::ActOnHistory {
+            run,
+            repository,
+            action,
+            target,
+        },
     };
     ask(request, cx);
     // No panel's to say: more than one window may show the repository.
@@ -484,6 +605,8 @@ mod tests {
             on,
             groups: Vec::new(),
             button: None,
+            names: Vec::new(),
+            opens: false,
             when_offered,
         };
         cx.update(|_, cx| {

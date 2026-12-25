@@ -170,8 +170,9 @@ pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
         CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
-        HistoryRequest, LineBlock, LineCounts, LineRange, NameKind, Repository, RepositoryChanges,
-        RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest,
+        HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, Repository,
+        RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
+        VersionRequest,
     };
 }
 use scm::{ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery};
@@ -2255,6 +2256,29 @@ impl Plugin {
             exports.call_run_repository_action(store, run, repository, action, targets, message)
         });
         // Told already if this is what failed, and not if the plugin had failed before.
+        if let Err(error) = begun {
+            self.store.data_mut().fail_actions(&error.to_string());
+        }
+    }
+
+    /// Asks the plugin to do the action `action` of its manifest to something of the history of a
+    /// repository, as `run`: all as with [`Self::run_repository_action`].
+    pub fn run_history_action(
+        &mut self,
+        run: ActionRun,
+        repository: RepositoryId,
+        action: &str,
+        target: &scm::HistoryTarget,
+    ) {
+        let state = self.store.data_mut();
+        state.action_runs.insert(run);
+        if !state.repositories.contains_key(&repository) {
+            return state.end_action(run, None);
+        }
+        let begun = self.call(|exports, store| {
+            exports.call_run_history_action(store, run, repository, action, target)
+        });
+        // As there.
         if let Err(error) = begun {
             self.store.data_mut().fail_actions(&error.to_string());
         }

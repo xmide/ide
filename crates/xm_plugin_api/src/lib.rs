@@ -20,6 +20,6 @@ pub use manifest::{
     GrammarContribution, ICONS, LanguageContribution, LanguageServerContribution, LaunchFields,
     MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest, ManifestError, PROBLEM_PARTS, ProblemSeverity,
     ProblemsContribution, ProfileMeasure, ProfilerContribution, ProjectContribution, ScmAction,
-    ScmActionOn, ScmContribution, SettingContribution, SettingKind, SettingValue, ViewButton,
-    ViewContribution, ViewLocation,
+    ScmActionOn, ScmContribution, ScmName, SettingContribution, SettingKind, SettingValue,
+    ViewButton, ViewContribution, ViewLocation,
 };

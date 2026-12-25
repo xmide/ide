@@ -1933,7 +1933,8 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
         let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) else {
             let error = "no plugin is running".to_owned();
             match request {
-                SourceControlRequest::Act { run, .. } => {
+                SourceControlRequest::Act { run, .. }
+                | SourceControlRequest::ActOnHistory { run, .. } => {
                     xm_workspace::finish_repository_action(&plugin_id, run, Some(error), cx);
                 }
                 SourceControlRequest::ReadVersion { request, .. } => {
@@ -1981,6 +1982,15 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                     targets.collect(),
                     message,
                 );
+            }
+            SourceControlRequest::ActOnHistory {
+                run,
+                repository,
+                action,
+                target,
+            } => {
+                let target = convert::history_target(target);
+                runtime.run_history_action(&plugin_id, run.0, repository.0, action, target);
             }
             SourceControlRequest::ReadVersion {
                 request,

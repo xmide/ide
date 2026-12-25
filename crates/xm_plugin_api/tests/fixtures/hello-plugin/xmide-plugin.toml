@@ -287,6 +287,30 @@ id = "shuffle"
 title = "Deal Again"
 on = "upstream"
 
+# To its games, and to the names they have.
+[[contributes.scm.actions]]
+id = "show"
+title = "Show the Hands"
+on = "commit"
+opens = true
+
+[[contributes.scm.actions]]
+id = "play-again"
+title = "Play Again..."
+on = "commit"
+
+[[contributes.scm.actions]]
+id = "compare"
+title = "Compare the Games"
+on = "commits"
+opens = true
+
+[[contributes.scm.actions]]
+id = "take"
+title = "Take It Out"
+on = "name"
+names = ["branch", "tag"]
+
 # How what is run there writes what is wrong with a card: "birthday.greeting:3: no name".
 [[contributes.problems]]
 projects = ["cards"]

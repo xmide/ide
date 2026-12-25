@@ -89,6 +89,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `handle_settings_changed` | `contributes.settings` |
 | `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
 | `run_repository_action` | what can be done in the repositories, if the manifest has `contributes.scm.actions` |
+| `run_history_action` | what can be done with a commit or a name of the history, if the manifest has actions on those |
 | `handle_change_set` | sets of changes shown with `scm::show_changes` |
 | `handle_question_answered`, `handle_question_text` | questions to the user, asked with `questions::ask_choice` and `questions::ask_text` |
 | `handle_process_output`, `handle_process_exit` | processes the plugin started |
@@ -1322,7 +1323,7 @@ under the pointer, and an item of its menu.
 [[contributes.scm.actions]]
 id = "stage"                 # unique among those with the same `on`
 title = "Stage Changes"      # what the user reads
-on = "file"                  # or "group", or "repository"
+on = "file"                  # or "group", or "repository"; see below for others
 groups = ["changes"]         # optional: only for these groups
 button = "plus"              # optional: a button too, with this icon; a row has at most 4
 
@@ -1352,6 +1353,44 @@ that did nothing: until then the IDE says that it runs. The error is shown to th
 title. Then the plugin looks again, as after any change. Actions may be asked for while others
 run, so one that must wait for another is the plugin's to hold. Before throwing something away,
 ask (see "Questions to the user").
+
+The history has actions too (decision-105): on a commit, on two that are chosen together, and on a
+name that points at one. They are in the menu of each.
+
+```toml
+[[contributes.scm.actions]]
+id = "show-changes"
+title = "Show Changes"
+on = "commit"
+opens = true                 # what Enter, a double click and the button of a commit do:
+                             # it only shows something. The first that can be done now.
+
+[[contributes.scm.actions]]
+id = "compare"
+title = "Compare"
+on = "commits"               # without one of these only one commit can be chosen
+opens = true                 # the same for the two
+
+[[contributes.scm.actions]]
+id = "switch"
+title = "Switch to the Branch"
+on = "name"
+names = ["branch"]           # optional; also "current-branch", "remote-branch", "tag", "other"
+```
+
+```rust,ignore
+fn run_history_action(
+    run: scm::ActionRun,
+    repository: scm::RepositoryId,
+    action: String,
+    target: scm::HistoryTarget, // `Commits` with one id, or with two, that further down in the
+                                // history first; or `Name`
+) {
+    // Start the tool and return. When it has ended, to show what a commit changed:
+    scm::show_changes(repository, &changes);
+    scm::finish_action(run, None);
+}
+```
 
 An action that is done with a text, as a commit is with its message, is `on = "message"`
 (decision-99). Its repository then has a box to write that:

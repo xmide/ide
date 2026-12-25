@@ -38,8 +38,8 @@ use process::{OutputStream, ProcessId};
 use profiling::{ProfileId, ProfileRequest};
 use questions::{Answer, QuestionId};
 use scm::{
-    ActionRun, ActionTarget, HistoryQuery, HistoryRequest, RepositoryChanges, RepositoryId,
-    SetEvent, VersionRequest,
+    ActionRun, ActionTarget, HistoryQuery, HistoryRequest, HistoryTarget, RepositoryChanges,
+    RepositoryId, SetEvent, VersionRequest,
 };
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
@@ -199,6 +199,17 @@ pub trait Plugin {
         action: String,
         targets: Vec<ActionTarget>,
         message: Option<String>,
+    ) {
+        scm::finish_action(run, Some("the plugin does not do it"));
+    }
+
+    /// The user chose one of the actions of the manifest on a commit, on two or on a name that
+    /// points at one: it ends as the others do. By default it cannot be done.
+    fn run_history_action(
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        target: HistoryTarget,
     ) {
         scm::finish_action(run, Some("the plugin does not do it"));
     }
@@ -387,6 +398,15 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::run_repository_action(run, repository, action, targets, message)
     }
 
+    fn run_history_action(
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        target: HistoryTarget,
+    ) {
+        <P as Plugin>::run_history_action(run, repository, action, target)
+    }
+
     fn read_file_version(
         request: VersionRequest,
         repository: RepositoryId,
@@ -520,10 +540,10 @@ pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
         CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
-        HistoryRequest, LineBlock, LineCounts, LineRange, NameKind, Repository, RepositoryChanges,
-        RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest, finish_action,
-        give_file_version, give_history, set_changes, set_message, set_repository, show_changes,
-        update_changes,
+        HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, Repository,
+        RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
+        VersionRequest, finish_action, give_file_version, give_history, set_changes, set_message,
+        set_repository, show_changes, update_changes,
     };
 }
 

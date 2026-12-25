@@ -30,7 +30,9 @@ use crate::history::HistoryRequest;
 use crate::remote::Remote;
 use crate::remote_index::run_script_there;
 use crate::repository_changes::Watching;
-use crate::source_control_actions::{ActionRun, ActionTarget, ProviderAction, RunningActions};
+use crate::source_control_actions::{
+    ActionRun, ActionTarget, HistoryTarget, ProviderAction, RunningActions,
+};
 use crate::{DuplicateId, Workspace};
 
 const DEPTH_KEY: &str = "scm.search_depth";
@@ -83,6 +85,14 @@ pub enum SourceControlRequest {
         targets: Vec<ActionTarget>,
         /// What the user wrote, for an action that is done with it, and only for those.
         message: Option<String>,
+    },
+    /// The user chose the provider's action `action` for something of its history. To be ended
+    /// as [`Self::Act`].
+    ActOnHistory {
+        run: ActionRun,
+        repository: RepositoryId,
+        action: String,
+        target: HistoryTarget,
     },
     /// What a file is in a version the provider named: `path` is from the folder of the
     /// repository, with `/`. To be answered with
@@ -743,7 +753,9 @@ mod tests {
                     repository, there, ..
                 } => format!("open {} {}", repository.0, there.is_some()),
                 SourceControlRequest::Changed { .. } => unreachable!("nothing changed"),
-                SourceControlRequest::Act { .. } => unreachable!("nothing was chosen"),
+                SourceControlRequest::Act { .. } | SourceControlRequest::ActOnHistory { .. } => {
+                    unreachable!("nothing was chosen")
+                }
                 SourceControlRequest::ChangeSet { .. } => unreachable!("nothing is shown"),
                 SourceControlRequest::ReadVersion { .. }
                 | SourceControlRequest::ReadHistory { .. } => unreachable!("nothing was read"),

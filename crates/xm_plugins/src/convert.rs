@@ -11,7 +11,7 @@ use xm_editor::{
     ShownAt,
 };
 use xm_icons::Icon;
-use xm_plugin_api::{ScmAction, ScmActionOn};
+use xm_plugin_api::{ScmAction, ScmActionOn, ScmName};
 use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, questions, run, scm, tests};
@@ -23,8 +23,8 @@ use xm_scm::{
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
 use xm_workspace::{
-    ActionOn, ActionTarget, Answer, Choice, DocumentDecorations, ProviderAction, Question,
-    TestState,
+    ActionOn, ActionTarget, Answer, Choice, DocumentDecorations, HistoryTarget, ProviderAction,
+    Question, TestState,
 };
 
 /// A question of a plugin, to choose from a list.
@@ -221,6 +221,24 @@ pub(crate) fn history_page(said: scm::HistoryPage) -> HistoryPage {
     }
 }
 
+fn named(kind: ScmName) -> (NameKind, bool) {
+    match kind {
+        ScmName::CurrentBranch => (NameKind::Branch, true),
+        ScmName::Branch => (NameKind::Branch, false),
+        ScmName::RemoteBranch => (NameKind::RemoteBranch, false),
+        ScmName::Tag => (NameKind::Tag, false),
+        ScmName::Other => (NameKind::Other, false),
+    }
+}
+
+/// What the user chose of a history to have an action done to.
+pub(crate) fn history_target(chosen: HistoryTarget) -> scm::HistoryTarget {
+    match chosen {
+        HistoryTarget::Commits(ids) => scm::HistoryTarget::Commits(ids),
+        HistoryTarget::Name(id) => scm::HistoryTarget::Name(id),
+    }
+}
+
 /// What a provider of source control says in its manifest that it can do.
 pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
     ProviderAction {
@@ -234,8 +252,13 @@ pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
             ScmActionOn::Head => ActionOn::Head,
             ScmActionOn::Upstream => ActionOn::Upstream,
             ScmActionOn::Lines => ActionOn::Lines,
+            ScmActionOn::Commit => ActionOn::Commit,
+            ScmActionOn::Commits => ActionOn::Commits,
+            ScmActionOn::Name => ActionOn::Name,
         },
         groups: declared.groups.clone(),
+        names: declared.names.iter().map(|it| named(*it)).collect(),
+        opens: declared.opens,
         button: declared.button.as_deref().and_then(Icon::named),
         when_offered: declared.when_offered,
     }
