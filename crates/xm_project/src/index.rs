@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ignore::WalkBuilder;
 use notify::event::ModifyKind;
@@ -53,6 +53,9 @@ const MANY: usize = 1000;
 
 /// How often to look whether a folder of the project that was not there is back.
 const MISSING_LOOK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How often to ask again for the watch of a folder that the system refused.
+const REFUSED_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What happened to a file or a folder of the project. Only a file is ever changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,11 +81,18 @@ pub struct FileIndex {
     lister: Option<Thread>,
 }
 
-/// The system's watch on the folders.
+/// The system's watch on the folders. Only the thread that lists has it: beginning one can
+/// take seconds.
+#[derive(Default)]
 struct Watch {
-    watcher: RecommendedWatcher,
-    /// The added ones that it watches.
-    added: HashSet<PathBuf>,
+    /// `None` if the system refused it whole.
+    watcher: Option<RecommendedWatcher>,
+    /// Those that it watches.
+    watched: HashSet<PathBuf>,
+    /// Those that are there and it does not, for the system refused them.
+    refused: HashSet<PathBuf>,
+    /// The added ones that were not there.
+    missing: Vec<PathBuf>,
 }
 
 /// The directories whose changes matter, as absolute paths.
@@ -103,11 +113,12 @@ struct State {
     root: PathBuf,
     /// The other folders of the project, with their real paths.
     added: Mutex<Arc<Vec<PathBuf>>>,
-    /// One of them was not there when they were last listed.
+    /// One of the other folders was not there when they were last watched.
     is_missing_one: AtomicBool,
-    /// `None` if the system refused to watch: the list is then as the folder was when the
-    /// index was made. The thread ends it, as it has a way back to this.
-    watch: Mutex<Option<Watch>>,
+    /// The system refused to watch one of the folders.
+    is_refused: AtomicBool,
+    /// One that was refused is watched since it was last asked.
+    is_watched_again: AtomicBool,
     include_ignored: AtomicBool,
     /// What the user leaves out by settings, as in a `.gitignore`: not listed, unless the
     /// ignored files are.
@@ -157,7 +168,8 @@ impl FileIndex {
             root,
             added: Mutex::default(),
             is_missing_one: AtomicBool::new(false),
-            watch: Mutex::new(None),
+            is_refused: AtomicBool::new(false),
+            is_watched_again: AtomicBool::new(false),
             include_ignored: AtomicBool::new(include_ignored),
             excludes: Mutex::new(Arc::new(excludes)),
             files: Mutex::default(),
@@ -172,26 +184,11 @@ impl FileIndex {
             dirty: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         });
-        // Nothing is read before the folder is watched: what came in between would be missed.
-        let (starting, is_watched) = std::sync::mpsc::channel::<()>();
-        let lister = {
-            let state = state.clone();
-            thread::spawn(move || {
-                let _ = is_watched.recv();
-                state.keep_listing();
-                *lock(&state.watch) = None;
-            })
-        };
-        let lister = lister.thread().clone();
-        let watcher = state.clone().watch(lister.clone());
-        *lock(&state.watch) = watcher.map(|watcher| Watch {
-            watcher,
-            added: HashSet::new(),
-        });
-        drop(starting);
+        let listing = state.clone();
+        let lister = thread::spawn(move || listing.keep_listing());
         Self {
             state,
-            lister: Some(lister),
+            lister: Some(lister.thread().clone()),
         }
     }
 
@@ -202,7 +199,8 @@ impl FileIndex {
             root: root.as_ref().to_path_buf(),
             added: Mutex::default(),
             is_missing_one: AtomicBool::new(false),
-            watch: Mutex::new(None),
+            is_refused: AtomicBool::new(false),
+            is_watched_again: AtomicBool::new(false),
             include_ignored: AtomicBool::new(false),
             excludes: Mutex::default(),
             files: Mutex::default(),
@@ -336,6 +334,28 @@ impl FileIndex {
         }
     }
 
+    /// Whether the system refuses to watch one of the folders: what changes in it is not
+    /// told by [`Self::take_changes`]. It is asked again now and then, and the list follows
+    /// when it is watched.
+    pub fn is_refused(&self) -> bool {
+        self.state.is_refused.load(Ordering::Acquire)
+    }
+
+    /// Whether one that was refused is watched since this was last asked. What was written
+    /// in its files until then is not among [`Self::take_changes`], for nobody knows of it.
+    pub fn take_watched_again(&self) -> bool {
+        self.state.is_watched_again.swap(false, Ordering::AcqRel)
+    }
+
+    /// The user is back: if a folder is not watched it is asked for again now, and the files
+    /// are listed again whether it is or not. The list follows shortly.
+    pub fn look_again(&self) {
+        if self.is_refused() {
+            self.state.dirty.store(true, Ordering::Release);
+            self.wake();
+        }
+    }
+
     /// Whether to list the files git ignores too. The list follows shortly.
     pub fn set_include_ignored(&self, include_ignored: bool) {
         let before = self
@@ -368,11 +388,14 @@ impl Drop for FileIndex {
 impl State {
     /// What the thread does: list, if files may have come or gone, and note what changed;
     /// wait for a change, wait for things to settle, again.
-    fn keep_listing(&self) {
+    fn keep_listing(self: &Arc<Self>) {
         let stopped = || self.stopped.load(Ordering::Acquire);
         let mut listed = false;
         // The added folders that the list before this one had.
         let mut added: Arc<Vec<PathBuf>> = Arc::default();
+        let mut watch = Watch::default();
+        // When the folders that were refused were last asked for.
+        let mut asked = Instant::now();
         while !stopped() {
             // Taken before the folder is read: what is touched from now on is for next time.
             let touched = std::mem::take(&mut *lock(&self.touched));
@@ -390,7 +413,8 @@ impl State {
                 let listing = match all {
                     true => {
                         // Before they are read: what happens after is told.
-                        self.watch_added();
+                        self.watch_folders(&mut watch);
+                        asked = Instant::now();
                         self.list()
                     }
                     false => self.list_again(stale, &added),
@@ -424,15 +448,22 @@ impl State {
                     && lock(&self.touched).is_empty()
             };
             while quiet() && !stopped() {
-                if !self.is_missing_one.load(Ordering::Acquire) {
-                    thread::park();
-                    continue;
+                let is_refused = !watch.refused.is_empty();
+                match (watch.missing.is_empty(), is_refused) {
+                    (true, false) => thread::park(),
+                    (true, true) => {
+                        thread::park_timeout(REFUSED_INTERVAL.saturating_sub(asked.elapsed()));
+                    }
+                    // Nothing says that it is back: its watch ended with it.
+                    (false, _) => thread::park_timeout(MISSING_LOOK_INTERVAL),
                 }
-                // Nothing says that it is back: its watch ended with it.
-                thread::park_timeout(MISSING_LOOK_INTERVAL);
-                let watched = lock(&self.watch).as_ref().map(|it| it.added.len());
-                let there = lock(&self.added).iter().filter(|it| it.is_dir()).count();
-                if watched.is_some_and(|watched| there > watched) {
+                let is_due = is_refused && asked.elapsed() >= REFUSED_INTERVAL;
+                if is_due {
+                    asked = Instant::now();
+                }
+                // What changed until it was watched was not told of.
+                let is_back = watch.missing.iter().any(|it| it.is_dir());
+                if is_back || is_due && self.watch_folders(&mut watch) {
                     self.dirty.store(true, Ordering::Release);
                 }
             }
@@ -683,34 +714,55 @@ impl State {
         Excludes::in_folders(folders.map(PathBuf::as_path), patterns)
     }
 
-    /// Watches the added folders that are there, and no others.
-    fn watch_added(&self) {
+    /// Watches the folders that are there, and no others: those that were refused are asked
+    /// for again. Whether it watches one that it did not, or another is missing. Only for the
+    /// thread that lists.
+    fn watch_folders(self: &Arc<Self>, watch: &mut Watch) -> bool {
         let added = lock(&self.added).clone();
-        let there: Vec<&PathBuf> = added.iter().filter(|folder| folder.is_dir()).collect();
-        let is_missing_one = there.len() < added.len();
+        let (there, missing) = added.iter().cloned().partition(|folder| folder.is_dir());
+        let mut there: Vec<PathBuf> = there;
+        there.insert(0, self.root.clone());
+        let mut is_other = watch.missing != missing;
+        watch.missing = missing;
+        let is_missing_one = !watch.missing.is_empty();
         self.is_missing_one.store(is_missing_one, Ordering::Release);
-        let mut watch = lock(&self.watch);
-        let Some(Watch { watcher, added }) = &mut *watch else {
-            return;
+        let refused = std::mem::take(&mut watch.refused);
+        if watch.watcher.is_none() {
+            watch.watcher = self.watcher().inspect_err(note_limit).ok();
+        }
+        let Some(watcher) = &mut watch.watcher else {
+            watch.refused = there.into_iter().collect();
+            self.is_refused.store(true, Ordering::Release);
+            return is_other;
         };
-        added.retain(|folder| {
-            let stays = there.contains(&folder);
+        watch.watched.retain(|folder| {
+            let stays = there.contains(folder);
             if !stays {
                 let _ = watcher.unwatch(folder);
             }
             stays
         });
         for folder in there {
-            let is_new = !added.contains(folder);
-            if is_new {
-                match watcher.watch(folder, RecursiveMode::Recursive) {
-                    Ok(()) => {
-                        added.insert(folder.clone());
+            if watch.watched.contains(&folder) {
+                continue;
+            }
+            match watcher.watch(&folder, RecursiveMode::Recursive) {
+                Ok(()) => {
+                    is_other = true;
+                    if refused.contains(&folder) {
+                        self.is_watched_again.store(true, Ordering::Release);
                     }
-                    Err(error) => note_limit(&error),
+                    watch.watched.insert(folder);
+                }
+                Err(error) => {
+                    note_limit(&error);
+                    watch.refused.insert(folder);
                 }
             }
         }
+        let is_refused = !watch.refused.is_empty();
+        self.is_refused.store(is_refused, Ordering::Release);
+        is_other
     }
 
     /// Goes through the folders, following git's rules about what to ignore or not. `None`
@@ -807,19 +859,14 @@ impl State {
         Some(listing)
     }
 
-    /// Asks the system about changes anywhere in the folder; those that matter wake up
-    /// `lister`.
-    fn watch(self: Arc<Self>, lister: Thread) -> Option<RecommendedWatcher> {
-        let root = self.root.clone();
-        let on_event = move |event| {
-            if self.told(event) {
+    /// Hears from the system what changes; what matters wakes up the thread that asks for this.
+    fn watcher(self: &Arc<Self>) -> notify::Result<RecommendedWatcher> {
+        let (state, lister) = (self.clone(), thread::current());
+        notify::recommended_watcher(move |event| {
+            if state.told(event) {
                 lister.unpark();
             }
-        };
-        let mut watcher = notify::recommended_watcher(on_event).ok()?;
-        let watched = watcher.watch(&root, RecursiveMode::Recursive);
-        watched.inspect_err(note_limit).ok()?;
-        Some(watcher)
+        })
     }
 }
 

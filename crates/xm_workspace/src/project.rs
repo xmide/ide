@@ -44,9 +44,9 @@ pub(crate) fn tell_watch_limit(cx: &mut gpui::App) {
     }
     cx.set_global(Told);
     let text = "More folders are open than the system watches for one app. Changes that other \
-                programs make in the rest may not be seen: the Explorer and the open files are \
-                read again when you come back to the window, but Source Control and Go to File \
-                may stay behind. Close the projects you do not need, then open this one again.";
+                programs make in the rest may not be seen: they are looked for \
+                when you come back to the window. Close the projects you do not need, and come \
+                back to this one for it to be watched again.";
     let notification = Notification::new(NotificationLevel::Warning, "Files", text);
     notify(notification, cx);
 }
@@ -437,6 +437,10 @@ impl Workspace {
                     workspace.refresh_language_servers(cx);
                     workspace.sync_documents(cx);
                     workspace.tell_changed_files(cx);
+                    let index = workspace.file_index.as_ref();
+                    if index.is_some_and(|it| it.take_watched_again()) {
+                        workspace.note_any_file(cx);
+                    }
                     workspace.tell_repositories(cx);
                     workspace.sync_decorators(cx);
                 });

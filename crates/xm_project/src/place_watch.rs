@@ -47,6 +47,8 @@ pub struct PlaceWatcher {
 #[derive(Default)]
 struct State {
     watched: Seens,
+    /// The numbers of those that have a folder that the system refused.
+    refused: HashSet<u64>,
     changed: HashSet<u64>,
 }
 
@@ -74,6 +76,12 @@ impl PlaceWatcher {
         let _ = self.wanted.send(places);
     }
 
+    /// The user is back: something may have changed in the folders that the system refuses to
+    /// watch, so their numbers are among those that changed.
+    pub fn look_again(&self) {
+        lock(&self.state).look_again();
+    }
+
     /// The numbers in whose folders something changed since this was last asked, in order.
     pub fn take_changed(&self) -> Vec<u64> {
         let changed = std::mem::take(&mut lock(&self.state).changed);
@@ -84,6 +92,10 @@ impl PlaceWatcher {
 }
 
 impl State {
+    fn look_again(&mut self) {
+        self.changed.extend(&self.refused);
+    }
+
     fn told(&mut self, event: notify::Result<notify::Event>) {
         let paths = match event {
             // Reading is not a change.
@@ -160,6 +172,9 @@ fn watch_sets(mut watcher: RecommendedWatcher, sets: &Receiver<Places>, state: &
             }
         }
         state.changed.retain(|number| there.contains_key(number));
+        let is_refused = |its: &[(PathBuf, Seen)]| its.iter().any(|it| refused.contains_key(&it.0));
+        let of_refused = there.iter().filter(|(_, its)| is_refused(its));
+        state.refused = of_refused.map(|(number, _)| *number).collect();
         state.watched = there;
     }
 }
@@ -194,6 +209,16 @@ mod tests {
 
     /// The numbers of the folders that are only written in to know what was told before.
     const MARKS: [u64; 2] = [10, 11];
+
+    #[test]
+    fn those_that_are_refused_may_have_changed_when_the_user_is_back() {
+        let mut state = State::default();
+        state.look_again();
+        assert!(state.changed.is_empty());
+        state.refused.insert(4);
+        state.look_again();
+        assert_eq!(state.changed, HashSet::from([4]));
+    }
 
     #[test]
     fn the_numbers_whose_folders_changed_are_told() {

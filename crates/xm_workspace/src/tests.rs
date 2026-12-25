@@ -22741,6 +22741,12 @@ fn a_detached_window_has_the_palette_a_title_bar_and_its_window_commands(cx: &mu
     assert_eq!(panes(false, &mut other), "a.txt");
     assert_eq!(open(&mut other), (false, false));
     // Go to File too: the file opens beside the tab the user is in.
+    wait_until(&workspace, "the list of files", &mut main, &|cx| {
+        workspace.read_with(cx, |it, _| {
+            let index = it.file_index.as_ref();
+            index.is_some_and(|it| it.version() > 0)
+        })
+    });
     other.simulate_keystrokes("cmd-shift-o");
     other.run_until_parked();
     assert_eq!(open(&mut other), (false, true));

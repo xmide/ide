@@ -1234,6 +1234,10 @@ impl Workspace {
                 workspace.check_open_files(window, cx);
                 workspace.repositories_may_have_changed();
                 workspace.note_look_there(cx);
+                workspace.note_look_here(cx);
+                if let Some(index) = &workspace.file_index {
+                    index.look_again();
+                }
             }
         })
         .detach();

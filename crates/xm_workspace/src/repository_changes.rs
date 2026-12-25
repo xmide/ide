@@ -52,6 +52,22 @@ impl Watching {
         self.0.borrow_mut().note(repository, files, now);
     }
 
+    /// The user is back: what is not watched may have changed.
+    fn look_again(&self, now: Instant) {
+        let mut state = self.0.borrow_mut();
+        match &state.watcher {
+            Some(watcher) => watcher.look_again(),
+            // The system refused it whole: it is asked again, and until then nothing is known.
+            None => {
+                let all: Vec<u64> = state.places.keys().copied().collect();
+                for repository in all {
+                    state.note(RepositoryId(repository), false, now);
+                }
+                state.places.clear();
+            }
+        }
+    }
+
     /// Watches these places from now on, and notes what changed in them.
     fn look(&self, places: HashMap<u64, Vec<PathBuf>>, now: Instant) {
         let mut state = self.0.borrow_mut();
@@ -149,6 +165,31 @@ impl Workspace {
         }
     }
 
+    /// The user is back in the window: on this machine, what the system refuses to watch may
+    /// have changed.
+    pub(crate) fn note_look_here(&self, cx: &gpui::App) {
+        let Some(all) = cx
+            .try_global::<SourceControl>()
+            .filter(|_| self.machine.is_none())
+        else {
+            return;
+        };
+        let now = Instant::now();
+        all.watching().look_again(now);
+        if self.file_index.as_ref().is_some_and(|it| it.is_refused()) {
+            self.note_any_file(cx);
+        }
+    }
+
+    /// Files of the window's folders may have changed, and nobody knows which.
+    pub(crate) fn note_any_file(&self, cx: &gpui::App) {
+        if let Some(all) = cx.try_global::<SourceControl>() {
+            for repository in self.repositories(cx) {
+                all.watching().note(repository.id, true, Instant::now());
+            }
+        }
+    }
+
     /// The window looked again at the folder it has on another machine, where nobody says
     /// what changed: anything may have.
     pub(crate) fn note_look_there(&self, cx: &gpui::App) {
@@ -192,6 +233,17 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_a_watch_all_may_have_changed_when_the_user_is_back() {
+        let (watching, start) = (Watching::default(), Instant::now());
+        watching.look_again(start);
+        assert_eq!(watching.due(start + PAUSE), []);
+        watching.0.borrow_mut().places.insert(7, Vec::new());
+        watching.look_again(start);
+        let due = watching.due(start + PAUSE);
+        assert_eq!(due, [(RepositoryId(7), false, true)]);
+    }
 
     #[test]
     fn a_burst_is_told_once_after_a_pause_or_after_a_while() {
