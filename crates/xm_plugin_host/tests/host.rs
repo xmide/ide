@@ -83,6 +83,17 @@ impl HostHandler for Recorder {
         lines.push(format!("{id}"));
     }
 
+    fn set_repository_message(
+        &mut self,
+        _: &str,
+        repository: u64,
+        text: String,
+        instead_of: Option<String>,
+    ) {
+        let line = format!("message in {repository}: {text:?} for {instead_of:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn repository_action_finished(&mut self, _: &str, run: u64, error: Option<String>) {
         let line = format!("action {run} ended: {error:?}");
         self.0.lock().unwrap().push(line);
@@ -1379,6 +1390,29 @@ fn a_provider_of_source_control_says_what_its_repositories_are_until_they_are_cl
 }
 
 #[test]
+fn an_action_with_a_message_is_given_it_and_its_provider_sets_it() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let root = Path::new("/decks/red");
+    plugin.open_repository(1, root, ".deck").unwrap();
+    let seen = recorder.calls().len();
+    plugin.run_repository_action(1, 1, "bid", &[], Some("two\nspades"));
+    plugin.run_repository_action(2, 1, "bid", &[], Some(""));
+    let expected = [
+        r#"xmide.hello log LogLevel::Debug: bid in 1: "two\nspades""#,
+        r#"message in 1: "" for Some("two\nspades")"#,
+        "action 1 ended: None",
+        r#"xmide.hello log LogLevel::Debug: bid in 1: """#,
+        r#"message in 1: "" for Some("")"#,
+        "action 2 ended: None",
+    ];
+    assert_eq!(recorder.calls()[seen..], expected);
+    // Where there is no repository nothing is done, nor written.
+    plugin.run_repository_action(3, 7, "bid", &[], Some("one"));
+    assert_eq!(recorder.calls()[seen + 6..], ["action 3 ended: None"]);
+}
+
+#[test]
 fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
     let (mut plugin, recorder) = load_fixture();
     plugin.activate().unwrap();
@@ -1387,7 +1421,7 @@ fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
         .unwrap();
     let mut seen = recorder.calls().len();
     let mut run = |run: u64, repository: u64, action: &str, targets: &[scm::ActionTarget]| {
-        plugin.run_repository_action(run, repository, action, targets);
+        plugin.run_repository_action(run, repository, action, targets, None);
         let lines = recorder.calls().split_off(seen);
         seen += lines.len();
         lines
@@ -1426,7 +1460,7 @@ fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
     let ended = lines.iter().filter(|line| line.starts_with("action 6 "));
     let expected = format!("action 6 ended: {:?}", Some(&crashed));
     assert_eq!(ended.collect::<Vec<_>>(), [&expected]);
-    plugin.run_repository_action(7, 1, "play", &[]);
+    plugin.run_repository_action(7, 1, "play", &[], None);
     let last = recorder.calls().pop().unwrap();
     assert!(last.starts_with("action 7 ended: Some("), "{last}");
 }

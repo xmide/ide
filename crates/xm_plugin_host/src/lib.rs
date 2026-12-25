@@ -363,6 +363,17 @@ pub trait HostHandler: Send + 'static {
     ) {
     }
 
+    /// Sets what is written in the message box of a repository, if it is `instead_of`, or
+    /// whatever it is without that. By default there is no box.
+    fn set_repository_message(
+        &mut self,
+        _plugin_id: &str,
+        _repository: RepositoryId,
+        _text: String,
+        _instead_of: Option<String>,
+    ) {
+    }
+
     /// What a file is in a version that the plugin was asked for with
     /// [`Plugin::read_file_version`]: all it holds, `None` if it is not in it, or why that
     /// is not known. By default nobody waits for it.
@@ -1117,6 +1128,13 @@ impl bindings::xmide::plugin::scm::Host for State {
         if self.repositories.contains_key(&repository) {
             self.handler
                 .set_repository_changes(&self.plugin_id, repository, groups);
+        }
+    }
+
+    fn set_message(&mut self, repository: RepositoryId, text: String, instead_of: Option<String>) {
+        if self.repositories.contains_key(&repository) {
+            self.handler
+                .set_repository_message(&self.plugin_id, repository, text, instead_of);
         }
     }
 
@@ -2142,7 +2160,8 @@ impl Plugin {
     }
 
     /// Asks the plugin to do the action `action` of its manifest in a repository, to
-    /// `targets`, as `run`: an id of the caller's that it does not use again for this plugin.
+    /// `targets` or with `message`, as `run`: an id of the caller's that it does not use again
+    /// for this plugin.
     /// Its end always reaches the handler, once, now or later, also if the plugin crashes in
     /// this call or in another. In a repository that is not open it ends at once, with
     /// nothing done.
@@ -2152,6 +2171,7 @@ impl Plugin {
         repository: RepositoryId,
         action: &str,
         targets: &[ActionTarget],
+        message: Option<&str>,
     ) {
         let state = self.store.data_mut();
         state.action_runs.insert(run);
@@ -2159,7 +2179,7 @@ impl Plugin {
             return state.end_action(run, None);
         }
         let begun = self.call(|exports, store| {
-            exports.call_run_repository_action(store, run, repository, action, targets)
+            exports.call_run_repository_action(store, run, repository, action, targets, message)
         });
         // Told already if this is what failed, and not if the plugin had failed before.
         if let Err(error) = begun {

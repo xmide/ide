@@ -26817,12 +26817,17 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
                 repository,
                 action,
                 targets,
+                message,
             } => {
                 let targets = targets
                     .iter()
                     .map(|it| format!(" {}{:?}", it.group, it.files));
                 let targets: String = targets.collect();
-                format!("run {} {action} in {}{targets}", run.0, repository.0)
+                let message = message.map_or(String::new(), |it| format!(" with {it:?}"));
+                format!(
+                    "run {} {action} in {}{targets}{message}",
+                    run.0, repository.0
+                )
             }
             crate::SourceControlRequest::ReadVersion {
                 request,

@@ -74,6 +74,8 @@ pub enum SourceControlRequest {
         repository: RepositoryId,
         action: String,
         targets: Vec<ActionTarget>,
+        /// What the user wrote, for an action that is done with it, and only for those.
+        message: Option<String>,
     },
     /// What a file is in a version the provider named: `path` is from the folder of the
     /// repository, with `/`. To be answered with
@@ -119,12 +121,18 @@ pub struct SourceControl {
     watching: Watching,
     /// What the user chose to have done and has not ended.
     pub(crate) running: RunningActions,
+    /// What the user writes for an action, where it is not empty. It is there for as long as
+    /// the IDE runs: a repository may be gone for a while, or its provider.
+    messages: HashMap<MessageOf, String>,
     /// What was asked of the versions of files and is not known yet.
     pub(crate) versions_asked: Rc<RefCell<VersionsAsked>>,
 }
 
 /// The owner of a repository and its folder.
 type Key = (Arc<str>, PathBuf);
+
+/// Whose a message is: the provider's, for a folder of this machine or of the one called so.
+type MessageOf = (Arc<str>, Option<String>, PathBuf);
 
 /// A window that has a repository.
 #[derive(Clone)]
@@ -235,6 +243,54 @@ impl SourceControl {
     pub(crate) fn asker_of(&self, repository: RepositoryId) -> Option<Ask> {
         let owner = &self.repositories.get(repository)?.owner;
         self.provider(owner).map(|it| it.ask.clone())
+    }
+
+    /// What is written in the message box of a repository.
+    pub fn message(&self, repository: RepositoryId) -> &str {
+        let its = self.message_of(repository);
+        let written = its.and_then(|its| self.messages.get(&its));
+        written.map_or("", String::as_str)
+    }
+
+    fn message_of(&self, repository: RepositoryId) -> Option<MessageOf> {
+        let its = self.repositories.get(repository)?;
+        let machine = self.opened_for.get(&repository);
+        let machine = machine.and_then(Holder::machine_name);
+        Some((
+            its.owner.clone(),
+            machine.map(ToOwned::to_owned),
+            its.root.clone(),
+        ))
+    }
+
+    /// The user writes `text` in the message box of a repository that is open.
+    pub fn write_message(&mut self, repository: RepositoryId, text: &str) {
+        let Some(its) = self.message_of(repository) else {
+            return;
+        };
+        match text {
+            "" => drop(self.messages.remove(&its)),
+            text => drop(self.messages.insert(its, text.to_owned())),
+        }
+    }
+
+    /// `owner` sets what is written in the message box of a repository of its own: only if
+    /// that is `instead_of`, if it says so.
+    pub fn set_message(
+        &mut self,
+        owner: &str,
+        repository: RepositoryId,
+        text: &str,
+        instead_of: Option<&str>,
+    ) {
+        let is_its = |it: &Repository| *it.owner == *owner;
+        // The ends of the lines are as the box has them.
+        let written = |text: &str| text.replace("\r\n", "\n");
+        if self.repositories.get(repository).is_some_and(is_its)
+            && instead_of.is_none_or(|it| written(it) == self.message(repository))
+        {
+            self.write_message(repository, &written(text));
+        }
     }
 
     pub(crate) fn actions_of(&self, owner: &str) -> &[ProviderAction] {

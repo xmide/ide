@@ -1256,6 +1256,7 @@ fn run_repository_action(
     repository: scm::RepositoryId,
     action: String,                  // "stage"
     targets: Vec<scm::ActionTarget>, // the files chosen, by their groups
+    message: Option<String>,         // what is written, if it is done with a message
 ) {
     // Start the tool and return. When it has ended:
     scm::finish_action(run, None);   // or Some("why it failed")
@@ -1268,6 +1269,37 @@ that did nothing: until then the IDE says that it runs. The error is shown to th
 title. Then the plugin looks again, as after any change. Actions may be asked for while others
 run, so one that must wait for another is the plugin's to hold. Before throwing something away,
 ask (see "Questions to the user").
+
+An action that is done with a text, as a commit is with its message, is `on = "message"`
+(decision-99). Its repository then has a box to write that:
+
+```toml
+[[contributes.scm.actions]]
+id = "continue-merge"
+title = "Continue Merge"
+on = "message"
+when_offered = true          # it goes before the commit while there is a merge
+
+[[contributes.scm.actions]]
+id = "commit"
+title = "Commit"
+on = "message"
+```
+
+The first that can be done now is the main one, and the others come after it; none is for a
+group or has a `button`. The action is given all that is written, which may be nothing: an
+error says so if that will not do. The text stays until the plugin sets another, with
+`instead_of` only if nobody changed it meanwhile:
+
+```rust,ignore
+// The commit has ended well: the box is empty again, unless the next message is begun.
+scm::set_message(repository, "", Some(&message));
+scm::finish_action(run, None);
+// A merge has begun, and the tool prepared its message: only where nothing is written.
+scm::set_message(repository, "Merge branch 'fix'", Some(""));
+```
+
+In API 0.1 the IDE keeps the text; the box to write it comes next.
 
 The plugin watches nothing itself: `repository_changed` says when something may have changed,
 whoever changed it, and which part (decision-95). `files` is the files of the repository that
@@ -1496,6 +1528,7 @@ away.
 | `profiling::fail(profile, message)` | Says why there is no profile |
 | `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
 | `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
+| `scm::set_message(repository, text, instead_of)` | Sets what is written in its message box, if that is `instead_of` |
 | `scm::finish_action(run, error)` | Says that an action the user chose has ended, or why it failed |
 | `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |
 | `files::list_files(root, patterns)` | The files of a project the IDE asked about, or of a profile that is being recorded |

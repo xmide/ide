@@ -23,8 +23,9 @@ use xm_ui_tree::NodeKind;
 use xm_workspace::{
     BottomPanelRegistry, BuildEditorView, BuildPanelView, CustomEditorRegistry, EditorRequest,
     LanguageIdRegistry, LanguageServerState, Notification, NotificationCenter, OwnerIcons,
-    ProjectKindRegistry, SecondarySidePanelRegistry, SessionStore, SidePanelRegistry, Tests,
-    Workspace, breakpoints_allowed, highlight_code, language_id,
+    ProjectKindRegistry, SecondarySidePanelRegistry, SessionStore, SidePanelRegistry,
+    SourceControl, Tests, Workspace, breakpoints_allowed, highlight_code, language_id,
+    run_message_action,
 };
 
 #[path = "../../xm_plugin_host/tests/common/mod.rs"]
@@ -1220,6 +1221,18 @@ fn the_repositories_of_a_provider_are_opened_and_what_it_says_is_kept(cx: &mut T
     fs::write(project.join("notes/new.md"), "").unwrap();
     let changed = ["p (None) main: [3, 1]", both[1]];
     wait_for("what changed in one deck", cx, |cx| decks(cx) == changed);
+    // An action is done with what is written, and the plugin empties that.
+    let id = workspace.read_with(cx, |it, cx| it.repositories(cx).next().unwrap().id);
+    cx.update(|_, cx| {
+        let all = cx.global_mut::<SourceControl>();
+        let actions: Vec<_> = all.message_actions(id).map(|it| it.id.clone()).collect();
+        assert_eq!(actions, ["bid"]);
+        all.write_message(id, "two spades");
+        run_message_action(id, "bid", cx);
+    });
+    let written =
+        |cx: &TestAppContext| cx.read(|cx| cx.global::<SourceControl>().message(id).len());
+    wait_for("the bid", cx, |cx| written(cx) == 0);
     // With the plugin they go.
     cx.update(|_, cx| {
         fs::remove_dir_all(&hello).unwrap();

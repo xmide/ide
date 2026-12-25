@@ -1210,7 +1210,14 @@ impl Plugin for Hello {
         repository: RepositoryId,
         action: String,
         targets: Vec<ActionTarget>,
+        message: Option<String>,
     ) {
+        // A bid that is made leaves the box empty, but for what was written since.
+        if let Some(message) = message {
+            guest::log(LogLevel::Debug, &format!("{action} in {repository}: {message:?}"));
+            scm::set_message(repository, "", Some(&message));
+            return scm::finish_action(run, None);
+        }
         let chosen = targets.iter().map(|it| format!("{} {:?}", it.group, it.files));
         let chosen: Vec<_> = chosen.collect();
         guest::log(LogLevel::Debug, &format!("{action} in {repository}: {chosen:?}"));

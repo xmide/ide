@@ -177,6 +177,17 @@ interface scm {
     /// any other, or says it itself.
     finish-action: func(run: action-run, error: option<string>);
 
+    /// Sets what is written in the message box of a repository: the text that the user writes
+    /// for an action of the manifest that is done with a message (`on = "message"`), as for
+    /// what is committed. It is given to the action, and stays in the box until it is set.
+    ///
+    /// With `instead-of`, only if that is what is written there: so that what the user wrote
+    /// since is not lost, as when the box is emptied after a commit that took a while. Without
+    /// it, whatever is written there, which the user cannot undo. In both, lines may end with
+    /// `\r\n` or `\n`: the text has the latter. Ignored for a repository that
+    /// is not open.
+    set-message: func(repository: repository-id, text: string, instead-of: option<string>);
+
     /// Says what a repository is: all of it, replacing what the provider said before.
     /// Ignored for a repository that is not open.
     set-repository: func(repository: repository-id, info: repository);

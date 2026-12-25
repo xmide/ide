@@ -99,6 +99,7 @@ pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
             ScmActionOn::Repository => ActionOn::Repository,
             ScmActionOn::Group => ActionOn::Group,
             ScmActionOn::File => ActionOn::Files,
+            ScmActionOn::Message => ActionOn::Message,
         },
         groups: declared.groups.clone(),
         button: declared.button.as_deref().and_then(Icon::named),

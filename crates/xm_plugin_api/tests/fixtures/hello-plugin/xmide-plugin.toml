@@ -251,6 +251,18 @@ title = "Stop Shuffling"
 on = "repository"
 when_offered = true
 
+# And with what is written of them.
+[[contributes.scm.actions]]
+id = "bid"
+title = "Bid"
+on = "message"
+
+[[contributes.scm.actions]]
+id = "bluff"
+title = "Bluff"
+on = "message"
+when_offered = true
+
 # How what is run there writes what is wrong with a card: "birthday.greeting:3: no name".
 [[contributes.problems]]
 projects = ["cards"]

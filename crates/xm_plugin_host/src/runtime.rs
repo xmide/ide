@@ -296,6 +296,14 @@ pub enum PluginEvent {
         repository: RepositoryId,
         groups: Vec<ChangeGroup>,
     },
+    /// A plugin set what is written in the message box of such a repository, if it is
+    /// `instead_of`, or whatever it is without that.
+    RepositoryMessageSet {
+        plugin_id: String,
+        repository: RepositoryId,
+        text: String,
+        instead_of: Option<String>,
+    },
     /// What a plugin was asked for with [`PluginRuntime::run_repository_action`] has ended, or
     /// failed: also because the plugin crashed on it, overran or is not running.
     RepositoryActionFinished {
@@ -644,6 +652,21 @@ impl HostHandler for Forward {
         });
     }
 
+    fn set_repository_message(
+        &mut self,
+        plugin_id: &str,
+        repository: RepositoryId,
+        text: String,
+        instead_of: Option<String>,
+    ) {
+        (self.emit)(PluginEvent::RepositoryMessageSet {
+            plugin_id: plugin_id.into(),
+            repository,
+            text,
+            instead_of,
+        });
+    }
+
     fn repository_action_finished(
         &mut self,
         plugin_id: &str,
@@ -887,6 +910,7 @@ enum Request {
         repository: RepositoryId,
         action: String,
         targets: Vec<ActionTarget>,
+        message: Option<String>,
     },
     ReadFileVersion {
         plugin_id: String,
@@ -1436,6 +1460,7 @@ impl PluginRuntime {
         repository: RepositoryId,
         action: String,
         targets: Vec<ActionTarget>,
+        message: Option<String>,
     ) {
         let _ = self.requests.send(Request::RunRepositoryAction {
             plugin_id: plugin_id.into(),
@@ -1443,6 +1468,7 @@ impl PluginRuntime {
             repository,
             action,
             targets,
+            message,
         });
     }
 
@@ -1965,9 +1991,11 @@ impl Plugins {
                 repository,
                 action,
                 targets,
+                message,
             } => {
                 let asked = |plugin: &mut Plugin| {
-                    plugin.run_repository_action(run, repository, &action, &targets);
+                    let message = message.as_deref();
+                    plugin.run_repository_action(run, repository, &action, &targets, message);
                     Ok(())
                 };
                 if let Err(error) = self.call(&plugin_id, asked) {

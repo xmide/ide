@@ -28,6 +28,8 @@ pub enum ActionOn {
     Group,
     /// The files that are chosen, or all those of a folder.
     Files,
+    /// What is written in the message box of the repository.
+    Message,
 }
 
 /// Something a provider can do.
@@ -88,6 +90,18 @@ impl SourceControl {
         }
     }
 
+    /// What can be done now with what is written in the message box of a repository, the main
+    /// one first. If its provider has none of these there is no box.
+    pub fn message_actions(
+        &self,
+        repository: RepositoryId,
+    ) -> impl Iterator<Item = &ProviderAction> {
+        let repository = self.repositories().get(repository);
+        let actions = repository.map_or(&[][..], |it| self.actions_of(&it.owner));
+        let of_message = actions.iter().filter(|it| it.on == ActionOn::Message);
+        of_message.filter(move |it| repository.is_some_and(|its| is_offered(it, its)))
+    }
+
     /// The title of what runs in a repository, for long enough to be said: of several, what
     /// was begun last.
     pub(crate) fn running_in(&self, repository: RepositoryId) -> Option<&SharedString> {
@@ -127,6 +141,13 @@ pub(crate) struct RunRepositoryAction {
     pub(crate) row: RowKey,
 }
 
+/// Whether an action is there now: always, or while the provider says so of the repository.
+fn is_offered(action: &ProviderAction, repository: &Repository) -> bool {
+    let info = repository.info.as_ref();
+    let offers = info.map_or(&[][..], |it| &it.offers);
+    !action.when_offered || offers.iter().any(|it| it == action.id.as_ref())
+}
+
 /// Whether an action can be done now to the rows at `chosen`: they are of `repository`, and
 /// each is something it is for.
 fn can_be_done(
@@ -135,9 +156,7 @@ fn can_be_done(
     rows: &[Row],
     chosen: &[usize],
 ) -> bool {
-    let info = repository.info.as_ref();
-    let offers = info.map_or(&[][..], |it| &it.offers);
-    if action.when_offered && !offers.iter().any(|it| it == action.id.as_ref()) {
+    if !is_offered(action, repository) {
         return false;
     }
     let of = chosen.first().map(|at| rows[*at].repository);
@@ -278,38 +297,192 @@ impl SourceControlPanel {
         let Some((repository, owner, title, targets)) = found.flatten() else {
             return;
         };
-        let all = cx.default_global::<SourceControl>();
-        let Some(ask) = all.asker_of(repository) else {
-            return;
-        };
-        let running = &mut all.running;
-        running.last += 1;
-        let run = ActionRun(running.last);
-        running.all.push(Running {
-            run,
-            owner,
-            repository,
-            title,
-            is_shown: false,
+        let what = (asked.id.clone(), title);
+        begin(repository, owner, what, targets, None, cx);
+    }
+}
+
+/// Tells the provider to do its action `id` with what is written in the message box of a
+/// repository. Nothing happens if that cannot be done now.
+pub fn run_message_action(repository: RepositoryId, id: &str, cx: &mut App) {
+    let all = cx.default_global::<SourceControl>();
+    let mut actions = all.message_actions(repository);
+    let found = actions.find(|it| it.id.as_ref() == id);
+    let what = found.map(|it| (it.id.clone(), it.title.clone()));
+    drop(actions);
+    let owner = all
+        .repositories()
+        .get(repository)
+        .map(|it| it.owner.to_string());
+    let message = all.message(repository).to_owned();
+    if let Some((what, owner)) = what.zip(owner) {
+        begin(repository, owner, what, Vec::new(), Some(message), cx);
+    }
+}
+
+/// Tells the provider `owner` to do one of its actions, called this and with this title.
+fn begin(
+    repository: RepositoryId,
+    owner: String,
+    (id, title): (SharedString, SharedString),
+    targets: Vec<ActionTarget>,
+    message: Option<String>,
+    cx: &mut App,
+) {
+    let all = cx.default_global::<SourceControl>();
+    let Some(ask) = all.asker_of(repository) else {
+        return;
+    };
+    let running = &mut all.running;
+    running.last += 1;
+    let run = ActionRun(running.last);
+    running.all.push(Running {
+        run,
+        owner,
+        repository,
+        title,
+        is_shown: false,
+    });
+    let request = SourceControlRequest::Act {
+        run,
+        repository,
+        action: id.to_string(),
+        targets,
+        message,
+    };
+    ask(request, cx);
+    // No panel's to say: more than one window may show the repository.
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(SHOWN_AFTER).await;
+        let _ = cx.update(|cx| {
+            let mut all = cx.default_global::<SourceControl>().running.all.iter_mut();
+            if let Some(its) = all.find(|it| it.run == run) {
+                its.is_shown = true;
+            }
         });
-        let request = SourceControlRequest::Act {
-            run,
-            repository,
-            action: asked.id.to_string(),
-            targets,
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use xm_scm::{RepositoryInfo, RepositoryKind};
+
+    use super::*;
+    use crate::tests::{TestFolder, deck_provider, open_workspace, wait_until};
+
+    #[gpui::test]
+    fn an_action_is_done_with_the_message_that_is_kept_of_each_repository(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("scm-message", &["w/.deck", "w/b/.deck"]);
+        let home = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        let asked: Rc<RefCell<Vec<String>>> = cx.update(|_, cx| deck_provider("acme", &home, cx));
+        let action = |id: &str, on, when_offered| ProviderAction {
+            id: id.to_owned().into(),
+            title: id.to_owned().into(),
+            on,
+            groups: Vec::new(),
+            button: None,
+            when_offered,
         };
-        ask(request, cx);
-        // Not this panel's to say: another window may show the repository too.
-        let app: &App = cx;
-        app.spawn(async move |cx| {
-            cx.background_executor().timer(SHOWN_AFTER).await;
-            let _ = cx.update(|cx| {
-                let mut all = cx.default_global::<SourceControl>().running.all.iter_mut();
-                if let Some(its) = all.find(|it| it.run == run) {
-                    its.is_shown = true;
-                }
+        cx.update(|_, cx| {
+            let actions = vec![
+                action("pull", ActionOn::Repository, false),
+                action("go-on", ActionOn::Message, true),
+                action("commit", ActionOn::Message, false),
+            ];
+            cx.global_mut::<SourceControl>()
+                .set_actions("acme", actions);
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(home.join("w"), window, cx).unwrap();
+        });
+        wait_until(&workspace, "both", cx, &|_| asked.borrow().len() == 2);
+        asked.take();
+        let (one, two) = (RepositoryId(1), RepositoryId(2));
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<SourceControl>();
+            let actions = |all: &SourceControl| -> Vec<String> {
+                let its = all.message_actions(one);
+                its.map(|it| it.id.to_string()).collect()
+            };
+            assert_eq!(actions(all), ["commit"]);
+            let info = RepositoryInfo {
+                name: "w".into(),
+                kind: RepositoryKind::Main,
+                parent: None,
+                head: None,
+                watched: Vec::new(),
+                offers: vec!["go-on".into()],
+                base: None,
+            };
+            assert!(all.repositories_mut().set_info("acme", one, info));
+            assert_eq!(actions(all), ["go-on", "commit"]);
+            // Each has its own, and another provider has none to say here.
+            all.write_message(one, "First\n\nMore");
+            all.set_message("other", two, "no", None);
+            assert_eq!((all.message(one), all.message(two)), ("First\n\nMore", ""));
+            run_message_action(one, "commit", cx);
+            run_message_action(two, "commit", cx);
+            // Not one that is not done with a message, nor one that is not offered.
+            run_message_action(one, "pull", cx);
+            run_message_action(two, "go-on", cx);
+        });
+        assert_eq!(
+            asked.take(),
+            [
+                r#"run 1 commit in 1 with "First\n\nMore""#,
+                r#"run 2 commit in 2 with """#
+            ]
+        );
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<SourceControl>();
+            // What was written meanwhile stays.
+            all.set_message("acme", one, "", Some("First"));
+            assert_eq!(all.message(one), "First\n\nMore");
+            all.set_message("acme", one, "Merge\r\nit", Some("First\n\nMore"));
+            assert_eq!(all.message(one), "Merge\nit");
+            all.set_message("acme", one, "Merge it", Some("Merge\r\nit"));
+            assert_eq!(all.message(one), "Merge it");
+        });
+        // It is there again with the repository, which has another id then.
+        let open = |folder: &str, asked: &Rc<RefCell<Vec<String>>>, cx: &mut _| {
+            asked.take();
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace
+                    .open_folder(home.join(folder), window, cx)
+                    .unwrap();
             });
-        })
-        .detach();
+            let is_open = |line: &String| line.starts_with("open");
+            wait_until(&workspace, "it", cx, &|_| {
+                asked.borrow().iter().any(is_open)
+            });
+        };
+        std::fs::create_dir_all(home.join("other")).unwrap();
+        std::fs::write(home.join("other/.deck"), "").unwrap();
+        open("other", &asked, cx);
+        open("w", &asked, cx);
+        // And with its provider.
+        open("other", &asked, cx);
+        let asked = cx.update(|_, cx| {
+            assert!(cx.global_mut::<SourceControl>().unregister_owner("acme"));
+            deck_provider("acme", &home, cx)
+        });
+        open("w", &asked, cx);
+        let messages = cx.update(|_, cx| {
+            let all = cx.global::<SourceControl>();
+            let mut messages: Vec<_> = all
+                .repositories()
+                .iter()
+                .map(|it| all.message(it.id))
+                .collect();
+            messages.sort_unstable();
+            messages.join("|")
+        });
+        assert_eq!(messages, "|Merge it");
     }
 }

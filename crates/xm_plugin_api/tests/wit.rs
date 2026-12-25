@@ -113,6 +113,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         [
             "give-file-version",
             "finish-action",
+            "set-message",
             "set-repository",
             "set-changes"
         ]

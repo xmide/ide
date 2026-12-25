@@ -185,7 +185,10 @@
 //! [[contributes.scm.actions]]  # optional, any number: what it can do (decision-97)
 //! id = "stage"                 # unique among those with the same `on`
 //! title = "Stage Changes"      # what the user reads
-//! on = "file"                  # "repository", "group" or "file": what it is done to
+//! on = "file"                  # "repository", "group" or "file": what it is done to; or
+//!                              # "message": it is done with what the user writes in the
+//!                              # message box of a repository, which is there if one is.
+//!                              # The first that can be done is its main one (decision-99)
 //! groups = ["changes"]         # optional: the ids of the only groups it is for
 //! button = "plus"              # optional: it has a button on the row too, with this icon,
 //!                              # one of the IDE's; a row has at most 4
@@ -833,6 +836,9 @@ pub enum ScmActionOn {
     Group,
     /// The files that are chosen.
     File,
+    /// What the user writes in the message box of the repository, which is there for those of
+    /// this kind (decision-99).
+    Message,
 }
 
 /// Something a provider of source control can do (decision-97).
@@ -1527,14 +1533,20 @@ const MAX_ACTION_BUTTONS: usize = 4;
 fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, ManifestError> {
     let mut checked: Vec<ScmAction> = Vec::new();
     // By what they are done to: one for a file and one for its group may be the same thing.
-    let mut seen: [HashSet<String>; 3] = Default::default();
+    let mut seen: [HashSet<String>; 4] = Default::default();
     for (index, raw) in actions.into_iter().enumerate() {
         let field = |key: &str| format!("contributes.scm.actions[{index}].{key}");
         check_local_id(field("id"), &raw.id, &mut seen[raw.on as usize])?;
         check_title(field("title"), &raw.title)?;
-        if raw.on == ScmActionOn::Repository && !raw.groups.is_empty() {
-            let message = "an action on a repository is for no group";
+        let of_groups = matches!(raw.on, ScmActionOn::Group | ScmActionOn::File);
+        if !of_groups && !raw.groups.is_empty() {
+            let message = "only an action on a group or a file is for some groups";
             return Err(invalid(field("groups"), message));
+        }
+        if raw.on == ScmActionOn::Message && raw.button.is_some() {
+            let message =
+                "an action on a message is on no row: the first has the button of the box";
+            return Err(invalid(field("button"), message));
         }
         if let Some(icon) = &raw.button
             && !ICONS.contains(&icon.as_str())
@@ -4114,6 +4126,7 @@ name = "Debug"
             // The same for a whole group, and one that is not always there.
             "id = \"stage\"\non = \"group\"",
             "id = \"abort\"\non = \"repository\"\nwhen_offered = true",
+            "id = \"stage\"\non = \"message\"",
         ]);
         let actions = manifest.unwrap().scm.unwrap().actions;
         let stage = ScmAction {
@@ -4127,6 +4140,7 @@ name = "Debug"
         assert_eq!(actions[0], stage);
         assert_eq!(actions[1].on, ScmActionOn::Group);
         assert!(actions[2].when_offered && actions[2].button.is_none());
+        assert_eq!(actions[3].on, ScmActionOn::Message);
 
         let wrong = |actions: &[&str]| match with(actions) {
             Err(ManifestError::Invalid { field, .. }) => field,
@@ -4136,6 +4150,11 @@ name = "Debug"
         assert_eq!(wrong(&[stage, stage]), "contributes.scm.actions[1].id");
         let of_group = "id = \"pull\"\non = \"repository\"\ngroups = [\"changes\"]";
         assert_eq!(wrong(&[of_group]), "contributes.scm.actions[0].groups");
+        let commit = "id = \"commit\"\non = \"message\"";
+        let of_group = format!("{commit}\ngroups = [\"changes\"]");
+        assert_eq!(wrong(&[&of_group]), "contributes.scm.actions[0].groups");
+        let with_button = format!("{commit}\nbutton = \"plus\"");
+        assert_eq!(wrong(&[&with_button]), "contributes.scm.actions[0].button");
         let icon = format!("{stage}\nbutton = \"no-such\"");
         assert_eq!(wrong(&[&icon]), "contributes.scm.actions[0].button");
         // Four buttons at most on a row: those of other groups are on other rows.

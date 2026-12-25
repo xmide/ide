@@ -1240,6 +1240,16 @@ impl Plugins {
                 let groups = groups.into_iter().map(convert::change_group).collect();
                 all.set_changes(&plugin_id, RepositoryId(repository), groups);
             }
+            PluginEvent::RepositoryMessageSet {
+                plugin_id,
+                repository,
+                text,
+                instead_of,
+            } => {
+                let all = cx.default_global::<SourceControl>();
+                let (id, instead_of) = (RepositoryId(repository), instead_of.as_deref());
+                all.set_message(&plugin_id, id, &text, instead_of);
+            }
             PluginEvent::RepositoryActionFinished {
                 plugin_id,
                 run,
@@ -1940,6 +1950,7 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 repository,
                 action,
                 targets,
+                message,
             } => {
                 let targets = targets.into_iter().map(|it| ActionTarget {
                     group: it.group,
@@ -1952,6 +1963,7 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                     repository,
                     action,
                     targets.collect(),
+                    message,
                 );
             }
             SourceControlRequest::ReadVersion {

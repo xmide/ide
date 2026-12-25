@@ -187,13 +187,15 @@ pub trait Plugin {
     fn repository_changed(repository: RepositoryId, changes: RepositoryChanges) {}
 
     /// The user chose the action `action` of the manifest in a repository, for these files or
-    /// for all of it. [`finish_action`](scm::finish_action) says that it has ended, now or
-    /// later. By default none can be done.
+    /// for all of it, with the message that the user wrote if it is done with one.
+    /// [`finish_action`](scm::finish_action) says that it has ended, now or later. By default
+    /// none can be done.
     fn run_repository_action(
         run: ActionRun,
         repository: RepositoryId,
         action: String,
         targets: Vec<ActionTarget>,
+        message: Option<String>,
     ) {
         scm::finish_action(run, Some("the plugin does not do it"));
     }
@@ -358,8 +360,9 @@ impl<P: Plugin> bindings::Guest for P {
         repository: RepositoryId,
         action: String,
         targets: Vec<ActionTarget>,
+        message: Option<String>,
     ) {
-        <P as Plugin>::run_repository_action(run, repository, action, targets)
+        <P as Plugin>::run_repository_action(run, repository, action, targets, message)
     }
 
     fn read_file_version(
@@ -481,7 +484,7 @@ pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangedFile, Comparison, FileState, FileVersion,
         Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind, VersionRequest,
-        finish_action, give_file_version, set_changes, set_repository,
+        finish_action, give_file_version, set_changes, set_message, set_repository,
     };
 }
 
