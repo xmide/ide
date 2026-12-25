@@ -15,6 +15,7 @@ use xm_scm::{ChangeGroup, ChangeSet, FileState, Repository, RepositoryId, SetEve
 
 use crate::Workspace;
 use crate::change_tabs::{ChangeOfFile, versions};
+use crate::changes_files::in_tree_order;
 use crate::changes_page::{ActInPage, ChangesPage, PageFile, ReadChange, TurnSwitch};
 use crate::file_versions::{FileContent, Read};
 use crate::files::in_open_window;
@@ -170,7 +171,7 @@ impl GroupOf {
             }
         });
         let titles = [compare.old.title.clone().into(), new.to_owned().into()];
-        Some((titles, files.collect()))
+        Some((titles, in_tree_order(files.collect())))
     }
 }
 

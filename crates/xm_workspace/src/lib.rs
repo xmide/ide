@@ -42,6 +42,7 @@ mod call_hierarchy_panel;
 mod change_peek;
 mod change_tabs;
 mod changed_lines;
+mod changes_files;
 mod changes_page;
 mod close;
 mod command_palette;

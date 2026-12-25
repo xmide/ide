@@ -23,10 +23,11 @@ use gpui::{
 };
 use xm_icons::{Icon, icon};
 use xm_scm::{FileState, SetSwitch};
-use xm_theme::OneLine;
+use xm_theme::{OneLine, ThemeColors};
 
 use crate::Workspace;
 use crate::change_tabs::{Versions, content};
+use crate::changes_files::FilesSide;
 use crate::custom_editors::CustomEditorView;
 use crate::diff_tab::{DiffContent, DiffSide, DiffTab, begins_in_one_column, is_narrow};
 use crate::file_versions::Read;
@@ -145,11 +146,13 @@ pub(crate) struct ChangesPage {
     note: Option<SharedString>,
     switches: Vec<SetSwitch>,
     turned: Option<TurnSwitch>,
+    /// The list of the files beside them.
+    pub(crate) side: FilesSide,
     /// The file that the user went to, without going into its texts.
     chosen_file: Option<usize>,
     going: Option<Going>,
     /// The block at the top, and how much of it is over that.
-    at: (usize, f32),
+    pub(crate) at: (usize, f32),
     /// The block that was gone to: it stays at the top while those in view get their size.
     top: Option<usize>,
     /// Sent to its end, where it stays while the last blocks get their size.
@@ -304,6 +307,7 @@ impl ChangesPage {
             note: None,
             switches: Vec::new(),
             turned: None,
+            side: FilesSide::default(),
             chosen_file: None,
             going: None,
             top: None,
@@ -353,6 +357,7 @@ impl ChangesPage {
                 None => Block::new(file),
             });
         self.blocks = blocks.collect();
+        self.side.forget_rows();
         self.titles = titles;
         let places = self.blocks.iter().enumerate();
         let places = places.map(|(at, it)| (it.file.path.as_str(), at));
@@ -499,7 +504,7 @@ impl ChangesPage {
         self.bounds.size.height.into()
     }
 
-    fn scroll_by(&mut self, down: f32, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_by(&mut self, down: f32, cx: &mut Context<Self>) {
         let at = (self.at.0, self.at.1 + down);
         let at = clamped(at, &self.heights(), self.view());
         if at != self.at {
@@ -683,11 +688,44 @@ impl ChangesPage {
             false if self.at > (from, 0.0) => from,
             false => (from + count - 1) % count,
         };
+        self.go_to_file(index, cx);
+        self.focus.focus(window);
+    }
+
+    /// The name of a file goes to the top.
+    pub(crate) fn go_to_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        // It was clicked in a list that is not drawn again yet.
+        if index >= self.blocks.len() {
+            return;
+        }
         self.leave();
         self.is_at_end = false;
         (self.chosen_file, self.top) = (Some(index), Some(index));
-        self.focus.focus(window);
         cx.notify();
+    }
+
+    /// The file that is read: that with the keyboard in its text, that the user went to, or
+    /// the one at the top.
+    pub(crate) fn file_at_hand(&self, window: &Window, cx: &App) -> usize {
+        self.current(window, cx).unwrap_or(self.at.0)
+    }
+
+    /// The files, each with how many lines were removed and added if that is known.
+    pub(crate) fn files(&self) -> impl ExactSizeIterator<Item = (&PageFile, Option<[usize; 2]>)> {
+        self.blocks.iter().map(|it| (&it.file, it.counts))
+    }
+
+    pub(crate) fn file(&self, index: usize) -> Option<(&PageFile, Option<[usize; 2]>)> {
+        self.blocks.get(index).map(|it| (&it.file, it.counts))
+    }
+
+    /// How wide the part with the texts is.
+    pub(crate) fn width(&self) -> Pixels {
+        self.bounds.size.width
+    }
+
+    pub(crate) fn focus_page(&self, window: &mut Window) {
+        self.focus.focus(window);
     }
 
     /// The file on disk of a block, and the line to open it at.
@@ -1041,19 +1079,7 @@ impl ChangesPage {
             Texts::Held(why) => Some(why.clone()),
             _ => None,
         };
-        let looks = [("−", colors.test_failed), ("+", colors.test_passed)];
-        let counts = block.counts.into_iter().flat_map(|counts| {
-            let counts = counts
-                .into_iter()
-                .zip(looks)
-                .filter(|(count, _)| *count > 0);
-            counts.map(|(count, (sign, color))| {
-                div()
-                    .flex_none()
-                    .text_color(color)
-                    .child(format!("{sign}{count}"))
-            })
-        });
+        let counts = render_counts(block.counts, &colors);
         let open = block.file.on_disk.as_ref().map(|_| {
             let id = format!("changes-page-open-{index}");
             let button = row_button(id, "Open File".into(), Icon::Files, cx);
@@ -1176,6 +1202,7 @@ impl ChangesPage {
             .items_center()
             .gap_2()
             .text_color(colors.text_muted)
+            .child(self.render_side_button(cx))
             .child(div().flex_none().child(files))
             .child(
                 div()
@@ -1265,6 +1292,16 @@ impl Render for ChangesPage {
         );
         let header = self.render_header(cx);
         let bar = self.render_bar(cx);
+        let side = self.render_side(window, cx);
+        let texts = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .children(blocks)
+            .children(bar)
+            .child(over.absolute().size_full());
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -1277,15 +1314,26 @@ impl Render for ChangesPage {
             .child(header)
             .child(
                 div()
-                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
-                    .children(blocks)
-                    .children(bar)
-                    .child(over.absolute().size_full()),
+                    .w_full()
+                    .flex()
+                    .children(side)
+                    .child(texts),
             )
     }
+}
+
+/// How many lines were removed and added, but for none.
+pub(crate) fn render_counts(counts: Option<[usize; 2]>, colors: &ThemeColors) -> Vec<gpui::Div> {
+    let looks = [("−", colors.test_failed), ("+", colors.test_passed)];
+    let counts = counts.unwrap_or_default().into_iter().zip(looks);
+    let counts = counts.filter(|(count, _)| *count > 0);
+    let counts = counts.map(|(count, (sign, color))| {
+        let count = format!("{sign}{count}");
+        div().flex_none().text_color(color).child(count)
+    });
+    counts.collect()
 }
 
 impl Workspace {
@@ -1338,7 +1386,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, point, size};
@@ -1363,7 +1411,7 @@ mod tests {
     }
 
     /// Lines of a file, of which some are not as in the version before.
-    fn versions(index: usize, lines: usize) -> [DiffContent; 2] {
+    pub(crate) fn versions(index: usize, lines: usize) -> [DiffContent; 2] {
         let text = |is_new: bool| {
             let line = |at: usize| match is_new && at % 20 == 3 {
                 true => format!("let line_{at} = changed({index});"),
@@ -1377,7 +1425,7 @@ mod tests {
         ]
     }
 
-    fn file(index: usize) -> PageFile {
+    pub(crate) fn file(index: usize) -> PageFile {
         PageFile {
             path: format!("src/file_{index}.txt"),
             old_path: None,
@@ -1389,10 +1437,11 @@ mod tests {
         }
     }
 
-    /// The number that a file was made with.
+    /// The number that a file was made with, if it has one.
     fn index_of(file: &PageFile) -> usize {
-        let name = file.path.strip_prefix("src/file_").unwrap();
-        name.strip_suffix(".txt").unwrap().parse().unwrap()
+        let name = file.path.strip_prefix("src/file_");
+        let number = name.and_then(|name| name.strip_suffix(".txt"));
+        number.map_or(0, |number| number.parse().unwrap())
     }
 
     /// As a provider says it, those of the two that were asked for.
@@ -1408,9 +1457,9 @@ mod tests {
         })
     }
 
-    type Asked = Rc<RefCell<Vec<usize>>>;
+    pub(crate) type Asked = Rc<RefCell<Vec<usize>>>;
 
-    fn open(
+    pub(crate) fn open(
         files: Vec<PageFile>,
         contents: impl Fn(usize) -> [DiffContent; 2] + 'static,
         cx: &mut TestAppContext,

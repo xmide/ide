@@ -197,54 +197,91 @@ impl Within<'_> {
             return;
         }
         let files = &self.group.files;
+        let paths: Vec<&str> = files.iter().map(|it| it.path.as_str()).collect();
         if !self.layout.is_tree {
-            let files = files.iter().enumerate();
-            rows.extend(files.map(|(at, file)| {
+            let files = paths.into_iter().enumerate();
+            rows.extend(files.map(|(at, path)| {
                 let kind = RowKind::File(self.index, at);
-                self.row(kind, Some(&file.path), depth + 1)
+                self.row(kind, Some(path), depth + 1)
             }));
             return;
         }
-        // By their folders: those of one are together, whatever else its name starts with.
-        let mut order: Vec<usize> = (0..files.len()).collect();
-        order.sort_by(|a, b| {
-            let parts = |it: &usize| files[*it].path.split('/');
-            parts(a).cmp(parts(b))
-        });
-        self.push_folder(&order, 0, depth + 1, rows);
-    }
-
-    /// The rows of the files `order`, which are all in the folder that ends at `from` in
-    /// their paths: its folders first, and then those right in it.
-    fn push_folder(&self, order: &[usize], from: usize, depth: usize, rows: &mut Vec<Row>) {
-        let path = |at: usize| self.group.files[order[at]].path.as_str();
-        // The next folder on the way to a file.
-        let next = |at: usize| path(at)[from..].split_once('/').map(|(name, _)| name);
-        let mut at = 0;
-        while at < order.len() {
-            let Some(name) = next(at) else {
-                at += 1;
-                continue;
+        let mut place = self.row(RowKind::Group(self.index), None, depth).place;
+        let is_closed = |path: &str| {
+            place.path = Some(path.to_owned());
+            self.layout.closed.contains(&place)
+        };
+        let its = tree(&paths, is_closed).into_iter().map(|(under, it)| {
+            let (kind, path) = match it {
+                TreeRow::Folder { name, path } => {
+                    (RowKind::Folder(self.index, name.to_owned()), path)
+                }
+                TreeRow::File(at) => (RowKind::File(self.index, at), paths[at]),
             };
-            let same = (at..order.len()).take_while(|it| next(*it) == Some(name));
-            let inside: Range<usize> = at..at + same.count();
-            // Folders with nothing but another folder are one row.
-            let end = common_folder(path(inside.start), path(inside.end - 1), from);
-            let kind = RowKind::Folder(self.index, path(at)[from..end - 1].to_owned());
-            let row = self.row(kind, Some(&path(at)[..end - 1]), depth);
-            let is_open = row.is_open == Some(true);
-            rows.push(row);
-            if is_open {
-                self.push_folder(&order[inside.clone()], end, depth + 1, rows);
-            }
-            at = inside.end;
-        }
-        let files = (0..order.len()).filter(|at| next(*at).is_none());
-        rows.extend(files.map(|at| {
-            let kind = RowKind::File(self.index, order[at]);
-            self.row(kind, Some(path(at)), depth)
-        }));
+            self.row(kind, Some(path), depth + 1 + under)
+        });
+        rows.extend(its);
     }
+}
+
+/// What a row of a tree of files is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeRow<'a> {
+    /// A folder: what is shown of it, the part after the folder it is in, and its path.
+    Folder { name: &'a str, path: &'a str },
+    /// The file with this place among the paths.
+    File(usize),
+}
+
+/// The rows of the files at `paths` as a tree of folders, each with how many it is under, but
+/// for what is in a folder that is closed. Folders come before the files beside them, and those
+/// with nothing but another folder are one row.
+pub(crate) fn tree<'a>(
+    paths: &[&'a str],
+    mut is_closed: impl FnMut(&str) -> bool,
+) -> Vec<(usize, TreeRow<'a>)> {
+    // By their folders: those of one are together, whatever else its name starts with.
+    let mut order: Vec<usize> = (0..paths.len()).collect();
+    order.sort_by(|a, b| paths[*a].split('/').cmp(paths[*b].split('/')));
+    let mut rows = Vec::new();
+    push_folder(paths, &order, (0, 0), &mut is_closed, &mut rows);
+    rows
+}
+
+/// The rows of the files `order`, which are all in the folder that ends at `from` in their paths:
+/// its folders first, and then those right in it.
+fn push_folder<'a>(
+    paths: &[&'a str],
+    order: &[usize],
+    (from, depth): (usize, usize),
+    is_closed: &mut impl FnMut(&str) -> bool,
+    rows: &mut Vec<(usize, TreeRow<'a>)>,
+) {
+    let path = |at: usize| paths[order[at]];
+    // The next folder on the way to a file.
+    let next = |at: usize| path(at)[from..].split_once('/').map(|(name, _)| name);
+    let mut at = 0;
+    while at < order.len() {
+        let Some(name) = next(at) else {
+            at += 1;
+            continue;
+        };
+        let same = (at..order.len()).take_while(|it| next(*it) == Some(name));
+        let inside: Range<usize> = at..at + same.count();
+        // Folders with nothing but another folder are one row.
+        let end = common_folder(path(inside.start), path(inside.end - 1), from);
+        let folder = &path(at)[..end - 1];
+        let name = &folder[from..];
+        rows.push((depth, TreeRow::Folder { name, path: folder }));
+        if !is_closed(folder) {
+            let its = &order[inside.clone()];
+            push_folder(paths, its, (end, depth + 1), is_closed, rows);
+        }
+        at = inside.end;
+    }
+    let files = order.iter().enumerate();
+    let files = files.filter(|(at, _)| next(*at).is_none());
+    rows.extend(files.map(|(_, file)| (depth, TreeRow::File(*file))));
 }
 
 /// Forgets the closed folders that have no change in them any more, of the repositories that
