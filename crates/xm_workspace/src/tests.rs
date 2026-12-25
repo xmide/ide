@@ -27455,6 +27455,145 @@ fn a_file_being_read_can_be_split_and_the_tab_that_is_left_shows_it(cx: &mut Tes
     assert_eq!(active_text(&workspace, cx), "one\ntwo\n!three\n");
 }
 
+/// A folder is opened over the tabs of another one: what has a tab stays where it is.
+#[gpui::test]
+fn a_folder_opened_again_over_its_own_tabs_opens_no_empty_window(cx: &mut TestAppContext) {
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let folder = TestFolder::new("windows-again", &names);
+    let other = TestFolder::new("windows-again-other", &["o.txt"]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let sessions = TestFolder::new("windows-again-sessions", &[]);
+    cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
+    let (workspace, cx) = open_new_window(cx);
+    let main = cx.update(|window, _| window.window_handle());
+    let open_folder = |folder: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.window_activated(window, cx);
+            workspace.open_folder(folder, window, cx).unwrap();
+        });
+        cx.run_until_parked();
+    };
+    let open_file = |name: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.window_activated(window, cx);
+            workspace.open_file(root.join(name), window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // The tabs of each pane of each window, the main one first.
+    let tabs = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let of_pane = |pane: &Entity<Pane>| {
+                let pane = pane.read(cx);
+                let titles = (0..pane.tab_count()).filter_map(|at| pane.title(at));
+                let titles: Vec<_> = titles.map(ToString::to_string).collect();
+                titles.join(" ")
+            };
+            let of_area = |area: &EditorArea| {
+                let panes: Vec<_> = area.panes.iter().map(of_pane).collect();
+                panes.join(" | ")
+            };
+            let mut areas: Vec<_> = workspace.areas().collect();
+            areas.sort_by_key(|area| area.detached);
+            areas.into_iter().map(of_area).collect::<Vec<_>>()
+        })
+    };
+    open_folder(&root, cx);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        open_file(name, cx);
+    }
+    cx.dispatch_action(MoveTabToNewWindow);
+    cx.run_until_parked();
+    let windows = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.windows().len());
+    assert_eq!(tabs(cx), ["a.txt b.txt", "c.txt"]);
+
+    // Another folder over it, and it again: its tabs and its window never went.
+    open_folder(&other.0, cx);
+    assert_eq!(tabs(cx), ["a.txt b.txt", "c.txt"]);
+    open_folder(&root, cx);
+    assert_eq!(tabs(cx), ["a.txt b.txt", "c.txt"]);
+    assert_eq!(windows(cx), 2);
+
+    // The file of the window is open in the main one when the folder comes.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.window_activated(window, cx);
+    });
+    cx.dispatch_action(CloseFolder);
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| cx.windows()) == [main]);
+    let saved = xm_project::Session::load(&sessions.0, &root).unwrap();
+    open_file("c.txt", cx);
+    open_folder(&root, cx);
+    assert_eq!(tabs(cx), ["c.txt a.txt b.txt"]);
+    assert_eq!(windows(cx), 1);
+
+    let close = |cx: &mut gpui::VisualTestContext| {
+        cx.dispatch_action(CloseFolder);
+        cx.run_until_parked();
+        saved.save(&sessions.0, &root).unwrap();
+    };
+    // Or right after it, before its window is.
+    close(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+        workspace.open_file(root.join("c.txt"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), ["a.txt b.txt c.txt"]);
+    assert_eq!(windows(cx), 1);
+
+    // By another path, that of a link.
+    #[cfg(unix)]
+    {
+        close(cx);
+        let link = other.0.join("link.txt");
+        std::os::unix::fs::symlink(root.join("c.txt"), &link).unwrap();
+        let mut saved = saved.clone();
+        for tab in &mut saved.tabs {
+            if tab.file().is_some_and(|file| file.ends_with("c.txt")) {
+                *tab = xm_project::SessionTab::File { file: link.clone() };
+            }
+        }
+        saved.save(&sessions.0, &root).unwrap();
+        open_file("c.txt", cx);
+        open_folder(&root, cx);
+        assert_eq!(tabs(cx), ["c.txt a.txt b.txt"]);
+        assert_eq!(windows(cx), 1);
+    }
+
+    // A split that was saved is not laid over the one there is.
+    close(cx);
+    let mut split = saved.clone();
+    split.windows.clear();
+    let pane = |tab| {
+        Box::new(xm_project::SessionPanes::Pane {
+            tabs: vec![tab],
+            active: Some(0),
+            used: tab == 0,
+        })
+    };
+    split.panes = Some(xm_project::SessionPanes::Split {
+        vertical: false,
+        ratio: 300,
+        first: pane(0),
+        second: pane(1),
+    });
+    split.save(&sessions.0, &root).unwrap();
+    open_file("d.txt", cx);
+    cx.dispatch_action(SplitRight);
+    workspace.update(cx, |workspace, _| {
+        workspace.area.group.set_ratio(0, 0.7);
+    });
+    open_folder(&root, cx);
+    assert_eq!(tabs(cx), ["d.txt | d.txt a.txt b.txt c.txt"]);
+    workspace.update(cx, |workspace, cx| workspace.save_session(cx));
+    let now = xm_project::Session::load(&sessions.0, &root).unwrap().panes;
+    assert!(matches!(
+        now,
+        Some(xm_project::SessionPanes::Split { ratio: 700, .. })
+    ));
+}
+
 #[gpui::test]
 fn the_other_windows_of_a_remote_folder_come_back_with_their_tabs(cx: &mut TestAppContext) {
     // At a path that is not on this machine, as those of another are not.

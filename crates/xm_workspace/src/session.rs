@@ -97,6 +97,25 @@ fn tabs_of(panes: &SessionPanes) -> Vec<usize> {
     }
 }
 
+/// Takes the tabs `gone`, by their places in the session, out of the panes. One that was shown
+/// leaves the pane to show any other.
+fn take_out(panes: &mut SessionPanes, gone: &HashSet<usize>) {
+    match panes {
+        SessionPanes::Pane { tabs, active, .. } => {
+            let stays = |tab: &&usize| !gone.contains(tab);
+            *active = active.and_then(|active| {
+                tabs.get(active).filter(stays)?;
+                Some(tabs[..active].iter().filter(stays).count())
+            });
+            tabs.retain(|tab| !gone.contains(tab));
+        }
+        SessionPanes::Split { first, second, .. } => {
+            take_out(first, gone);
+            take_out(second, gone);
+        }
+    }
+}
+
 /// Those of `asked` that are in `files`, the ones of another machine, or may be. One that is
 /// not there and one that could not be asked about look the same, and a connection may be
 /// away for a while and be back: so a file is gone only if `folder`, which it was looked
@@ -494,9 +513,26 @@ impl Workspace {
             self.active_bottom_panel = None;
         }
         let active = saved.active.and_then(|active| saved.tabs.get(active));
+        // What is said of the main window is for it, wherever the user is.
+        let main = self.main_area().pane.clone();
+        let was_in = self.area.window;
+        self.activate_pane(&main, cx);
+        // A folder can be opened over the tabs of another: a file that has a tab already
+        // stays where it is, and only the rest is arranged as it was.
+        let stay = self.with_tabs(&saved.tabs, cx);
+        let mut arranged = saved.panes.clone();
+        // Nor is an arrangement laid over the one there is.
+        if self.area.panes.len() > 1 {
+            arranged = None;
+        }
+        let mut windows = saved.windows.clone();
+        let others = windows.iter_mut().filter_map(|it| it.panes.as_mut());
+        for panes in arranged.iter_mut().chain(others) {
+            take_out(panes, &stay);
+        }
         // The panes first, with their tabs: what is in none of them opens after, in the
         // pane the user was in.
-        let panes = saved.panes.as_ref();
+        let panes = arranged.as_ref();
         let none = HashMap::new();
         let panes = panes.map(|panes| self.restore_panes(panes, &saved.tabs, none, window, cx));
         let (mut placed, used) = panes.unwrap_or_default();
@@ -506,7 +542,6 @@ impl Workspace {
             let file = saved.tabs.get(*index).and_then(SessionTab::file);
             file.is_some_and(|file| self.is_file_there(file))
         };
-        let mut windows = saved.windows.clone();
         windows.retain(|it| match &it.panes {
             Some(panes) => tabs_of(panes).iter().any(is_file),
             None => it.dock.as_deref().and_then(dock_named).is_some(),
@@ -521,6 +556,7 @@ impl Workspace {
             match tab {
                 SessionTab::File { .. } if placed.contains_key(&index) => {}
                 SessionTab::File { .. } if waiting.contains(&index) => {}
+                SessionTab::File { .. } if stay.contains(&index) => {}
                 SessionTab::File { file } if self.is_file_there(file) => {
                     self.open_file(file, window, cx);
                     let opened = self.open_files.iter().find(|open| open.path == *file);
@@ -543,7 +579,7 @@ impl Workspace {
         }
         match (used, shown) {
             // The user is in the pane they were in, on the tab it showed.
-            (Some(used), Some(shown)) => {
+            (Some(used), Some(shown)) if !saved.active.is_some_and(|it| stay.contains(&it)) => {
                 used.update(cx, |pane, cx| {
                     pane.activate_tab(shown);
                     cx.notify();
@@ -567,6 +603,32 @@ impl Workspace {
         self.session = saved;
         self.restore_saved_views(window, cx);
         self.restore_windows(windows, tabs, placed, window, cx);
+        // From another window of this one the user is taken to where the folder is.
+        let is_in = self.area.window;
+        if is_in != was_in {
+            cx.defer(move |cx| {
+                let _ = is_in.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+    }
+
+    /// Those of `tabs`, by their places, whose file has a tab now, however its path is spelled.
+    fn with_tabs(&mut self, tabs: &[SessionTab], cx: &mut Context<Self>) -> HashSet<usize> {
+        self.forget_closed_tabs(cx);
+        if self.open_files.is_empty() {
+            return HashSet::new();
+        }
+        for file in tabs.iter().filter_map(SessionTab::file) {
+            self.learn_real_path(file, cx);
+        }
+        let has_tab = |tab: &SessionTab| {
+            let mut open = self.open_files.iter();
+            tab.file()
+                .is_some_and(|its| open.any(|open| self.same_file(&open.path, its)))
+        };
+        let tabs = tabs.iter().enumerate();
+        let tabs = tabs.filter(|(_, tab)| has_tab(tab));
+        tabs.map(|(index, _)| index).collect()
     }
 
     /// Opens again the other windows the folder had, each where it was: the docks that
@@ -610,9 +672,22 @@ impl Workspace {
             });
             let mut opened = opened;
             for saved in &windows {
-                let Some(panes) = &saved.panes else {
+                let Some(mut panes) = saved.panes.clone() else {
                     continue;
                 };
+                // A file may have been opened since, right after the folder.
+                let has_some = workspace.update(cx, |workspace, cx| {
+                    let mut stay = workspace.with_tabs(&tabs, cx);
+                    stay.retain(|index| !opened.contains_key(index));
+                    take_out(&mut panes, &stay);
+                    tabs_of(&panes).iter().any(|index| {
+                        let file = tabs.get(*index).and_then(SessionTab::file);
+                        file.is_some_and(|file| workspace.is_file_there(file))
+                    })
+                });
+                if !has_some {
+                    continue;
+                }
                 let Some((bounds, display_id)) = crate::window_place::opening_at(&saved.place, cx)
                 else {
                     continue;
@@ -628,7 +703,7 @@ impl Workspace {
                     let root = cx.new(|cx| DetachedWindow::new(workspace.clone(), window, cx));
                     workspace.update(cx, |workspace, cx| {
                         let before = std::mem::take(&mut opened);
-                        opened = workspace.restore_window(panes, &tabs, before, window, cx);
+                        opened = workspace.restore_window(&panes, &tabs, before, window, cx);
                     });
                     root
                 });
