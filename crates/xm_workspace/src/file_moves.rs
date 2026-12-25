@@ -36,6 +36,7 @@ use xm_lsp::{
 use xm_project::{EntryId, FileTask, Folder};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry};
 
+use crate::files::in_open_window;
 use crate::seen::Seen;
 use crate::text_matches::{Found, TextMatches};
 use crate::workspace_edit::{MadeEdit, NO_SERVER, Plan};
@@ -160,7 +161,7 @@ impl Workspace {
         let on_move = on_move.unwrap_or_else(|| ON_MOVE[0].into());
         // Never: no server is asked, and they hear of the move as of any other.
         if on_move == "never" {
-            return self.move_now(&from, &to, directory, window, cx);
+            return self.move_now(&from, &to, directory, cx);
         }
         let preview = on_move != "apply";
         // The servers answer about the texts as they are now.
@@ -170,7 +171,7 @@ impl Workspace {
         let (Some(params), false) = (params, asked.is_empty()) else {
             let matches = preview.then(|| self.old_mentions(&from, &to, directory, cx));
             let Some(matches) = matches.flatten() else {
-                return self.move_now(&from, &to, directory, window, cx);
+                return self.move_now(&from, &to, directory, cx);
             };
             let (moved, receiver) = async_channel::bounded(1);
             let pending = PendingMove {
@@ -226,7 +227,7 @@ impl Workspace {
                     }
                 }
             }
-            let _ = this.update_in(cx, |this, window, cx| {
+            in_open_window(&this, cx, |this, window, cx| {
                 this.sync_documents(cx);
                 let same = |(serial, asked): &(u64, Vec<_>)| {
                     let now = this.texts_of_server(*serial);
@@ -280,7 +281,7 @@ impl Workspace {
     ) {
         cx.spawn_in(window, async move |this, cx| {
             let first = matches.first(LOOKING, cx).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            in_open_window(&this, cx, |this, window, cx| {
                 this.finish_move(pending, Vec::new(), first, problem, window, cx);
             });
         })
@@ -334,7 +335,7 @@ impl Workspace {
             false => format!("Move '{name}'"),
         };
         let Some((_, last)) = edits.last_mut() else {
-            return self.end_move(Some(pending), &name, problem, window, cx);
+            return self.end_move(Some(pending), &name, problem, cx);
         };
         // After the changes: they call the file by the name it has before.
         last.operations.push(FileOperation::Rename {
@@ -345,35 +346,36 @@ impl Workspace {
         });
         // With no preview: the changes and the move, made as one that Undo takes back.
         if !pending.preview {
-            let made = move |this: &mut Self,
-                             plan: Result<Plan, String>,
-                             _: &Seen,
-                             window: &mut Window,
-                             cx: &mut Context<Self>| {
-                let plan = match plan {
-                    Ok(plan) => plan,
-                    Err(why) => {
-                        return this.end_move(Some(pending), &name, Some(why), window, cx);
-                    }
-                };
-                let made =
-                    this.make_workspace_edit(plan, window, cx, move |this, made, window, cx| {
-                        match made {
-                            Ok(made) => {
-                                this.remember(made);
-                                this.tell_moved(pending, cx);
-                                this.end_move(None, &name, problem, window, cx);
-                            }
-                            Err(why) => this.end_move(Some(pending), &name, Some(why), window, cx),
+            let made =
+                move |this: &mut Self,
+                      plan: Result<Plan, String>,
+                      _: &Seen,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+                    let plan = match plan {
+                        Ok(plan) => plan,
+                        Err(why) => {
+                            return this.end_move(Some(pending), &name, Some(why), cx);
                         }
-                    });
-                made.detach();
-            };
+                    };
+                    let made =
+                        this.make_workspace_edit(plan, window, cx, move |this, made, _, cx| {
+                            match made {
+                                Ok(made) => {
+                                    this.remember(made);
+                                    this.tell_moved(pending, cx);
+                                    this.end_move(None, &name, problem, cx);
+                                }
+                                Err(why) => this.end_move(Some(pending), &name, Some(why), cx),
+                            }
+                        });
+                    made.detach();
+                };
             return self.with_plan(edits, Vec::new(), window, cx, made).detach();
         }
         let shown = move |this: &mut Self,
                           shown: Result<(), (String, Option<PendingMove>)>,
-                          window: &mut Window,
+                          _: &mut Window,
                           cx: &mut Context<Self>| {
             match shown {
                 Ok(()) => {
@@ -384,9 +386,9 @@ impl Workspace {
                     if let Some(matches) = matches {
                         this.offer_matches(matches, first, cx);
                     }
-                    this.end_move(None, &name, problem, window, cx);
+                    this.end_move(None, &name, problem, cx);
                 }
-                Err((why, pending)) => this.end_move(pending, &name, Some(why), window, cx),
+                Err((why, pending)) => this.end_move(pending, &name, Some(why), cx),
             }
         };
         self.preview_edits(edits, verb, Some(pending), window, cx, shown)
@@ -400,13 +402,12 @@ impl Workspace {
         pending: Option<PendingMove>,
         name: &str,
         problem: Option<String>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(pending) = pending {
             let (from, to, directory) =
                 (pending.from.clone(), pending.to.clone(), pending.directory);
-            match self.move_now(&from, &to, directory, window, cx) {
+            match self.move_now(&from, &to, directory, cx) {
                 Ok(Moved::Done(_)) => self.tell_moved(pending, cx),
                 // The files take their time: whoever asked hears when it is made.
                 Ok(Moved::Waiting(made)) => cx
@@ -435,7 +436,6 @@ impl Workspace {
         from: &Path,
         to: &Path,
         directory: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<Moved> {
         let files = self.files();
@@ -454,7 +454,8 @@ impl Workspace {
             Ok(answer) => answer,
             Err(rest) => {
                 let (moved, receiver) = async_channel::bounded(1);
-                cx.spawn_in(window, async move |this, cx| {
+                // Of no window: the one that asked may be closed before.
+                cx.spawn(async move |this, cx| {
                     let answer = rest.await;
                     let _ = this.update(cx, |this, cx| match answer {
                         Ok(listed) => {

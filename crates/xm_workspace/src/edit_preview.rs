@@ -624,8 +624,22 @@ impl Workspace {
             };
             let names = this.file_names();
             let view = cx.new(|cx| EditPreview::new(title, &plan, &names, seen, cx));
-            let subscription = cx.subscribe_in(&view, window, Self::leave_preview);
-            view.focus_handle(cx).focus(window);
+            // Of the main window, which shows it, and not of the one that asked for it.
+            let subscription = cx.subscribe(&view, |this, view, event, cx| {
+                let is_cancelled = matches!(event, PreviewEvent::Cancelled);
+                let (main, this) = (this.main_window, cx.entity());
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.leave_preview(&view, is_cancelled, window, cx)
+                        });
+                    });
+                });
+            });
+            let (main, focus) = (this.main_window, view.focus_handle(cx));
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, _| focus.focus(window));
+            });
             this.edit_preview = Some(OpenPreview {
                 edits,
                 pending,
@@ -642,7 +656,7 @@ impl Workspace {
     fn leave_preview(
         &mut self,
         view: &Entity<EditPreview>,
-        event: &PreviewEvent,
+        is_cancelled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -651,7 +665,7 @@ impl Workspace {
         };
         self.focus_active_tab(window, cx);
         cx.notify();
-        if matches!(event, PreviewEvent::Cancelled) {
+        if is_cancelled {
             return;
         }
         // The files of what the user chose besides are read with the rest.

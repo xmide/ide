@@ -22706,6 +22706,96 @@ fn the_side_docks_go_out_to_windows_of_their_own_and_back(cx: &mut TestAppContex
     assert_eq!(area(&mut main), (left, right));
 }
 
+/// The Explorer is in a window of its own, which is closed before slow files answer.
+#[gpui::test]
+fn what_the_explorer_asked_for_is_finished_though_its_window_is_closed(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("explorer-closed", &["a.txt"]);
+    std::fs::write(folder.0.join("note.md"), "see b.txt\n").unwrap();
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (workspace, main) = open_new_window(cx);
+    let main_window = main.update(|window, _| window.window_handle());
+    let mut main = gpui::VisualTestContext::from_window(main_window, main);
+    workspace.update_in(&mut main, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+        workspace.open_file(root.join("a.txt"), window, cx);
+    });
+    let explorer = explorer_of(&workspace, &mut main);
+    use_slow_files(&workspace, &[], &mut main);
+    // Does something in the Explorer and closes its window at once.
+    let ask_and_close = |asks: &dyn Fn(&mut gpui::VisualTestContext), main: &mut _| {
+        let main: &mut gpui::VisualTestContext = main;
+        workspace.update_in(main, |workspace, window, cx| {
+            workspace.pop_out_side_dock(window, cx)
+        });
+        main.run_until_parked();
+        let its = main.update(|_, cx| *cx.windows().last().unwrap());
+        let mut side = gpui::VisualTestContext::from_window(its, main);
+        explorer.update_in(&mut side, |explorer, window, _| explorer.focus_tree(window));
+        asks(&mut side);
+        assert!(side.simulate_close());
+        side.update(|window, _| window.remove_window());
+        main.run_until_parked();
+        assert!(main.update(|_, cx| cx.windows()) == [main_window]);
+        pass_time(1500, main);
+    };
+
+    ask_and_close(
+        &|side| {
+            side.dispatch_action(NewFolder);
+            side.simulate_input("made");
+            side.simulate_keystrokes("enter");
+        },
+        &mut main,
+    );
+    assert_eq!(
+        explorer_rows(&explorer, &mut main),
+        ["made/", "a.txt", "note.md"]
+    );
+    assert!(explorer.read_with(&main, |explorer, _| !explorer.is_naming()));
+
+    // The one after the new folder, which is selected.
+    ask_and_close(
+        &|side| {
+            side.simulate_keystrokes("down");
+            side.dispatch_action(RenameEntry);
+            side.run_until_parked();
+            side.simulate_keystrokes("cmd-a backspace");
+            side.simulate_input("b.txt");
+            side.simulate_keystrokes("enter");
+        },
+        &mut main,
+    );
+    assert_eq!(
+        explorer_rows(&explorer, &mut main),
+        ["made/", "b.txt", "note.md"]
+    );
+    let path = |main: &mut gpui::VisualTestContext| {
+        workspace.read_with(main, |workspace, _| workspace.open_files[0].path.clone())
+    };
+    assert_eq!(path(&mut main), root.join("b.txt"));
+
+    // What names it is shown, and what is chosen there is done, in the main window.
+    ask_and_close(
+        &|side| {
+            side.dispatch_action(RenameEntry);
+            side.run_until_parked();
+            side.simulate_keystrokes("cmd-a backspace");
+            side.simulate_input("c.txt");
+            side.simulate_keystrokes("enter");
+        },
+        &mut main,
+    );
+    assert_eq!(path(&mut main), root.join("b.txt"));
+    let view = workspace.read_with(&main, |workspace, _| {
+        workspace.edit_preview.as_ref().unwrap().view.clone()
+    });
+    view.update(&mut main, |_, cx| {
+        cx.emit(crate::edit_preview::PreviewEvent::Applied)
+    });
+    pass_time(1500, &mut main);
+    assert_eq!(path(&mut main), root.join("c.txt"));
+}
+
 #[gpui::test]
 fn a_dock_window_has_the_palette_and_closing_it_puts_the_dock_back(cx: &mut TestAppContext) {
     let folder = TestFolder::new("dock-palette", &["a.txt"]);

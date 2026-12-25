@@ -748,8 +748,16 @@ impl Explorer {
                     Ok(created) => created.await,
                     Err(_) => None,
                 };
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.entry_created(created, directory, window, cx)
+                if cx.update(|_, _| ()).is_ok() {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.entry_created(created, directory, Some(window), cx)
+                    });
+                    return;
+                }
+                // Its window was closed: it is in another by now, which keeps its keyboard.
+                let cx: &mut gpui::AsyncApp = cx;
+                let _ = this.update(cx, |this, cx| {
+                    this.entry_created(created, directory, None, cx)
                 });
             })
             .detach();
@@ -779,7 +787,7 @@ impl Explorer {
         &mut self,
         created: Option<std::io::Result<Option<EntryId>>>,
         directory: bool,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         match (created, &mut self.name_edit) {
@@ -792,7 +800,7 @@ impl Explorer {
                 self.selected = id;
                 self.show_selected = true;
                 // A new file has the keyboard in its tab.
-                if directory {
+                if let Some(window) = window.filter(|_| directory) {
                     self.focus_handle.focus(window);
                 }
             }

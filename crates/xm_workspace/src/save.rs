@@ -45,7 +45,7 @@ impl Workspace {
                 let Err(error) = saving.await else {
                     return true;
                 };
-                let _ = workspace.update_in(cx, |workspace, window, cx| {
+                in_open_window(&workspace, cx, |workspace, window, cx| {
                     let pane = workspace.pane_of(view, cx);
                     let title = pane.and_then(|pane| {
                         let pane = pane.read(cx);
@@ -89,12 +89,21 @@ impl Workspace {
             };
             return cx.spawn_in(window, async move |workspace, cx| {
                 formatting.await;
-                let saving = workspace.update_in(cx, |workspace, window, cx| {
-                    workspace.save_document(&document, &path, format, window, cx)
+                let saving = in_open_window(&workspace, cx, |workspace, window, cx| {
+                    // Its file may have another name by now, or its tabs may be closed: the
+                    // user said then what was to be saved.
+                    workspace.forget_closed_tabs(cx);
+                    let of_document = |file: &&OpenFile| {
+                        let mut views = file.views.iter();
+                        views.any(|it| workspace.view_document(*it, cx).as_ref() == Some(&document))
+                    };
+                    let file = workspace.open_files.iter().find(of_document)?;
+                    let (path, format) = (file.path.clone(), file.format.unwrap_or_default());
+                    Some(workspace.save_document(&document, &path, format, window, cx))
                 });
-                match saving {
-                    Ok(saving) => saving.await,
-                    Err(_) => false,
+                match saving.flatten() {
+                    Some(saving) => saving.await,
+                    None => false,
                 }
             });
         }
@@ -129,15 +138,15 @@ impl Workspace {
         views.sort_by_key(|view| !has_file(view));
         cx.spawn_in(window, async move |workspace, cx| {
             for view in views {
-                let saving = workspace.update_in(cx, |workspace, window, cx| {
+                let saving = in_open_window(&workspace, cx, |workspace, window, cx| {
                     // Another tab with the same text may have been saved by now.
                     let modified = workspace.modified_views(cx).contains(&view);
                     modified.then(|| workspace.save_view(view, window, cx))
                 });
                 match saving {
-                    Ok(Some(saving)) => drop(saving.await),
-                    Ok(None) => {}
-                    Err(_) => return,
+                    Some(Some(saving)) => drop(saving.await),
+                    Some(None) => {}
+                    None => return,
                 }
             }
         })
@@ -171,12 +180,12 @@ impl Workspace {
             let Ok(Ok(Some(path))) = answer.await else {
                 return false;
             };
-            let moving = workspace.update_in(cx, |workspace, window, cx| {
+            let moving = in_open_window(&workspace, cx, |workspace, window, cx| {
                 workspace.move_document_to(view, &document, path, window, cx)
             });
             match moving {
-                Ok(moving) => moving.await,
-                Err(_) => false,
+                Some(moving) => moving.await,
+                None => false,
             }
         })
     }
