@@ -486,6 +486,7 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                 if plugin_id == "xmide.hello" && repository == id && info.name == name
                     && info.kind == kind && info.parent.as_deref() == parent
                     && info.head.as_ref().is_some_and(|head| !head.detached)
+                    && info.base.as_ref().is_some_and(|base| base.id == "dealt")
         ));
         assert!(matches!(
             next(&events),
@@ -495,6 +496,23 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                     && groups[0].files[1].original_path.as_deref() == Some("ace.greeting")
         ));
     }
+    // What a file is in a version of one, which a plugin that is not there cannot say.
+    let (version, path) = ("dealt".to_owned(), "a".to_owned());
+    runtime.read_file_version("xmide.hello", 1, 1, version.clone(), path.clone());
+    assert!(matches!(
+        next(&events),
+        PluginEvent::FileVersionRead { plugin_id, request: 1, content: Ok(Some(content)) }
+            if plugin_id == "xmide.hello" && content == b"a of 1, dealt\n"
+    ));
+    runtime.read_file_version("xmide.other", 2, 1, version, path);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::FileVersionRead {
+            request: 2,
+            content: Err(_),
+            ..
+        }
+    ));
     let changes = RepositoryChanges {
         files: true,
         state: true,

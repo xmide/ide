@@ -20,7 +20,10 @@ use crate::{
     profiling::{Measure, ProfileId},
     questions::{Answer, QuestionChange, QuestionId},
     run::{RunConfiguration, RunDebug},
-    scm::{ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryChanges, RepositoryId},
+    scm::{
+        ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryChanges, RepositoryId,
+        VersionRequest,
+    },
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
 };
@@ -299,6 +302,14 @@ pub enum PluginEvent {
         plugin_id: String,
         run: ActionRun,
         error: Option<String>,
+    },
+    /// What a plugin was asked for with [`PluginRuntime::read_file_version`]: all the file
+    /// holds, `None` if it is not in that version, or why it is not known, also because the
+    /// plugin crashed on it, overran or is not running.
+    FileVersionRead {
+        plugin_id: String,
+        request: VersionRequest,
+        content: Result<Option<Vec<u8>>, String>,
     },
     /// A plugin could not be asked to look after a repository, or told that it is closed, as
     /// [`PluginEvent::ViewEventFailed`]. Nothing more arrives for a repository that could not
@@ -646,6 +657,19 @@ impl HostHandler for Forward {
         });
     }
 
+    fn file_version_read(
+        &mut self,
+        plugin_id: &str,
+        request: VersionRequest,
+        content: Result<Option<Vec<u8>>, String>,
+    ) {
+        (self.emit)(PluginEvent::FileVersionRead {
+            plugin_id: plugin_id.into(),
+            request,
+            content,
+        });
+    }
+
     fn set_language_server_settings(
         &mut self,
         plugin_id: &str,
@@ -863,6 +887,13 @@ enum Request {
         repository: RepositoryId,
         action: String,
         targets: Vec<ActionTarget>,
+    },
+    ReadFileVersion {
+        plugin_id: String,
+        request: VersionRequest,
+        repository: RepositoryId,
+        version: String,
+        path: String,
     },
     CloseRepository {
         plugin_id: String,
@@ -1415,6 +1446,26 @@ impl PluginRuntime {
         });
     }
 
+    /// Asks the plugin what a file is in one of its versions, as
+    /// [`Plugin::read_file_version`]. The answer is always told, once, as
+    /// [`PluginEvent::FileVersionRead`], unless the plugin is unloaded meanwhile.
+    pub fn read_file_version(
+        &self,
+        plugin_id: &str,
+        request: VersionRequest,
+        repository: RepositoryId,
+        version: String,
+        path: String,
+    ) {
+        let _ = self.requests.send(Request::ReadFileVersion {
+            plugin_id: plugin_id.into(),
+            request,
+            repository,
+            version,
+            path,
+        });
+    }
+
     /// Tells the plugin that a repository is not open any more: nothing it says of it
     /// arrives after that. A plugin that is not running is not told.
     pub fn close_repository(&self, plugin_id: &str, repository: RepositoryId) {
@@ -1924,6 +1975,25 @@ impl Plugins {
                         plugin_id,
                         run,
                         error: Some(error),
+                    });
+                }
+            }
+            Request::ReadFileVersion {
+                plugin_id,
+                request,
+                repository,
+                version,
+                path,
+            } => {
+                let asked = |plugin: &mut Plugin| {
+                    plugin.read_file_version(request, repository, &version, &path);
+                    Ok(())
+                };
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::FileVersionRead {
+                        plugin_id,
+                        request,
+                        content: Err(error),
                     });
                 }
             }

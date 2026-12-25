@@ -88,6 +88,17 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn file_version_read(
+        &mut self,
+        _: &str,
+        request: u64,
+        content: Result<Option<Vec<u8>>, String>,
+    ) {
+        let content = content.map(|it| it.map(|it| String::from_utf8(it).unwrap()));
+        let line = format!("version {request}: {content:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn progress(&mut self, plugin_id: &str, id: u64, change: ProgressChange) {
         let line = format!("{plugin_id} progress {id} {change:?}");
         self.0.lock().unwrap().push(line);
@@ -1418,6 +1429,74 @@ fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
     plugin.run_repository_action(7, 1, "play", &[]);
     let last = recorder.calls().pop().unwrap();
     assert!(last.starts_with("action 7 ended: Some("), "{last}");
+}
+
+#[test]
+fn a_plugin_that_crashes_on_a_version_of_a_file_answers_all_of_them_once() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let red = Path::new("/decks/red");
+    plugin.open_repository(1, red, ".deck").unwrap();
+    plugin.read_file_version(1, 1, "printed", "a");
+    plugin.read_file_version(2, 1, "dealt", "crash");
+    let lines = recorder.calls().into_iter();
+    let mut lines: Vec<_> = lines.filter(|it| it.starts_with("version ")).collect();
+    lines.sort();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("version 1: Err("), "{lines:?}");
+    assert!(lines[1].starts_with("version 2: Err("), "{lines:?}");
+}
+
+#[test]
+fn a_version_of_a_file_is_always_answered_once() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    for (id, root) in [(1, "/decks/red"), (2, "/decks/blue")] {
+        plugin
+            .open_repository(id, Path::new(root), ".deck")
+            .unwrap();
+    }
+    let seen = std::cell::Cell::new(recorder.calls().len());
+    let answers = || {
+        let lines = recorder.calls().split_off(seen.get());
+        seen.set(seen.get() + lines.len());
+        let answers = lines.into_iter().filter(|it| it.starts_with("version "));
+        answers.collect::<Vec<_>>()
+    };
+    let closed =
+        |request: u64| format!("version {request}: Err(\"the repository is not open any more\")");
+
+    plugin.read_file_version(1, 1, "dealt", "a/b.greeting");
+    let text = "version 1: Ok(Some(\"a/b.greeting of 1, dealt\\n\"))";
+    assert_eq!(answers(), [text]);
+    plugin.read_file_version(2, 1, "dealt", "joker.greeting");
+    assert_eq!(answers(), ["version 2: Ok(None)"]);
+    // One is answered later, and why it cannot be.
+    plugin.read_file_version(3, 1, "printed", "a");
+    assert_eq!(answers(), [""; 0]);
+    plugin.read_file_version(4, 1, "dealt", "joker.greeting");
+    let later = "version 3: Err(\"nobody remembers\")";
+    assert_eq!(answers(), [later, "version 4: Ok(None)"]);
+
+    // Of a repository that is not open, or is closed before the answer: not the others.
+    plugin.read_file_version(5, 7, "dealt", "a");
+    assert_eq!(answers(), [closed(5)]);
+    plugin.read_file_version(6, 1, "printed", "a");
+    plugin.read_file_version(7, 2, "printed", "a");
+    plugin.close_repository(1).unwrap();
+    assert_eq!(answers(), [closed(6)]);
+    // The plugin crashes in something else, and is asked again.
+    let crashed = plugin.run_command("crash").unwrap_err().to_string();
+    assert_eq!(
+        answers(),
+        [format!("version 7: {:?}", Err::<(), _>(&crashed))]
+    );
+    plugin.read_file_version(8, 2, "dealt", "a");
+    let after = answers();
+    assert!(
+        after.len() == 1 && after[0].starts_with("version 8: Err("),
+        "{after:?}"
+    );
 }
 
 #[test]

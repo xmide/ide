@@ -26822,6 +26822,12 @@ fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::App) -> Ask
                 let targets: String = targets.collect();
                 format!("run {} {action} in {}{targets}", run.0, repository.0)
             }
+            crate::SourceControlRequest::ReadVersion {
+                request,
+                repository,
+                version,
+                path,
+            } => format!("read {} {version}:{path} in {}", request.0, repository.0),
             crate::SourceControlRequest::Changed {
                 repository,
                 files,
@@ -31775,6 +31781,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
             id: "changes".into(),
             label: "Changes".into(),
             files: files.iter().map(file).collect(),
+            compare: None,
         };
         let info = RepositoryInfo {
             name: root.into(),
@@ -31787,6 +31794,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
             }),
             watched: Vec::new(),
             offers: Vec::new(),
+            base: None,
         };
         cx.update(|_, cx| {
             let all = cx
@@ -31990,6 +31998,7 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
             head: None,
             watched: vec![home.join("box")],
             offers: Vec::new(),
+            base: None,
         };
         assert!(all.set_info("acme", xm_scm::RepositoryId(1), info));
     });
@@ -32302,6 +32311,7 @@ fn what_a_provider_can_do_is_on_the_rows_and_is_told_for_all_that_are_chosen(
     let gone = std::cell::Cell::new("");
     let say = |offers: &[&str], cx: &mut gpui::VisualTestContext| {
         let group = |id: &str, files: &[&str]| ChangeGroup {
+            compare: None,
             id: id.into(),
             label: id.into(),
             files: files
@@ -32321,6 +32331,7 @@ fn what_a_provider_can_do_is_on_the_rows_and_is_told_for_all_that_are_chosen(
             head: None,
             watched: Vec::new(),
             offers: offers.iter().map(ToString::to_string).collect(),
+            base: None,
         };
         cx.update(|_, cx| {
             let all = cx.default_global::<crate::SourceControl>();
@@ -32768,4 +32779,97 @@ fn the_conflicts_of_a_file_are_shown_and_accepted(cx: &mut TestAppContext) {
     assert_eq!(offered, [None]);
     cx.dispatch_action(AcceptAllCurrent);
     assert_eq!(now(cx), title);
+}
+
+#[gpui::test]
+fn a_version_of_a_file_is_read_from_the_provider_of_its_repository(cx: &mut TestAppContext) {
+    use crate::{FileContent, VersionRequest, give_file_version, read_file_version};
+    use xm_scm::RepositoryId;
+    let base = TestFolder::new("scm-versions", &["w/.deck"]);
+    let home = base.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(home.join("w"), window, cx).unwrap();
+    });
+    wait_until(&workspace, "the repository", cx, &|_| {
+        !asked.borrow().is_empty()
+    });
+    asked.borrow_mut().clear();
+    let id = RepositoryId(1);
+    type Answer = Result<FileContent, String>;
+    let read = |version: &str, path: &str, cx: &mut gpui::VisualTestContext| {
+        let answer: std::rc::Rc<std::cell::RefCell<Option<Answer>>> = Default::default();
+        let reading = cx.update(|_, cx| read_file_version(id, version, path, cx));
+        let given = answer.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |_| *given.borrow_mut() = Some(reading.await))
+                .detach();
+        });
+        cx.run_until_parked();
+        answer
+    };
+    let give = |owner: &str, request: u64, answer: Answer, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| give_file_version(owner, VersionRequest(request), answer, cx));
+        cx.run_until_parked();
+    };
+    let text = |text: &str| Ok(FileContent::Text(text.into()));
+
+    let first = read("head", "src/a", cx);
+    let second = read("index", "b", cx);
+    assert_eq!(
+        asked.take(),
+        ["read 1 head:src/a in 1", "read 2 index:b in 1"]
+    );
+    // The answers come in any order, from the one that was asked and once.
+    give("other", 2, text("not its own"), cx);
+    assert_eq!(*second.borrow(), None);
+    give("acme", 2, Ok(FileContent::Missing), cx);
+    give("acme", 2, text("again"), cx);
+    assert_eq!(second.take(), Some(Ok(FileContent::Missing)));
+    assert_eq!(*first.borrow(), None);
+    give("acme", 1, Err("no".into()), cx);
+    assert_eq!(first.take(), Some(Err("no".into())));
+
+    // One that says nothing is not waited for.
+    let never = read("head", "never", cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(59));
+    cx.run_until_parked();
+    assert_eq!(*never.borrow(), None);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(matches!(never.take(), Some(Err(why)) if why.contains("too long")));
+
+    // Whoever looks at source control is not told of any of this: it may be what asks.
+    let told = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = told.clone();
+    let looking =
+        cx.update(|_, cx| cx.observe_global::<SourceControl>(move |_| count.set(count.get() + 1)));
+    let quiet = read("head", "a", cx);
+    give("acme", 4, text("a"), cx);
+    assert_eq!(quiet.take(), Some(text("a")));
+    assert_eq!(told.get(), 0);
+    drop(looking);
+
+    // The provider goes away before it answers, and is not there to be asked.
+    let third = read("head", "a", cx);
+    cx.update(|_, cx| cx.global_mut::<SourceControl>().unregister_owner("acme"));
+    cx.run_until_parked();
+    assert!(matches!(third.take(), Some(Err(_))));
+    assert!(matches!(read("head", "a", cx).take(), Some(Err(_))));
+}
+
+#[test]
+fn what_a_file_is_in_a_version_is_read_as_the_editor_reads_files() {
+    use crate::FileContent;
+    assert_eq!(FileContent::of(None), FileContent::Missing);
+    let marked = "\u{feff}one\r\n".as_bytes().to_vec();
+    let text = FileContent::Text("one\r\n".into());
+    assert_eq!(FileContent::of(Some(marked)), text);
+    let FileContent::NotShown(why) = FileContent::of(Some(vec![0xff, 0])) else {
+        panic!("it is no text");
+    };
+    assert!(why.contains("not UTF-8"), "{why}");
 }

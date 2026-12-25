@@ -60,12 +60,13 @@ use xm_workspace::{
     CustomEditorData, CustomEditorRegistry, CustomEditorView, DebugArguments, DebugAttach,
     DebugLaunchFields, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger,
     DeclaredGrammar, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
-    GivenCommand, GrammarRegistry, LanguageIcons, LanguageIdRegistry, LanguageServerRegistry,
-    Notification, NotificationCenter, NotificationLevel, OpenProjects, OutputChannels, OwnerIcon,
-    OwnerIcons, PanelButton, PanelIcon, PanelProjects, ProfileId, ProfileMeasure, ProfileRequest,
-    Profiler, Profilers, Progress, ProjectKindRegistry, RunConfigurations, RunDiscovery, RunId,
-    SavedView, SecondarySidePanelRegistry, SidePanelRegistry, SourceControl, SourceControlRequest,
-    TestRequest, Tests, ViewTabRestorers, Workspace, finish_profile,
+    FileContent, GivenCommand, GrammarRegistry, LanguageIcons, LanguageIdRegistry,
+    LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OpenProjects,
+    OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon, PanelProjects, ProfileId,
+    ProfileMeasure, ProfileRequest, Profiler, Profilers, Progress, ProjectKindRegistry,
+    RunConfigurations, RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry,
+    SidePanelRegistry, SourceControl, SourceControlRequest, TestRequest, Tests, VersionRequest,
+    ViewTabRestorers, Workspace, finish_profile,
 };
 
 mod convert;
@@ -1244,6 +1245,14 @@ impl Plugins {
                 run,
                 error,
             } => xm_workspace::finish_repository_action(&plugin_id, ActionRun(run), error, cx),
+            PluginEvent::FileVersionRead {
+                plugin_id,
+                request,
+                content,
+            } => {
+                let content = content.map(FileContent::of);
+                xm_workspace::give_file_version(&plugin_id, VersionRequest(request), content, cx);
+            }
             PluginEvent::RepositoryCallFailed {
                 plugin_id,
                 repository,
@@ -1896,9 +1905,15 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
     let ask = move |request: SourceControlRequest, cx: &mut App| {
         let plugins = cx.try_global::<Plugins>();
         let Some(runtime) = plugins.and_then(|plugins| plugins.runtime.as_ref()) else {
-            if let SourceControlRequest::Act { run, .. } = request {
-                let error = Some("no plugin is running".into());
-                xm_workspace::finish_repository_action(&plugin_id, run, error, cx);
+            let error = "no plugin is running".to_owned();
+            match request {
+                SourceControlRequest::Act { run, .. } => {
+                    xm_workspace::finish_repository_action(&plugin_id, run, Some(error), cx);
+                }
+                SourceControlRequest::ReadVersion { request, .. } => {
+                    xm_workspace::give_file_version(&plugin_id, request, Err(error), cx);
+                }
+                _ => {}
             }
             return;
         };
@@ -1939,6 +1954,12 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                     targets.collect(),
                 );
             }
+            SourceControlRequest::ReadVersion {
+                request,
+                repository,
+                version,
+                path,
+            } => runtime.read_file_version(&plugin_id, request.0, repository.0, version, path),
             SourceControlRequest::Close(repository) => {
                 runtime.close_repository(&plugin_id, repository.0);
             }

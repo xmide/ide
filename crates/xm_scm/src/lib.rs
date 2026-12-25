@@ -57,6 +57,26 @@ pub struct RepositoryInfo {
     pub watched: Vec<PathBuf>,
     /// The provider's names for what can be done now and not always.
     pub offers: Vec<String>,
+    /// What a file on disk is compared with, for the marks beside its text.
+    pub base: Option<FileVersion>,
+}
+
+/// A version of the files of a repository, as its provider knows it and as the user does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileVersion {
+    pub id: String,
+    pub title: String,
+    /// What it holds now, if the provider has a name for that: while it is the same, so is
+    /// every file.
+    pub stamp: Option<String>,
+}
+
+/// The two versions of a file to look at beside one another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub old: FileVersion,
+    /// `None` for the file on disk, with what is not saved.
+    pub new: Option<FileVersion>,
 }
 
 /// What happened to a file.
@@ -87,6 +107,8 @@ pub struct ChangeGroup {
     pub id: String,
     pub label: String,
     pub files: Vec<ChangedFile>,
+    /// What is compared for each of them: see [`Repository::path_in`].
+    pub compare: Option<Comparison>,
 }
 
 /// How many folders a provider can have watched for one repository.
@@ -105,6 +127,24 @@ pub struct Repository {
     pub info: Option<RepositoryInfo>,
     /// In the provider's order.
     pub groups: Vec<ChangeGroup>,
+    /// Another number each time that the provider says something of it, also if that is the
+    /// same: what a file is in a version may be something else then.
+    pub revision: u64,
+}
+
+impl Repository {
+    /// Where the file that is now at `path` is in the version `version`: where it was before,
+    /// if it was renamed or copied since that one, as a group that compares with it says.
+    pub fn path_in<'a>(&'a self, version: &str, path: &'a str) -> &'a str {
+        let is_old = |group: &&ChangeGroup| {
+            let compare = group.compare.as_ref();
+            compare.is_some_and(|it| it.old.id == version)
+        };
+        let mut files = self.groups.iter().filter(is_old).flat_map(|it| &it.files);
+        let file = files.find(|file| file.path == path);
+        let original = file.and_then(|file| file.original_path.as_deref());
+        original.unwrap_or(path)
+    }
 }
 
 /// The repositories that are open, of every provider: sorted by folder.
@@ -131,6 +171,7 @@ impl Repositories {
             marker: marker.into(),
             info: None,
             groups: Vec::new(),
+            revision: 0,
         };
         self.all.insert(at, repository);
         Some(id)
@@ -161,6 +202,7 @@ impl Repositories {
             .retain(|it| it.is_absolute() && !root.starts_with(it));
         info.watched.truncate(MOST_WATCHED);
         repository.info = Some(info);
+        repository.revision += 1;
         true
     }
 
@@ -181,9 +223,14 @@ impl Repositories {
                     return false;
                 };
                 it.path = path;
+                // Only these come from another.
+                let is_from = matches!(it.state, FileState::Renamed | FileState::Copied);
+                let original = it.original_path.take().filter(|_| is_from);
+                it.original_path = original.and_then(|it| inside(&it));
                 paths.insert(it.path.clone())
             });
         }
+        repository.revision += 1;
         true
     }
 
@@ -247,6 +294,7 @@ mod tests {
             id: id.into(),
             label: id.to_uppercase(),
             files: files.iter().map(|path| file(path)).collect(),
+            compare: None,
         }
     }
 
@@ -288,6 +336,7 @@ mod tests {
                 .map(Into::into)
                 .into(),
             offers: Vec::new(),
+            base: None,
         };
         let parent = |all: &Repositories| all.get(id).unwrap().info.clone().unwrap().parent;
         assert!(all.set_info("git", id, info(RepositoryKind::Worktree, "/main")));
@@ -328,5 +377,49 @@ mod tests {
         assert!(again > other);
         all.close_all_of("git");
         assert_eq!(all.iter().map(|it| it.id).collect::<Vec<_>>(), [other]);
+    }
+
+    #[test]
+    fn a_file_is_where_it_was_in_the_version_it_is_compared_with() {
+        let mut all = Repositories::default();
+        let id = all.open("git", Path::new("/a"), ".git").unwrap();
+        let version = |id: &str| FileVersion {
+            id: id.into(),
+            title: id.into(),
+            stamp: None,
+        };
+        let group = |id: &str, state, from: &str| ChangeGroup {
+            files: vec![ChangedFile {
+                path: "src/new".into(),
+                state,
+                original_path: Some(from.into()),
+            }],
+            compare: Some(Comparison {
+                old: version(id),
+                new: None,
+            }),
+            ..self::group(id, &[])
+        };
+        let renamed = group("head", FileState::Renamed, "src//old");
+        // Said of one that is not renamed, or of a place outside, it is nothing.
+        let modified = group("index", FileState::Modified, "other");
+        let outside = group("stash", FileState::Copied, "../old");
+        let before = all.get(id).unwrap().revision;
+        let groups = vec![renamed, modified, outside];
+        assert!(all.set_changes("git", id, groups.clone()));
+        let repository = all.get(id).unwrap();
+        assert_eq!(repository.path_in("head", "src/new"), "src/old");
+        assert_eq!(repository.path_in("index", "src/new"), "src/new");
+        assert_eq!(repository.path_in("stash", "src/new"), "src/new");
+        assert_eq!(repository.path_in("head", "src/other"), "src/other");
+
+        // The same said again may be of other contents; what is not taken is not.
+        let once = repository.revision;
+        assert_ne!(once, before);
+        assert!(all.set_changes("git", id, groups.clone()));
+        let twice = all.get(id).unwrap().revision;
+        assert_ne!(twice, once);
+        assert!(!all.set_changes("other", id, groups));
+        assert_eq!(all.get(id).unwrap().revision, twice);
     }
 }

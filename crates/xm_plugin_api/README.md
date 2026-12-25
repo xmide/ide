@@ -1161,6 +1161,7 @@ fn open_repository(repository: scm::RepositoryId, root: String, _marker: String)
         }),
         watch: Vec::new(),               // other folders where the tool keeps something of it
         offers: Vec::new(),              // what can be done now and not always: see below
+        base: None,                      // what files on disk are compared with: see below
     });
     scm::set_changes(repository, &[scm::ChangeGroup {
         id: "staged".into(),             // the same from one answer to the next
@@ -1170,6 +1171,7 @@ fn open_repository(repository: scm::RepositoryId, root: String, _marker: String)
             state: scm::FileState::Modified,
             original_path: None,         // where a renamed or copied file comes from
         }],
+        compare: None,                   // the two versions to look at: see below
     }]);
 }
 
@@ -1188,6 +1190,47 @@ state is one of `Modified`, `Added`, `Deleted`, `Renamed`, `Copied`, `Untracked`
 found again is opened with another id. To look at a repository the plugin starts its tool in
 `root` with `process::spawn_background`, which needs the `process` capability; in a folder on
 another machine the tool runs there.
+
+What changed in a file is seen by comparing two versions of it (decision-98). The plugin names
+them, for all the files of a group, and says what a file is in one when it is asked. The file on
+disk is the IDE's, with what is typed and not saved:
+
+```rust,ignore
+let version = |id: &str, title: &str| scm::FileVersion {
+    id: id.into(),
+    title: title.into(),
+    stamp: None, // or what it holds now, as the hash of the commit
+};
+// The group of what is staged: the last commit beside the index.
+compare: Some(scm::Comparison {
+    old: version("head", "HEAD"),
+    new: Some(version("index", "Index")),
+}),
+// The group of what is not: the index beside the file on disk.
+compare: Some(scm::Comparison { old: version("index", "Index"), new: None }),
+// In `set_repository`, what the marks beside the text of a file on disk go by.
+base: Some(version("index", "Index")),
+
+fn read_file_version(
+    request: scm::VersionRequest,
+    repository: scm::RepositoryId,
+    version: String,                       // "index"
+    path: String,                          // "src/main.rs"
+) {
+    // Start the tool and return. When it has ended:
+    scm::give_file_version(request, Ok(Some(&bytes)));
+    // Ok(None): it is not in that version. Err("why"): it could not be read.
+}
+```
+
+The bytes are those the file would have on disk, with its line endings there. A file that was
+renamed or copied is asked for by its `original_path` in the old version. Every request must be
+answered, once and within a minute. A plugin has 256 MB of memory, so it should look at the size
+of a file first and answer with an error for a very large one; the IDE shows none over 50 MB.
+
+What a version holds may change under the same id, as the index does: the IDE asks again for
+what it shows whenever the plugin has said something of the repository, with `set_changes` or
+`set_repository`, also if it is the same as before. With a `stamp`, only if that is another.
 
 What can be done is in the manifest (decision-97), and the IDE draws it: a button on the row
 under the pointer, and an item of its menu.

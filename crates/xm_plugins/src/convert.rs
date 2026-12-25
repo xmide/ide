@@ -11,7 +11,10 @@ use xm_plugin_api::{ScmAction, ScmActionOn};
 use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, questions, run, scm, tests};
-use xm_scm::{ChangeGroup, ChangedFile, FileState, Head, RepositoryInfo, RepositoryKind};
+use xm_scm::{
+    ChangeGroup, ChangedFile, Comparison, FileState, FileVersion, Head, RepositoryInfo,
+    RepositoryKind,
+};
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
 use xm_workspace::{
@@ -75,6 +78,15 @@ pub(crate) fn repository(said: scm::Repository) -> RepositoryInfo {
         }),
         watched: said.watch.into_iter().map(Into::into).collect(),
         offers: said.offers,
+        base: said.base.map(file_version),
+    }
+}
+
+fn file_version(said: scm::FileVersion) -> FileVersion {
+    FileVersion {
+        id: said.id,
+        title: said.title,
+        stamp: said.stamp,
     }
 }
 
@@ -113,6 +125,10 @@ pub(crate) fn change_group(said: scm::ChangeGroup) -> ChangeGroup {
         id: said.id,
         label: said.label,
         files: said.files.into_iter().map(file).collect(),
+        compare: said.compare.map(|it| Comparison {
+            old: file_version(it.old),
+            new: it.new.map(file_version),
+        }),
     }
 }
 
@@ -610,5 +626,57 @@ pub(crate) fn setting_value(value: &xm_settings::Value) -> xm_plugin_api::Settin
         Value::List(it) => SettingValue::List(it.clone()),
         // Not one a plugin can declare, so none is ever asked for.
         Value::Map(_) => SettingValue::List(Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod convert_tests {
+    use super::*;
+
+    #[test]
+    fn the_versions_a_provider_names_reach_the_model() {
+        let version = |id: &str, stamp: Option<&str>| scm::FileVersion {
+            id: id.into(),
+            title: format!("the {id}"),
+            stamp: stamp.map(Into::into),
+        };
+        let expected = |id: &str, stamp: Option<&str>| FileVersion {
+            id: id.into(),
+            title: format!("the {id}"),
+            stamp: stamp.map(Into::into),
+        };
+        let group = |new| scm::ChangeGroup {
+            id: "staged".into(),
+            label: "Staged".into(),
+            files: Vec::new(),
+            compare: Some(scm::Comparison {
+                old: version("head", Some("abc")),
+                new,
+            }),
+        };
+        let old = expected("head", Some("abc"));
+        let compare = change_group(group(Some(version("index", None)))).compare;
+        let new = Some(expected("index", None));
+        assert_eq!(
+            compare,
+            Some(Comparison {
+                old: old.clone(),
+                new
+            })
+        );
+        // The file on disk.
+        let compare = change_group(group(None)).compare;
+        assert_eq!(compare, Some(Comparison { old, new: None }));
+
+        let said = scm::Repository {
+            name: "ide".into(),
+            kind: scm::RepositoryKind::Main,
+            parent: None,
+            head: None,
+            watch: Vec::new(),
+            offers: Vec::new(),
+            base: Some(version("index", None)),
+        };
+        assert_eq!(repository(said).base, Some(expected("index", None)));
     }
 }

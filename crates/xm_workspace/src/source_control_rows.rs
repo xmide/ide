@@ -283,6 +283,7 @@ mod tests {
         let name = root.rsplit('/').next().unwrap().to_owned();
         let kind = parent.map_or(RepositoryKind::Main, |(_, kind)| kind);
         Repository {
+            revision: 0,
             id: RepositoryId(0),
             owner: "acme".into(),
             root: root.into(),
@@ -294,6 +295,7 @@ mod tests {
                 head: None,
                 watched: Vec::new(),
                 offers: Vec::new(),
+                base: None,
             }),
             groups: Vec::new(),
         }
@@ -309,6 +311,7 @@ mod tests {
             id: id.into(),
             label: id.into(),
             files: files.iter().map(file).collect(),
+            compare: None,
         }
     }
 

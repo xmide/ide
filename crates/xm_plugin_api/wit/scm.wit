@@ -67,6 +67,30 @@ interface scm {
         /// The ids of the manifest's actions with `when_offered` that can be done now, as to
         /// go on with a merge while there is one. Those without it always can.
         offers: list<string>,
+        /// The version that a file on disk is compared with, for the marks of what changed
+        /// beside its text. Without one there are none. A file that a group compares with that
+        /// same version is asked for as for the group: if it was renamed, by the path it had.
+        base: option<file-version>,
+    }
+
+    /// A version of the files of a repository: the last one committed, those that will be part
+    /// of the next. What it holds may change with time, under the same id.
+    record file-version {
+        /// The provider's own name for it, by which it is asked for what a file is in it.
+        id: string,
+        /// What the user reads.
+        title: string,
+        /// Names what the version holds now, such as the hash of a commit: while it is the
+        /// same, what was read of the version is not read again. Without one it is, whenever
+        /// something is said of the repository.
+        stamp: option<string>,
+    }
+
+    /// The two versions that are shown beside one another for a file that changed.
+    record comparison {
+        old: file-version,
+        /// Without one it is the file on disk, with what is typed in it and not saved.
+        new: option<file-version>,
     }
 
     /// What may have changed in a repository: at least one of the two.
@@ -114,7 +138,24 @@ interface scm {
         label: string,
         /// A file may be in several groups, and once in each.
         files: list<changed-file>,
+        /// What is compared for each of its files. In `old`, one that is `renamed` or `copied`
+        /// is asked for by its `original-path`. Without it a file is only opened.
+        compare: option<comparison>,
     }
+
+    /// One time the IDE asked for what a file is in a version. Chosen by the IDE and never
+    /// used again.
+    type version-request = u64;
+
+    /// Answers `read-file-version`: all that the file would hold on disk in that version, with
+    /// the line endings it would have there, or `none` if it is not in it, as one that was
+    /// added after. An error is for the user: also for a file too large for the memory of the
+    /// plugin, which has 256 MB. The IDE shows none over 50 MB. Only the first answer counts,
+    /// within a minute, and none for a repository that was closed meanwhile.
+    ///
+    /// The IDE may keep the answer until the provider says something of the repository again,
+    /// with `set-changes` or `set-repository`, and then asks again if it still shows it.
+    give-file-version: func(request: version-request, content: result<option<list<u8>>, string>);
 
     /// One time the user chose an action. Chosen by the IDE and never used again.
     type action-run = u64;

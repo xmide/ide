@@ -27,8 +27,9 @@ use xm_plugin_api::guest::{
     questions,
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
-        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, FileState, Head, Repository,
-        RepositoryChanges, RepositoryId, RepositoryKind,
+        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, Comparison, FileState,
+        FileVersion, Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind,
+        VersionRequest,
     },
     tab,
     tests::{self, TestItem, TestResult, TestState},
@@ -58,6 +59,9 @@ static CLOSED_DECKS: Mutex<Vec<RepositoryId>> = Mutex::new(Vec::new());
 /// The shuffling the user asked for that goes on.
 static SHUFFLED: Mutex<Vec<ActionRun>> = Mutex::new(Vec::new());
 
+/// How cards were printed, asked for and not answered.
+static FORGOTTEN: Mutex<Vec<VersionRequest>> = Mutex::new(Vec::new());
+
 /// Says what the deck in `root` is: a pile is a worktree of the deck in the folder above it.
 fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
     let (above, name) = root.rsplit_once('/').unwrap_or(("", root));
@@ -80,8 +84,17 @@ fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
         // The cards of a spare are in the box of its deck.
         watch: pile.then(|| format!("{above}/box")).into_iter().collect(),
         offers: pile.then(|| "stop-shuffling".into()).into_iter().collect(),
+        base: Some(version("dealt", "As Dealt")),
     };
     scm::set_repository(repository, &info);
+}
+
+fn version(id: &str, title: &str) -> FileVersion {
+    FileVersion {
+        id: id.into(),
+        title: title.into(),
+        stamp: (id == "printed").then(|| "1st edition".into()),
+    }
 }
 
 /// Says what changed in a deck: `drawn` cards more than the two it always has.
@@ -105,11 +118,19 @@ fn report_changes(repository: RepositoryId, drawn: u32) {
             id: "hand".into(),
             label: "In Hand".into(),
             files: hand,
+            compare: Some(Comparison {
+                old: version("printed", "As Printed"),
+                new: Some(version("dealt", "As Dealt")),
+            }),
         },
         ChangeGroup {
             id: "table".into(),
             label: "On the Table".into(),
             files: vec![file("joker.greeting", FileState::Untracked, None)],
+            compare: Some(Comparison {
+                old: version("dealt", "As Dealt"),
+                new: None,
+            }),
         },
     ];
     scm::set_changes(repository, &groups);
@@ -1205,6 +1226,29 @@ impl Plugin for Hello {
             }
             _ => scm::finish_action(run, Some("the cards are too thick")),
         }
+    }
+
+    /// Every card is known as it was dealt, but the joker is in no version, and nobody
+    /// remembers how they were printed: that is answered when the next is asked for.
+    fn read_file_version(
+        request: VersionRequest,
+        repository: RepositoryId,
+        version: String,
+        path: String,
+    ) {
+        if path == "crash" {
+            panic!("the card is on fire");
+        }
+        if version == "printed" {
+            return FORGOTTEN.lock().unwrap().push(request);
+        }
+        for printed in FORGOTTEN.lock().unwrap().drain(..) {
+            scm::give_file_version(printed, Err("nobody remembers"));
+        }
+        let card = format!("{path} of {repository}, {version}\n");
+        let is_there = path != "joker.greeting";
+        scm::give_file_version(request, Ok(is_there.then_some(card.as_bytes())));
+        scm::give_file_version(request, Ok(Some(b"said twice")));
     }
 
     fn close_repository(repository: RepositoryId) {

@@ -168,11 +168,11 @@ use language_servers::CommandOutcome;
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, FileState, Head, Repository,
-        RepositoryChanges, RepositoryId, RepositoryKind,
+        ActionRun, ActionTarget, ChangeGroup, ChangedFile, Comparison, FileState, FileVersion,
+        Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind, VersionRequest,
     };
 }
-use scm::{ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryId};
+use scm::{ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryId, VersionRequest};
 
 /// What a plugin asks the user (decision-96): the types of the `questions` interface.
 pub mod questions {
@@ -360,6 +360,17 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _run: ActionRun,
         _error: Option<String>,
+    ) {
+    }
+
+    /// What a file is in a version that the plugin was asked for with
+    /// [`Plugin::read_file_version`]: all it holds, `None` if it is not in it, or why that
+    /// is not known. By default nobody waits for it.
+    fn file_version_read(
+        &mut self,
+        _plugin_id: &str,
+        _request: VersionRequest,
+        _content: Result<Option<Vec<u8>>, String>,
     ) {
     }
 
@@ -608,6 +619,8 @@ struct State {
     repositories: HashMap<RepositoryId, String>,
     /// What it was asked to do in them and has not said the end of.
     action_runs: HashSet<ActionRun>,
+    /// The versions of files it was asked for and has not given, each with its repository.
+    version_requests: HashMap<VersionRequest, RepositoryId>,
     /// The questions of the plugin that are open, and whether each is for a text.
     questions: HashMap<QuestionId, bool>,
     /// The machine of those roots and folders: how it is reached, or `None` for this one
@@ -914,6 +927,29 @@ impl State {
         }
     }
 
+    /// The file version asked for as `request` is known, unless it already was.
+    fn end_version_request(
+        &mut self,
+        request: VersionRequest,
+        content: Result<Option<Vec<u8>>, String>,
+    ) {
+        if self.version_requests.remove(&request).is_some() {
+            self.handler
+                .file_version_read(&self.plugin_id, request, content);
+        }
+    }
+
+    /// Nobody is left to give the versions that were asked for of `repository`, or of any:
+    /// `reason`.
+    fn fail_version_requests(&mut self, repository: Option<RepositoryId>, reason: &str) {
+        let asked = self.version_requests.iter();
+        let asked = asked.filter(|(_, of)| repository.is_none_or(|it| it == **of));
+        let asked: Vec<VersionRequest> = asked.map(|(request, _)| *request).collect();
+        for request in asked {
+            self.end_version_request(request, Err(reason.to_owned()));
+        }
+    }
+
     /// Nobody is left to end what was being done in the repositories: `reason`.
     fn fail_actions(&mut self, reason: &str) {
         let runs: Vec<ActionRun> = self.action_runs.iter().copied().collect();
@@ -1021,6 +1057,9 @@ impl bindings::xmide::plugin::profiling::Host for State {
     }
 }
 
+/// Why a version of a file is not known when its repository is gone.
+const CLOSED: &str = "the repository is not open any more";
+
 impl Drop for State {
     fn drop(&mut self) {
         // First: a profiler that still writes would keep its folder from being deleted.
@@ -1083,6 +1122,14 @@ impl bindings::xmide::plugin::scm::Host for State {
 
     fn finish_action(&mut self, run: ActionRun, error: Option<String>) {
         self.end_action(run, error);
+    }
+
+    fn give_file_version(
+        &mut self,
+        request: VersionRequest,
+        content: Result<Option<Vec<u8>>, String>,
+    ) {
+        self.end_version_request(request, content);
     }
 }
 
@@ -1389,6 +1436,7 @@ impl PluginHost {
             run_roots: HashSet::new(),
             repositories: HashMap::new(),
             action_runs: HashSet::new(),
+            version_requests: HashMap::new(),
             questions: HashMap::new(),
             machines: HashMap::new(),
             settable_servers: {
@@ -2119,6 +2167,32 @@ impl Plugin {
         }
     }
 
+    /// Asks the plugin what the file at `path` is in the version it calls `version`, as
+    /// `request`: an id of the caller's that it does not use again for this plugin. The answer
+    /// always reaches the handler, once, now or later, also if the plugin crashes in this
+    /// call or in another, or the repository is closed meanwhile.
+    pub fn read_file_version(
+        &mut self,
+        request: VersionRequest,
+        repository: RepositoryId,
+        version: &str,
+        path: &str,
+    ) {
+        let state = self.store.data_mut();
+        state.version_requests.insert(request, repository);
+        if !state.repositories.contains_key(&repository) {
+            return state.fail_version_requests(Some(repository), CLOSED);
+        }
+        let begun = self.call(|exports, store| {
+            exports.call_read_file_version(store, request, repository, version, path)
+        });
+        // As with an action.
+        if let Err(error) = begun {
+            let state = self.store.data_mut();
+            state.fail_version_requests(None, &error.to_string());
+        }
+    }
+
     /// Tells the plugin that a repository is not open any more: from now on what it says of
     /// it is dropped. Does nothing for one that is not open.
     ///
@@ -2129,6 +2203,7 @@ impl Plugin {
         let Some(root) = state.repositories.remove(&repository) else {
             return Ok(());
         };
+        state.fail_version_requests(Some(repository), CLOSED);
         let used = state.repositories.values().any(|of| *of == root)
             || state.projects.iter().any(|(of, _)| *of == root);
         if !used {
@@ -2372,6 +2447,8 @@ impl Plugin {
             self.store.data().sidecars.kill_all();
             self.store.data_mut().fail_profiles(&error.to_string());
             self.store.data_mut().fail_actions(&error.to_string());
+            let state = self.store.data_mut();
+            state.fail_version_requests(None, &error.to_string());
             error
         })
     }

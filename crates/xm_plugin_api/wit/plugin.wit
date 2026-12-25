@@ -98,7 +98,7 @@ world plugin {
     use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
-    use scm.{action-run, action-target, repository-changes, repository-id};
+    use scm.{action-run, action-target, repository-changes, repository-id, version-request};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
 
@@ -295,6 +295,12 @@ world plugin {
     /// `finish-action` when it has ended; if it crashes here, it has. Actions may be asked
     /// for while others are running.
     export run-repository-action: func(run: action-run, repository: repository-id, action: string, targets: list<action-target>);
+
+    /// Asks the plugin what a file of a repository is in one of its versions: `version` is the
+    /// id of one it named there, and `path` is from the folder of the repository, with `/`.
+    /// It is answered with `give-file-version` of the `scm` interface, now or later. Only
+    /// called for a repository that is open.
+    export read-file-version: func(request: version-request, repository: repository-id, version: string, path: string);
 
     /// Tells the plugin that a repository is not open any more: its marker is gone, or the
     /// last window that had its folder closed. Called once for a repository that was

@@ -8,6 +8,7 @@
 //! looked through there, with one command. A repository is open, and its provider told, for as
 //! long as a window has it; what the provider says of it is in [`SourceControl::repositories`].
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,6 +21,7 @@ use xm_scm::{Found, Markers, Repositories, Repository, RepositoryId, repository_
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_ssh::quoted;
 
+use crate::file_versions::{VersionRequest, VersionsAsked};
 use crate::remote::Remote;
 use crate::remote_index::run_script_there;
 use crate::repository_changes::Watching;
@@ -72,6 +74,15 @@ pub enum SourceControlRequest {
         action: String,
         targets: Vec<ActionTarget>,
     },
+    /// What a file is in a version the provider named: `path` is from the folder of the
+    /// repository, with `/`. To be answered with
+    /// [`give_file_version`](crate::give_file_version).
+    ReadVersion {
+        request: VersionRequest,
+        repository: RepositoryId,
+        version: String,
+        path: String,
+    },
     /// No window has it any more. What is still said of it is dropped.
     Close(RepositoryId),
 }
@@ -107,6 +118,8 @@ pub struct SourceControl {
     watching: Watching,
     /// What the user chose to have done and has not ended.
     pub(crate) running: RunningActions,
+    /// What was asked of the versions of files and is not known yet.
+    pub(crate) versions_asked: Rc<RefCell<VersionsAsked>>,
 }
 
 /// The owner of a repository and its folder.
@@ -171,6 +184,7 @@ impl SourceControl {
         self.providers.retain(|it| *it.markers.owner != *owner);
         self.repositories.close_all_of(owner);
         self.running.forget_owner(owner);
+        self.versions_asked.borrow_mut().forget_owner(owner);
         self.changes += 1;
         let all = &self.repositories;
         self.opened_for.retain(|id, _| all.get(*id).is_some());
@@ -649,6 +663,7 @@ mod tests {
                 } => format!("open {} {}", repository.0, there.is_some()),
                 SourceControlRequest::Changed { .. } => unreachable!("nothing changed"),
                 SourceControlRequest::Act { .. } => unreachable!("nothing was chosen"),
+                SourceControlRequest::ReadVersion { .. } => unreachable!("nothing was read"),
                 SourceControlRequest::Close(id) => format!("close {}", id.0),
             };
             let asked: Vec<_> = asked.into_iter().map(told).collect();

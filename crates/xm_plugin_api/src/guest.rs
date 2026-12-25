@@ -37,7 +37,7 @@ use language_servers::CommandOutcome;
 use process::{OutputStream, ProcessId};
 use profiling::{ProfileId, ProfileRequest};
 use questions::{Answer, QuestionId};
-use scm::{ActionRun, ActionTarget, RepositoryChanges, RepositoryId};
+use scm::{ActionRun, ActionTarget, RepositoryChanges, RepositoryId, VersionRequest};
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
 
@@ -198,6 +198,18 @@ pub trait Plugin {
         scm::finish_action(run, Some("the plugin does not do it"));
     }
 
+    /// The IDE wants to know what the file at `path` is in a version the plugin named.
+    /// [`give_file_version`](scm::give_file_version) says it, now or later. By default
+    /// it cannot be read.
+    fn read_file_version(
+        request: VersionRequest,
+        repository: RepositoryId,
+        version: String,
+        path: String,
+    ) {
+        scm::give_file_version(request, Err("the plugin does not read it"));
+    }
+
     /// A repository is not open any more: what is said of it from now on is dropped.
     fn close_repository(repository: RepositoryId) {}
 
@@ -350,6 +362,15 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::run_repository_action(run, repository, action, targets)
     }
 
+    fn read_file_version(
+        request: VersionRequest,
+        repository: RepositoryId,
+        version: String,
+        path: String,
+    ) {
+        <P as Plugin>::read_file_version(request, repository, version, path)
+    }
+
     fn close_repository(repository: RepositoryId) {
         <P as Plugin>::close_repository(repository)
     }
@@ -458,9 +479,9 @@ pub mod profiling {
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, FileState, Head, Repository,
-        RepositoryChanges, RepositoryId, RepositoryKind, finish_action, set_changes,
-        set_repository,
+        ActionRun, ActionTarget, ChangeGroup, ChangedFile, Comparison, FileState, FileVersion,
+        Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind, VersionRequest,
+        finish_action, give_file_version, set_changes, set_repository,
     };
 }
 
