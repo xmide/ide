@@ -31380,7 +31380,9 @@ fn the_active_file_is_compared_with_what_was_saved_of_it(cx: &mut TestAppContext
     let title = title.unwrap();
     assert!(title.ends_with("a.txt (Saved ↔ Edited)"), "{title}");
 
-    // Going from change to change, around; and both sides scroll.
+    // Going from change to change, around; and both sides scroll, with all the lines there.
+    let at = cx.debug_bounds("diff-same").unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::default());
     let state = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         diff.read_with(cx, |diff, cx| {
@@ -31606,6 +31608,14 @@ fn what_is_the_same_stays_beside_itself_while_the_text_changes(cx: &mut TestAppC
         workspace.open_diff(sides.map(side), window, cx);
     });
     let diff = active_diff(&workspace, cx);
+    // All of them are there.
+    let show_same = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let at = cx.debug_bounds("diff-same").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    show_same(cx);
     let editors = diff.read_with(cx, |diff, _| diff.editors.clone());
     let row_height = cx.update(|window, cx| {
         let window = window.window_handle().window_id();
@@ -32872,4 +32882,113 @@ fn what_a_file_is_in_a_version_is_read_as_the_editor_reads_files() {
         panic!("it is no text");
     };
     assert!(why.contains("not UTF-8"), "{why}");
+}
+
+#[gpui::test]
+fn a_comparison_leaves_out_what_is_the_same_and_white_space(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("compare-cuts", &["a.txt"]);
+    let path = folder.0.join("a.txt");
+    let lines: Vec<String> = (0..200).map(|line| format!("line {line}")).collect();
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&path, window, cx);
+    });
+    cx.run_until_parked();
+    let document = workspace.read_with(cx, |it, cx| it.active_text_file(cx).unwrap().1);
+    let replace = |from: &str, to: &str, cx: &mut gpui::VisualTestContext| {
+        document.update(cx, |document, cx| {
+            let at = document.buffer().text().find(from).unwrap();
+            document.replace(&[(at..at + from.len(), to)], cx);
+        });
+        cx.run_until_parked();
+    };
+    replace("line 50\n", "line fifty\nnew\n", cx);
+    replace("line 120\n", "  line 120\n", cx);
+    cx.dispatch_action(CompareWithSaved);
+    let diff = active_diff(&workspace, cx);
+    let cuts = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        diff.read_with(cx, |it, cx| {
+            let cuts = it.editors.each_ref().map(|it| it.read(cx).cuts().to_vec());
+            let [old, new] = cuts;
+            assert_eq!(old.len(), new.len());
+            old.into_iter().zip(new).collect::<Vec<_>>()
+        })
+    };
+    let press = |button: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let at = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    let all = [(0..47, 0..47), (54..117, 55..118), (124..200, 125..201)];
+    assert_eq!(cuts(cx), all);
+
+    // From change to change there is nothing in the way, and both are beside each other.
+    let place = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        diff.read_with(cx, |it, cx| {
+            let [old, new] = it.editors.each_ref().map(|it| it.read(cx));
+            assert_eq!(old.scrolled().y, new.scrolled().y);
+            assert_eq!(old.row_of(119), new.row_of(120));
+            let head = new.selection().head();
+            new.buffer().offset_to_point(head).unwrap().line
+        })
+    };
+    assert_eq!(place(cx), 50);
+    press("diff-next", cx);
+    assert_eq!(place(cx), 121);
+    assert_eq!(cuts(cx), all);
+
+    // Shown on one side, they are shown on the other.
+    let [old, new] = diff.read_with(cx, |it, _| it.editors.clone());
+    let go = |editor: &Entity<Editor>, line: usize, cx: &mut gpui::VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            let start = editor
+                .buffer()
+                .point_to_offset(xm_text::Point::new(line, 0));
+            editor.jump_to(xm_text::Selection::cursor(start.unwrap()), cx);
+        });
+    };
+    go(&old, 100, cx);
+    let shown = [
+        (0..47, 0..47),
+        (54..97, 55..98),
+        (104..117, 105..118),
+        (124..200, 125..201),
+    ];
+    assert_eq!(cuts(cx), shown);
+    // What is typed is shown with what is around it, and nothing else goes away.
+    go(&new, 48, cx);
+    replace("line 30\n", "line thirty\n", cx);
+    let mut typed = shown.to_vec();
+    typed.splice(0..1, [(0..27, 0..27), (34..47, 34..47)]);
+    assert_eq!(cuts(cx), typed);
+    replace("line thirty\n", "line 30\n", cx);
+    assert_eq!(cuts(cx), typed);
+
+    // Without white space there is one change less, and what is far from it is left out.
+    press("diff-white-space", cx);
+    let blocks = |cx: &mut gpui::VisualTestContext| diff.read_with(cx, |it, _| it.blocks.clone());
+    assert_eq!(blocks(cx), [[50..51, 50..52]]);
+    assert_eq!(cuts(cx), [(0..47, 0..47), (54..200, 55..201)]);
+    // Asked for while it is being compared, it is of what is found last.
+    let toggle = |it: &mut crate::diff_tab::DiffTab, cx: &mut gpui::Context<_>| {
+        it.toggle_white_space(cx);
+        it.toggle_white_space(cx);
+        it.toggle_white_space(cx);
+    };
+    diff.update(cx, toggle);
+    assert_eq!(cuts(cx), all);
+    press("diff-white-space", cx);
+    assert_eq!(cuts(cx), [(0..47, 0..47), (54..200, 55..201)]);
+    // All of it is shown, and stays so when white space counts again.
+    press("diff-same", cx);
+    assert_eq!(cuts(cx), []);
+    press("diff-white-space", cx);
+    assert_eq!(blocks(cx).len(), 2);
+    assert_eq!(cuts(cx), []);
+    press("diff-same", cx);
+    assert_eq!(cuts(cx), all);
 }

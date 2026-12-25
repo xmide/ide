@@ -137,7 +137,7 @@ impl Editor {
 
     /// Where a cursor at `head` is `rows` rows below, or above: at the cell `goal`, or the
     /// one it is at now, which is given back to be kept. Past the first row is the start of
-    /// the text, past the last its end.
+    /// the text, past the last its end; or of what is not hidden of it.
     fn head_after_rows(&self, head: usize, rows: isize, goal: Option<usize>) -> (usize, usize) {
         let tab_size = self.options.tab_size;
         let head = self.buffer.clip_offset(head);
@@ -153,10 +153,10 @@ impl Editor {
             row += rows.signum();
         }
         if row < 0 {
-            return (0, goal);
+            return (self.out_of_hidden(0, false), goal);
         }
         if row >= self.rows.row_count() as isize {
-            return (self.buffer.len(), goal);
+            return (self.out_of_hidden(self.buffer.len(), false), goal);
         }
         let (line, row) = self.rows.line_at(row as usize);
         let to = self.line_rows(line);

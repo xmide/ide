@@ -264,18 +264,10 @@ impl ComparedText {
         document.set_range_decorations(owner.clone(), words.collect(), cx);
         let above = self.left_out.iter().map(|(line, count)| TextAbove {
             line: *line,
-            text: same_lines(*count).into(),
+            text: xm_editor::same_lines(*count).into(),
             action: None,
         });
         document.set_texts_above(owner, above.collect(), cx);
-    }
-}
-
-/// Says that lines are left out.
-pub(crate) fn same_lines(count: usize) -> String {
-    match count {
-        1 => "⋯ 1 line is the same".into(),
-        _ => format!("⋯ {count} lines are the same"),
     }
 }
 

@@ -195,22 +195,28 @@ impl Editor {
     /// The folds are others: the rows are made again, and a cursor in a line that is hidden
     /// now goes to the end of the line its fold shows.
     fn folds_changed(&mut self, cx: &mut Context<Self>) {
+        let selections = self.selections_out_of_hidden(cx);
+        self.set_selection(selections, cx);
+    }
+
+    /// The hidden lines are others: makes the rows again, and says where the cursors go so
+    /// that none is in one.
+    pub(crate) fn selections_out_of_hidden(&mut self, cx: &mut Context<Self>) -> Selections {
         self.folds_text = self.buffer.clone();
         self.remake_rows();
+        cx.notify();
         let out = |offset: usize| self.out_of_hidden(offset, false);
         let out = |it: Selection| match (out(it.anchor()), out(it.head())) {
             ends if ends == (it.anchor(), it.head()) => it,
             (anchor, head) => Selection::new(anchor, head),
         };
-        let selections = self.selections.map(out);
-        self.set_selection(selections, cx);
-        cx.notify();
+        self.selections.map(out)
     }
 
     /// Where a cursor that would be at `offset` is instead, if that is in a hidden line:
     /// going `forward`, at the start of the line after what is hidden, or else at the end
     /// of the line before it, which is the first of its fold. There too if what is hidden
-    /// is the end of the text.
+    /// is the end of the text; and if it is the start, always after it.
     pub(crate) fn out_of_hidden(&self, offset: usize, forward: bool) -> usize {
         let line = self.line_of(offset);
         let hidden = self.folds.hidden();
@@ -218,7 +224,8 @@ impl Editor {
             return offset;
         };
         let start = |line| self.buffer.point_to_offset(Point::new(line, 0)).ok();
-        let after = start(lines.end).filter(|_| forward);
+        let is_first = lines.start == 0;
+        let after = start(lines.end).filter(|_| forward || is_first);
         let before = start(lines.start).map(|next| self.buffer.prev_offset(next));
         after.or(before).unwrap_or(offset)
     }

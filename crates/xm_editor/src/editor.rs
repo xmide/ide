@@ -15,7 +15,7 @@ use crate::actions::{KEY_CONTEXT, handle_actions};
 use crate::comparison::Compared;
 use crate::decorations::RangeStyle;
 use crate::display::{
-    column_at, display_lines, drawn_offset, line_parts, line_runs, merged_runs, selected_columns,
+    column_at, drawn_offset, expand_tabs, line_parts, line_runs, merged_runs, selected_columns,
     stop_at, with_insertions,
 };
 use crate::document::{Document, DocumentEvent};
@@ -1002,6 +1002,7 @@ impl Editor {
             }
             None => WrapMap::unwrapped(lines, &hidden, above),
         };
+        let rows = rows.with_cuts(self.folds.rows_of_cuts(lines));
         let rows = match &self.compared {
             Some(compared) => {
                 let (gaps, tail) = compared.gaps(&self.buffer);
@@ -1015,7 +1016,12 @@ impl Editor {
         let moves = any_changed && wrap_width.is_some() || gaps_changed;
         if moves && wrap_width == self.wrap_width {
             let line_height = f32::from(self.options.line_height);
-            let (top, _) = self.rows.line_at((self.scroll.y / line_height) as usize);
+            let row = (self.scroll.y / line_height) as usize;
+            // With the row of a cut at the top, what is shown of the cut comes after that.
+            let top = match self.rows.cut_at(row) {
+                Some(_) => self.rows.line_before(row),
+                None => self.rows.line_at(row).0,
+            };
             let moved = rows.first_row(top) as f32 - self.rows.first_row(top) as f32;
             self.scroll.y = (self.scroll.y + moved * line_height).max(0.0);
         }
@@ -1720,16 +1726,24 @@ impl Render for Editor {
         let visible_lines = first_line..last_line.max(first_line) + 1;
         self.visible_lines = visible_lines.clone();
         self.shown_rows = shown_rows.clone();
-        let lines = display_lines(&self.buffer, visible_lines.clone(), tab_size);
-        let line_text = |line| self.buffer.line_text(line).unwrap_or_default();
+        // Those hidden between them can be very many: nothing is read of them.
+        let is_hidden = |line: usize| self.rows.rows_of(line) == 0;
+        let line_text = |line| match is_hidden(line) {
+            true => String::new(),
+            false => self.buffer.line_text(line).unwrap_or_default(),
+        };
         let raw_lines: Vec<String> = visible_lines.clone().map(line_text).collect();
+        let lines = raw_lines.iter().map(|line| expand_tabs(line, tab_size));
+        let lines: Vec<String> = lines.collect();
         let breaks: Vec<Vec<usize>> = raw_lines
             .iter()
             .zip(visible_lines.clone())
-            .map(|(text, line)| match wrap_width {
-                Some(width) => line_breaks_with(text, width, tab_size, self.insets_of(line)),
-                None => Vec::new(),
-            })
+            .map(
+                |(text, line)| match wrap_width.filter(|_| !is_hidden(line)) {
+                    Some(width) => line_breaks_with(text, width, tab_size, self.insets_of(line)),
+                    None => Vec::new(),
+                },
+            )
             .collect();
         let drawn_rows: Vec<DrawnRow> = shown_rows
             .clone()
@@ -1746,6 +1760,7 @@ impl Render for Editor {
                         above: false,
                         below: false,
                         gap: true,
+                        cut: self.rows.cut_at(row),
                     });
                 }
                 // The row before a line that is not of its text shows none of it.
@@ -1758,6 +1773,7 @@ impl Render for Editor {
                         above: true,
                         below: false,
                         gap: false,
+                        cut: None,
                     });
                 }
                 // Nor does the one after it.
@@ -1770,6 +1786,7 @@ impl Render for Editor {
                         above: false,
                         below: true,
                         gap: false,
+                        cut: None,
                     });
                 }
                 Some(DrawnRow {
@@ -1780,6 +1797,7 @@ impl Render for Editor {
                     above: false,
                     below: false,
                     gap: false,
+                    cut: None,
                 })
             })
             .collect();
@@ -1796,13 +1814,27 @@ impl Render for Editor {
             true => offset_of_line(visible_lines.end),
             false => self.buffer.len(),
         };
+        // The same without what is hidden.
+        let mut in_view = Vec::new();
+        let mut start = visible_start;
+        for hidden in self.folds.hidden() {
+            if hidden.start > visible_lines.start && hidden.end < visible_lines.end {
+                in_view.push(start..offset_of_line(hidden.start));
+                start = offset_of_line(hidden.end);
+            }
+        }
+        in_view.push(start..visible_end);
+        let touches = |range: &Range<usize>| {
+            let is_near = range.start < visible_end && range.end > visible_start;
+            let touches = |it: &Range<usize>| range.start < it.end && range.end > it.start;
+            is_near && in_view.iter().any(touches)
+        };
         let highlights: Vec<HighlightSpan> = self
             .highlights
             .iter()
-            .filter(|span| span.range.start < visible_end && span.range.end > visible_start)
+            .filter(|span| touches(&span.range))
             .cloned()
             .collect();
-        let touches = |range: &Range<usize>| range.start < visible_end && range.end > visible_start;
         let underlines: Vec<&Underline> = self
             .underlines
             .iter()
@@ -1851,8 +1883,7 @@ impl Render for Editor {
             .zip(visible_lines.clone())
             .map(|(drawn, line)| {
                 // Nothing of a line that is folded away is drawn.
-                let hidden = self.rows.rows_of(line) == 0;
-                if hidden || (plain && !decorated && !inlaid) {
+                if is_hidden(line) || (plain && !decorated && !inlaid) {
                     return (drawn.clone(), Vec::new(), Vec::new());
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
@@ -1975,7 +2006,11 @@ impl Render for Editor {
         let row_texts = drawn_rows.iter().map(|row| {
             if row.gap {
                 #[cfg(test)]
-                self.drawn_rows.borrow_mut().push("/".into());
+                {
+                    let cut = row.cut.map(|at| self.folds.cuts()[at].len());
+                    let drawn = cut.map_or("/".into(), crate::same_lines);
+                    self.drawn_rows.borrow_mut().push(drawn);
+                }
                 return StyledText::new(String::new());
             }
             if row.above {
@@ -2031,6 +2066,9 @@ impl Render for Editor {
         let mut line_texts: Vec<Vec<gpui::Div>> = visible_lines
             .clone()
             .map(|line| {
+                if is_hidden(line) {
+                    return Vec::new();
+                }
                 let after = self.texts_after(&document.decorations, line);
                 let after = after.map(|(_, after)| {
                     let color = after.color.map(|color| color.resolve(&colors));
@@ -2091,6 +2129,7 @@ impl Render for Editor {
         let widths = lines
             .iter()
             .zip(visible_lines.clone())
+            .filter(|(_, line)| !is_hidden(*line))
             .map(|(drawn, line)| {
                 // What features put after the line is drawn too, and can be scrolled to.
                 let after = self.texts_after(&document.decorations, line);
@@ -2159,7 +2198,10 @@ impl Render for Editor {
             .enumerate()
             .filter_map(|(at, row)| {
                 let behind = div().absolute().left_0().w_full().h(row_height);
-                let color = differ(row)?.0.resolve(&colors);
+                let color = match row.cut {
+                    Some(_) => colors.elevated_background,
+                    None => differ(row)?.0.resolve(&colors),
+                };
                 Some(behind.top(row_height * at as f32).bg(color))
             })
             .collect();
@@ -2387,7 +2429,17 @@ impl Render for Editor {
                 .bg(color.resolve(&colors))
         });
 
-        let gaps = drawn_rows.iter().enumerate().filter(|(_, row)| row.gap);
+        let cuts = drawn_rows.iter().enumerate();
+        let cuts = cuts.filter_map(|(row, drawn)| Some((row, drawn.cut?)));
+        let cuts: Vec<_> = cuts
+            .map(|(row, at)| {
+                let top = row_height * row as f32 + shift_up;
+                let cut = self.render_cut(at, cx).absolute().top(top).left_0();
+                cut.w_full().h(row_height)
+            })
+            .collect();
+        let gaps = drawn_rows.iter().enumerate();
+        let gaps = gaps.filter(|(_, row)| row.gap && row.cut.is_none());
         let hatched = pattern_slash(colors.text_muted.opacity(0.2), 1.0, 5.0);
         let gaps: Vec<_> = gaps
             .map(|(row, _)| {
@@ -2467,7 +2519,8 @@ impl Render for Editor {
                     }))
                     .children(marked_underline)
                     .children(cursor_bars),
-            );
+            )
+            .children(cuts);
 
         // `track_focus` ties the element to the focus handle: a click on it gives the editor
         // the focus. The key context is what the editor's key bindings are scoped to.
@@ -2533,6 +2586,8 @@ struct DrawnRow {
     below: bool,
     /// It is left empty, for the text to be beside another.
     gap: bool,
+    /// And it is in the place of lines that are cut out: which of the cuts.
+    cut: Option<usize>,
 }
 
 /// What is between two texts above a line.

@@ -28,6 +28,14 @@ use crate::file_tab::tab_title;
 use crate::icon_button::sign_row_button;
 use crate::{GrammarRegistry, Workspace};
 
+/// How many lines that are the same are shown on each side of those that differ.
+const AROUND: usize = 3;
+/// How many there have to be further away to be left out.
+const LEAST_CUT: usize = 4;
+
+/// What a button of the header does.
+type Act = fn(&mut DiffTab, &mut Context<DiffTab>);
+
 /// One of the two versions.
 pub struct DiffSide {
     /// Which version it is, for the user: "Saved", the name of a commit.
@@ -79,6 +87,13 @@ pub(crate) struct DiffTab {
     /// The new version is an open file, whose tabs all have the same colours: they are not
     /// made here.
     is_file: bool,
+    /// The lines left out on each side, for being the same and far from those that differ.
+    cuts: Vec<[Range<usize>; 2]>,
+    /// The user wants lines left out.
+    leaves_out: bool,
+    /// Also those that were shown before: when it was opened, or that was asked for.
+    cuts_again: bool,
+    white_space: WhiteSpace,
     /// The languages are others since the texts being compared were taken.
     is_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -152,6 +167,10 @@ impl DiffTab {
             aligned: None,
             scrolled: Default::default(),
             comparing: None,
+            cuts: Vec::new(),
+            leaves_out: true,
+            cuts_again: true,
+            white_space: WhiteSpace::Counts,
             is_stale: false,
             is_file,
             _subscriptions: subscriptions,
@@ -202,9 +221,10 @@ impl DiffTab {
         let is_nothing = self.sides.each_ref().map(DiffSide::is_nothing);
         let is_coloured = [0, 1]
             .map(|side| self.coloured[side] == Some(versions[side]) || self.is_file && side == 1);
+        let white_space = self.white_space;
         let work = cx.background_spawn(async move {
             let texts = buffers.map(|buffer| buffer.text());
-            let mut found = find(&texts, is_nothing);
+            let mut found = find(&texts, is_nothing, white_space);
             found.spans = [0, 1].map(|side| {
                 let language = languages[side].as_ref();
                 let spans = || {
@@ -265,9 +285,79 @@ impl DiffTab {
         let is_untouched = versions[1] == self.opened && new.selection().range() == (0..0);
         let is_first = self.compared.is_none() && is_untouched;
         (self.blocks, self.compared, self.aligned) = (blocks, Some(versions), None);
+        self.cut(cx);
         if is_first && !self.blocks.is_empty() {
             self.go_to(0, cx);
         }
+        cx.notify();
+    }
+
+    /// Leaves out the lines that are the same and far from those that differ. What the user
+    /// was shown of them stays, and what differs now is shown too: nothing goes away while
+    /// typing.
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        let editors = self.editors.each_ref();
+        let counts = editors.map(|it| it.read(cx).buffer().line_count());
+        let cuts = cuts(&self.blocks, counts);
+        self.cuts = match self.cuts_again {
+            true => cuts,
+            false => {
+                let [old, new] = editors.map(|it| it.read(cx).cuts());
+                within(&within(&cuts, 1, new), 0, old)
+            }
+        };
+        // What was found is not always what was asked for last.
+        self.cuts_again &= self.is_stale;
+        self.set_cuts(cx);
+    }
+
+    fn set_cuts(&mut self, cx: &mut Context<Self>) {
+        for (side, editor) in self.editors.iter().enumerate() {
+            let cuts = self.cuts.iter().map(|cut| cut[side].clone()).collect();
+            editor.update(cx, |editor, cx| editor.set_cuts(cuts, cx));
+        }
+    }
+
+    /// Lines were shown on one side, with a click or by going to one: the other shows them
+    /// too.
+    fn follow_cuts(&mut self, cx: &mut Context<Self>) {
+        let mut is_new = false;
+        for side in [0, 1] {
+            let now = self.editors[side].read(cx).cuts();
+            if !now.iter().eq(self.cuts.iter().map(|cut| &cut[side])) {
+                self.cuts = within(&self.cuts, side, now);
+                is_new = true;
+            }
+        }
+        if is_new {
+            self.set_cuts(cx);
+        }
+    }
+
+    /// Shows all the lines, or leaves out those that are the same again.
+    fn toggle_cuts(&mut self, cx: &mut Context<Self>) {
+        self.leaves_out = self.cuts.is_empty();
+        self.cuts_again = self.leaves_out;
+        match self.leaves_out {
+            // Done with what is being found, or else now.
+            true if self.comparing.is_some() => {}
+            true => self.cut(cx),
+            false => {
+                self.cuts.clear();
+                self.set_cuts(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_white_space(&mut self, cx: &mut Context<Self>) {
+        self.white_space = match self.white_space {
+            WhiteSpace::Ignored => WhiteSpace::Counts,
+            _ => WhiteSpace::Ignored,
+        };
+        // What is the same is other lines now.
+        self.cuts_again = self.leaves_out;
+        self.compare(cx);
         cx.notify();
     }
 
@@ -286,6 +376,9 @@ impl DiffTab {
             let made = editors.each_ref();
             made.map(|it| it.update(cx, |editor, _| editor.rows_made(window)))
         };
+        // A line that a cursor went to is shown with the rows.
+        made(cx);
+        self.follow_cuts(cx);
         if self.aligned == Some(made(cx)) {
             return;
         }
@@ -484,6 +577,24 @@ impl DiffTab {
                 ],
             },
         };
+        let ignores = self.white_space == WhiteSpace::Ignored;
+        let choices = is_right.then(|| {
+            let choice =
+                |id: &str, title: &str, sign, is_on: bool, act: Act, cx: &mut Context<_>| {
+                    let button = sign_row_button(id.into(), title.into(), sign, cx);
+                    let button = button.when(is_on, |it| it.text_color(colors.accent));
+                    button.on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+                };
+            let (title, act) = ("Leave Out White Space", Self::toggle_white_space as Act);
+            let white_space = choice("diff-white-space", title, "␣", ignores, act, cx);
+            let is_cut = !self.cuts.is_empty();
+            let (title, act) = ("Leave Out What Is the Same", Self::toggle_cuts as Act);
+            let same = choice("diff-same", title, "⋯", is_cut, act, cx);
+            div()
+                .flex()
+                .child(white_space)
+                .when(self.has_changes(), |it| it.child(same))
+        });
         let steps = (is_right && self.has_changes()).then(|| {
             let step = |id: &str, title: &str, sign, forward, cx: &mut Context<Self>| {
                 let button = sign_row_button(id.into(), title.into(), sign, cx);
@@ -508,6 +619,7 @@ impl DiffTab {
             .child(div().one_line().child(its.title.clone()))
             .children(what)
             .child(div().flex_1())
+            .children(choices)
             .children(steps)
     }
 
@@ -582,7 +694,7 @@ impl Render for DiffTab {
 
 /// What differs between the two texts, of which one may be of no file: then all of the other
 /// does.
-fn find(texts: &[String; 2], is_nothing: [bool; 2]) -> Found {
+fn find(texts: &[String; 2], is_nothing: [bool; 2], white_space: WhiteSpace) -> Found {
     if is_nothing.contains(&true) {
         let lines = [0, 1].map(|side| match is_nothing[side] {
             true => 0..0,
@@ -594,7 +706,7 @@ fn find(texts: &[String; 2], is_nothing: [bool; 2]) -> Found {
             ..Default::default()
         };
     }
-    let blocks = compare(&texts[0], &texts[1], WhiteSpace::Counts);
+    let blocks = compare(&texts[0], &texts[1], white_space);
     let lines = texts.each_ref().map(|text| Lines::new(text, &[]));
     let mut found = Found::default();
     for block in blocks {
@@ -606,12 +718,63 @@ fn find(texts: &[String; 2], is_nothing: [bool; 2]) -> Found {
                 let from = at[side].start;
                 let words = words.into_iter();
                 let words = words.map(|word| from + word.start..from + word.end);
+                let words = words.filter(|word| {
+                    let is_blank = || texts[side][word.clone()].trim().is_empty();
+                    white_space == WhiteSpace::Counts || !is_blank()
+                });
                 found.words[side].extend(words);
             }
         }
         found.blocks.push(block);
     }
     found
+}
+
+/// The lines to leave out on each side: of those that are the same between two blocks, all
+/// but the nearest to them. `counts` is how many lines each side has. With no block nothing
+/// is.
+fn cuts(blocks: &[[Range<usize>; 2]], counts: [usize; 2]) -> Vec<[Range<usize>; 2]> {
+    let mut cuts = Vec::new();
+    if blocks.is_empty() {
+        return cuts;
+    }
+    let end = counts.map(|count| count..count);
+    let mut at = [0, 0];
+    for (index, block) in blocks.iter().chain([&end]).enumerate() {
+        let before = if index == 0 { 0 } else { AROUND };
+        let after = if index == blocks.len() { 0 } else { AROUND };
+        let cut = [0, 1].map(|side| at[side] + before..block[side].start.saturating_sub(after));
+        // A row says so little that it is not worth the place of a few lines.
+        if cut.iter().all(|lines| lines.end >= lines.start + LEAST_CUT) {
+            cuts.push(cut);
+        }
+        at = [block[0].end, block[1].end];
+    }
+    cuts
+}
+
+/// What of `cuts` is in the lines `kept` of one side. Both are in order.
+fn within(
+    cuts: &[[Range<usize>; 2]],
+    side: usize,
+    kept: &[Range<usize>],
+) -> Vec<[Range<usize>; 2]> {
+    let parts = cuts.iter().flat_map(|cut| {
+        let first = kept.partition_point(|kept| kept.end <= cut[side].start);
+        let near = kept[first..].iter();
+        let near = near.take_while(|kept| kept.start < cut[side].end);
+        near.filter_map(move |kept| {
+            let start = kept.start.max(cut[side].start);
+            let end = kept.end.min(cut[side].end);
+            // As far into the other side.
+            let lines = |from: usize| {
+                let from = cut[from].start;
+                from + start - cut[side].start..from + end.saturating_sub(cut[side].start)
+            };
+            (start < end).then(|| [lines(0), lines(1)])
+        })
+    });
+    parts.collect()
 }
 
 /// The rows to leave empty on each side, before lines and after the last, for the lines that
@@ -807,6 +970,28 @@ mod tests {
     }
 
     #[test]
+    fn what_is_the_same_and_far_from_what_differs_is_left_out() {
+        // Ten lines before the first block, eleven between them, and seven after.
+        let blocks = [[10..11, 10..13], [22..24, 24..24]];
+        let all = cuts(&blocks, [31, 31]);
+        assert_eq!(all, [[0..7, 0..7], [14..19, 16..21], [27..31, 27..31]]);
+        // Too few are not worth a row, and with nothing to look at nothing is left out.
+        assert_eq!(cuts(&blocks, [30, 30]).len(), 2);
+        assert_eq!(cuts(&[], [30, 30]).len(), 0);
+        // What one side still leaves out, the other does too, as far into it.
+        let kept = [0..7, 15..16, 18..30];
+        let left = within(&all, 0, &kept);
+        let expected = [
+            [0..7, 0..7],
+            [15..16, 17..18],
+            [18..19, 20..21],
+            [27..30, 27..30],
+        ];
+        assert_eq!(left, expected);
+        assert_eq!(within(&all, 1, &[8..12, 13..16]).len(), 0);
+    }
+
+    #[test]
     fn rows_are_left_empty_where_the_other_side_has_more() {
         // Three lines for one, one removed, and two more at the end.
         let blocks = [[1..2, 1..4], [3..4, 5..5], [5..5, 6..8]];
@@ -836,7 +1021,7 @@ mod tests {
             "a\nlet x = one;\nb".to_owned(),
             "a\nlet x = two;\nb\nc".to_owned(),
         ];
-        let found = find(&texts, [false; 2]);
+        let found = find(&texts, [false; 2], WhiteSpace::Counts);
         assert_eq!(found.blocks, [[1..2, 1..2], [3..3, 3..4]]);
         let words = |side: usize| {
             let words = found.words[side].iter();
@@ -845,7 +1030,14 @@ mod tests {
         assert_eq!((words(0), words(1)), (vec!["one"], vec!["two"]));
         // Of a file that is not in a version every line differs, the empty ones too.
         let texts = [String::new(), "a\n\nb".to_owned()];
-        assert_eq!(find(&texts, [true, false]).blocks, [[0..0, 0..3]]);
-        assert!(find(&Default::default(), [true, false]).blocks.is_empty());
+        assert_eq!(
+            find(&texts, [true, false], WhiteSpace::Counts).blocks,
+            [[0..0, 0..3]]
+        );
+        assert!(
+            find(&Default::default(), [true, false], WhiteSpace::Counts)
+                .blocks
+                .is_empty()
+        );
     }
 }

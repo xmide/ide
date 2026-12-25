@@ -14,12 +14,12 @@ use gpui::{
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use xm_editor::{Document, DocumentEvent, Editor};
+use xm_editor::{Document, DocumentEvent, Editor, same_lines};
 use xm_project::{History, HistoryFile, LineEnding, OpenError, Version, VersionKind};
 use xm_text::Buffer;
 use xm_theme::OneLine;
 
-use crate::compared_text::{ComparedText, LineKind, Side, same_lines};
+use crate::compared_text::{ComparedText, LineKind, Side};
 use crate::custom_editors::CustomEditorView;
 use crate::file_tab::tab_title;
 use crate::local_history::LocalHistory;

@@ -182,6 +182,10 @@ pub(crate) struct WrapMap {
     gaps: Vec<(usize, usize)>,
     /// How many empty rows there are after the last line. They count as rows of it.
     tail: usize,
+    /// The first of those rows, before a line or after the last, are in the place of lines
+    /// that are cut out: for each cut, the line its row is before, or how many there are. In
+    /// order.
+    cuts: Vec<usize>,
 }
 
 impl WrapMap {
@@ -240,7 +244,25 @@ impl WrapMap {
             below: with_below,
             gaps: Vec::new(),
             tail: 0,
+            cuts: Vec::new(),
         }
+    }
+
+    /// The same with a row for each cut, before the lines of `cuts`, in order, or after the
+    /// last: to be called once, before or in place of [`Self::with_gaps`].
+    pub(crate) fn with_cuts(self, cuts: Vec<usize>) -> Self {
+        let lines = self.starts.len() - 1;
+        let mut gaps: Vec<(usize, usize)> = Vec::new();
+        for line in cuts.iter().filter(|line| **line < lines) {
+            match gaps.last_mut() {
+                Some((last, rows)) if last == line => *rows += 1,
+                _ => gaps.push((*line, 1)),
+            }
+        }
+        let tail = cuts.iter().filter(|line| **line >= lines).count();
+        let mut this = self.with_gaps(&gaps, tail);
+        this.cuts = cuts;
+        this
     }
 
     /// The same with so many empty rows before each line of `gaps`, in order, but for those
@@ -253,13 +275,20 @@ impl WrapMap {
         let gaps = gaps
             .iter()
             .filter(|(line, rows)| *rows > 0 && is_drawn(*line));
-        self.gaps = gaps.copied().collect();
-        self.tail = tail;
-        let (mut added, mut gaps) = (0, self.gaps.iter().peekable());
+        let gaps: Vec<_> = gaps.copied().collect();
+        self.tail += tail;
+        let (mut added, mut left) = (0, gaps.iter().peekable());
         for (line, start) in self.starts.iter_mut().enumerate() {
             *start += added;
-            if let Some((_, rows)) = gaps.next_if(|(at, _)| *at == line) {
+            if let Some((_, rows)) = left.next_if(|(at, _)| *at == line) {
                 added += rows;
+            }
+        }
+        // There may be some already, for the lines that are cut out.
+        for (line, rows) in gaps {
+            match self.gaps.binary_search_by_key(&line, |(line, _)| *line) {
+                Ok(at) => self.gaps[at].1 += rows,
+                Err(at) => self.gaps.insert(at, (line, rows)),
             }
         }
         *self.starts.last_mut().expect("one more than lines") += tail;
@@ -287,6 +316,25 @@ impl WrapMap {
         }
         let line = self.starts.partition_point(|start| *start <= row) - 1;
         row < self.starts[line] + self.gap(line) || row >= self.row_count() - self.tail
+    }
+
+    /// Which of the cuts `row` is in the place of, if it is of one.
+    pub(crate) fn cut_at(&self, row: usize) -> Option<usize> {
+        if self.cuts.is_empty() || !self.is_gap(row) {
+            return None;
+        }
+        let lines = self.starts.len() - 1;
+        let tail = self.row_count() - self.tail;
+        let (line, at) = match row >= tail {
+            true => (lines, row - tail),
+            false => {
+                let line = self.starts.partition_point(|start| *start <= row) - 1;
+                (line, row - self.starts[line])
+            }
+        };
+        let first = self.cuts.partition_point(|it| *it < line);
+        let cut = self.cuts.get(first + at).filter(|it| **it == line);
+        cut.map(|_| first + at)
     }
 
     /// The rows of `line`, those that are left empty not counted.
@@ -350,13 +398,24 @@ impl WrapMap {
         self.starts[line + 1] - self.starts[line] - extra
     }
 
+    /// The last line that is drawn before `row`; the first of all if there is none.
+    pub(crate) fn line_before(&self, row: usize) -> usize {
+        let before = self.starts.partition_point(|start| *start < row);
+        before.saturating_sub(1)
+    }
+
     /// The line `row` is of, and which of the line's rows it is, the first being 0. A row
     /// the text does not have is its last. The row before a line that is not of the text
     /// ([`Self::is_above`]) counts as the line's first; the one after ([`Self::is_below`])
-    /// is one more than the line has.
+    /// is one more than the line has. Those after the last line are of the last that is
+    /// drawn.
     pub(crate) fn line_at(&self, row: usize) -> (usize, usize) {
         let row = row.min(self.row_count() - 1);
-        let line = self.starts.partition_point(|start| *start <= row) - 1;
+        let tail = self.row_count() - self.tail;
+        let line = match row < tail {
+            true => self.starts.partition_point(|start| *start <= row) - 1,
+            false => self.line_before(tail),
+        };
         let of_line = row - self.starts[line];
         (
             line,

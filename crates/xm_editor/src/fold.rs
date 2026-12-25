@@ -66,16 +66,45 @@ fn indentation(buffer: &Buffer, line: usize, tab_size: usize) -> Option<usize> {
     None
 }
 
-/// The folds of a text: the blocks that are folded.
+/// The folds of a text: the blocks that are folded, and the lines that are cut out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Folds {
     /// In the order of their first line, which no two share.
     folded: Vec<Block>,
+    /// Lines that are hidden by whoever compares the text with another, and belong to no
+    /// block: a row in their place says how many there are. In order, none empty and none
+    /// touching another.
+    cuts: Vec<Range<usize>>,
 }
+
+/// How many lines around one that is to be seen are taken out of a cut with it.
+const AROUND: usize = 3;
 
 impl Folds {
     pub(crate) fn is_empty(&self) -> bool {
-        self.folded.is_empty()
+        self.folded.is_empty() && self.cuts.is_empty()
+    }
+
+    pub(crate) fn cuts(&self) -> &[Range<usize>] {
+        &self.cuts
+    }
+
+    /// Cuts these lines out, in place of the last. Whether that changed anything.
+    pub(crate) fn set_cuts(&mut self, cuts: Vec<Range<usize>>) -> bool {
+        let is_new = self.cuts != cuts;
+        self.cuts = cuts;
+        is_new
+    }
+
+    /// For each cut, the line that its row is before: the first after it that is not
+    /// hidden, of as many as `lines`, which is that itself if there is none.
+    pub(crate) fn rows_of_cuts(&self, lines: usize) -> Vec<usize> {
+        let hidden = self.hidden();
+        let row = |cut: &Range<usize>| {
+            let around = hidden.partition_point(|it| it.end <= cut.start);
+            hidden.get(around).map_or(cut.end, |it| it.end).min(lines)
+        };
+        self.cuts.iter().map(row).collect()
     }
 
     /// Folds `block`. Whether that changed anything: not if the line it begins at is the
@@ -114,14 +143,17 @@ impl Folds {
     /// Whether `line` is hidden: after the first line of a fold, up to its last.
     pub(crate) fn is_hidden(&self, line: usize) -> bool {
         let hides = |block: &Block| block.first < line && line <= block.last;
-        self.folded.iter().any(hides)
+        self.folded.iter().any(hides) || self.cuts.iter().any(|cut| cut.contains(&line))
     }
 
     /// The lines that are hidden, as stretches in order that neither meet nor overlap.
     pub(crate) fn hidden(&self) -> Vec<Range<usize>> {
         let mut hidden: Vec<Range<usize>> = Vec::new();
-        for block in &self.folded {
-            let lines = block.first + 1..block.last + 1;
+        let folded = self.folded.iter();
+        let folded = folded.map(|block| block.first + 1..block.last + 1);
+        let mut all: Vec<_> = folded.chain(self.cuts.iter().cloned()).collect();
+        all.sort_by_key(|lines| lines.start);
+        for lines in all {
             match hidden.last_mut() {
                 Some(last) if lines.start <= last.end => last.end = last.end.max(lines.end),
                 _ => hidden.push(lines),
@@ -130,12 +162,20 @@ impl Folds {
         hidden
     }
 
-    /// Unfolds every fold that hides `line`, so that it is seen. Whether any did.
+    /// Unfolds every fold that hides `line`, so that it is seen, and leaves it and some
+    /// around it out of the cut it is in. Whether any did.
     pub(crate) fn reveal(&mut self, line: usize) -> bool {
         let before = self.folded.len();
         self.folded
             .retain(|block| !(block.first < line && line <= block.last));
-        self.folded.len() != before
+        let cut = self.cuts.iter().position(|cut| cut.contains(&line));
+        if let Some(at) = cut {
+            let Range { start, end } = self.cuts[at];
+            let left = [start..line.saturating_sub(AROUND), line + AROUND + 1..end];
+            let left = left.into_iter().filter(|lines| lines.start < lines.end);
+            self.cuts.splice(at..=at, left);
+        }
+        self.folded.len() != before || cut.is_some()
     }
 
     /// Moves every fold to where its lines went: `changes` were made one after another and
@@ -157,6 +197,13 @@ impl Folds {
                 last,
             });
         }
+        // A line that comes to be next to a cut, before it or after, is not in it.
+        let cuts = std::mem::take(&mut self.cuts).into_iter();
+        let cuts = cuts.map(|cut| match cut.end < old.line_count() {
+            true => moved(cut.start)..moved(cut.end - 1) + 1,
+            false => moved(cut.start)..new.line_count(),
+        });
+        self.cuts = cuts.filter(|cut| cut.start < cut.end).collect();
     }
 }
 
