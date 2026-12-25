@@ -192,27 +192,41 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
+    /// The numbers of the folders that are only written in to know what was told before.
+    const MARKS: [u64; 2] = [10, 11];
+
     #[test]
     fn the_numbers_whose_folders_changed_are_told() {
         let root = std::env::temp_dir().join(format!("xmide-places-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for folder in ["a/deep/er", "b", "both"] {
+        for folder in ["a/deep/er", "b", "both", "later"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
+        let mark = |number: u64| root.join(format!("mark-{number}"));
+        MARKS
+            .iter()
+            .for_each(|it| fs::create_dir_all(mark(*it)).unwrap());
         let watcher = PlaceWatcher::new().unwrap();
-        let until = |expected: &[u64]| {
+        let told_until = |all: &[u64]| {
             let (start, mut told) = (Instant::now(), HashSet::new());
-            while start.elapsed() < crate::PATIENCE {
-                told.extend(watcher.take_changed());
-                if expected.iter().all(|it| told.contains(it)) {
-                    break;
-                }
+            while !all.iter().all(|it| told.contains(it)) {
+                assert!(start.elapsed() < crate::PATIENCE, "{all:?}: {told:?}");
                 thread::sleep(Duration::from_millis(10));
+                told.extend(watcher.take_changed());
             }
-            // What the system still has to tell of the same.
-            thread::sleep(Duration::from_millis(300));
-            told.extend(watcher.take_changed());
+            told
+        };
+        // The system tells in the order that things were done, as late as it likes: what was
+        // done before has been told of when the next mark is, and there may be more of the same.
+        // In turns, for there may also be more of the last mark.
+        let marks = std::cell::RefCell::new(MARKS.into_iter().cycle());
+        let until = |expected: &[u64]| {
+            let mut told = told_until(expected);
+            let next = marks.borrow_mut().next().unwrap();
+            fs::write(mark(next).join("x"), "").unwrap();
+            told.extend(told_until(&[next]));
             let mut told: Vec<u64> = told.into_iter().collect();
+            told.retain(|it| !MARKS.contains(it));
             told.sort_unstable();
             assert_eq!(told, expected);
         };
@@ -222,9 +236,10 @@ mod tests {
             (2, of(&["b", "both"])),
             (3, of(&["gone"])),
         ]);
+        places.extend(MARKS.map(|it| (it, vec![mark(it)])));
         // The watch of those there are has begun.
         watcher.set(places.clone());
-        until(&[1, 2]);
+        told_until(&MARKS);
         fs::write(root.join("a/deep/er/x"), "").unwrap();
         until(&[1]);
         fs::write(root.join("both/x"), "").unwrap();
@@ -246,9 +261,10 @@ mod tests {
         until(&[3]);
         places.remove(&1);
         places.remove(&3);
+        places.insert(4, of(&["later"]));
         watcher.set(places);
-        // Until it is so.
-        thread::sleep(Duration::from_millis(500));
+        // They are watched from when the one that begins is told of.
+        until(&[4]);
         fs::write(root.join("a/y"), "").unwrap();
         fs::remove_file(root.join("both/x")).unwrap();
         until(&[2]);
