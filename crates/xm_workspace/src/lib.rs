@@ -164,6 +164,7 @@ mod seen;
 mod session;
 mod settings;
 mod settings_tab;
+mod settings_transfer;
 mod ssh_question;
 mod start_screen;
 mod status_bar;
@@ -285,6 +286,7 @@ pub use search_panel::SearchPanel;
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
 pub use settings_tab::Scope as SettingsScope;
+pub use settings_transfer::{InstalledPlugin, InstalledPlugins};
 pub use terminal_panel::TerminalPanel;
 pub use terminal_settings::register_terminal_settings;
 pub use test_explorer::{
@@ -363,6 +365,8 @@ actions!(
         Zoom,
         OpenSettings,
         OpenSettingsFile,
+        ExportSettings,
+        ImportSettings,
         OpenUserSnippets,
         OpenUserKeys,
         OpenKeyBindings,
@@ -537,6 +541,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_settings_file",
         "Preferences: Open Settings File",
         OpenSettingsFile,
+    )?;
+    registry.register(
+        "workspace.export_settings",
+        "Preferences: Export Settings...",
+        ExportSettings,
+    )?;
+    registry.register(
+        "workspace.import_settings",
+        "Preferences: Import Settings...",
+        ImportSettings,
     )?;
     registry.register(
         "workspace.open_key_bindings",
@@ -1653,6 +1667,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExportSettings, window, cx| {
+                this.export_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ImportSettings, window, cx| {
+                this.import_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenKeyBindings, window, cx| {
                 this.open_key_bindings(window, cx);

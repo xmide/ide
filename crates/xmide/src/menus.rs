@@ -53,6 +53,8 @@ fn application() -> Menu {
         MenuItem::action("Open Project Settings File", OpenProjectSettingsFile),
         MenuItem::action("Open Key Bindings", OpenKeyBindings),
         MenuItem::action("Open Key Bindings File", OpenUserKeys),
+        MenuItem::action("Export Settings...", ExportSettings),
+        MenuItem::action("Import Settings...", ImportSettings),
         MenuItem::separator(),
         MenuItem::submenu(menu("Plugins", plugins)),
         MenuItem::separator(),

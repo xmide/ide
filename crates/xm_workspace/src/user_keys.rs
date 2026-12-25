@@ -196,6 +196,16 @@ fn take(read: Result<String, String>, commands: bool, cx: &mut App) {
     }
 }
 
+/// What the user's file says now.
+///
+/// # Errors
+/// Why it cannot be read, for the user.
+pub(crate) fn read_user_keys(cx: &App) -> Result<UserKeys, String> {
+    let known = cx.try_global::<UserKeysFile>();
+    let file = &known.ok_or("there is no file for them")?.file;
+    parse_user_keys(&read_here(file)?).map(|(keys, _)| keys)
+}
+
 /// Writes in the user's file what `change` makes of its text, and applies it.
 ///
 /// # Errors

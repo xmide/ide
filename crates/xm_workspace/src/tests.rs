@@ -28312,6 +28312,176 @@ fn the_users_snippets_are_offered_with_the_completions(cx: &mut TestAppContext) 
     );
 }
 
+/// Export Settings writes what one machine has, and Import Settings puts it in the files of
+/// another, once the user says so.
+#[gpui::test]
+fn settings_keys_and_the_plugin_list_go_to_another_machine(cx: &mut TestAppContext) {
+    let home = TestFolder::new("export", &["one/a", "two/a"]);
+    let home = home.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    // A machine: the files of its user, and the plugins there.
+    let machine = |name: &str, settings: &str, keys: &str, cx: &mut gpui::VisualTestContext| {
+        let folder = home.join(name);
+        let files = [
+            folder.join("settings.toml"),
+            folder.join(crate::USER_KEYS_FILE),
+        ];
+        std::fs::write(&files[0], settings).unwrap();
+        std::fs::write(&files[1], keys).unwrap();
+        cx.update(|_, cx| {
+            let mut registry = xm_settings::SettingsRegistry::default();
+            register_exclude_settings(&mut registry).unwrap();
+            register_breadcrumb_settings(&mut registry).unwrap();
+            init_settings(registry, Some(files[0].clone()), cx);
+            let mut registry = xm_actions::ActionRegistry::new();
+            register_actions(&mut registry).unwrap();
+            cx.set_global(registry);
+            cx.set_global(Keymap::new());
+            init_user_keys(Some(files[1].clone()), cx);
+        });
+        files
+    };
+    let plugin = |id: &str| crate::InstalledPlugin {
+        id: id.into(),
+        name: format!("The {id}"),
+        version: "1.2.0".into(),
+    };
+    let told = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let center = crate::notifications::NotificationCenter::global(cx);
+            let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+            texts.last().unwrap_or_default()
+        })
+    };
+
+    let bind = "[[bind]]\nkeys = \"cmd-d\"\ncommand = \"workspace.save\"\nwhen = \"Editor\"\n";
+    let both = format!("{bind}[[unbind]]\nkeys = \"cmd-j\"\n");
+    let settings =
+        "acme.tool.level = 3\n[files]\nexclude = ['dist']\n[breadcrumbs]\nenabled = false\n";
+    machine("one", settings, &both, cx);
+    cx.update(|_, cx| {
+        let list = move |_: &App| vec![plugin("a.b"), plugin("c.d")];
+        cx.set_global(crate::InstalledPlugins::new(list));
+    });
+    cx.dispatch_action(ExportSettings);
+    let file = home.join("mine.json");
+    cx.simulate_new_path_selection(|_| Some(file.clone()));
+    assert!(told(cx).starts_with("Exported to "), "{}", told(cx));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let expected = serde_json::json!({
+        "xmide_settings": 1,
+        "settings": {
+            "acme.tool.level": 3,
+            "breadcrumbs.enabled": false,
+            "files.exclude": ["dist"],
+        },
+        "keybindings": {
+            "bind": [{"keys": "cmd-d", "command": "workspace.save", "when": "Editor"}],
+            "unbind": [{"keys": "cmd-j"}],
+        },
+        "plugins": [
+            {"id": "a.b", "name": "The a.b", "version": "1.2.0"},
+            {"id": "c.d", "name": "The c.d", "version": "1.2.0"},
+        ],
+    });
+    assert_eq!(json, expected);
+
+    // The other has some of it, comments and something of its own.
+    let own = "# Mine\n[breadcrumbs]\nenabled = true # yes\n";
+    let keys = format!("# Keys\n[[bind]]\nkeys = \"f5\"\ncommand = \"workspace.save\"\n{bind}");
+    let files = machine("two", own, &keys, cx);
+    cx.update(|_, cx| cx.set_global(crate::InstalledPlugins::new(move |_| vec![plugin("a.b")])));
+    let import = |file: &std::path::Path, answer: &str, cx: &mut gpui::VisualTestContext| {
+        let file = file.to_path_buf();
+        workspace.update_in(cx, |it, window, cx| it.import_from(file, window, cx));
+        cx.run_until_parked();
+        if cx.has_pending_prompt() {
+            cx.simulate_prompt_answer(answer);
+        }
+        told(cx)
+    };
+    let now = || {
+        files
+            .each_ref()
+            .map(|file| std::fs::read_to_string(file).unwrap())
+    };
+    import(&file, "Cancel", cx);
+    assert_eq!(now(), [own.to_owned(), keys.clone()]);
+    let said = import(&file, "Import", cx);
+    let expected = "Imported 3 settings and 1 key binding.\nNot installed here: The c.d 1.2.0";
+    assert_eq!(said, expected);
+    let [settings, its_keys] = now();
+    assert!(
+        settings.starts_with("# Mine\n[breadcrumbs]\nenabled = false # yes\n"),
+        "{settings}"
+    );
+    assert!(
+        its_keys.starts_with(&keys) && its_keys.contains("cmd-j"),
+        "{its_keys}"
+    );
+    assert_eq!(its_keys.matches("[[bind]]").count(), 2);
+    let excluded = workspace.read_with(cx, |workspace, cx| workspace.file_excludes(cx));
+    assert_eq!(excluded, ["dist"]);
+    // Once more changes nothing.
+    import(&file, "Import", cx);
+    assert_eq!(now(), [settings, its_keys]);
+
+    // Of several for the same keys the last works, there and here.
+    let bind =
+        |command: &str| format!("[[bind]]\nkeys = \"cmd-d\"\ncommand = \"workspace.{command}\"\n");
+    let part = r#"{"xmide_settings": 1, "keybindings": {"bind": [
+        {"keys": "cmd-d", "command": "workspace.save"},
+        {"keys": "cmd-d", "command": "workspace.save_as"}]}}"#;
+    let part_file = home.join("part.json");
+    std::fs::write(&part_file, part).unwrap();
+    let (save, save_as) = (bind("save"), bind("save_as"));
+    for (here, added) in [
+        (format!("{save}{save_as}"), ""),
+        (format!("{save_as}{save}"), save_as.as_str()),
+    ] {
+        std::fs::write(&files[1], &here).unwrap();
+        import(&part_file, "Import", cx);
+        let without_lines = |text: &str| text.replace("\n\n", "\n");
+        assert_eq!(without_lines(&now()[1]), format!("{here}{added}"));
+    }
+    // Keys that cannot be written do not undo the settings, nor hide what else there is.
+    std::fs::write(&files[1], "bind = [").unwrap();
+    std::fs::write(&files[0], "").unwrap();
+    let said = import(&file, "Import", cx);
+    let start = "Imported 3 settings and 0 key bindings.\nThe key bindings: ";
+    assert!(said.starts_with(start), "{said}");
+    assert!(
+        said.ends_with("Not installed here: The c.d 1.2.0"),
+        "{said}"
+    );
+    assert_eq!(now()[1], "bind = [");
+    std::fs::write(&files[1], "").unwrap();
+
+    // What is not such a file, and what is only partly right.
+    std::fs::write(&file, "{\"settings\": {}}").unwrap();
+    assert!(import(&file, "Import", cx).contains("was not made by Export Settings"));
+    std::fs::write(&file, "{\"xmide_settings\": 2}").unwrap();
+    assert!(import(&file, "Import", cx).contains("a newer version"));
+    let part = r#"{"xmide_settings": 1, "settings": {"files.exclude": 3, "other": 1, "x": null},
+        "keybindings": {"bind": [{"keys": "cmd+d", "command": "a"}]}}"#;
+    std::fs::write(&file, part).unwrap();
+    let said = import(&file, "Import", cx);
+    assert!(
+        said.starts_with("Imported 0 settings and 0 key bindings.\n"),
+        "{said}"
+    );
+    for wrong in [
+        "x: ",
+        "files.exclude: ",
+        "other: there is no such setting",
+        "bind 1: ",
+    ] {
+        assert!(said.contains(wrong), "{said}");
+    }
+}
+
 #[gpui::test]
 fn the_keys_of_the_user_follow_their_file(cx: &mut TestAppContext) {
     let folder = TestFolder::new("user-keys", &["settings.toml"]);

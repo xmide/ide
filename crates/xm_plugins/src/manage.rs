@@ -8,7 +8,7 @@ use std::{
 use gpui::{App, AppContext, AsyncApp, PathPromptOptions, PromptLevel, Task, Window, actions};
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest};
-use xm_workspace::{Notification, NotificationLevel};
+use xm_workspace::{InstalledPlugin, Notification, NotificationLevel};
 
 use crate::{ActivePlugin, Plugins};
 
@@ -110,6 +110,27 @@ pub fn install_from_folder(source: PathBuf, cx: &mut App) -> Task<()> {
             Err(error) => tell(NotificationLevel::Error, error, cx),
         });
     })
+}
+
+/// The plugins in the plugins folder, also those that are not running, by id.
+pub(crate) fn installed(cx: &App) -> Vec<InstalledPlugin> {
+    let folder = cx.global::<Plugins>().plugins_dir.as_ref();
+    let folders = folder.and_then(|folder| fs::read_dir(folder).ok());
+    let manifest = |folder: fs::DirEntry| {
+        let text = fs::read_to_string(folder.path().join(MANIFEST_FILE)).ok()?;
+        Manifest::parse(&text).ok()
+    };
+    let manifests = folders.into_iter().flatten().flatten().filter_map(manifest);
+    let mut all: Vec<_> = manifests
+        .map(|it| InstalledPlugin {
+            id: it.id.to_string(),
+            name: it.name.to_string(),
+            version: it.version.to_string(),
+        })
+        .collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    all.dedup_by(|a, b| a.id == b.id);
+    all
 }
 
 /// A plugin that can be installed, and what the user has to say first.

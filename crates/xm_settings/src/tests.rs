@@ -511,3 +511,105 @@ fn a_map_has_what_each_file_says_for_a_name_and_one_name_is_written(cx: &mut Tes
     );
     assert_eq!(events.take(), []);
 }
+
+/// What the user's file says is taken to another, where what it does not speak of stays.
+#[gpui::test]
+fn the_settings_of_a_file_are_given_and_taken(cx: &mut TestAppContext) {
+    let files = Files::new("transfer");
+    let text = "wrap = true\n[editor]\nsize = 40\nfont = 'A'\n[languages.rust.editor]\nsize = 2\n\
+                [acme.tool]\nlevel = 3\n'check.on' = 'x'\n[acme.tool.more]\non = true\n";
+    files.write(&files.user(), text);
+    let (settings, _) = open(&files, cx);
+    let said = settings.read_with(cx, |settings, _| settings.said_by_user().unwrap());
+    let said: Vec<_> = said
+        .iter()
+        .map(|(key, it)| format!("{key} = {it}"))
+        .collect();
+    // Not the size, which is too large; and those of a plugin that is not there.
+    let expected = [
+        "acme.tool.check.on = x",
+        "acme.tool.level = 3",
+        "acme.tool.more.on = true",
+        "editor.font = A",
+        "languages.rust.editor.size = 2",
+        "wrap = true",
+    ];
+    assert_eq!(said, expected);
+
+    files.write(
+        &files.user(),
+        "# Mine\n[editor]\nsize = 5 # big\nfont = 'B'\n",
+    );
+    // By whole names, or in groups.
+    let new = "\"editor.font\" = 'C'\n\"languages.rust.editor.size\" = 3\n\
+               \"acme.tool.level\" = 3\nother = 1\n[editor]\nsize = 40\n";
+    let new = toml::from_str(new).unwrap();
+    let (taken, wrong) = settings
+        .update(cx, |settings, cx| settings.set_all(&new, cx))
+        .unwrap();
+    let mut wrong: Vec<_> = wrong.into_iter().filter_map(|it| it.key).collect();
+    wrong.sort();
+    assert_eq!(
+        (taken, wrong),
+        (3, vec!["editor.size".into(), "other".into()])
+    );
+    let text = fs::read_to_string(files.user()).unwrap();
+    let start = "# Mine\n[editor]\nsize = 5 # big\nfont = \"C\"\n";
+    assert!(text.starts_with(start), "{text}");
+    let said = settings.read_with(cx, |settings, _| settings.said_by_user().unwrap());
+    let said: Vec<_> = said
+        .iter()
+        .map(|(key, it)| format!("{key} = {it}"))
+        .collect();
+    let expected = [
+        "acme.tool.level = 3",
+        "editor.font = C",
+        "editor.size = 5",
+        "languages.rust.editor.size = 3",
+    ];
+    assert_eq!(said, expected);
+
+    // What it says already stays as it is written.
+    let text = "[editor]\nfont = 'C' # mine\n[languages]\nrust = { editor.size = 3 }\n\
+                [acme]\ntool = { level = 3 }\n";
+    files.write(&files.user(), text);
+    let taken = settings.update(cx, |settings, cx| settings.set_all(&new, cx));
+    assert_eq!(taken.unwrap().0, 3);
+    assert_eq!(fs::read_to_string(files.user()).unwrap(), text);
+
+    // A file that is not right is not written over.
+    files.write(&files.user(), "wrap = \n");
+    let taken = settings.update(cx, |settings, cx| settings.set_all(&new, cx));
+    assert!(taken.is_err());
+    assert_eq!(fs::read_to_string(files.user()).unwrap(), "wrap = \n");
+}
+
+/// The user's file can be a link to one that another program keeps in step (decision-90): it
+/// is followed when it changes, and when it is written.
+#[cfg(unix)]
+#[gpui::test]
+fn a_file_that_is_a_link_is_read_and_written_where_it_is(cx: &mut TestAppContext) {
+    let files = Files::new("link");
+    let kept = files.0.join("synced/settings.toml");
+    files.write(&kept, "wrap = true\n");
+    fs::create_dir_all(files.user().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&kept, files.user()).unwrap();
+    let (settings, _) = open(&files, cx);
+    let wrap = |cx: &TestAppContext| settings.read_with(cx, |it, _| it.get::<bool>("wrap", None));
+    assert_eq!(wrap(cx), Some(true));
+
+    // Put in the place of the old one, as such programs do.
+    let new = files.0.join("synced/new");
+    files.write(&new, "wrap = false\n");
+    fs::rename(&new, &kept).unwrap();
+    cx.executor().advance_clock(READ_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(wrap(cx), Some(false));
+
+    settings.update(cx, |settings, cx| {
+        let on = Value::Bool(true);
+        settings.set("wrap", Some(&on), None, cx).unwrap();
+    });
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "wrap = true\n");
+    assert!(files.user().is_symlink());
+}

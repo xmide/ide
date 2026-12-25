@@ -2062,6 +2062,7 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
     });
     manage::handle_actions(cx);
     give_settings_when_changed(cx);
+    cx.set_global(xm_workspace::InstalledPlugins::new(manage::installed));
     cx.set_global(Plugins {
         // Without a runtime nothing will ever be reported: there is nothing to wait for.
         ready: runtime.is_none(),

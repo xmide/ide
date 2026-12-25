@@ -36,6 +36,8 @@ pub(crate) struct Layer {
     /// What `values` and `problems` come from.
     text: FileText,
     pub values: HashMap<SharedString, Value>,
+    /// The values of settings of plugins that are not there now.
+    pub kept: HashMap<SharedString, Value>,
     pub problems: Vec<Problem>,
 }
 
@@ -46,6 +48,7 @@ impl Layer {
             file,
             text: Ok(None),
             values: HashMap::new(),
+            kept: HashMap::new(),
             problems: Vec::new(),
         }
     }
@@ -72,6 +75,7 @@ impl Layer {
         match table {
             Ok(table) => {
                 self.values.clear();
+                self.kept.clear();
                 self.take(&table, "", registry);
             }
             Err(reason) => self.report(None, reason),
@@ -79,7 +83,7 @@ impl Layer {
     }
 
     /// Takes the values of `table`, which is the group `group` of the file.
-    fn take(&mut self, table: &toml::Table, group: &str, registry: &SettingsRegistry) {
+    pub fn take(&mut self, table: &toml::Table, group: &str, registry: &SettingsRegistry) {
         for (name, value) in table {
             let key = match group {
                 "" => name.clone(),
@@ -99,7 +103,10 @@ impl Layer {
             {
                 self.take(inner, &key, registry);
             } else if registry.is_of_absent_plugin(&key, false) {
-                // Kept for when its plugin comes back.
+                // For when its plugin comes back.
+                if let Some(value) = Value::from_toml(value) {
+                    self.kept.insert(key.into(), value);
+                }
             } else {
                 self.report(Some(key), "there is no such setting".into());
             }

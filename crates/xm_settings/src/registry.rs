@@ -17,6 +17,27 @@ pub enum Value {
     Map(BTreeMap<String, Value>),
 }
 
+impl Value {
+    /// What `value` is, whatever setting it is of. `None` if no setting can have it.
+    pub(crate) fn from_toml(value: &toml::Value) -> Option<Self> {
+        Some(match value {
+            toml::Value::Boolean(it) => Self::Bool(*it),
+            toml::Value::Integer(it) => Self::Integer(*it),
+            toml::Value::Float(it) => Self::Number(*it),
+            toml::Value::String(it) => Self::Text(it.clone()),
+            toml::Value::Array(all) => {
+                let text = |it: &toml::Value| it.as_str().map(str::to_owned);
+                Self::List(all.iter().map(text).collect::<Option<_>>()?)
+            }
+            toml::Value::Table(all) => {
+                let one = |(name, it): (&String, _)| Some((name.clone(), Self::from_toml(it)?));
+                Self::Map(all.iter().map(one).collect::<Option<_>>()?)
+            }
+            toml::Value::Datetime(_) => return None,
+        })
+    }
+}
+
 /// The value as the user reads it, without the marks of TOML.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {

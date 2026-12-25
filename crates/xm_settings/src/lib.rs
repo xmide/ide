@@ -258,6 +258,52 @@ impl Settings {
         )
     }
 
+    /// Every setting that the user's file gives a value, with it, also those of plugins that
+    /// are not there now. What is wrong in the file is not among them.
+    ///
+    /// # Errors
+    /// Why the file cannot be read, for the user.
+    pub fn said_by_user(&self) -> Result<BTreeMap<SharedString, Value>, String> {
+        let user = self.user.as_ref().ok_or("there is no file for them")?;
+        if let Some(problem) = user.problems.iter().find(|it| it.key.is_none()) {
+            return Err(problem.reason.clone());
+        }
+        let all = user.values.iter().chain(&user.kept);
+        Ok(all
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect())
+    }
+
+    /// Writes the values of `table`, which is as a settings file is, in the user's file, and
+    /// applies them. The settings that `table` has not, and the rest of the file, stay as they
+    /// are. Returns how many it has that can be used, and what is wrong with the others.
+    ///
+    /// # Errors
+    /// Why not, for the user; nothing is written then.
+    pub fn set_all(
+        &mut self,
+        table: &toml::Table,
+        cx: &mut Context<Self>,
+    ) -> Result<(usize, Vec<Problem>), String> {
+        let registry = self.registry.clone();
+        let mut new = Layer::new(PathBuf::new());
+        new.take(table, "", &registry);
+        let values: BTreeMap<_, _> = new.values.iter().chain(&new.kept).collect();
+        let change = |text: &str| {
+            // Those it has already are not written again: a list may have comments in it.
+            let mut now = Layer::new(PathBuf::new());
+            now.update(Ok(Some(text.to_owned())), &registry);
+            let has = |key: &SharedString| now.values.get(key).or_else(|| now.kept.get(key));
+            let all = values.iter();
+            let mut all = all.filter(|(key, value)| has(key) != Some(**value));
+            all.try_fold(text.to_owned(), |text, (key, value)| {
+                write::with_value(&text, key, Some(value))
+            })
+        };
+        self.write(None, change, cx)?;
+        Ok((values.len(), new.problems))
+    }
+
     /// Makes `change` in the text of the file of `project`, or of the user's, and takes what
     /// it says then.
     fn write(
