@@ -161,6 +161,8 @@ pub struct Editor {
     pub(crate) single_line: bool,
     /// It is a field of several lines: see [`Editor::text_box`].
     pub(crate) in_box: bool,
+    /// It is a part of a page: see [`Editor::show_in_page`].
+    in_page: bool,
     /// The user cannot change the text. See [`Editor::set_read_only`].
     pub(crate) read_only: bool,
     /// What the lines have in place of their numbers. See [`Editor::set_line_labels`].
@@ -401,6 +403,7 @@ impl Editor {
             completion_triggers: Vec::new(),
             single_line: false,
             in_box: false,
+            in_page: false,
             read_only: false,
             line_labels: None,
             line_label_width: 0,
@@ -572,6 +575,13 @@ impl Editor {
     pub fn show_only_text(&mut self) {
         self.minimap_override = Some(false);
         self.sticky_override = Some(false);
+    }
+
+    /// Is drawn from now on as a part of a page that scrolls, with more over and under it: it
+    /// has no bar to scroll it. Whoever draws the page says how far down it is.
+    pub fn show_in_page(&mut self) {
+        self.in_page = true;
+        self.show_only_text();
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -2260,6 +2270,10 @@ impl Render for Editor {
             let height = row_count as f32 * line_height;
             self.scroll_limits.max_y = (height - f32::from(viewport_height)).max(0.0);
         }
+        if self.in_page {
+            // As far as the page goes, which knows where the text ends.
+            self.scroll_limits.max_y = row_count as f32 * line_height;
+        }
         // The limits may have shrunk since the last wheel event (window resized).
         self.scroll = self.scroll.clamped(self.scroll_limits);
         // Whoever scrolls another with it hears of what drawing it did.
@@ -2666,7 +2680,8 @@ impl Render for Editor {
             false => self.render_sticky(shift_up, wrap_width, cx),
         };
         let is_code = !single_line && !self.in_box;
-        let scrollbar = is_code.then(|| self.render_scrollbar(cx));
+        let has_bar = is_code && !self.in_page;
+        let scrollbar = has_bar.then(|| self.render_scrollbar(cx));
         let minimap = self.shows_minimap().then(|| self.render_minimap(cx));
         let root = handle_actions(div(), (!single_line, self.in_box), several, popup, cx);
         let root = match is_code {

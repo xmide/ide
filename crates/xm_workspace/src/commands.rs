@@ -93,8 +93,12 @@ impl Workspace {
             if let Some(diff) = it.active_diff(cx) {
                 diff.update(cx, |diff, cx| diff.toggle_columns(cx));
             }
+            if let Some(page) = it.active_changes_page(cx) {
+                page.update(cx, |page, cx| page.toggle_columns(cx));
+            }
         };
-        let root = on::<ToggleDiffColumns>(root, differs.is_some(), columns, cx);
+        let compares = differs.is_some() || self.active_changes_page(cx).is_some();
+        let root = on::<ToggleDiffColumns>(root, compares, columns, cx);
         let changed = self.active_editor(cx);
         let changed = changed.is_some_and(|editor| {
             let document = editor.read(cx).document().read(cx);

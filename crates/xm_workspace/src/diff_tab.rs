@@ -37,6 +37,11 @@ const LEAST_CUT: usize = 4;
 /// With less than this there is no room for two texts beside each other.
 const NARROW: Pixels = px(640.0);
 
+/// How high a line is of what the block of a page has to say in place of texts, and what is
+/// around it.
+const MESSAGE_LINE: Pixels = px(21.0);
+const MESSAGE_AROUND: Pixels = px(32.0);
+
 const ONE_COLUMN_KEY: &str = "diff.one_column";
 
 /// What a button of the header does.
@@ -107,6 +112,8 @@ pub(crate) struct DiffTab {
     in_one_column: bool,
     /// How wide it was then; nothing before the first time.
     width: Pixels,
+    /// It is a block of a page, which says how it is drawn. See `changes_page.rs`.
+    in_page: bool,
     /// The languages are others since the texts being compared were taken.
     is_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -190,6 +197,7 @@ impl DiffTab {
             chosen: [None; 2],
             in_one_column: false,
             width: px(0.0),
+            in_page: false,
             is_stale: false,
             is_file,
             _subscriptions: subscriptions,
@@ -198,6 +206,86 @@ impl DiffTab {
         this.opened = this.editors[1].read(cx).document().read(cx).version();
         this.compare(cx);
         this
+    }
+
+    /// One with only the two texts, for a page that draws a part of them.
+    pub(crate) fn in_page(
+        sides: [DiffSide; 2],
+        one_column: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(sides, false, window, cx);
+        this.in_page = true;
+        this.set_one_column(one_column);
+        for editor in &this.editors {
+            editor.update(cx, |editor, _| editor.show_in_page());
+        }
+        this
+    }
+
+    pub(crate) fn set_one_column(&mut self, one: bool) {
+        self.chosen = [Some(one); 2];
+    }
+
+    /// How high all of it is, as it is drawn next. `None` before it was compared.
+    pub(crate) fn height_in_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Pixels> {
+        if let Some(message) = self.message(cx) {
+            return Some(MESSAGE_AROUND + MESSAGE_LINE * message.lines().count() as f32);
+        }
+        self.compared?;
+        self.arrange(window, cx);
+        let rows = [0, 1].map(|side| {
+            let editor = &self.editors[side];
+            match self.is_drawn(side) {
+                true => editor.update(cx, |editor, _| editor.rows_drawn(window)),
+                false => 0,
+            }
+        });
+        let line_height = self.editors[1].read(cx).options().line_height;
+        Some(line_height * rows[0].max(rows[1]) as f32)
+    }
+
+    /// In one column the old version is only among the lines of the new one, if there is one.
+    fn hides_old(&self) -> bool {
+        self.in_one_column && !self.sides[1].is_nothing()
+    }
+
+    fn is_drawn(&self, side: usize) -> bool {
+        !self.sides[side].is_nothing() && !(side == 0 && self.hides_old())
+    }
+
+    /// Is drawn next from `down` on, and this high.
+    pub(crate) fn scroll_in_page(
+        &mut self,
+        (down, height): (Pixels, Pixels),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.arrange(window, cx);
+        for (editor, scrolled) in self.editors.iter().zip(&mut self.scrolled) {
+            editor.update(cx, |editor, _| {
+                editor.scroll_down_to(down);
+                editor.set_height(height);
+            });
+            *scrolled = editor.read(cx).scrolled();
+        }
+    }
+
+    /// How far one of its texts went from `down` by itself, to show a cursor.
+    pub(crate) fn went_in_page(&self, down: Pixels, cx: &App) -> Pixels {
+        let drawn = [1, 0].into_iter().filter(|side| self.is_drawn(*side));
+        let mut went = drawn.map(|side| self.editors[side].read(cx).scrolled().y - down);
+        went.find(|went| *went != px(0.0)).unwrap_or_default()
+    }
+
+    /// How many lines were removed and added, if they were compared.
+    pub(crate) fn counts_in_page(&self) -> Option<[usize; 2]> {
+        self.compared.map(|_| self.counts())
     }
 
     /// A text changed. While two are being compared that is seen when it is done.
@@ -305,7 +393,7 @@ impl DiffTab {
         let is_first = self.compared.is_none() && is_untouched;
         (self.blocks, self.compared, self.aligned) = (blocks, Some(versions), None);
         self.cut(cx);
-        if is_first && !self.blocks.is_empty() {
+        if is_first && !self.blocks.is_empty() && !self.in_page {
             self.go_to(0, cx);
         }
         cx.notify();
@@ -380,22 +468,15 @@ impl DiffTab {
         cx.notify();
     }
 
-    fn is_narrow(&self) -> bool {
-        self.width > px(0.0) && self.width < NARROW
-    }
-
     /// Whether it is to be in one column: as the user chose for this tab, or else as the
     /// settings say, or because there is no room for two.
     fn wants_one_column(&self, cx: &App) -> bool {
-        let settings = Settings::global(cx);
-        let first = || settings.and_then(|it| it.read(cx).get(ONE_COLUMN_KEY, None));
-        let is_narrow = self.is_narrow();
-        let chosen = self.chosen[usize::from(is_narrow)];
-        chosen.unwrap_or_else(|| is_narrow || first().unwrap_or(false))
+        let chosen = self.chosen[usize::from(is_narrow(self.width))];
+        chosen.unwrap_or_else(|| begins_in_one_column(self.width, cx))
     }
 
     pub(crate) fn toggle_columns(&mut self, cx: &mut Context<Self>) {
-        self.chosen[usize::from(self.is_narrow())] = Some(!self.wants_one_column(cx));
+        self.chosen[usize::from(is_narrow(self.width))] = Some(!self.wants_one_column(cx));
         cx.notify();
     }
 
@@ -810,12 +891,15 @@ impl Render for DiffTab {
             None => {
                 // Of one that is deleted there is only the old text.
                 let is_gone = self.sides[1].is_nothing();
-                let old = (!one || is_gone).then(|| self.render_side(0, cx));
+                let old = (!self.hides_old()).then(|| self.render_side(0, cx));
                 let new = (!one || !is_gone).then(|| self.render_side(1, cx));
                 let body = div().flex_1().min_h_0().flex();
                 body.children(old).children(new)
             }
         };
+        if self.in_page {
+            return div().size_full().flex().flex_col().child(body);
+        }
         let this = cx.weak_entity();
         let measure = canvas(
             move |bounds, _, cx| {
@@ -843,6 +927,19 @@ impl Render for DiffTab {
             .child(header)
             .child(body)
     }
+}
+
+/// Whether there is no room for two texts beside each other. Nothing is said of what was not
+/// drawn yet.
+pub(crate) fn is_narrow(width: Pixels) -> bool {
+    width > px(0.0) && width < NARROW
+}
+
+/// Whether two versions are in one column until the user chooses.
+pub(crate) fn begins_in_one_column(width: Pixels, cx: &App) -> bool {
+    let settings = Settings::global(cx);
+    let first = settings.and_then(|it| it.read(cx).get(ONE_COLUMN_KEY, None));
+    is_narrow(width) || first.unwrap_or(false)
 }
 
 /// Registers the setting for how two versions are first shown.

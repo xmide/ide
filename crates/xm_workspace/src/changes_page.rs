@@ -1,0 +1,1066 @@
+//! A set of changes on one page that scrolls, as a pull request is read: each file is a block
+//! with what it is called, what happened to it and its two versions compared under that, side
+//! by side or in one column for the whole page.
+//!
+//! The page knows nothing of source control: whoever opens it gives the files, and reads the
+//! versions of one when they are asked for. That is when a block comes near what is in view:
+//! only then is it read, compared and drawn, so that hundreds of files cost what a few do. How
+//! high a block is is not known before; the place of the page is therefore a block and how
+//! much of it is over the top, and nothing in view moves as the others get their size.
+//!
+//! A block is a [`DiffTab`] of which only the part in view is drawn: its editors are as high as
+//! that part, and scrolled as far as what is over it. The page does the scrolling, and follows
+//! an editor that scrolled by itself, to its cursor.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, Hitbox, HitboxBehavior,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
+    ScrollWheelEvent, SharedString, Task, Window, canvas, div, prelude::*, px,
+};
+use xm_icons::{Icon, icon};
+use xm_scm::FileState;
+use xm_theme::OneLine;
+
+use crate::Workspace;
+use crate::custom_editors::CustomEditorView;
+use crate::diff_tab::{DiffContent, DiffSide, DiffTab, begins_in_one_column, is_narrow};
+use crate::icon_button::sign_row_button;
+use crate::source_control_panel::state_mark;
+
+/// How high the name of a file is, and what is under its block.
+const HEADER: f32 = 32.0;
+const UNDER: f32 = 10.0;
+/// How high a block is taken to be until it is known.
+const UNREAD: f32 = 240.0;
+/// How many blocks before those in view, and after them, are read too.
+const AHEAD: usize = 3;
+/// Texts of more bytes than this are shown when that is asked for, and so are those with a
+/// longer line: no person wrote it.
+const LARGE: usize = 200_000;
+const LONG_LINE: usize = 5_000;
+/// How many blocks keep their texts when they are out of view.
+const KEPT: usize = 60;
+/// How wide the bar at the right is, and how high its thumb at least.
+const BAR: Pixels = px(12.0);
+const THUMB: f32 = 24.0;
+
+/// A file of a set of changes.
+#[derive(Clone, Debug)]
+pub struct PageFile {
+    /// Where it is, and where it was if that is another place.
+    pub path: String,
+    pub old_path: Option<String>,
+    pub state: FileState,
+    /// How many lines were removed and added, if that is known before it is read.
+    pub counts: Option<[usize; 2]>,
+    /// A program wrote it: it is shown when that is asked for.
+    pub is_generated: bool,
+}
+
+/// Reads the two versions of the file at a place of the list.
+pub type ReadChange = Rc<dyn Fn(usize, &mut App) -> Task<[DiffContent; 2]>>;
+
+/// What there is of the texts of a block.
+enum Texts {
+    Unread,
+    Reading {
+        _task: Task<()>,
+    },
+    /// They are read again and compared when the user asks for them, for this reason.
+    Held(SharedString),
+    Shown(Entity<DiffTab>),
+}
+
+struct Block {
+    file: PageFile,
+    texts: Texts,
+    is_folded: bool,
+    /// The user asked for it: it is shown however large it is.
+    is_asked: bool,
+    /// Its height is that of its texts.
+    is_measured: bool,
+    /// How high what is under the name is, as last known.
+    height: f32,
+    /// How many lines were removed and added, as last known.
+    counts: Option<[usize; 2]>,
+    /// How often the page had been drawn when it was last in view.
+    seen: u64,
+}
+
+pub(crate) struct ChangesPage {
+    titles: [SharedString; 2],
+    blocks: Vec<Block>,
+    read: ReadChange,
+    /// The block at the top, and how much of it is over that.
+    at: (usize, f32),
+    /// Sent to its end, where it stays while the last blocks get their size.
+    is_at_end: bool,
+    /// What the user chose, one column or side by side: while there is room for two, and
+    /// while there is not.
+    chosen: [Option<bool>; 2],
+    in_one_column: bool,
+    /// How large the part with the blocks is; nothing before it is drawn once.
+    bounds: Bounds<Pixels>,
+    /// The blocks whose texts are drawn, and how far down each was scrolled for that.
+    scrolled: Vec<(usize, Pixels)>,
+    /// Where in the thumb of the bar it is held.
+    held: Option<f32>,
+    /// How often it was drawn.
+    drawn: u64,
+    focus: FocusHandle,
+}
+
+impl Focusable for ChangesPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// The place `at`, moved to where there is something: inside a block, and with the last one
+/// not over the bottom while there are more above.
+fn clamped(at: (usize, f32), heights: &[f32], view: f32) -> (usize, f32) {
+    let (mut index, mut over) = at;
+    while over < 0.0 && index > 0 {
+        index -= 1;
+        over += heights[index];
+    }
+    while index < heights.len() && over >= heights[index] {
+        over -= heights[index];
+        index += 1;
+    }
+    // The last that can be at the top, for the page to end at the bottom.
+    let (mut last, mut left) = (heights.len(), view);
+    while last > 0 && left > 0.0 {
+        last -= 1;
+        left -= heights[last];
+    }
+    let end = (last, (-left).max(0.0));
+    match index > end.0 || index == end.0 && over > end.1 {
+        true => end,
+        false => (index, over.max(0.0)),
+    }
+}
+
+/// The blocks in view, and where the top of each is.
+fn places(at: (usize, f32), heights: &[f32], view: f32) -> Vec<(usize, f32)> {
+    let mut top = -at.1;
+    let from = heights.iter().enumerate().skip(at.0);
+    let all = from.map(|(index, height)| {
+        let place = (index, top);
+        top += height;
+        place
+    });
+    all.take_while(|(_, top)| *top < view).collect()
+}
+
+/// Why a file is not shown at once, if so.
+fn held_for(file: &PageFile, contents: &[DiffContent; 2]) -> Option<SharedString> {
+    let texts = contents.iter().filter_map(|it| match it {
+        DiffContent::Text(text) => Some(text.as_str()),
+        _ => None,
+    });
+    let largest = texts.clone().max_by_key(|it| it.len()).unwrap_or_default();
+    let is_long = |text: &str| text.split('\n').any(|line| line.len() > LONG_LINE);
+    let kind = match () {
+        () if file.is_generated => "Generated",
+        () if largest.len() > LARGE => "Large",
+        () if texts.clone().any(is_long) => "Long lines",
+        () => return None,
+    };
+    let lines = largest.lines().count();
+    let size = largest.len().div_ceil(1000);
+    Some(format!("{kind}: {lines} lines, {size} KB").into())
+}
+
+impl ChangesPage {
+    fn new(
+        titles: [SharedString; 2],
+        files: Vec<PageFile>,
+        read: ReadChange,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let blocks = files.into_iter().map(|file| Block {
+            texts: Texts::Unread,
+            is_folded: false,
+            is_asked: false,
+            is_measured: false,
+            height: UNREAD,
+            counts: file.counts,
+            seen: 0,
+            file,
+        });
+        Self {
+            titles,
+            blocks: blocks.collect(),
+            read,
+            at: (0, 0.0),
+            chosen: [None; 2],
+            in_one_column: false,
+            is_at_end: false,
+            bounds: Bounds::default(),
+            scrolled: Vec::new(),
+            held: None,
+            drawn: 0,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// How high each block is.
+    fn heights(&self) -> Vec<f32> {
+        let height = |it: &Block| match it.is_folded {
+            true => HEADER + UNDER,
+            false => HEADER + it.height + UNDER,
+        };
+        self.blocks.iter().map(height).collect()
+    }
+
+    fn view(&self) -> f32 {
+        self.bounds.size.height.into()
+    }
+
+    fn scroll_by(&mut self, down: f32, cx: &mut Context<Self>) {
+        let at = (self.at.0, self.at.1 + down);
+        let at = clamped(at, &self.heights(), self.view());
+        if at != self.at {
+            (self.at, self.is_at_end) = (at, false);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_columns(&mut self, cx: &mut Context<Self>) {
+        let is_narrow = is_narrow(self.bounds.size.width);
+        self.chosen[usize::from(is_narrow)] = Some(!self.in_one_column);
+        cx.notify();
+    }
+
+    fn toggle(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let block = &mut self.blocks[index];
+        block.is_folded = !block.is_folded;
+        if matches!(block.texts, Texts::Held(_)) {
+            (block.texts, block.is_asked) = (Texts::Unread, true);
+        }
+        // Its name was kept in view: it still is.
+        if self.at.0 == index && self.blocks[index].is_folded {
+            self.at.1 = 0.0;
+        }
+        self.is_at_end = false;
+        self.focus.focus(window);
+        cx.notify();
+    }
+
+    fn fold_all(&mut self, cx: &mut Context<Self>) {
+        let folds = self.blocks.iter().any(|it| !it.is_folded);
+        for block in &mut self.blocks {
+            // One that waits to be asked for still does.
+            block.is_folded = folds || matches!(block.texts, Texts::Held(..));
+        }
+        (self.at.1, self.is_at_end) = (0.0, false);
+        cx.notify();
+    }
+
+    fn compare(
+        &mut self,
+        index: usize,
+        sides: [DiffSide; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let one = self.in_one_column;
+        let tab = cx.new(|cx| DiffTab::in_page(sides, one, window, cx));
+        // It was compared, or something in it was folded. It ends with the tab.
+        cx.observe(&tab, |_, _, cx| cx.notify()).detach();
+        let block = &mut self.blocks[index];
+        (block.texts, block.is_measured) = (Texts::Shown(tab), false);
+    }
+
+    /// Has the texts of a block read, if they were not.
+    fn want(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let block = &self.blocks[index];
+        if block.is_folded || !matches!(block.texts, Texts::Unread) {
+            return;
+        }
+        let read = (self.read.clone())(index, cx);
+        let reading = cx.spawn_in(window, async move |this, cx| {
+            let contents = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let block = &mut this.blocks[index];
+                let why = held_for(&block.file, &contents).filter(|_| !block.is_asked);
+                let new = &block.file.path;
+                let old = block.file.old_path.as_ref().unwrap_or(new);
+                let [before, after] = contents;
+                let sides = [(old, before), (new, after)];
+                let mut titles = this.titles.iter();
+                let sides = sides.map(|(path, content)| DiffSide {
+                    title: titles.next().cloned().unwrap_or_default(),
+                    path: path.into(),
+                    content,
+                });
+                match why {
+                    Some(why) => {
+                        block.is_folded = true;
+                        block.texts = Texts::Held(why);
+                    }
+                    None => this.compare(index, sides, window, cx),
+                }
+                cx.notify();
+            });
+        });
+        self.blocks[index].texts = Texts::Reading { _task: reading };
+    }
+
+    /// Learns how high the blocks in view are, which may bring others there, and says which
+    /// they are.
+    fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<(usize, f32)> {
+        let one = self.chosen[usize::from(is_narrow(self.bounds.size.width))];
+        self.in_one_column =
+            one.unwrap_or_else(|| begins_in_one_column(self.bounds.size.width, cx));
+        self.drawn += 1;
+        let view = self.view();
+        loop {
+            let heights = self.heights();
+            if self.is_at_end {
+                self.at = (heights.len(), 0.0);
+            }
+            self.at = clamped(self.at, &heights, view);
+            let places = places(self.at, &heights, view);
+            // Those that were looked at are as high as they are; others may be in view for that.
+            let new = places.iter().map(|(index, _)| *index);
+            let new: Vec<_> = new
+                .filter(|it| self.blocks[*it].seen != self.drawn)
+                .collect();
+            for index in &new {
+                self.want(*index, window, cx);
+                self.measure(*index, window, cx);
+            }
+            if !new.is_empty() {
+                continue;
+            }
+            self.is_at_end &= !places.iter().all(|(index, _)| self.is_known(*index));
+            let last = places.last().map_or(0, |it| it.0);
+            let before = self.at.0.saturating_sub(AHEAD)..self.at.0;
+            let after = last + 1..(last + 1 + AHEAD).min(self.blocks.len());
+            for near in before.chain(after) {
+                self.want(near, window, cx);
+                self.measure(near, window, cx);
+            }
+            return places;
+        }
+    }
+
+    /// Whether a block is as high as it will be.
+    fn is_known(&self, index: usize) -> bool {
+        let block = &self.blocks[index];
+        block.is_folded || block.is_measured
+    }
+
+    fn measure(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let one = self.in_one_column;
+        let block = &mut self.blocks[index];
+        block.seen = self.drawn;
+        let Texts::Shown(tab) = &block.texts else {
+            return;
+        };
+        if block.is_folded {
+            return;
+        }
+        let made = tab.update(cx, |tab, cx| {
+            tab.set_one_column(one);
+            Some((tab.height_in_page(window, cx)?, tab.counts_in_page()))
+        });
+        let Some((height, counts)) = made else {
+            return;
+        };
+        let height = f32::from(height);
+        let before = std::mem::replace(&mut block.height, height);
+        block.counts = counts.or(block.counts);
+        // What is after it stays where it is, if the user came to it from there.
+        let is_new = !std::mem::replace(&mut block.is_measured, true);
+        if is_new && index == self.at.0 && self.at.1 > 0.0 {
+            self.at.1 += height - before;
+        }
+    }
+
+    /// Lets go of the texts that were not in view for longest, and of what is being read of
+    /// those that the page went past: they can be read again.
+    fn forget(&mut self, window: &Window, cx: &App) {
+        for block in &mut self.blocks {
+            if matches!(block.texts, Texts::Reading { .. }) && block.seen < self.drawn {
+                block.texts = Texts::Unread;
+            }
+        }
+        let has_texts = |it: &Block| matches!(it.texts, Texts::Shown(..));
+        let mut seen: Vec<_> = self.blocks.iter().filter(|it| has_texts(it)).collect();
+        if seen.len() <= KEPT {
+            return;
+        }
+        seen.sort_by_key(|it| std::cmp::Reverse(it.seen));
+        let oldest = seen[KEPT - 1].seen;
+        for block in &mut self.blocks {
+            let Texts::Shown(tab) = &block.texts else {
+                continue;
+            };
+            // Only those out of view, and not one that the user is in.
+            let is_old = block.seen < oldest && block.seen < self.drawn;
+            if is_old && !tab.focus_handle(cx).contains_focused(window, cx) {
+                block.texts = Texts::Unread;
+            }
+        }
+    }
+
+    /// Keys while no text has the keyboard.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let page = self.view() - HEADER;
+        match event.keystroke.key.as_str() {
+            "up" => self.scroll_by(-40.0, cx),
+            "down" => self.scroll_by(40.0, cx),
+            "pageup" => self.scroll_by(-page, cx),
+            "pagedown" | "space" => self.scroll_by(page, cx),
+            "home" => (self.at, self.is_at_end) = ((0, 0.0), false),
+            "end" => self.is_at_end = true,
+            _ => return,
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// The wheel anywhere over the page scrolls it, but what goes across is the text's.
+    fn on_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(20.0));
+        if delta.y.abs() >= delta.x.abs() {
+            self.scroll_by(-f32::from(delta.y), cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Goes where the texts went by themselves when they were drawn, to show a cursor.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        for (index, down) in self.scrolled.clone() {
+            let Texts::Shown(tab) = &self.blocks[index].texts else {
+                continue;
+            };
+            let went = tab.read(cx).went_in_page(down, cx);
+            if went != px(0.0) {
+                return self.scroll_by(went.into(), cx);
+            }
+        }
+    }
+
+    /// How high the thumb of the bar is and where, if there is something to scroll.
+    fn thumb(&self) -> Option<(f32, f32)> {
+        let (heights, view) = (self.heights(), self.view());
+        let all: f32 = heights.iter().sum();
+        if all <= view || view <= 0.0 {
+            return None;
+        }
+        let height = (view / all * view).max(THUMB).min(view);
+        let over = heights[..self.at.0].iter().sum::<f32>() + self.at.1;
+        Some((height, over / (all - view) * (view - height)))
+    }
+
+    /// Goes where the thumb begins at `top`.
+    fn drag(&mut self, top: f32, cx: &mut Context<Self>) {
+        let Some((height, _)) = self.thumb() else {
+            return;
+        };
+        let all: f32 = self.heights().iter().sum();
+        let room = (self.view() - height).max(1.0);
+        let part = (top / room).clamp(0.0, 1.0);
+        let over = part * (all - self.view());
+        self.at = clamped((0, over), &self.heights(), self.view());
+        self.is_at_end = part == 1.0;
+        cx.notify();
+    }
+
+    fn render_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = xm_theme::colors(cx);
+        let (height, thumb_top) = self.thumb()?;
+        let press = cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            let at = f32::from(event.position.y - this.bounds.top());
+            let is_on = (thumb_top..thumb_top + height).contains(&at);
+            let held = if is_on { at - thumb_top } else { height / 2.0 };
+            this.held = Some(held);
+            this.drag(at - held, cx);
+            cx.stop_propagation();
+        });
+        let bar = div().id("changes-page-bar").absolute().top_0().right_0();
+        let bar = bar.w(BAR).h_full().on_mouse_down(MouseButton::Left, press);
+        let thumb = div().absolute().top(px(thumb_top)).h(px(height));
+        let thumb = thumb.right(px(2.0)).w(px(8.0)).rounded(px(4.0));
+        let thumb = thumb.bg(colors.text_muted.opacity(0.35));
+        Some(bar.child(thumb).into_any_element())
+    }
+
+    fn render_name(&self, index: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let colors = xm_theme::colors(cx);
+        let block = &self.blocks[index];
+        let chevron = match block.is_folded {
+            true => Icon::ChevronRight,
+            false => Icon::ChevronDown,
+        };
+        let (letter, color) = state_mark(block.file.state, &colors);
+        let name = match &block.file.old_path {
+            Some(old) if *old != block.file.path => format!("{old} → {}", block.file.path),
+            _ => block.file.path.clone(),
+        };
+        let note = match &block.texts {
+            Texts::Held(why) => Some(why.clone()),
+            _ => None,
+        };
+        let looks = [("−", colors.test_failed), ("+", colors.test_passed)];
+        let counts = block.counts.into_iter().flat_map(|counts| {
+            let counts = counts
+                .into_iter()
+                .zip(looks)
+                .filter(|(count, _)| *count > 0);
+            counts.map(|(count, (sign, color))| {
+                div()
+                    .flex_none()
+                    .text_color(color)
+                    .child(format!("{sign}{count}"))
+            })
+        });
+        div()
+            .id(("changes-page-name", index))
+            .debug_selector(|| format!("changes-page-name-{index}"))
+            .h(px(HEADER))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_y_1()
+            .border_color(colors.surface_border)
+            .bg(colors.elevated_background)
+            .cursor_pointer()
+            .child(icon(chevron, px(12.0), colors.text_muted))
+            .child(div().flex_none().text_color(color).child(letter))
+            .child(div().min_w_0().one_line(name))
+            .children(counts)
+            .child(div().flex_1())
+            .children(note.map(|note| div().flex_none().text_color(colors.text_muted).child(note)))
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle(index, window, cx)))
+    }
+
+    /// The part in view of a block whose top is at `top`: its name, which stays while there is
+    /// something of its texts, and that.
+    fn render_block(
+        &mut self,
+        (index, top): (usize, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let block = &self.blocks[index];
+        let height = if block.is_folded { 0.0 } else { block.height };
+        let end = top + HEADER + height;
+        let name_top = top.max(0.0).min(end - HEADER);
+        let mut parts = Vec::new();
+        let from = name_top + HEADER;
+        let seen = end.min(self.view()) - from;
+        if seen > 0.0 {
+            let part = div().absolute().left_0().right(BAR);
+            let part = part.top(px(from)).h(px(seen)).overflow_hidden();
+            let colors = xm_theme::colors(cx);
+            let part = match &block.texts {
+                Texts::Shown(tab) => {
+                    let down = px(from - top - HEADER);
+                    tab.update(cx, |tab, cx| {
+                        tab.scroll_in_page((down, px(seen)), window, cx)
+                    });
+                    self.scrolled.push((index, down));
+                    part.child(tab.clone())
+                }
+                _ => part.p_4().text_color(colors.text_muted).child("Reading…"),
+            };
+            parts.push(part.into_any_element());
+        }
+        let name = self.render_name(index, cx);
+        let name = name.absolute().left_0().right(BAR).top(px(name_top));
+        parts.push(name.into_any_element());
+        parts
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = xm_theme::colors(cx);
+        let files = match self.blocks.len() {
+            1 => "1 file".to_owned(),
+            count => format!("{count} files"),
+        };
+        let [old, new] = &self.titles;
+        let columns = sign_row_button("changes-one-column".into(), "In One Column".into(), "▤", cx);
+        let columns = columns.when(self.in_one_column, |it| it.text_color(colors.accent));
+        let fold = sign_row_button(
+            "changes-fold-all".into(),
+            "Fold All, or None".into(),
+            "⋯",
+            cx,
+        );
+        div()
+            .flex_none()
+            .h(px(32.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(colors.text_muted)
+            .child(files)
+            .child(format!("{old} ↔ {new}"))
+            .child(div().flex_1())
+            .child(columns.on_click(cx.listener(|this, _, _, cx| this.toggle_columns(cx))))
+            .child(fold.on_click(cx.listener(|this, _, _, cx| this.fold_all(cx))))
+    }
+}
+
+impl Render for ChangesPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let places = self.arrange(window, cx);
+        self.forget(window, cx);
+        self.scrolled.clear();
+        let blocks = places.into_iter();
+        let blocks: Vec<_> = blocks
+            .flat_map(|it| self.render_block(it, window, cx))
+            .collect();
+        // What has the keyboard has to be drawn.
+        let is_lost = self.blocks.iter().enumerate().any(|(index, block)| {
+            let Texts::Shown(tab) = &block.texts else {
+                return false;
+            };
+            let is_drawn = self.scrolled.iter().any(|it| it.0 == index);
+            !is_drawn && tab.focus_handle(cx).contains_focused(window, cx)
+        });
+        if is_lost {
+            self.focus.focus(window);
+        }
+
+        let colors = xm_theme::colors(cx);
+        let (measured, wheeled) = (cx.entity(), cx.entity());
+        let is_held = self.held.is_some();
+        let over = canvas(
+            move |bounds, window, cx| {
+                // Not while it is being drawn.
+                cx.defer(move |cx| {
+                    measured.update(cx, |this, cx| {
+                        let before = std::mem::replace(&mut this.bounds, bounds);
+                        match before.size == bounds.size {
+                            true => this.follow(cx),
+                            false => cx.notify(),
+                        }
+                    });
+                });
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            },
+            move |bounds, hitbox: Hitbox, window, _| {
+                let this = wheeled.clone();
+                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                    // Before the texts, which would scroll by themselves.
+                    if phase.capture() && hitbox.should_handle_scroll(window) {
+                        this.update(cx, |this, cx| this.on_wheel(event, cx));
+                    }
+                });
+                if !is_held {
+                    return;
+                }
+                // The thumb is followed over the whole window.
+                let this = wheeled.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.bubble() {
+                        let at = f32::from(event.position.y - bounds.origin.y);
+                        let is_pressed = event.pressed_button == Some(MouseButton::Left);
+                        this.update(cx, |this, cx| {
+                            match this.held {
+                                Some(held) if is_pressed => this.drag(at - held, cx),
+                                // It was let go of where that is not heard.
+                                _ => this.held = None,
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.bubble() {
+                        wheeled.update(cx, |this, cx| {
+                            this.held = None;
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        );
+        let header = self.render_header(cx);
+        let bar = self.render_bar(cx);
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.editor_background)
+            .text_color(colors.text)
+            .text_size(px(13.0))
+            .child(header)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .children(blocks)
+                    .children(bar)
+                    .child(over.absolute().size_full()),
+            )
+    }
+}
+
+impl Workspace {
+    /// Opens a tab with what changed in `files`, whose versions are called `titles` and read
+    /// with `read` as they are needed. Returns what it is known by.
+    pub fn open_changes_page(
+        &mut self,
+        title: impl Into<SharedString>,
+        titles: [SharedString; 2],
+        files: Vec<PageFile>,
+        read: ReadChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::EntityId {
+        let page = cx.new(|cx| ChangesPage::new(titles, files, read, cx));
+        self.open_view_tab(title, CustomEditorView::new(page, cx), window, cx)
+    }
+
+    /// The page of the active tab, if it has one.
+    pub(crate) fn active_changes_page(&self, cx: &App) -> Option<Entity<ChangesPage>> {
+        let pane = self.area.pane.read(cx);
+        let view = pane.view(pane.index_of(pane.active_id()?)?)?;
+        view.clone().downcast().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, point, size};
+
+    use super::*;
+
+    #[test]
+    fn the_place_of_the_page_is_inside_a_block_and_ends_with_the_last() {
+        let heights = [100.0, 50.0, 200.0, 30.0];
+        assert_eq!(clamped((0, 120.0), &heights, 100.0), (1, 20.0));
+        assert_eq!(clamped((2, -60.0), &heights, 100.0), (0, 90.0));
+        assert_eq!(clamped((0, -5.0), &heights, 100.0), (0, 0.0));
+        // The last hundred pixels: thirty of the last, and seventy of the one before it.
+        assert_eq!(clamped((3, 10.0), &heights, 100.0), (2, 130.0));
+        assert_eq!(clamped((9, 0.0), &heights, 100.0), (2, 130.0));
+        // All of it in view, or nothing at all.
+        assert_eq!(clamped((1, 10.0), &heights, 900.0), (0, 0.0));
+        assert_eq!(clamped((1, 10.0), &[], 900.0), (0, 0.0));
+        let seen = places((1, 20.0), &heights, 100.0);
+        assert_eq!(seen, [(1, -20.0), (2, 30.0)]);
+    }
+
+    /// Lines of a file, of which some are not as in the version before.
+    fn versions(index: usize, lines: usize) -> [DiffContent; 2] {
+        let text = |is_new: bool| {
+            let line = |at: usize| match is_new && at % 20 == 3 {
+                true => format!("let line_{at} = changed({index});"),
+                false => format!("let line_{at} = {index};"),
+            };
+            (0..lines).map(line).collect::<Vec<_>>().join("\n")
+        };
+        [
+            DiffContent::Text(text(false)),
+            DiffContent::Text(text(true)),
+        ]
+    }
+
+    fn file(index: usize) -> PageFile {
+        PageFile {
+            path: format!("src/file_{index}.txt"),
+            old_path: None,
+            state: FileState::Modified,
+            counts: None,
+            is_generated: false,
+        }
+    }
+
+    type Asked = Rc<RefCell<Vec<usize>>>;
+
+    fn open(
+        files: Vec<PageFile>,
+        contents: impl Fn(usize) -> [DiffContent; 2] + 'static,
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChangesPage>, Asked, &mut VisualTestContext) {
+        let asked = Asked::default();
+        let read: ReadChange = Rc::new({
+            let asked = asked.clone();
+            move |index, _| {
+                asked.borrow_mut().push(index);
+                Task::ready(contents(index))
+            }
+        });
+        cx.update(xm_theme::init);
+        let titles = ["Old", "New"].map(SharedString::from);
+        let (page, cx) = cx.add_window_view(|_, cx| ChangesPage::new(titles, files, read, cx));
+        cx.simulate_resize(size(px(1000.0), px(632.0)));
+        cx.run_until_parked();
+        (page, asked, cx)
+    }
+
+    fn wheel(down: f32, cx: &mut VisualTestContext) {
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(300.0), px(300.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-down))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn only_the_files_in_view_and_the_next_are_read(cx: &mut TestAppContext) {
+        let files = (0..500).map(file).collect();
+        let (page, asked, cx) = open(files, |index| versions(index, 100), cx);
+        let first = asked.borrow().clone();
+        assert!(first.len() < 8, "{first:?}");
+        // Five blocks of one line in a hundred, with those around: its height is known.
+        let state = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |it, _| {
+                (it.at, it.blocks[0].height, it.blocks[0].counts)
+            })
+        };
+        let (at, height, counts) = state(cx);
+        assert_eq!((at, counts), ((0, 0.0), Some([5, 5])));
+        assert!(height > 400.0 && height < 1200.0, "{height}");
+
+        // The page scrolls, and not the text under the pointer.
+        wheel(100.0, cx);
+        assert_eq!(state(cx).0, (0, 100.0));
+        let down = page.read_with(cx, |it, _| it.scrolled.clone());
+        assert_eq!(down[0], (0, px(100.0)));
+        // Its name stays while its text is in view.
+        let name = cx.debug_bounds("changes-page-name-0").unwrap();
+        assert_eq!(name.top(), px(32.0));
+
+        // To the end, with what is between never read.
+        page.update_in(cx, |it, window, _| it.focus.focus(window));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        assert!(asked.borrow().contains(&499) && !asked.borrow().contains(&250));
+        let last = cx.debug_bounds("changes-page-name-499").unwrap();
+        assert!(last.top() >= px(32.0) && last.top() < px(632.0));
+        // All of the last is above the end, now that it has its size.
+        let (end, view) = page.read_with(cx, |it, _| {
+            let rest: f32 = it.heights()[it.at.0..].iter().sum();
+            (rest - it.at.1, it.view())
+        });
+        assert!((end - view).abs() < 1.0, "{end} {view}");
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, (0, 0.0));
+
+        // The bar: its thumb is held where it is pressed, and anywhere else it goes there.
+        let drag = |from: f32, to: f32, cx: &mut VisualTestContext| {
+            let [from, to] = [from, to].map(|y| point(px(996.0), px(y)));
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+        };
+        drag(34.0, 34.0, cx);
+        assert_eq!(state(cx).0, (0, 0.0));
+        drag(34.0, 334.0, cx);
+        let middle = state(cx).0.0;
+        assert!((200..320).contains(&middle), "{middle}");
+        drag(34.0, 34.0, cx);
+        assert_eq!(state(cx).0, (0, 0.0));
+
+        // Through all of them each is read once, and most are let go of.
+        asked.take();
+        for index in 0..500 {
+            page.update(cx, |it, cx| {
+                it.at = (index, 0.0);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        assert!(asked.borrow().len() <= 500, "{}", asked.borrow().len());
+        let texts = page.read_with(cx, |it, _| {
+            let texts = it
+                .blocks
+                .iter()
+                .filter(|it| matches!(it.texts, Texts::Shown(_)));
+            texts.count()
+        });
+        assert!(texts <= KEPT + AHEAD, "{texts}");
+    }
+
+    #[gpui::test]
+    fn a_block_folds_and_what_is_large_waits_to_be_asked_for(cx: &mut TestAppContext) {
+        let mut files: Vec<_> = (0..4).map(file).collect();
+        files[1].is_generated = true;
+        files[1].counts = Some([1, 2]);
+        files[3].state = FileState::Deleted;
+        let contents = |index| match index {
+            2 => versions(index, 20_000),
+            3 => [DiffContent::Text("gone\naway".into()), DiffContent::Nothing],
+            _ => versions(index, 10),
+        };
+        let (page, _, cx) = open(files, contents, cx);
+        let blocks = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            page.read_with(cx, |it, _| {
+                let block = |it: &Block| {
+                    let note = match &it.texts {
+                        Texts::Held(why) => why.to_string(),
+                        Texts::Shown(_) => "shown".into(),
+                        _ => "unread".into(),
+                    };
+                    (it.is_folded, note, it.counts)
+                };
+                it.blocks.iter().map(block).collect::<Vec<_>>()
+            })
+        };
+        let shown = |counts| (false, "shown".to_owned(), Some(counts));
+        let now = blocks(cx);
+        assert_eq!(now[0], shown([1, 1]));
+        let generated = "Generated: 10 lines, 1 KB".to_owned();
+        assert_eq!(now[1], (true, generated, Some([1, 2])));
+        assert!(
+            now[2].0 && now[2].1.starts_with("Large: 20000 lines, "),
+            "{now:?}"
+        );
+        assert_eq!(now[3], shown([2, 0]));
+
+        // Asked for, it is compared; and folded again it is only its name.
+        let click = |name: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+        };
+        click("changes-page-name-1", cx);
+        assert_eq!(blocks(cx)[1], shown([1, 1]));
+        let top =
+            |cx: &mut VisualTestContext| cx.debug_bounds("changes-page-name-2").unwrap().top();
+        let before = top(cx);
+        click("changes-page-name-1", cx);
+        assert!(blocks(cx)[1].0);
+        assert!(top(cx) < before);
+
+        // One column for all of them, and a narrow page begins in it.
+        let columns = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            page.read_with(cx, |it, _| (it.in_one_column, it.blocks[0].height))
+        };
+        let (one, two) = (columns(cx), {
+            click("changes-one-column", cx);
+            columns(cx)
+        });
+        assert!(!one.0 && two.0);
+        assert!(two.1 > one.1, "{one:?} {two:?}");
+        click("changes-one-column", cx);
+        cx.simulate_resize(size(px(500.0), px(632.0)));
+        assert!(columns(cx).0);
+    }
+
+    #[gpui::test]
+    fn the_page_goes_where_the_cursor_of_a_text_goes(cx: &mut TestAppContext) {
+        let files = (0..5).map(file).collect();
+        let (page, _, cx) = open(files, |index| versions(index, 100), cx);
+        let tab = page.read_with(cx, |it, _| match &it.blocks[0].texts {
+            Texts::Shown(tab) => tab.clone(),
+            _ => panic!("not shown"),
+        });
+        let editor = tab.read_with(cx, |it, _| it.editors[1].clone());
+        // To the last line that differs, which is out of view.
+        editor.update(cx, |it, cx| {
+            let at = it.buffer().text().find("line_83").unwrap();
+            it.set_selections(xm_text::Selection::cursor(at).into(), cx);
+        });
+        cx.run_until_parked();
+        let at = page.read_with(cx, |it, _| it.at);
+        assert!(at.0 == 0 && at.1 > 0.0, "{at:?}");
+        // And that of the version before, back at the first line.
+        let old = tab.read_with(cx, |it, _| it.editors[0].clone());
+        old.update(cx, |it, cx| {
+            it.set_selections(xm_text::Selection::cursor(1).into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |it, _| it.at), (0, 0.0));
+        // Its keyboard is the page's when it goes out of view.
+        cx.update(|window, cx| editor.focus_handle(cx).focus(window));
+        page.update(cx, |it, cx| {
+            it.at = (4, 0.0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let has_it = page.update_in(cx, |it, window, _| it.focus.is_focused(window));
+        assert!(has_it);
+    }
+
+    #[gpui::test]
+    fn what_is_in_view_stays_as_the_blocks_get_their_size(cx: &mut TestAppContext) {
+        // Of a few lines, less high than a block is taken to be; and one far higher.
+        let files = (0..40).map(file).collect();
+        let lines = |index| if index == 20 { 400 } else { 4 };
+        let (page, _, cx) = open(files, move |index| versions(index, lines(index)), cx);
+        let is_shown = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            page.read_with(cx, |it, _| {
+                let places = places(it.at, &it.heights(), it.view());
+                places.iter().all(|(index, _)| it.is_known(*index))
+            })
+        };
+        page.update_in(cx, |it, window, _| it.focus.focus(window));
+        cx.simulate_keystrokes("end");
+        assert!(is_shown(cx));
+        // It is not held there once all is known.
+        assert!(!page.read_with(cx, |it, _| it.is_at_end));
+
+        // Up, into the end of the high one: a step goes as far as a step goes.
+        let name = |index: usize, cx: &mut VisualTestContext| {
+            cx.debug_bounds(Box::leak(format!("changes-page-name-{index}").into()))
+                .map(|it| it.top())
+        };
+        page.update(cx, |it, cx| {
+            it.at = (21, 10.0);
+            it.blocks[20].texts = Texts::Unread;
+            (it.blocks[20].height, it.blocks[20].is_measured) = (UNREAD, false);
+            cx.notify();
+        });
+        assert!(is_shown(cx));
+        let before = name(22, cx).unwrap();
+        wheel(-60.0, cx);
+        assert!(is_shown(cx));
+        assert_eq!(name(22, cx).unwrap() - before, px(60.0));
+        assert_eq!(page.read_with(cx, |it, _| it.at.0), 20);
+    }
+
+    /// Not a test of what is right: how long it takes. `cargo test --release -p xm_workspace
+    /// how_long_a_page_takes -- --ignored --nocapture`.
+    #[gpui::test]
+    #[ignore = "it only measures"]
+    fn how_long_a_page_takes(cx: &mut TestAppContext) {
+        let start = std::time::Instant::now();
+        let files = (0..500).map(file).collect();
+        let (page, asked, cx) = open(files, |index| versions(index, 1000), cx);
+        println!(
+            "opened in {:?}, {} read",
+            start.elapsed(),
+            asked.borrow().len()
+        );
+        let mut times = Vec::new();
+        while page.read_with(cx, |it, _| it.at.0 < 490) && times.len() < 12_000 {
+            let start = std::time::Instant::now();
+            wheel(120.0, cx);
+            times.push(start.elapsed());
+        }
+        times.sort();
+        let at = |part: f64| times[(times.len() as f64 * part) as usize];
+        let (half, most, worst) = (at(0.5), at(0.99), times[times.len() - 1]);
+        println!(
+            "{} steps: half in {half:?}, 99 % in {most:?}, all in {worst:?}",
+            times.len()
+        );
+    }
+}
