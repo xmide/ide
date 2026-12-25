@@ -81,6 +81,7 @@ mod excludes;
 mod explorer;
 mod file_moves;
 mod file_nesting;
+mod file_states;
 mod file_tab;
 mod file_versions;
 mod files;
@@ -1024,6 +1025,8 @@ pub struct Workspace {
     run_roots: run_configurations::RunRoots,
     /// The repositories of its folders (see `repositories.rs`).
     found_repositories: repositories::FoundRepositories,
+    /// What happened to the files of its repositories, as it was last worked out.
+    known_states: std::cell::RefCell<file_states::KnownStates>,
     /// What is wrong in the user's file of run configurations, while it is open.
     run_file_problem: run_file_marks::RunFileProblem,
     /// Where that is, by line and character.
@@ -1231,6 +1234,7 @@ impl Workspace {
         Self::observe_notifications(cx);
         Self::keep_file_excludes(cx);
         Self::keep_problem_marks(cx);
+        Self::keep_file_states(cx);
         Self::keep_rail_setting(cx);
         rail_order::read_rail_order(cx);
         // Clear Recent can be used, or not any more.
@@ -1326,6 +1330,7 @@ impl Workspace {
             test_roots: test_explorer::TestRoots::default(),
             run_roots: run_configurations::RunRoots::default(),
             found_repositories: repositories::FoundRepositories::default(),
+            known_states: Default::default(),
             run_file_problem: None,
             run_file_problem_place: Default::default(),
             chosen_run: None,

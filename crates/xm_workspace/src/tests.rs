@@ -1710,7 +1710,7 @@ impl Drop for TestFolder {
 }
 
 /// The Explorer of a workspace, once the window has drawn it.
-fn explorer_of(
+pub(crate) fn explorer_of(
     workspace: &Entity<Workspace>,
     cx: &mut gpui::VisualTestContext,
 ) -> Entity<Explorer> {
@@ -1721,7 +1721,10 @@ fn explorer_of(
     })
 }
 
-fn explorer_rows(explorer: &Entity<Explorer>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+pub(crate) fn explorer_rows(
+    explorer: &Entity<Explorer>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<String> {
     cx.run_until_parked();
     explorer.read_with(cx, |explorer, cx| explorer.labels(cx))
 }

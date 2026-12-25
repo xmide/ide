@@ -45,7 +45,7 @@ pub(crate) struct ProblemMark {
 }
 
 /// The colour of a name with something wrong in it. It goes before any other colour a name
-/// may have, as those of source control will be.
+/// may have, as that of what happened to the file in its repository.
 pub(crate) fn mark_color(worst: Severity, colors: &ThemeColors) -> Hsla {
     match worst {
         Severity::Error => colors.notification_error,

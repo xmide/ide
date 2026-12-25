@@ -43,12 +43,14 @@ use gpui::{
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::{Icon, Picture, file_icon, folder_icon};
 use xm_project::{EntryId, Excludes, Listing, Worktree};
+use xm_scm::FileState;
 use xm_text::Selection;
 
 use crate::file_moves::Moved;
 use crate::file_nesting::{self, FileNesting};
 use crate::icon_button::Tooltip;
 use crate::problem_marks::{ProblemMark, mark_color};
+use crate::source_control_panel::state_mark;
 use crate::{
     AddFolder, ContextMenu, ContextMenuItem, DeleteEntry, NewFile, NewFolder, OpenFolder,
     PanelButton, RemoveFolder, RenameEntry, ShowLocalHistory, ToggleExcludedFiles, Workspace,
@@ -1114,6 +1116,8 @@ impl Explorer {
         let dimmed_rows: Vec<bool>;
         // The mark of what is wrong in a file, or in a directory, which has no count.
         let marks: Vec<Option<(ProblemMark, bool)>>;
+        // What happened to the file in its repository, or to one in the directory.
+        let states: Vec<Option<(FileState, bool)>>;
         let shown: Vec<Line> = {
             let Some(project) = workspace.read(cx).project() else {
                 return Vec::new();
@@ -1137,6 +1141,20 @@ impl Explorer {
                 Some((*marked.get(entry.path())?, entry.is_directory()))
             };
             marks = self.rows[range.clone()].iter().map(mark).collect();
+            let changed = workspace.read(cx).file_states(cx);
+            let state = |row: &Row| {
+                let Row::Entry { id, .. } = row else {
+                    return None;
+                };
+                let entry = project.entry(*id);
+                let is_directory = entry.is_directory();
+                let state = match is_directory {
+                    true => changed.folder(entry.path()),
+                    false => changed.file(entry.path()),
+                };
+                Some((state?, is_directory))
+            };
+            states = self.rows[range.clone()].iter().map(state).collect();
             self.rows[range]
                 .iter()
                 .map(|row| match row {
@@ -1228,24 +1246,40 @@ impl Explorer {
                         .one_line(message)
                         .into_any_element(),
                 };
-                let label = match marks[index] {
+                // Each with its colour: the count of what is wrong, and the letter of what
+                // happened. The name has that of the first.
+                let mut ends = Vec::new();
+                if let Some((mark, is_directory)) = marks[index] {
+                    let count = match is_directory {
+                        true => "\u{2022}".to_owned(),
+                        false => mark.count.to_string(),
+                    };
+                    let selector = format!("explorer-mark-{row}-{:?}-{count}", mark.worst);
+                    ends.push((count, mark_color(mark.worst, &colors), selector));
+                }
+                // One dot is enough for a directory.
+                let state =
+                    states[index].filter(|(_, is_directory)| ends.is_empty() || !is_directory);
+                if let Some((state, is_directory)) = state {
+                    let (letter, color) = state_mark(state, &colors);
+                    let selector = format!("explorer-state-{row}-{letter}");
+                    let letter = if is_directory { "\u{2022}" } else { letter };
+                    ends.push((letter.to_owned(), color, selector));
+                }
+                let label = match ends.first().map(|(_, color, _)| *color) {
                     None => label,
-                    Some((mark, is_directory)) => {
-                        let count = match is_directory {
-                            true => "\u{2022}".to_owned(),
-                            false => mark.count.to_string(),
-                        };
-                        let selector = format!("explorer-mark-{row}-{:?}-{count}", mark.worst);
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .gap_2()
-                            .text_color(mark_color(mark.worst, &colors))
-                            .child(div().flex_1().min_w_0().child(label))
-                            .child(div().debug_selector(|| selector).flex_none().child(count))
-                            .into_any_element()
-                    }
+                    Some(first) => div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap_2()
+                        .text_color(first)
+                        .child(div().flex_1().min_w_0().child(label))
+                        .children(ends.into_iter().map(|(text, color, selector)| {
+                            let end = div().debug_selector(|| selector);
+                            end.flex_none().text_color(color).child(text)
+                        }))
+                        .into_any_element(),
                 };
                 let selected = entry.is_some() && entry == self.selected;
                 div()

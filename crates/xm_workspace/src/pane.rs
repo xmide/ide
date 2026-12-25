@@ -21,8 +21,10 @@ use gpui::{
 use xm_actions::{Keymap, display_keystrokes};
 use xm_editor::Editor;
 use xm_icons::{Icon, icon};
+use xm_scm::FileState;
 
 use crate::problem_marks::mark_color;
+use crate::source_control_panel::state_mark;
 use crate::tabs::{EDITOR_TABS_HEIGHT, TabState, tab, tab_row, tab_strip};
 use crate::{ActivateNextTab, ActivatePreviousTab, CloseActiveTab, NewTab, Severity};
 
@@ -46,6 +48,9 @@ struct Tab {
     deleted: bool,
     /// The worst that is wrong in the file it shows: its title has the colour of that.
     problem: Option<Severity>,
+    /// What happened to that file in its repository: its letter comes after the title, which
+    /// has the colour of it if nothing is wrong.
+    state: Option<FileState>,
     /// It is there to have a look: the next one of its kind takes its place, unless the
     /// user keeps it, with a double click or by changing something. Its title is slanted.
     passing: bool,
@@ -273,6 +278,7 @@ impl Pane {
             modified: false,
             deleted: false,
             problem: None,
+            state: None,
             passing: false,
         });
         self.active = Some(self.tabs.len() - 1);
@@ -333,6 +339,18 @@ impl Pane {
         if let Some(index) = self.index_of(view) {
             self.tabs[index].problem = problem;
         }
+    }
+
+    /// Marks the tab showing `view` with what happened to its file in its repository.
+    pub(crate) fn set_state(&mut self, view: EntityId, state: Option<FileState>) {
+        if let Some(index) = self.index_of(view) {
+            self.tabs[index].state = state;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tab_state(&self, index: usize) -> Option<FileState> {
+        self.tabs[index].state
     }
 
     /// What the tab at `index` is marked with.
@@ -538,6 +556,7 @@ impl Pane {
             modified,
             deleted,
             problem,
+            state: file_state,
             passing,
             ..
         } = &self.tabs[index];
@@ -547,6 +566,9 @@ impl Pane {
             false => TabState::Inactive,
         };
         let view = *id;
+        let changed = file_state.map(|it| state_mark(it, &colors));
+        let color = problem.map(|worst| mark_color(worst, &colors));
+        let color = color.or(changed.map(|(_, color)| color));
 
         // The active tab has a cross, the others while the pointer is over them. An unsaved
         // one has a dot, which is a cross with the pointer on it, as in VS Code.
@@ -637,11 +659,17 @@ impl Pane {
                 div()
                     .when(*deleted, |title| title.line_through())
                     .when(*passing, |title| title.italic())
-                    .when_some(*problem, |title, worst| {
-                        title.text_color(mark_color(worst, &colors))
-                    })
+                    .when_some(color, |title, color| title.text_color(color))
                     .child(title.clone()),
             )
+            .children(changed.map(|(letter, color)| {
+                let selector = format!("tab-state-{index}-{letter}");
+                div()
+                    .debug_selector(|| selector)
+                    .flex_none()
+                    .text_color(color)
+                    .child(letter)
+            }))
             .child(close_button)
     }
 }
