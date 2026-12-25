@@ -98,7 +98,7 @@ world plugin {
     use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
-    use scm.{action-run, action-target, repository-changes, repository-id, version-request};
+    use scm.{action-run, action-target, history-query, history-request, repository-changes, repository-id, version-request};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
 
@@ -304,6 +304,14 @@ world plugin {
     /// It is answered with `give-file-version` of the `scm` interface, now or later. Only
     /// called for a repository that is open.
     export read-file-version: func(request: version-request, repository: repository-id, version: string, path: string);
+
+    /// Asks the plugin for commits of the history of a repository: the first `count` that
+    /// `query` is for or, with `after`, those that follow the page that gave it as its `next`,
+    /// for the same `query`. It is answered with `give-history` of the `scm` interface, now or
+    /// later. Only called for a repository that is open and that has a `history`. If the
+    /// history is another by now than when `after` was given, any page will do: once the plugin
+    /// says so, all is asked for again.
+    export read-history: func(request: history-request, repository: repository-id, query: history-query, after: option<string>, count: u32);
 
     /// Tells the plugin that a repository is not open any more: its marker is gone, or the
     /// last window that had its folder closed. Called once for a repository that was

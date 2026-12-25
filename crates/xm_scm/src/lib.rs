@@ -6,12 +6,14 @@
 //! [`find`] says which folders are repositories; [`Repositories`] keeps those that are open.
 
 pub mod find;
+mod history;
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub use find::{Found, Markers};
+pub use history::{Commit, CommitName, HistoryPage, HistoryQuery, NameKind};
 
 /// Names an open repository. Never used again: one that is closed and found later has another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -59,6 +61,8 @@ pub struct RepositoryInfo {
     pub offers: Vec<String>,
     /// What a file on disk is compared with, for the marks beside its text.
     pub base: Option<FileVersion>,
+    /// What its history holds now, if it has one to show: read again when this is another.
+    pub history: Option<String>,
 }
 
 /// A version of the files of a repository, as its provider knows it and as the user does.
@@ -337,6 +341,7 @@ mod tests {
                 .into(),
             offers: Vec::new(),
             base: None,
+            history: None,
         };
         let parent = |all: &Repositories| all.get(id).unwrap().info.clone().unwrap().parent;
         assert!(all.set_info("git", id, info(RepositoryKind::Worktree, "/main")));

@@ -26838,6 +26838,11 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
                 version,
                 path,
             } => format!("read {} {version}:{path} in {}", request.0, repository.0),
+            crate::SourceControlRequest::ReadHistory {
+                request,
+                repository,
+                ..
+            } => format!("history {} in {}", request.0, repository.0),
             crate::SourceControlRequest::Changed {
                 repository,
                 files,
@@ -31815,6 +31820,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
             watched: Vec::new(),
             offers: Vec::new(),
             base: None,
+            history: None,
         };
         cx.update(|_, cx| {
             let all = cx
@@ -32019,6 +32025,7 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
             watched: vec![home.join("box")],
             offers: Vec::new(),
             base: None,
+            history: None,
         };
         assert!(all.set_info("acme", xm_scm::RepositoryId(1), info));
     });
@@ -32353,6 +32360,7 @@ fn what_a_provider_can_do_is_on_the_rows_and_is_told_for_all_that_are_chosen(
             watched: Vec::new(),
             offers: offers.iter().map(ToString::to_string).collect(),
             base: None,
+            history: None,
         };
         cx.update(|_, cx| {
             let all = cx.default_global::<crate::SourceControl>();

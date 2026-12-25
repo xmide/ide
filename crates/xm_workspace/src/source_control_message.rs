@@ -343,6 +343,7 @@ mod tests {
             watched: Vec::new(),
             offers: offers.iter().map(ToString::to_string).collect(),
             base: None,
+            history: None,
         };
         let file = |path: &str| ChangedFile {
             path: path.into(),

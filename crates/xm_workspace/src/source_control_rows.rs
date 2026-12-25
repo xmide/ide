@@ -315,6 +315,7 @@ mod tests {
                 watched: Vec::new(),
                 offers: Vec::new(),
                 base: None,
+                history: None,
             }),
             groups: Vec::new(),
         }

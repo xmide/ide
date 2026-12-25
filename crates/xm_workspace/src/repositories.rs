@@ -17,11 +17,16 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, EntityId, Global, Task};
 use xm_project::{Excludes, FolderElsewhere};
 use xm_scm::find::{find_from, find_inside};
-use xm_scm::{Found, Markers, Repositories, Repository, RepositoryId, repository_of};
+use xm_scm::{
+    Found, HistoryPage, HistoryQuery, Markers, Repositories, Repository, RepositoryId,
+    repository_of,
+};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_ssh::quoted;
 
-use crate::file_versions::{VersionRequest, VersionsAsked};
+use crate::asked::Asked as AskedFor;
+use crate::file_versions::{FileContent, VersionRequest};
+use crate::history::HistoryRequest;
 use crate::remote::Remote;
 use crate::remote_index::run_script_there;
 use crate::repository_changes::Watching;
@@ -87,6 +92,15 @@ pub enum SourceControlRequest {
         version: String,
         path: String,
     },
+    /// `count` commits of its history: the first or, with `after`, those that follow the page
+    /// that gave it. To be answered with [`give_history`](crate::give_history).
+    ReadHistory {
+        request: HistoryRequest,
+        repository: RepositoryId,
+        query: HistoryQuery,
+        after: Option<String>,
+        count: u32,
+    },
     /// No window has it any more. What is still said of it is dropped.
     Close(RepositoryId),
 }
@@ -126,7 +140,8 @@ pub struct SourceControl {
     /// the IDE runs: a repository may be gone for a while, or its provider.
     messages: HashMap<MessageOf, String>,
     /// What was asked of the versions of files and is not known yet.
-    pub(crate) versions_asked: Rc<RefCell<VersionsAsked>>,
+    pub(crate) versions_asked: Rc<RefCell<AskedFor<FileContent>>>,
+    pub(crate) histories_asked: Rc<RefCell<AskedFor<HistoryPage>>>,
 }
 
 /// The owner of a repository and its folder.
@@ -195,6 +210,7 @@ impl SourceControl {
         self.repositories.close_all_of(owner);
         self.running.forget_owner(owner);
         self.versions_asked.borrow_mut().forget_owner(owner);
+        self.histories_asked.borrow_mut().forget_owner(owner);
         self.changes += 1;
         let all = &self.repositories;
         self.opened_for.retain(|id, _| all.get(*id).is_some());
@@ -721,7 +737,8 @@ mod tests {
                 } => format!("open {} {}", repository.0, there.is_some()),
                 SourceControlRequest::Changed { .. } => unreachable!("nothing changed"),
                 SourceControlRequest::Act { .. } => unreachable!("nothing was chosen"),
-                SourceControlRequest::ReadVersion { .. } => unreachable!("nothing was read"),
+                SourceControlRequest::ReadVersion { .. }
+                | SourceControlRequest::ReadHistory { .. } => unreachable!("nothing was read"),
                 SourceControlRequest::Close(id) => format!("close {}", id.0),
             };
             let asked: Vec<_> = asked.into_iter().map(told).collect();

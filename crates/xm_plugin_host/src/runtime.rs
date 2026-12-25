@@ -21,8 +21,8 @@ use crate::{
     questions::{Answer, QuestionChange, QuestionId},
     run::{RunConfiguration, RunDebug},
     scm::{
-        ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryChanges, RepositoryId,
-        VersionRequest,
+        ActionRun, ActionTarget, ChangeGroup, HistoryPage, HistoryQuery, HistoryRequest,
+        Repository, RepositoryChanges, RepositoryId, VersionRequest,
     },
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
@@ -318,6 +318,13 @@ pub enum PluginEvent {
         plugin_id: String,
         request: VersionRequest,
         content: Result<Option<Vec<u8>>, String>,
+    },
+    /// The page that a plugin was asked for with [`PluginRuntime::read_history`], or why it is
+    /// not known, as above.
+    HistoryRead {
+        plugin_id: String,
+        request: HistoryRequest,
+        page: Result<HistoryPage, String>,
     },
     /// A plugin could not be asked to look after a repository, or told that it is closed, as
     /// [`PluginEvent::ViewEventFailed`]. Nothing more arrives for a repository that could not
@@ -693,6 +700,19 @@ impl HostHandler for Forward {
         });
     }
 
+    fn history_read(
+        &mut self,
+        plugin_id: &str,
+        request: HistoryRequest,
+        page: Result<HistoryPage, String>,
+    ) {
+        (self.emit)(PluginEvent::HistoryRead {
+            plugin_id: plugin_id.into(),
+            request,
+            page,
+        });
+    }
+
     fn set_language_server_settings(
         &mut self,
         plugin_id: &str,
@@ -918,6 +938,14 @@ enum Request {
         repository: RepositoryId,
         version: String,
         path: String,
+    },
+    ReadHistory {
+        plugin_id: String,
+        request: HistoryRequest,
+        repository: RepositoryId,
+        query: HistoryQuery,
+        after: Option<String>,
+        count: u32,
     },
     CloseRepository {
         plugin_id: String,
@@ -1492,6 +1520,28 @@ impl PluginRuntime {
         });
     }
 
+    /// Asks the plugin for a page of a history, as [`Plugin::read_history`]. The answer is
+    /// always told, once, as [`PluginEvent::HistoryRead`], unless the plugin is unloaded
+    /// meanwhile.
+    pub fn read_history(
+        &self,
+        plugin_id: &str,
+        request: HistoryRequest,
+        repository: RepositoryId,
+        query: HistoryQuery,
+        after: Option<String>,
+        count: u32,
+    ) {
+        let _ = self.requests.send(Request::ReadHistory {
+            plugin_id: plugin_id.into(),
+            request,
+            repository,
+            query,
+            after,
+            count,
+        });
+    }
+
     /// Tells the plugin that a repository is not open any more: nothing it says of it
     /// arrives after that. A plugin that is not running is not told.
     pub fn close_repository(&self, plugin_id: &str, repository: RepositoryId) {
@@ -2022,6 +2072,26 @@ impl Plugins {
                         plugin_id,
                         request,
                         content: Err(error),
+                    });
+                }
+            }
+            Request::ReadHistory {
+                plugin_id,
+                request,
+                repository,
+                query,
+                after,
+                count,
+            } => {
+                let asked = |plugin: &mut Plugin| {
+                    plugin.read_history(request, repository, &query, after.as_deref(), count);
+                    Ok(())
+                };
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::HistoryRead {
+                        plugin_id,
+                        request,
+                        page: Err(error),
                     });
                 }
             }

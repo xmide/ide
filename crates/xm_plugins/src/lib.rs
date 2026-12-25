@@ -59,7 +59,7 @@ use xm_workspace::{
     CustomEditorData, CustomEditorRegistry, CustomEditorView, DebugArguments, DebugAttach,
     DebugLaunchFields, DebugStart, DebuggerRegistry, DeclaredDebugConfiguration, DeclaredDebugger,
     DeclaredGrammar, DeclaredLanguageServer, DecoratorRegistry, DocumentNews, EditorRequest,
-    FileContent, GivenCommand, GrammarRegistry, LanguageIcons, LanguageIdRegistry,
+    FileContent, GivenCommand, GrammarRegistry, HistoryRequest, LanguageIcons, LanguageIdRegistry,
     LanguageServerRegistry, Notification, NotificationCenter, NotificationLevel, OpenProjects,
     OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon, PanelProjects, ProfileId,
     ProfileMeasure, ProfileRequest, Profiler, Profilers, Progress, ProjectKindRegistry,
@@ -1262,6 +1262,14 @@ impl Plugins {
                 let content = content.map(FileContent::of);
                 xm_workspace::give_file_version(&plugin_id, VersionRequest(request), content, cx);
             }
+            PluginEvent::HistoryRead {
+                plugin_id,
+                request,
+                page,
+            } => {
+                let page = page.map(convert::history_page);
+                xm_workspace::give_history(&plugin_id, HistoryRequest(request), page, cx);
+            }
             PluginEvent::RepositoryCallFailed {
                 plugin_id,
                 repository,
@@ -1922,6 +1930,9 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 SourceControlRequest::ReadVersion { request, .. } => {
                     xm_workspace::give_file_version(&plugin_id, request, Err(error), cx);
                 }
+                SourceControlRequest::ReadHistory { request, .. } => {
+                    xm_workspace::give_history(&plugin_id, request, Err(error), cx);
+                }
                 _ => {}
             }
             return;
@@ -1968,6 +1979,16 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 version,
                 path,
             } => runtime.read_file_version(&plugin_id, request.0, repository.0, version, path),
+            SourceControlRequest::ReadHistory {
+                request,
+                repository,
+                query,
+                after,
+                count,
+            } => {
+                let (request, query) = (request.0, convert::history_query(query));
+                runtime.read_history(&plugin_id, request, repository.0, query, after, count);
+            }
             SourceControlRequest::Close(repository) => {
                 runtime.close_repository(&plugin_id, repository.0);
             }

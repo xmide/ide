@@ -30,6 +30,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity_bar;
+mod asked;
 mod asked_diagnostics;
 mod asked_project;
 mod auto_save;
@@ -88,6 +89,7 @@ mod fuzzy_path;
 mod go_to_file;
 mod go_to_line;
 mod grammars;
+mod history;
 mod history_tab;
 mod icon_button;
 mod icon_themes;
@@ -264,6 +266,7 @@ pub use file_tab::FileMessage;
 pub use file_versions::{FileContent, VersionRequest, give_file_version, read_file_version};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use grammars::{DeclaredGrammar, GrammarRegistry, colour_code_blocks, highlight_code};
+pub use history::{History, HistoryEvent, HistoryRequest, give_history};
 pub use icon_themes::init_icon_themes;
 pub use kept::finish_giving_up;
 pub use language_servers::{

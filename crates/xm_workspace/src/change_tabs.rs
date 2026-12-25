@@ -549,6 +549,7 @@ pub(crate) mod tests {
             watched: Vec::new(),
             offers: Vec::new(),
             base: None,
+            history: None,
         };
         cx.update(|_, cx| {
             let all = cx.global_mut::<SourceControl>().repositories_mut();

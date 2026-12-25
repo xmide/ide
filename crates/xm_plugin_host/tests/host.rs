@@ -110,6 +110,18 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn history_read(&mut self, _: &str, request: u64, page: Result<scm::HistoryPage, String>) {
+        let page = page.map(|page| {
+            let commits = page.commits.iter().map(|it| {
+                let names: Vec<_> = it.names.iter().map(|it| it.title.as_str()).collect();
+                format!("{} {:?} {names:?}", it.id, it.parents)
+            });
+            (commits.collect::<Vec<_>>().join("; "), page.next)
+        });
+        let line = format!("history {request}: {page:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn progress(&mut self, plugin_id: &str, id: u64, change: ProgressChange) {
         let line = format!("{plugin_id} progress {id} {change:?}");
         self.0.lock().unwrap().push(line);
@@ -1512,6 +1524,69 @@ fn a_plugin_that_crashes_on_a_version_of_a_file_answers_all_of_them_once() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].starts_with("version 1: Err("), "{lines:?}");
     assert!(lines[1].starts_with("version 2: Err("), "{lines:?}");
+}
+
+#[test]
+fn the_history_of_a_repository_is_read_in_pages() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let red = Path::new("/decks/red");
+    plugin.open_repository(1, red, ".deck").unwrap();
+    let mut read = |request, repository, query: &scm::HistoryQuery, after, count| {
+        let before = recorder.calls().len();
+        plugin.read_history(request, repository, query, after, count);
+        let lines = recorder.calls().split_off(before).into_iter();
+        let answers = lines.filter(|it| it.starts_with("history "));
+        answers.collect::<Vec<_>>()
+    };
+    let all = scm::HistoryQuery {
+        names: Vec::new(),
+        file: None,
+        lines: None,
+        author: None,
+        text: None,
+    };
+    // A merge and its two sides, and where the next page goes on.
+    let first = r#"game-5 ["game-4", "game-3"] ["main"]; game-4 ["game-2"] []; game-3 ["game-2"] ["half", "table/main"]"#;
+    let answer = |request: u64, commits: &str, next: Option<&str>| {
+        let next = next.map(str::to_owned);
+        [format!(
+            "history {request}: {:?}",
+            Ok::<_, ()>((commits, next))
+        )]
+    };
+    assert_eq!(read(1, 1, &all, None, 3), answer(1, first, Some("game-3")));
+    let rest = r#"game-2 ["game-1"] []; game-1 [] ["new"]"#;
+    assert_eq!(read(2, 1, &all, Some("game-3"), 3), answer(2, rest, None));
+    // What is asked for reaches the plugin.
+    let half = scm::HistoryQuery {
+        names: vec!["decks/half".into()],
+        ..all.clone()
+    };
+    let line = first.split("; ").last().unwrap();
+    assert_eq!(read(3, 1, &half, None, 1), answer(3, line, Some("game-3")));
+    let bob = scm::HistoryQuery {
+        author: Some("bob".into()),
+        ..all.clone()
+    };
+    assert_eq!(read(4, 1, &bob, None, 9), answer(4, line, None));
+    let hand = |file: Option<&str>, text: &str| scm::HistoryQuery {
+        file: file.map(Into::into),
+        text: Some(text.into()),
+        ..all.clone()
+    };
+    let hearts = r#"game-4 ["game-2"] []"#;
+    let query = hand(Some("hearts/queen.greeting"), "BY HAND");
+    assert_eq!(read(5, 1, &query, None, 9), answer(5, hearts, None));
+
+    // Why it cannot be read, also where there is no repository.
+    let lost = "history 6: Err(\"no such game\")";
+    assert_eq!(read(6, 1, &all, Some("game-9"), 3), [lost]);
+    let closed = "history 7: Err(\"the repository is not open any more\")";
+    assert_eq!(read(7, 7, &all, None, 3), [closed]);
+    let crashed = read(8, 1, &hand(None, "crash"), None, 3);
+    assert_eq!(crashed.len(), 1);
+    assert!(crashed[0].starts_with("history 8: Err("), "{crashed:?}");
 }
 
 #[test]

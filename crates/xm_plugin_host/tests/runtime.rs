@@ -20,7 +20,7 @@ use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, drawing,
     profiling::Measure,
     run::RunConfiguration,
-    scm::{FileState, RepositoryChanges, RepositoryKind},
+    scm::{FileState, HistoryQuery, NameKind, RepositoryChanges, RepositoryKind},
     tests::TestState,
     view,
 };
@@ -487,6 +487,7 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                     && info.kind == kind && info.parent.as_deref() == parent
                     && info.head.as_ref().is_some_and(|head| !head.detached)
                     && info.base.as_ref().is_some_and(|base| base.id == "dealt")
+                    && info.history.is_some() == (id == 1)
         ));
         assert!(matches!(
             next(&events),
@@ -510,6 +511,31 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         PluginEvent::FileVersionRead {
             request: 2,
             content: Err(_),
+            ..
+        }
+    ));
+    // And its history.
+    let query = HistoryQuery {
+        names: Vec::new(),
+        file: None,
+        lines: None,
+        author: None,
+        text: None,
+    };
+    runtime.read_history("xmide.hello", 1, 1, query.clone(), Some("game-4".into()), 1);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::HistoryRead { plugin_id, request: 1, page: Ok(page) }
+            if plugin_id == "xmide.hello" && page.commits[0].id == "game-3"
+                && page.commits[0].names[1].kind == NameKind::RemoteBranch
+                && page.next.as_deref() == Some("game-3")
+    ));
+    runtime.read_history("xmide.other", 2, 1, query, None, 1);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::HistoryRead {
+            request: 2,
+            page: Err(_),
             ..
         }
     ));

@@ -37,7 +37,10 @@ use language_servers::CommandOutcome;
 use process::{OutputStream, ProcessId};
 use profiling::{ProfileId, ProfileRequest};
 use questions::{Answer, QuestionId};
-use scm::{ActionRun, ActionTarget, RepositoryChanges, RepositoryId, VersionRequest};
+use scm::{
+    ActionRun, ActionTarget, HistoryQuery, HistoryRequest, RepositoryChanges, RepositoryId,
+    VersionRequest,
+};
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
 
@@ -212,6 +215,20 @@ pub trait Plugin {
         scm::give_file_version(request, Err("the plugin does not read it"));
     }
 
+    /// The IDE wants `count` commits of the history of a repository: the first ones or, with
+    /// `after`, those that follow the page with that as its `next`.
+    /// [`give_history`](scm::give_history) gives them, now or later. By default it cannot be
+    /// read.
+    fn read_history(
+        request: HistoryRequest,
+        repository: RepositoryId,
+        query: HistoryQuery,
+        after: Option<String>,
+        count: u32,
+    ) {
+        scm::give_history(request, Err("the plugin does not read it"));
+    }
+
     /// A repository is not open any more: what is said of it from now on is dropped.
     fn close_repository(repository: RepositoryId) {}
 
@@ -374,6 +391,16 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::read_file_version(request, repository, version, path)
     }
 
+    fn read_history(
+        request: HistoryRequest,
+        repository: RepositoryId,
+        query: HistoryQuery,
+        after: Option<String>,
+        count: u32,
+    ) {
+        <P as Plugin>::read_history(request, repository, query, after, count)
+    }
+
     fn close_repository(repository: RepositoryId) {
         <P as Plugin>::close_repository(repository)
     }
@@ -482,10 +509,11 @@ pub mod profiling {
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Comparison, FileState,
-        FileVersion, Head, LineBlock, LineRange, Repository, RepositoryChanges, RepositoryId,
-        RepositoryKind, VersionRequest, finish_action, give_file_version, set_changes, set_message,
-        set_repository,
+        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Commit, CommitName,
+        Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery, HistoryRequest,
+        LineBlock, LineRange, NameKind, Repository, RepositoryChanges, RepositoryId,
+        RepositoryKind, VersionRequest, finish_action, give_file_version, give_history,
+        set_changes, set_message, set_repository,
     };
 }
 

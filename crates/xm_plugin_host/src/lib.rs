@@ -168,12 +168,14 @@ use language_servers::CommandOutcome;
 /// `scm` interface.
 pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
-        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Comparison, FileState,
-        FileVersion, Head, LineBlock, LineRange, Repository, RepositoryChanges, RepositoryId,
+        ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Commit, CommitName,
+        Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery, HistoryRequest,
+        LineBlock, LineRange, NameKind, Repository, RepositoryChanges, RepositoryId,
         RepositoryKind, VersionRequest,
     };
 }
-use scm::{ActionRun, ActionTarget, ChangeGroup, Repository, RepositoryId, VersionRequest};
+use scm::{ActionRun, ActionTarget, ChangeGroup, HistoryPage, HistoryQuery, HistoryRequest};
+use scm::{Repository, RepositoryId, VersionRequest};
 
 /// What a plugin asks the user (decision-96): the types of the `questions` interface.
 pub mod questions {
@@ -383,6 +385,16 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _request: VersionRequest,
         _content: Result<Option<Vec<u8>>, String>,
+    ) {
+    }
+
+    /// The page of a history that the plugin was asked for with [`Plugin::read_history`], or
+    /// why it is not known. By default nobody waits for it.
+    fn history_read(
+        &mut self,
+        _plugin_id: &str,
+        _request: HistoryRequest,
+        _page: Result<HistoryPage, String>,
     ) {
     }
 
@@ -633,6 +645,8 @@ struct State {
     action_runs: HashSet<ActionRun>,
     /// The versions of files it was asked for and has not given, each with its repository.
     version_requests: HashMap<VersionRequest, RepositoryId>,
+    /// The same of the pages of histories.
+    history_requests: HashMap<HistoryRequest, RepositoryId>,
     /// The questions of the plugin that are open, and whether each is for a text.
     questions: HashMap<QuestionId, bool>,
     /// The machine of those roots and folders: how it is reached, or `None` for this one
@@ -951,14 +965,25 @@ impl State {
         }
     }
 
-    /// Nobody is left to give the versions that were asked for of `repository`, or of any:
-    /// `reason`.
-    fn fail_version_requests(&mut self, repository: Option<RepositoryId>, reason: &str) {
-        let asked = self.version_requests.iter();
-        let asked = asked.filter(|(_, of)| repository.is_none_or(|it| it == **of));
-        let asked: Vec<VersionRequest> = asked.map(|(request, _)| *request).collect();
-        for request in asked {
+    /// The page of a history asked for as `request` is known, unless it already was.
+    fn end_history_request(&mut self, request: HistoryRequest, page: Result<HistoryPage, String>) {
+        if self.history_requests.remove(&request).is_some() {
+            self.handler.history_read(&self.plugin_id, request, page);
+        }
+    }
+
+    /// Nobody is left to give what was asked for of `repository`, or of any: `reason`.
+    fn fail_reads(&mut self, repository: Option<RepositoryId>, reason: &str) {
+        let of_it = |asked: &HashMap<u64, RepositoryId>| -> Vec<u64> {
+            let asked = asked.iter();
+            let asked = asked.filter(|(_, of)| repository.is_none_or(|it| it == **of));
+            asked.map(|(request, _)| *request).collect()
+        };
+        for request in of_it(&self.version_requests) {
             self.end_version_request(request, Err(reason.to_owned()));
+        }
+        for request in of_it(&self.history_requests) {
+            self.end_history_request(request, Err(reason.to_owned()));
         }
     }
 
@@ -1149,6 +1174,10 @@ impl bindings::xmide::plugin::scm::Host for State {
         content: Result<Option<Vec<u8>>, String>,
     ) {
         self.end_version_request(request, content);
+    }
+
+    fn give_history(&mut self, request: HistoryRequest, page: Result<HistoryPage, String>) {
+        self.end_history_request(request, page);
     }
 }
 
@@ -1456,6 +1485,7 @@ impl PluginHost {
             repositories: HashMap::new(),
             action_runs: HashSet::new(),
             version_requests: HashMap::new(),
+            history_requests: HashMap::new(),
             questions: HashMap::new(),
             machines: HashMap::new(),
             settable_servers: {
@@ -2202,7 +2232,7 @@ impl Plugin {
         let state = self.store.data_mut();
         state.version_requests.insert(request, repository);
         if !state.repositories.contains_key(&repository) {
-            return state.fail_version_requests(Some(repository), CLOSED);
+            return state.fail_reads(Some(repository), CLOSED);
         }
         let begun = self.call(|exports, store| {
             exports.call_read_file_version(store, request, repository, version, path)
@@ -2210,7 +2240,32 @@ impl Plugin {
         // As with an action.
         if let Err(error) = begun {
             let state = self.store.data_mut();
-            state.fail_version_requests(None, &error.to_string());
+            state.fail_reads(None, &error.to_string());
+        }
+    }
+
+    /// Asks the plugin for `count` commits of a history, the first or those from `after` on, as
+    /// `request`: an id as in [`Self::read_file_version`], and answered as there.
+    pub fn read_history(
+        &mut self,
+        request: HistoryRequest,
+        repository: RepositoryId,
+        query: &HistoryQuery,
+        after: Option<&str>,
+        count: u32,
+    ) {
+        let state = self.store.data_mut();
+        state.history_requests.insert(request, repository);
+        if !state.repositories.contains_key(&repository) {
+            return state.fail_reads(Some(repository), CLOSED);
+        }
+        let begun = self.call(|exports, store| {
+            exports.call_read_history(store, request, repository, query, after, count)
+        });
+        // As with an action.
+        if let Err(error) = begun {
+            let state = self.store.data_mut();
+            state.fail_reads(None, &error.to_string());
         }
     }
 
@@ -2224,7 +2279,7 @@ impl Plugin {
         let Some(root) = state.repositories.remove(&repository) else {
             return Ok(());
         };
-        state.fail_version_requests(Some(repository), CLOSED);
+        state.fail_reads(Some(repository), CLOSED);
         let used = state.repositories.values().any(|of| *of == root)
             || state.projects.iter().any(|(of, _)| *of == root);
         if !used {
@@ -2469,7 +2524,7 @@ impl Plugin {
             self.store.data_mut().fail_profiles(&error.to_string());
             self.store.data_mut().fail_actions(&error.to_string());
             let state = self.store.data_mut();
-            state.fail_version_requests(None, &error.to_string());
+            state.fail_reads(None, &error.to_string());
             error
         })
     }

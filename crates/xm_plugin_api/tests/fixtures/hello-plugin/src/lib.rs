@@ -27,9 +27,9 @@ use xm_plugin_api::guest::{
     questions,
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
-        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Comparison, FileState,
-        FileVersion, Head, Repository, RepositoryChanges, RepositoryId, RepositoryKind,
-        VersionRequest,
+        self, ActionRun, ActionTarget, ChangeGroup, ChangedFile, ChosenLines, Commit, CommitName,
+        Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery, HistoryRequest,
+        NameKind, Repository, RepositoryChanges, RepositoryId, RepositoryKind, VersionRequest,
     },
     tab,
     tests::{self, TestItem, TestResult, TestState},
@@ -85,6 +85,7 @@ fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
         watch: pile.then(|| format!("{above}/box")).into_iter().collect(),
         offers: pile.then(|| "stop-shuffling".into()).into_iter().collect(),
         base: Some(version("dealt", "As Dealt")),
+        history: (!pile).then(|| "5 games".into()),
     };
     scm::set_repository(repository, &info);
 }
@@ -134,6 +135,81 @@ fn report_changes(repository: RepositoryId, drawn: u32) {
         },
     ];
     scm::set_changes(repository, &groups);
+}
+
+/// The games of a deck, the last first: it was cut in two halves that were put together.
+const GAMES: [(&str, &[&str], &str); 5] = [
+    ("game-5", &["game-4", "game-3"], "Put the halves together"),
+    ("game-4", &["game-2"], "Sort the hearts\n\nBy hand."),
+    ("game-3", &["game-2"], "Sort the spades"),
+    ("game-2", &["game-1"], "Cut the deck"),
+    ("game-1", &[], "Open the box"),
+];
+
+fn game(&(id, parents, message): &(&str, &[&str], &str)) -> Commit {
+    let (summary, body) = message.split_once("\n\n").unwrap_or((message, ""));
+    let number = id.trim_start_matches("game-");
+    let name = |id: &str, title: &str, kind, is_current| CommitName {
+        id: id.into(),
+        title: title.into(),
+        kind,
+        is_current,
+    };
+    Commit {
+        id: id.into(),
+        short_id: number.into(),
+        parents: parents.iter().map(|it| (*it).into()).collect(),
+        author: if id == "game-3" { "Bob" } else { "Alice" }.into(),
+        email: "deck@example.com".into(),
+        time: 1_700_000_000 + number.parse::<i64>().unwrap() * 3600,
+        summary: summary.into(),
+        body: body.into(),
+        names: match id {
+            "game-5" => vec![name("decks/main", "main", NameKind::Branch, true)],
+            "game-3" => vec![
+                name("decks/half", "half", NameKind::Branch, false),
+                name("table/main", "table/main", NameKind::RemoteBranch, false),
+            ],
+            "game-1" => vec![name("marks/new", "new", NameKind::Tag, false)],
+            _ => Vec::new(),
+        },
+        is_head: id == "game-5",
+        is_unsent: matches!(id, "game-5" | "game-4"),
+    }
+}
+
+/// The games that a query is for.
+fn games(query: &HistoryQuery) -> Vec<Commit> {
+    let all: Vec<Commit> = GAMES.iter().map(game).collect();
+    let is_named = |it: &&Commit| it.names.iter().any(|name| query.names.contains(&name.id));
+    let mut reached: Vec<String> = all
+        .iter()
+        .filter(is_named)
+        .map(|it| it.id.clone())
+        .collect();
+    if query.names.is_empty() {
+        reached.push("game-5".into());
+    }
+    // Each comes before its parents.
+    for game in &all {
+        if reached.contains(&game.id) {
+            reached.extend(game.parents.iter().cloned());
+        }
+    }
+    let has = |all: &str, part: &Option<String>| {
+        let part = part.as_deref().unwrap_or_default().to_lowercase();
+        all.to_lowercase().contains(&part)
+    };
+    let hearts = |it: &Commit| it.id == "game-4";
+    all.into_iter()
+        .filter(|it| reached.contains(&it.id))
+        .filter(|it| query.file.is_none() || hearts(it))
+        .filter(|it| has(&format!("{} {}", it.author, it.email), &query.author))
+        .filter(|it| {
+            let said = format!("{}\n{}\n{}\n{}", it.id, it.author, it.summary, it.body);
+            has(&said, &query.text)
+        })
+        .collect()
 }
 
 /// Which lines were chosen, and since when.
@@ -1226,7 +1302,10 @@ impl Plugin for Hello {
     ) {
         // A bid that is made leaves the box empty, but for what was written since.
         if let Some(message) = message {
-            guest::log(LogLevel::Debug, &format!("{action} in {repository}: {message:?}"));
+            guest::log(
+                LogLevel::Debug,
+                &format!("{action} in {repository}: {message:?}"),
+            );
             scm::set_message(repository, "", Some(&message));
             return scm::finish_action(run, None);
         }
@@ -1235,7 +1314,10 @@ impl Plugin for Hello {
             format!("{} {:?}{lines}", it.group, it.files)
         });
         let chosen: Vec<_> = chosen.collect();
-        guest::log(LogLevel::Debug, &format!("{action} in {repository}: {chosen:?}"));
+        guest::log(
+            LogLevel::Debug,
+            &format!("{action} in {repository}: {chosen:?}"),
+        );
         match action.as_str() {
             "play" | "turn" => scm::finish_action(run, None),
             "shuffle" => SHUFFLED.lock().unwrap().push(run),
@@ -1273,6 +1355,34 @@ impl Plugin for Hello {
         scm::give_file_version(request, Ok(Some(b"said twice")));
     }
 
+    /// A page is said to go on from its last game.
+    fn read_history(
+        request: HistoryRequest,
+        _repository: RepositoryId,
+        query: HistoryQuery,
+        after: Option<String>,
+        count: u32,
+    ) {
+        if query.text.as_deref() == Some("crash") {
+            panic!("the book of games is on fire");
+        }
+        let games = games(&query);
+        let start = match &after {
+            Some(last) => games.iter().position(|it| it.id == *last).map(|at| at + 1),
+            None => Some(0),
+        };
+        let Some(start) = start else {
+            return scm::give_history(request, Err("no such game"));
+        };
+        let end = games.len().min(start + count as usize);
+        let commits = games[start..end].to_vec();
+        let last = commits.last().filter(|_| end < games.len());
+        let next = last.map(|it| it.id.clone());
+        let page = HistoryPage { commits, next };
+        scm::give_history(request, Ok(&page));
+        scm::give_history(request, Err("said twice"));
+    }
+
     fn close_repository(repository: RepositoryId) {
         let mut decks = DECKS.lock().unwrap();
         let root = decks.iter().find(|(id, _)| *id == repository);
@@ -1288,7 +1398,10 @@ impl Plugin for Hello {
     /// what was recorded is then in its folder. Others fail, one of them badly.
     fn start_profile(profile: ProfileId, request: ProfileRequest) {
         let (what, folder) = (&request.configuration, request.folder);
-        let line = format!("records {} with {} into {folder}", what.id, request.profiler);
+        let line = format!(
+            "records {} with {} into {folder}",
+            what.id, request.profiler
+        );
         guest::log(LogLevel::Debug, &line);
         match what.id.as_str() {
             "deal" => {

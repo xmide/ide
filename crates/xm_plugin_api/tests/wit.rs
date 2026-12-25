@@ -83,6 +83,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "repository-changed",
             "run-repository-action",
             "read-file-version",
+            "read-history",
             "close-repository",
             "handle-notification-closed",
             "handle-question-text",
@@ -112,6 +113,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         functions,
         [
             "give-file-version",
+            "give-history",
             "finish-action",
             "set-message",
             "set-repository",

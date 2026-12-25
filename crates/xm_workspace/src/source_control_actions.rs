@@ -516,6 +516,7 @@ mod tests {
                 watched: Vec::new(),
                 offers: vec!["go-on".into()],
                 base: None,
+                history: None,
             };
             assert!(all.repositories_mut().set_info("acme", one, info));
             assert_eq!(actions(all), ["go-on", "commit"]);

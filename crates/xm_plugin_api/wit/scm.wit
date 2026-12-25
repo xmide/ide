@@ -71,6 +71,11 @@ interface scm {
         /// beside its text. Without one there are none. A file that a group compares with that
         /// same version is asked for as for the group: if it was renamed, by the path it had.
         base: option<file-version>,
+        /// Names what the history of the repository holds now: the names that point at commits
+        /// and where they do, where the head is and what it follows. When it is another, the
+        /// IDE reads what it shows of the history again, from the first commit. Without one the
+        /// repository has no history to show.
+        history: option<string>,
     }
 
     /// A version of the files of a repository: the last one committed, those that will be part
@@ -156,6 +161,91 @@ interface scm {
     /// The IDE may keep the answer until the provider says something of the repository again,
     /// with `set-changes` or `set-repository`, and then asks again if it still shows it.
     give-file-version: func(request: version-request, content: result<option<list<u8>>, string>);
+
+    /// Which part of the history of a repository is asked for. A commit is in it if all that is
+    /// given here holds; with nothing given, all of them are.
+    record history-query {
+        /// Only the commits that are reached from these names, by their ids in `commit-name`,
+        /// going from a commit to its parents. Without any, from the head and from every name.
+        names: list<string>,
+        /// Only those that changed this file: its path from the folder of the repository,
+        /// with `/`. Under the names it had before too, if the provider can tell.
+        file: option<string>,
+        /// Only with `file`: those that changed these lines of it, as it is at the head.
+        lines: option<line-range>,
+        /// Only those by an author with this in the name or the e-mail address.
+        author: option<string>,
+        /// Only those with this in the message, in the author or at the start of the id.
+        /// Neither here nor in `author` does it matter if letters are capitals.
+        text: option<string>,
+    }
+
+    /// A part of the history.
+    record history-page {
+        /// The next ones: never one after one of its parents, and those of a line of work
+        /// together where that can be. Fewer than were asked for, or none, does not mean that
+        /// there are no more.
+        commits: list<commit>,
+        /// Where the page after this goes on, in words of the provider's own: they are given
+        /// back to ask for it. `none` if there are no more commits.
+        next: option<string>,
+    }
+
+    /// A version of all the files of a repository, with who made it and why.
+    record commit {
+        /// The provider's name for it, unique in the repository.
+        id: string,
+        /// What the user reads for `id`, usually its start.
+        short-id: string,
+        /// The ids of the versions it was made from, the first being the one that the others
+        /// were put into: none for the first of all, several for a merge. With a filter they
+        /// may be commits that it leaves out.
+        parents: list<string>,
+        author: string,
+        /// The e-mail address of the author, or empty.
+        email: string,
+        /// When the author wrote it, in seconds since the start of 1970 in UTC.
+        time: s64,
+        /// The first line of the message.
+        summary: string,
+        /// The rest of it, without the empty lines around it.
+        body: string,
+        /// The names that point at it, in the order to show them.
+        names: list<commit-name>,
+        /// The files in the folder of the repository are a version of this one.
+        is-head: bool,
+        /// The head has it, and what the head follows somewhere else does not.
+        is-unsent: bool,
+    }
+
+    /// A name that points at a commit.
+    record commit-name {
+        /// The provider's own name for it, unique in the repository: a branch and a tag may
+        /// read the same.
+        id: string,
+        /// What the user reads.
+        title: string,
+        kind: name-kind,
+        /// It is the branch that the head is on.
+        is-current: bool,
+    }
+
+    /// What a name is. The IDE gives each its look.
+    enum name-kind {
+        branch,
+        /// Where a branch of another copy of the repository was the last time it was asked.
+        remote-branch,
+        tag,
+        /// Another, as for work that was put aside.
+        other,
+    }
+
+    /// One time the IDE asked for a page of a history. Chosen by the IDE and never used again.
+    type history-request = u64;
+
+    /// Answers `read-history`, or says for the user why it cannot be read. Only the first
+    /// answer counts, within a minute, and none for a repository that was closed meanwhile.
+    give-history: func(request: history-request, page: result<history-page, string>);
 
     /// One time the user chose an action. Chosen by the IDE and never used again.
     type action-run = u64;

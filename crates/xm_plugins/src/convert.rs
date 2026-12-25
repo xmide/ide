@@ -14,8 +14,8 @@ use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, questions, run, scm, tests};
 use xm_scm::{
-    ChangeGroup, ChangedFile, Comparison, FileState, FileVersion, Head, RepositoryInfo,
-    RepositoryKind,
+    ChangeGroup, ChangedFile, Commit, CommitName, Comparison, FileState, FileVersion, Head,
+    HistoryPage, HistoryQuery, NameKind, RepositoryInfo, RepositoryKind,
 };
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
@@ -82,6 +82,7 @@ pub(crate) fn repository(said: scm::Repository) -> RepositoryInfo {
         watched: said.watch.into_iter().map(Into::into).collect(),
         offers: said.offers,
         base: said.base.map(file_version),
+        history: said.history,
     }
 }
 
@@ -122,6 +123,52 @@ pub(crate) fn action_target(chosen: ActionTarget) -> scm::ActionTarget {
                 })
                 .collect(),
         }),
+    }
+}
+
+/// Which commits of a history are asked for.
+pub(crate) fn history_query(asked: HistoryQuery) -> scm::HistoryQuery {
+    scm::HistoryQuery {
+        names: asked.names,
+        file: asked.file,
+        lines: asked.lines.map(|it| scm::LineRange {
+            start: it.start,
+            end: it.end,
+        }),
+        author: asked.author,
+        text: asked.text,
+    }
+}
+
+/// Some of the commits of a history.
+pub(crate) fn history_page(said: scm::HistoryPage) -> HistoryPage {
+    let name = |said: scm::CommitName| CommitName {
+        id: said.id,
+        title: said.title,
+        kind: match said.kind {
+            scm::NameKind::Branch => NameKind::Branch,
+            scm::NameKind::RemoteBranch => NameKind::RemoteBranch,
+            scm::NameKind::Tag => NameKind::Tag,
+            scm::NameKind::Other => NameKind::Other,
+        },
+        is_current: said.is_current,
+    };
+    let commit = |said: scm::Commit| Commit {
+        id: said.id,
+        short_id: said.short_id,
+        parents: said.parents,
+        author: said.author,
+        email: said.email,
+        time: said.time,
+        summary: said.summary,
+        body: said.body,
+        names: said.names.into_iter().map(name).collect(),
+        is_head: said.is_head,
+        is_unsent: said.is_unsent,
+    };
+    HistoryPage {
+        commits: said.commits.into_iter().map(commit).collect(),
+        next: said.next,
     }
 }
 
@@ -715,6 +762,7 @@ mod convert_tests {
             watch: Vec::new(),
             offers: Vec::new(),
             base: Some(version("index", None)),
+            history: Some("8f3a".into()),
         };
         assert_eq!(repository(said).base, Some(expected("index", None)));
     }

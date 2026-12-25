@@ -1162,6 +1162,7 @@ fn open_repository(repository: scm::RepositoryId, root: String, _marker: String)
         watch: Vec::new(),               // other folders where the tool keeps something of it
         offers: Vec::new(),              // what can be done now and not always: see below
         base: None,                      // what files on disk are compared with: see below
+        history: None,                   // what the history holds now, if it has one: see below
     });
     scm::set_changes(repository, &[scm::ChangeGroup {
         id: "staged".into(),             // the same from one answer to the next
@@ -1231,6 +1232,51 @@ of a file first and answer with an error for a very large one; the IDE shows non
 What a version holds may change under the same id, as the index does: the IDE asks again for
 what it shows whenever the plugin has said something of the repository, with `set_changes` or
 `set_repository`, also if it is the same as before. With a `stamp`, only if that is another.
+
+The history of a repository is shown for one with a `history` (decision-102): the plugin gives its
+commits in pages, and the IDE draws the lines between them from their parents.
+
+```rust,ignore
+// In `set_repository`: what it holds now, as a hash of all the names and where they point,
+// of the head and of what it follows.
+history: Some(hash),
+
+fn read_history(
+    request: scm::HistoryRequest,
+    repository: scm::RepositoryId,
+    query: scm::HistoryQuery,     // names, a file and lines of it, an author, a text
+    after: Option<String>,        // the `next` of the page before; None for the first
+    count: u32,
+) {
+    // Start the tool and return. When it has ended:
+    scm::give_history(request, Ok(&scm::HistoryPage {
+        commits: vec![scm::Commit {
+            id: "8f3a…".into(),
+            short_id: "8f3a21c".into(),
+            parents: vec![],              // the first is the one the others were put into
+            author: "Alice".into(),
+            email: "alice@example.com".into(),
+            time: 1_700_000_000,          // seconds since 1970, UTC
+            summary: "Read the header".into(),
+            body: "".into(),
+            names: vec![scm::CommitName {
+                id: "refs/heads/main".into(), // what `query.names` has
+                title: "main".into(),
+                kind: scm::NameKind::Branch,
+                is_current: true,
+            }],
+            is_head: true,
+            is_unsent: false,             // the head has it and its upstream does not
+        }],
+        next: Some("500".into()),         // your own words for where to go on; None at the end
+    }));
+    // or Err("why it could not be read")
+}
+```
+
+No commit may come after one of its parents, in one page or in two. As with a version of a file,
+every request must be answered once, within a minute. When `history` is another text than before,
+the IDE asks for the first page again. It does not say when it no longer waits for an answer.
 
 What can be done is in the manifest (decision-97), and the IDE draws it: a button on the row
 under the pointer, and an item of its menu.
@@ -1586,6 +1632,7 @@ away.
 | `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
 | `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
 | `scm::set_message(repository, text, instead_of)` | Sets what is written in its message box, if that is `instead_of` |
+| `scm::give_history(request, page)` | Gives the commits that `read_history` asked for |
 | `scm::finish_action(run, error)` | Says that an action the user chose has ended, or why it failed |
 | `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |
 | `files::list_files(root, patterns)` | The files of a project the IDE asked about, or of a profile that is being recorded |
