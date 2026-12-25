@@ -18,6 +18,8 @@ use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::language_servers::CommandOutcome;
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, PluginEvent, PluginRuntime, discover, drawing,
+    profiling::Measure,
+    run::RunConfiguration,
     scm::{FileState, RepositoryKind},
     tests::TestState,
     view,
@@ -35,6 +37,19 @@ fn install(plugins_dir: &Path, name: &str, id: Option<&str>, with_component: boo
         fs::copy(fixture_folder().join(WASM), folder.join(WASM)).unwrap();
     }
     folder
+}
+
+/// What the fixture plugin records at once.
+fn deal() -> RunConfiguration {
+    RunConfiguration {
+        id: "deal".into(),
+        label: "Deal the cards".into(),
+        program: "deal".into(),
+        args: Vec::new(),
+        cwd: None,
+        env: Vec::new(),
+        debug: None,
+    }
 }
 
 /// The next event, with the name of the thread that reported it.
@@ -386,6 +401,20 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::TestCallFailed { run: None, .. }
     ));
+    // A profile always has an end, also one that no plugin is there to record.
+    runtime.start_profile(
+        "xmide.twin",
+        1,
+        "counter".into(),
+        Measure::Cpu,
+        cards.clone(),
+        deal(),
+    );
+    assert!(matches!(
+        next(&events),
+        PluginEvent::ProfileFinished { plugin_id, profile: 1, result: Err(error) }
+            if plugin_id == "xmide.twin" && error.contains("not running")
+    ));
     // What can be run in a project, as an event; a question that cannot be put is reported.
     runtime.discover_run_configurations("xmide.hello", cards.clone(), "cards".into());
     assert!(matches!(next(&events), PluginEvent::Log { .. }));
@@ -406,6 +435,42 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
         next(&events),
         PluginEvent::RunDiscoveryFailed { root, error, .. }
             if root == cards && error.contains("finds nothing to run in cargo")
+    ));
+    // What was recorded of one of them, whole; its log comes around it.
+    let counter = || "counter".to_string();
+    runtime.start_profile(
+        "xmide.hello",
+        2,
+        counter(),
+        Measure::Cpu,
+        cards.clone(),
+        deal(),
+    );
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::ProfileFinished { plugin_id, profile: 2, result: Ok(profile) }
+            if plugin_id == "xmide.hello" && profile.total() == 8 && profile.calls().len() == 3
+    ));
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    // One that is stopped, and whose profiler wrote nothing.
+    let mut shuffle = deal();
+    shuffle.id = "shuffle".into();
+    runtime.start_profile(
+        "xmide.hello",
+        3,
+        counter(),
+        Measure::Cpu,
+        cards.clone(),
+        shuffle,
+    );
+    assert!(matches!(next(&events), PluginEvent::Log { .. }));
+    runtime.stop_profile("xmide.hello", 3);
+    assert!(matches!(
+        next(&events),
+        PluginEvent::ProfileFinished { profile: 3, result: Err(error), .. }
+            if error.contains("cannot read stacks.txt")
     ));
     // Two repositories of a provider of source control, as events; closed, a repository is
     // not heard of again; one that cannot be opened is reported.

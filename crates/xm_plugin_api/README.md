@@ -84,6 +84,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `handle_document_opened`, `_text`, `_visible`, `_action`, `_closed` | `contributes.decorations` |
 | `discover_tests`, `run_tests`, `debug_test`, `cancel_test_run` | `contributes.tests` |
 | `discover_run_configurations` | `contributes.run` |
+| `start_profile`, `stop_profile` | `contributes.profilers` |
 | `handle_project_closed` | `contributes.tests` and `contributes.run` |
 | `handle_settings_changed` | `contributes.settings` |
 | `handle_notification_closed` | notifications shown with `show_notification`, and progress the user cancels |
@@ -516,6 +517,9 @@ The IDE asks again often, so keep what you found in each file, and read only tho
 `size` or `modified` changed. A file can be 8 MiB at most and a list 100 000 files. The time
 these functions take does not count in the five seconds of a call, but they can take ten
 seconds in all in one call. Past a limit they return an error.
+
+The folder of a profile that is being recorded is also taken as a `root` (see
+[Profilers](#profilers)), and its files can be of up to 128 MiB.
 
 ### Projects on another machine
 
@@ -1014,6 +1018,54 @@ is, read the project's files with `guest::files`, or ask a tool with
 also be debugged; without, only run. The user adds configurations of their own in
 `.xmide/run.toml`, which are listed with the plugins'.
 
+## Profilers
+
+Where a program spends its time or its memory (decision-92). The IDE owns the profile and what
+is shown of it; the plugin knows the profiler of its language: how a program is started under
+it, and how to read what it writes (`guest::profiling`, from
+[`wit/profiling.wit`](wit/profiling.wit)).
+
+```toml
+[[contributes.profilers]]
+id = "sampler"               # unique in this plugin
+name = "Sampler"             # what the user reads
+projects = ["cargo"]         # ids of `contributes.projects`, of those in `contributes.run`
+measures = ["cpu"]           # "cpu", "memory" or both
+```
+
+The IDE asks with `start_profile(profile, request)` for the program of a run configuration of
+such a project: one of the plugin's, or another of the same project, such as one the user
+wrote. The plugin starts it under its profiler with `process::spawn`, which needs `process`,
+and has the profiler write in `request.folder`: an empty folder it can read with
+`guest::files`, as it reads those of a project, until the profile is over. When the program
+ended, it says what was recorded:
+
+```rust,ignore
+let frame = |name: &str, line| profiling::Frame {
+    name: name.into(),           // as the user reads it, without what a compiler added
+    module: Some("cards".into()),
+    file: Some("/work/cards/src/deck.rs".into()), // an absolute path
+    line: Some(line),            // the first is 0; where it starts, or a line of it that ran
+};
+let first = profiling::add_frames(profile, &[frame("main", 3), frame("deal", 11)])?;
+profiling::add_samples(profile, &[profiling::Sample {
+    stack: vec![first, first + 1], // the outermost first
+    weight: 1000,                // microseconds, or bytes for a profile of memory
+}])?;
+profiling::finish(profile);
+```
+
+Both may be called as often as it takes, with some thousands at a time. The IDE merges the
+stacks, so the same one may come many times. Every profile has to be ended, with `finish` or, if
+there is none, with `fail` and the reason; by then the profiler must have ended, since its folder
+is deleted.
+
+`stop_profile` says that the user has seen enough: the plugin ends the program, lets the profiler
+write what it recorded until then, and says it. `process::kill` is not the way: it ends the
+profiler too, with nothing written. What is spawned has to end only the program when it is told,
+for example a shell script that waits for its standard input to be closed
+(`process::close_stdin`). A program on another machine is not profiled yet: the plugin is not asked.
+
 ## Source control
 
 A plugin can be a provider of source control: it knows a tool (Git, Mercurial) and says what
@@ -1273,10 +1325,14 @@ away.
 | `tests::debug(run, how)` | Says what to debug, for a run started with `debug_test` |
 | `tests::finish(run)` | Ends a run |
 | `run::set_configurations(root, configurations)` | Says what can be run in a project |
+| `profiling::add_frames(profile, frames)` | Adds frames for the samples of a profile to name; returns the index of the first |
+| `profiling::add_samples(profile, samples)` | Adds samples: a stack of frames and its weight |
+| `profiling::finish(profile)` | The profile is said |
+| `profiling::fail(profile, message)` | Says why there is no profile |
 | `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
 | `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
 | `language_servers::set_settings(server, root, settings)` | Gives one of the plugin's language servers its settings in a project |
-| `files::list_files(root, patterns)` | The files of a project the IDE asked about |
+| `files::list_files(root, patterns)` | The files of a project the IDE asked about, or of a profile that is being recorded |
 | `files::read_file(root, path)` | Reads one of them |
 | `process::spawn(options)` | Starts a process; needs the `process` capability |
 | `process::spawn_background(options)` | The same, without a channel in the Output panel |

@@ -14,9 +14,10 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 use crate::{
     EditorInstanceId, EditorRequest, FolderElsewhere, HostHandler, LogLevel, MessageLevel,
     NotificationId, OutputStream, Plugin, PluginError, PluginHost, PluginIcon, PluginSettings,
-    ProgressChange, SidecarEvent, SidecarId, SidecarSpec, TextEdit,
+    ProfileResult, ProgressChange, SidecarEvent, SidecarId, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
+    profiling::{Measure, ProfileId},
     run::{RunConfiguration, RunDebug},
     scm::{ChangeGroup, Repository, RepositoryId},
     tests::{FileCoverage, RunId, TestItem, TestResult},
@@ -225,6 +226,13 @@ pub enum PluginEvent {
         plugin_id: String,
         run: Option<RunId>,
         error: String,
+    },
+    /// A profile asked for with [`PluginRuntime::start_profile`] is over: what was recorded, or
+    /// why nothing was. Nothing more comes for it.
+    ProfileFinished {
+        plugin_id: String,
+        profile: ProfileId,
+        result: ProfileResult,
     },
     /// A plugin said what can be run in the project at `root`, one it was asked about with
     /// [`PluginRuntime::discover_run_configurations`]: all of it, replacing what it said
@@ -557,6 +565,14 @@ impl HostHandler for Forward {
         (self.emit)(PluginEvent::TestRunFinished { plugin_id, run });
     }
 
+    fn finish_profile(&mut self, plugin_id: &str, profile: ProfileId, result: ProfileResult) {
+        (self.emit)(PluginEvent::ProfileFinished {
+            plugin_id: plugin_id.into(),
+            profile,
+            result,
+        });
+    }
+
     fn set_run_configurations(
         &mut self,
         plugin_id: &str,
@@ -773,6 +789,18 @@ enum Request {
     Tests {
         plugin_id: String,
         call: TestsCall,
+    },
+    StartProfile {
+        plugin_id: String,
+        profile: ProfileId,
+        profiler: String,
+        measure: Measure,
+        root: PathBuf,
+        configuration: Box<RunConfiguration>,
+    },
+    StopProfile {
+        plugin_id: String,
+        profile: ProfileId,
     },
     DiscoverRun {
         plugin_id: String,
@@ -1328,6 +1356,36 @@ impl PluginRuntime {
         });
     }
 
+    /// Asks the plugin to record the program of a run configuration, as
+    /// [`Plugin::start_profile`]. What comes of it arrives, always and once, as
+    /// [`PluginEvent::ProfileFinished`].
+    pub fn start_profile(
+        &self,
+        plugin_id: &str,
+        profile: ProfileId,
+        profiler: String,
+        measure: Measure,
+        root: PathBuf,
+        configuration: RunConfiguration,
+    ) {
+        let _ = self.requests.send(Request::StartProfile {
+            plugin_id: plugin_id.into(),
+            profile,
+            profiler,
+            measure,
+            root,
+            configuration: Box::new(configuration),
+        });
+    }
+
+    /// Tells the plugin that no more is to be recorded of a profile: its end still arrives.
+    pub fn stop_profile(&self, plugin_id: &str, profile: ProfileId) {
+        let _ = self.requests.send(Request::StopProfile {
+            plugin_id: plugin_id.into(),
+            profile,
+        });
+    }
+
     /// Gives the plugin the values of its settings, as [`Plugin::set_settings`]: it is told
     /// which changed. A failure arrives as [`PluginEvent::SettingsChangeFailed`]; a plugin
     /// that is not running is not told.
@@ -1659,6 +1717,31 @@ impl Plugins {
             } => {
                 if let Some(running) = self.running.get_mut(&plugin_id) {
                     running.plugin.set_root_elsewhere(&root, there);
+                }
+            }
+            Request::StartProfile {
+                plugin_id,
+                profile,
+                profiler,
+                measure,
+                root,
+                configuration,
+            } => {
+                let asked = |plugin: &mut Plugin| {
+                    plugin.start_profile(profile, &profiler, measure, &root, *configuration);
+                    Ok(())
+                };
+                if let Err(error) = self.call(&plugin_id, asked) {
+                    (self.emit)(PluginEvent::ProfileFinished {
+                        plugin_id,
+                        profile,
+                        result: Err(error),
+                    });
+                }
+            }
+            Request::StopProfile { plugin_id, profile } => {
+                if let Some(running) = self.running.get_mut(&plugin_id) {
+                    running.plugin.stop_profile(profile);
                 }
             }
             Request::DiscoverRun {

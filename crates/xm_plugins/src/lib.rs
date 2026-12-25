@@ -1089,6 +1089,8 @@ impl Plugins {
                 document,
                 error,
             } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
+            // Nothing asks for a profile yet (TASK-617).
+            PluginEvent::ProfileFinished { .. } => {}
             // What a plugin says can be run is kept for its root (decision-36).
             PluginEvent::RunConfigurationsSet {
                 plugin_id,

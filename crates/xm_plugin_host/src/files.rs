@@ -21,7 +21,10 @@ use crate::bindings::xmide::plugin::files::FileInfo;
 const MAX_FILES: usize = 100_000;
 
 /// The largest file that is read, in bytes.
-const MAX_FILE_SIZE: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_FILE_SIZE: u64 = 8 * 1024 * 1024;
+
+/// The largest of those a profiler wrote.
+pub(crate) const MAX_PROFILE_FILE_SIZE: u64 = 128 * 1024 * 1024;
 
 /// What is said to a plugin that used up [`crate::Limits::files_timeout`].
 pub(crate) const OUT_OF_TIME: &str = "reading files takes too long";
@@ -177,12 +180,12 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
     Some(parts?.join("/"))
 }
 
-/// What is in the file at `path` of `root`.
+/// What is in the file at `path` of `root`, if it is no larger than `max`.
 #[allow(
     clippy::disallowed_methods,
     reason = "a root of this machine; one of another is read with read_elsewhere"
 )]
-pub(crate) fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read(root: &Path, path: &str, max: u64) -> Result<Vec<u8>, String> {
     let error = |error: std::io::Error| format!("cannot read {path}: {error}");
     let file = inside(root, path).map_err(error)?;
     let file = file.ok_or_else(|| format!("{path} is not inside the project"))?;
@@ -192,10 +195,10 @@ pub(crate) fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     }
     let mut bytes = Vec::new();
     // It may have grown since its size was asked.
-    let mut start = File::open(file).map_err(error)?.take(MAX_FILE_SIZE + 1);
+    let mut start = File::open(file).map_err(error)?.take(max + 1);
     start.read_to_end(&mut bytes).map_err(error)?;
-    match bytes.len() as u64 > MAX_FILE_SIZE {
-        true => Err(format!("{path} is larger than {MAX_FILE_SIZE} bytes")),
+    match bytes.len() as u64 > max {
+        true => Err(format!("{path} is larger than {max} bytes")),
         false => Ok(bytes),
     }
 }
@@ -286,24 +289,34 @@ mod tests {
         write(&folder, "root/src/main.rs", "fn main() {}");
         let root = folder.join("root");
 
-        assert_eq!(read(&root, "src/main.rs").unwrap(), b"fn main() {}");
+        assert_eq!(
+            read(&root, "src/main.rs", MAX_FILE_SIZE).unwrap(),
+            b"fn main() {}"
+        );
         let absolute = folder.join("secret");
         for path in ["../secret", "src/../../secret", absolute.to_str().unwrap()] {
-            let error = read(&root, path).unwrap_err();
+            let error = read(&root, path, MAX_FILE_SIZE).unwrap_err();
             assert_eq!(error, format!("{path} is not inside the project"));
         }
-        assert_eq!(read(&root, "src").unwrap_err(), "src is not a file");
+        assert_eq!(
+            read(&root, "src", MAX_FILE_SIZE).unwrap_err(),
+            "src is not a file"
+        );
         assert!(
-            read(&root, "gone.rs")
+            read(&root, "gone.rs", MAX_FILE_SIZE)
                 .unwrap_err()
                 .starts_with("cannot read gone.rs")
         );
 
         let large = File::create(root.join("large")).unwrap();
         large.set_len(MAX_FILE_SIZE).unwrap();
-        assert!(read(&root, "large").is_ok());
+        assert!(read(&root, "large", MAX_FILE_SIZE).is_ok());
         large.set_len(MAX_FILE_SIZE + 1).unwrap();
-        assert!(read(&root, "large").unwrap_err().contains("larger"));
+        assert!(
+            read(&root, "large", MAX_FILE_SIZE)
+                .unwrap_err()
+                .contains("larger")
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -386,13 +399,13 @@ mod tests {
 
         assert_eq!(paths(&root, &[]), ["main.rs"]);
         for path in ["key", "out/key"] {
-            let error = read(&root, path).unwrap_err();
+            let error = read(&root, path, MAX_FILE_SIZE).unwrap_err();
             assert_eq!(error, format!("{path} is not inside the project"));
         }
-        assert!(read(&root, "same.rs").is_ok());
+        assert!(read(&root, "same.rs", MAX_FILE_SIZE).is_ok());
         // The root itself may be reached through one.
         symlink(&root, folder.join("project")).unwrap();
-        assert!(read(&folder.join("project"), "main.rs").is_ok());
+        assert!(read(&folder.join("project"), "main.rs", MAX_FILE_SIZE).is_ok());
         fs::remove_dir_all(folder).unwrap();
     }
 }

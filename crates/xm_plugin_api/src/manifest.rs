@@ -165,6 +165,14 @@
 //!                              # projects (decision-36)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
 //!
+//! [[contributes.profilers]]    # optional, any number: ways to record where a program spends
+//!                              # its time or its memory (decision-92)
+//! id = "sampler"               # unique in this plugin
+//! name = "Sampler"             # what the user reads
+//! projects = ["cargo"]         # the project kinds, of those in contributes.run, whose run
+//!                              # configurations it records
+//! measures = ["cpu"]           # what it can measure: "cpu", "memory" or both
+//!
 //! [contributes.scm]            # optional, once: the plugin is a provider of source control
 //!                              # (decision-82)
 //! name = "Git"                 # what the user reads
@@ -764,6 +772,31 @@ pub struct RunContribution {
     pub projects: Vec<String>,
 }
 
+/// What a profiler measures.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileMeasure {
+    /// Where the time goes.
+    Cpu,
+    /// Where memory is taken.
+    Memory,
+}
+
+/// A way the plugin has to record a program (decision-92): the plugin runs it and says what
+/// it found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfilerContribution {
+    /// Unique within the plugin.
+    pub id: String,
+    /// What the user reads.
+    pub name: String,
+    /// The ids of the project kinds whose run configurations it records; at least one, each
+    /// also in [`RunContribution::projects`].
+    pub projects: Vec<String>,
+    /// What it can measure; at least one.
+    pub measures: Vec<ProfileMeasure>,
+}
+
 /// The plugin is a provider of source control (decision-82): it looks after the repositories
 /// the IDE finds by their markers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1074,6 +1107,7 @@ pub struct Manifest {
     pub decorations: Option<DecorationsContribution>,
     pub tests: Option<TestsContribution>,
     pub run: Option<RunContribution>,
+    pub profilers: Vec<ProfilerContribution>,
     pub scm: Option<ScmContribution>,
     pub problems: Vec<ProblemsContribution>,
     pub settings: Vec<SettingContribution>,
@@ -1138,6 +1172,8 @@ struct RawContributions {
     decorations: Option<RawDecorations>,
     tests: Option<RawTests>,
     run: Option<RawRun>,
+    #[serde(default)]
+    profilers: Vec<RawProfiler>,
     scm: Option<RawScm>,
     #[serde(default)]
     problems: Vec<RawProblems>,
@@ -1404,6 +1440,17 @@ struct RawTests {
 struct RawRun {
     #[serde(default)]
     projects: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProfiler {
+    id: String,
+    name: String,
+    #[serde(default)]
+    projects: Vec<String>,
+    #[serde(default)]
+    measures: Vec<ProfileMeasure>,
 }
 
 #[derive(Deserialize)]
@@ -2206,6 +2253,29 @@ impl Manifest {
             None => None,
         };
 
+        // The IDE knows what can be run only where the plugin is asked for it.
+        let run_in = run.iter().flat_map(|run| &run.projects);
+        let mut profilers = Vec::new();
+        let mut seen = HashSet::new();
+        for (at, raw) in raw.contributes.profilers.into_iter().enumerate() {
+            let field = |key: &str| format!("contributes.profilers[{at}].{key}");
+            check_local_id(field("id"), &raw.id, &mut seen)?;
+            if raw.name.trim().is_empty() {
+                return Err(invalid(field("name"), "must not be empty"));
+            }
+            let list = "contributes.run.projects";
+            check_references(&field("projects"), &raw.projects, list, run_in.clone())?;
+            if raw.measures.is_empty() {
+                return Err(invalid(field("measures"), "needs cpu, memory or both"));
+            }
+            profilers.push(ProfilerContribution {
+                id: raw.id,
+                name: raw.name,
+                projects: raw.projects,
+                measures: raw.measures,
+            });
+        }
+
         let scm = match raw.contributes.scm {
             Some(raw) => {
                 if raw.name.trim().is_empty() {
@@ -2312,6 +2382,7 @@ impl Manifest {
             decorations,
             tests,
             run,
+            profilers,
             scm,
             problems,
             settings,
@@ -3794,6 +3865,41 @@ name = "Debug"
         // A plugin that decorates nothing says nothing.
         let at = FULL.find("[contributes.decorations]").unwrap();
         assert_eq!(Manifest::parse(&FULL[..at]).unwrap().decorations, None);
+    }
+
+    #[test]
+    fn profilers_record_what_the_plugin_finds_to_run() {
+        assert!(Manifest::parse(FULL).unwrap().profilers.is_empty());
+        let with = |id: &str, name: &str, projects: &str, measures: &str| {
+            let table = "[[contributes.profilers]]";
+            let start = format!("{table}\nid = \"{id}\"\nname = \"{name}\"");
+            format!("{FULL}\n{start}\nprojects = {projects}\nmeasures = {measures}\n")
+        };
+        let both = with("heap", "Heap", r#"["cargo"]"#, r#"["memory", "cpu"]"#);
+        let manifest = Manifest::parse(&both).unwrap();
+        let expected = ProfilerContribution {
+            id: "heap".into(),
+            name: "Heap".into(),
+            projects: vec!["cargo".into()],
+            measures: vec![ProfileMeasure::Memory, ProfileMeasure::Cpu],
+        };
+        assert_eq!(manifest.profilers, [expected]);
+
+        let cpu = r#"["cpu"]"#;
+        for (wrong, field) in [
+            (with("Heap", "Heap", r#"["cargo"]"#, cpu), "id"),
+            (with("heap", " ", r#"["cargo"]"#, cpu), "name"),
+            (with("heap", "Heap", "[]", cpu), "projects"),
+            // A kind of the plugin it finds nothing to run in.
+            (with("heap", "Heap", r#"["dotnet"]"#, cpu), "projects[0]"),
+            (with("heap", "Heap", r#"["cargo"]"#, "[]"), "measures"),
+        ] {
+            let expected = format!("contributes.profilers[0].{field}");
+            assert_eq!(refusal(&wrong).0, expected);
+        }
+        let unknown = with("heap", "Heap", r#"["cargo"]"#, r#"["heat"]"#);
+        let error = Manifest::parse(&unknown).unwrap_err();
+        assert!(matches!(error, ManifestError::Syntax(_)));
     }
 
     #[test]

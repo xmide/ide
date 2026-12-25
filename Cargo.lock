@@ -9030,10 +9030,12 @@ dependencies = [
  "image",
  "resvg",
  "serde_json",
+ "tempfile",
  "wasmtime 51.0.1",
  "wasmtime-wasi",
  "xm_plugin_api",
  "xm_process",
+ "xm_profile",
  "xm_project",
  "xm_ssh",
 ]
@@ -9065,6 +9067,10 @@ version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
 ]
+
+[[package]]
+name = "xm_profile"
+version = "0.1.0"
 
 [[package]]
 name = "xm_project"

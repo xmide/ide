@@ -99,6 +99,7 @@ world plugin {
     use tests.{run-id};
     use scm.{repository-id};
     use language-servers.{command-outcome};
+    use profiling.{profile-id, profile-request};
 
     import host;
     import process;
@@ -107,6 +108,7 @@ world plugin {
         import decorations;
         import tests;
     import run;
+    import profiling;
     import language-servers;
     import files;
     import scm;
@@ -244,6 +246,18 @@ world plugin {
     /// call for the same root makes an answer to an earlier one unnecessary, though not
     /// wrong.
     export discover-run-configurations: func(root: string, project: string);
+
+    /// Asks the plugin to record the program of a run configuration, with one of the profilers
+    /// of the manifest's `contributes.profilers`. `profile` names the recording in the
+    /// `profiling` interface, and the plugin must `finish` it or say that it `fail`ed, whatever
+    /// happens. Several may be going at once. Only for projects of this machine.
+    export start-profile: func(profile: profile-id, request: profile-request);
+
+    /// Tells the plugin that the user wants no more recorded: it ends the program, says what
+    /// was recorded until then and finishes the profile, or says that it failed if there is
+    /// nothing. Note that `kill` of the `process` interface also ends the profiler, if that is
+    /// what was spawned, before it wrote anything. May come more than once.
+    export stop-profile: func(profile: profile-id);
 
     /// Tells the plugin that a project it was asked about, with `discover-tests` or
     /// `discover-run-configurations`, is not open any more: `root` and `project` are as they

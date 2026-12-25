@@ -36,12 +36,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tempfile::TempDir;
 use wasmtime::{
     Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap, UpdateDeadline,
     component::{Component, HasSelf, Linker, ResourceTable},
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
-use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest, ManifestError, SettingValue};
+use xm_plugin_api::{
+    Capability, MANIFEST_FILE, Manifest, ManifestError, ProfileMeasure, SettingValue,
+};
+use xm_profile::{Builder, Profile, Unit};
 pub use xm_project::FolderElsewhere;
 
 mod files;
@@ -137,6 +141,18 @@ pub mod run {
     };
 }
 use run::{RunConfiguration, RunDebug};
+
+/// What a plugin's profilers record (decision-92): the types of the `profiling` interface.
+/// What came of it is a [`Profile`].
+pub mod profiling {
+    pub use super::bindings::xmide::plugin::profiling::{
+        Frame, Measure, ProfileId, ProfileRequest, Sample,
+    };
+}
+
+/// What was recorded, or why nothing was: a message for the user.
+pub type ProfileResult = Result<Profile, String>;
+use profiling::{Frame, Measure, ProfileId, ProfileRequest, Sample};
 
 /// What the IDE does for a command of a language server that its plugin ran (decision-84):
 /// the types of the `language-servers` interface.
@@ -280,6 +296,10 @@ pub trait HostHandler: Send + 'static {
     /// The plugin ends such a run: nothing more is taken for it.
     fn finish_test_run(&mut self, _plugin_id: &str, _run: RunId) {}
 
+    /// A profile asked for with [`Plugin::start_profile`] is over: what was recorded, or why
+    /// nothing was. Once for each that was started, also if the plugin fails or is dropped.
+    fn finish_profile(&mut self, _plugin_id: &str, _profile: ProfileId, _result: ProfileResult) {}
+
     /// The plugin says what can be run in the project at `root`, one it was asked about
     /// with [`Plugin::discover_run_configurations`]: all of it, replacing what it said
     /// before. By default it is dropped.
@@ -373,10 +393,11 @@ const TICK: Duration = Duration::from_millis(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// How long one call into the plugin may run. Time spent inside the host's own functions
-    /// is not interrupted, and that of the `files` interface and of reading and writing the
-    /// file of an editor does not count.
+    /// is not interrupted, and that of the `files` and `profiling` interfaces and of reading
+    /// and writing the file of an editor does not count.
     pub call_timeout: Duration,
-    /// How long the functions of the `files` interface may take, together, in one call.
+    /// How long the functions of the `files` and `profiling` interfaces may take, together, in
+    /// one call.
     pub files_timeout: Duration,
     /// The most memory, in bytes, the plugin's instance may hold.
     pub max_memory: usize,
@@ -564,6 +585,8 @@ struct State {
     debug_runs: HashSet<RunId>,
     /// Those of them that are with coverage.
     coverage_runs: HashSet<RunId>,
+    /// The profiles it was asked for and that are not over.
+    profiles: HashMap<ProfileId, Recording>,
     /// The values of its settings, as the IDE last gave them, or their defaults until then.
     settings: PluginSettings,
     files_time: FilesTime,
@@ -574,13 +597,28 @@ struct State {
     max_editor_file: u64,
 }
 
-/// How long reading and writing files took.
+/// A profile that a plugin is recording.
+struct Recording {
+    /// Where its profiler writes, for the plugin to read. Deleted with this.
+    folder: TempDir,
+    said: Builder,
+}
+
+/// How long reading and writing files took, and putting together what a profiler recorded.
 struct FilesTime {
-    /// What is left for the functions of the `files` interface in the call that is running.
+    /// What is left for the functions of the `files` and `profiling` interfaces in the call
+    /// that is running.
     left: Duration,
     /// What they, and `read-file` and `write-file` of an editor, took and the deadline of the
     /// call was not yet moved for.
     owed: Duration,
+}
+
+impl FilesTime {
+    fn spend(&mut self, spent: Duration) {
+        self.left = self.left.saturating_sub(spent);
+        self.owed += spent;
+    }
 }
 
 impl WasiView for State {
@@ -761,11 +799,36 @@ impl bindings::xmide::plugin::editor::Host for State {
 impl State {
     /// An error for a root the plugin was not asked about, or that is closed.
     fn check_root(&self, root: &str) -> Result<(), String> {
-        match self.test_roots.contains(root) || self.run_roots.contains(root) {
+        let asked = self.test_roots.contains(root) || self.run_roots.contains(root);
+        match asked || self.is_of_profile(root) {
             true => Ok(()),
             false => Err(format!(
                 "{root} is not a project the plugin was asked about"
             )),
+        }
+    }
+
+    /// Whether `folder` is the one of a profile that is being recorded.
+    fn is_of_profile(&self, folder: &str) -> bool {
+        let mut profiles = self.profiles.values();
+        profiles.any(|it| it.folder.path() == Path::new(folder))
+    }
+
+    /// The profile `id` is over.
+    fn end_profile(&mut self, id: ProfileId, result: impl FnOnce(Builder) -> ProfileResult) {
+        if let Some(Recording { folder, said }) = self.profiles.remove(&id) {
+            // What the profiler wrote may be large, or cannot be deleted: so be it.
+            drop(folder);
+            self.handler
+                .finish_profile(&self.plugin_id, id, result(said));
+        }
+    }
+
+    /// Nobody is left to say anything of the profiles that are being recorded: `reason`.
+    fn fail_profiles(&mut self, reason: &str) {
+        let profiles: Vec<ProfileId> = self.profiles.keys().copied().collect();
+        for id in profiles {
+            self.end_profile(id, |_| Err(reason.to_owned()));
         }
     }
 
@@ -784,9 +847,7 @@ impl State {
         }
         let start = Instant::now();
         let result = work(Path::new(root), there, start + time.left);
-        let spent = start.elapsed();
-        time.left = time.left.saturating_sub(spent);
-        time.owed += spent;
+        time.spend(start.elapsed());
         result
     }
 }
@@ -804,10 +865,63 @@ impl bindings::xmide::plugin::files::Host for State {
     }
 
     fn read_file(&mut self, root: String, path: String) -> Result<Vec<u8>, String> {
+        let max = match self.is_of_profile(&root) {
+            true => files::MAX_PROFILE_FILE_SIZE,
+            false => files::MAX_FILE_SIZE,
+        };
         self.with_files(&root, |root, there, _| match there {
             Some(there) => files::read_elsewhere(there, root, &path),
-            None => files::read(root, &path),
+            None => files::read(root, &path, max),
         })
+    }
+}
+
+/// What is said to a plugin of a profile it was not asked for, or that is over.
+const NO_PROFILE: &str = "there is no such profile, or it is over";
+
+impl bindings::xmide::plugin::profiling::Host for State {
+    fn add_frames(&mut self, profile: ProfileId, frames: Vec<Frame>) -> Result<u32, String> {
+        let recording = self.profiles.get_mut(&profile).ok_or(NO_PROFILE)?;
+        let frames = frames.into_iter().map(|frame| xm_profile::Frame {
+            name: frame.name,
+            module: frame.module,
+            file: frame.file.map(PathBuf::from),
+            line: frame.line,
+        });
+        let first = recording.said.add_frames(frames.collect());
+        first.map_err(|error| error.to_string())
+    }
+
+    fn add_samples(&mut self, profile: ProfileId, samples: Vec<Sample>) -> Result<(), String> {
+        let recording = self.profiles.get_mut(&profile).ok_or(NO_PROFILE)?;
+        let time = &mut self.files_time;
+        if time.left.is_zero() {
+            return Err("adding samples takes too long".into());
+        }
+        let start = Instant::now();
+        let mut samples = samples.iter();
+        let added =
+            samples.try_for_each(|sample| recording.said.add_sample(&sample.stack, sample.weight));
+        time.spend(start.elapsed());
+        added.map_err(|error| error.to_string())
+    }
+
+    fn finish(&mut self, profile: ProfileId) {
+        let start = Instant::now();
+        self.end_profile(profile, |said| Ok(said.finish()));
+        self.files_time.spend(start.elapsed());
+    }
+
+    fn fail(&mut self, profile: ProfileId, message: String) {
+        self.end_profile(profile, |_| Err(message));
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // First: a profiler that still writes would keep its folder from being deleted.
+        self.sidecars.kill_all();
+        self.fail_profiles("the plugin that recorded it was stopped");
     }
 }
 
@@ -1175,6 +1289,7 @@ impl PluginHost {
             test_runs: HashSet::new(),
             debug_runs: HashSet::new(),
             coverage_runs: HashSet::new(),
+            profiles: HashMap::new(),
             settings: {
                 let defaults = manifest.settings.iter();
                 let defaults = defaults.map(|it| (it.key.clone(), it.default.clone()));
@@ -1711,6 +1826,100 @@ impl Plugin {
         self.call(|exports, store| exports.call_handle_settings_changed(store, &changed))
     }
 
+    /// Asks the plugin to record the program of a run configuration of the project at `root`,
+    /// as the profile `id`, an id of the caller's that it does not use again for this plugin:
+    /// `profiler` is one of its manifest's, and `measure` one of those it says for it. What
+    /// comes of it reaches the handler, once: also why it cannot be recorded, without the
+    /// plugin being called if the profiler, the measure or the root is not its own to record,
+    /// or the project is on another machine.
+    pub fn start_profile(
+        &mut self,
+        id: ProfileId,
+        profiler: &str,
+        measure: Measure,
+        root: &Path,
+        configuration: RunConfiguration,
+    ) {
+        let started = self.begin_profile(id, profiler, measure, root);
+        let (root, folder) = match started {
+            Ok(it) => it,
+            Err(reason) => {
+                let state = self.store.data_mut();
+                let plugin_id = &state.plugin_id;
+                state.handler.finish_profile(plugin_id, id, Err(reason));
+                return;
+            }
+        };
+        let request = ProfileRequest {
+            profiler: profiler.into(),
+            measure,
+            root,
+            configuration,
+            folder,
+        };
+        if let Err(error) =
+            self.call(|exports, store| exports.call_start_profile(store, id, &request))
+        {
+            // Already over if this call is the one that failed the plugin.
+            let state = self.store.data_mut();
+            state.end_profile(id, |_| Err(error.to_string()));
+        }
+    }
+
+    /// From now on what the plugin says of the profile `id` counts: its root, as the plugin
+    /// knows it, and the folder of its files. Or why it cannot be recorded.
+    fn begin_profile(
+        &mut self,
+        id: ProfileId,
+        profiler: &str,
+        measure: Measure,
+        root: &Path,
+    ) -> Result<(String, String), String> {
+        let mut profilers = self.manifest.profilers.iter();
+        let it = profilers.find(|it| it.id == profiler);
+        let it = it.ok_or_else(|| {
+            let plugin_id = &self.manifest.id;
+            format!("plugin {plugin_id} has no profiler {profiler}")
+        })?;
+        let as_said = match measure {
+            Measure::Cpu => ProfileMeasure::Cpu,
+            Measure::Memory => ProfileMeasure::Memory,
+        };
+        if !it.measures.contains(&as_said) {
+            return Err(format!("{} does not measure that", it.name));
+        }
+        let root = root.to_string_lossy().into_owned();
+        let state = self.store.data();
+        let mut kinds = it.projects.iter();
+        if !kinds.any(|kind| state.projects.contains(&(root.clone(), kind.clone()))) {
+            return Err(format!("{} records nothing in {root}", it.name));
+        }
+        if state.elsewhere.contains_key(&root) {
+            return Err("programs on another machine cannot be profiled yet".into());
+        }
+        let folder = tempfile::Builder::new().prefix("xmide-profile-").tempdir();
+        let folder =
+            folder.map_err(|error| format!("cannot make a folder for the profile: {error}"))?;
+        let path = folder.path().to_string_lossy().into_owned();
+        let unit = match measure {
+            Measure::Cpu => Unit::Microseconds,
+            Measure::Memory => Unit::Bytes,
+        };
+        let said = Builder::new(unit);
+        let recording = Recording { folder, said };
+        self.store.data_mut().profiles.insert(id, recording);
+        Ok((root, path))
+    }
+
+    /// Tells the plugin that no more is to be recorded of a profile: what there is until then
+    /// still reaches the handler, and so does the error if the plugin fails here. Does nothing
+    /// for a profile that is over.
+    pub fn stop_profile(&mut self, id: ProfileId) {
+        if self.store.data().profiles.contains_key(&id) {
+            let _ = self.call(|exports, store| exports.call_stop_profile(store, id));
+        }
+    }
+
     /// Asks the plugin, a provider of source control, to look after the repository in the
     /// folder `root`, which holds `marker`, as `repository`: an id of the caller's that it
     /// does not use again for this plugin. From now until [`Plugin::close_repository`] what
@@ -1980,6 +2189,7 @@ impl Plugin {
             self.failure = Some(error.to_string());
             // Nobody is left to run them for.
             self.store.data().sidecars.kill_all();
+            self.store.data_mut().fail_profiles(&error.to_string());
             error
         })
     }

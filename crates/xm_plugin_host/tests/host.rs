@@ -18,8 +18,9 @@ use common::{WASM, fixture_folder, fixture_folder_of, folder_with_manifest};
 use xm_plugin_api::{MANIFEST_FILE, SettingValue};
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, HostHandler, Limits, LogLevel, MessageLevel, OutputStream,
-    Plugin, PluginError, PluginHost, ProgressChange, TextEdit,
+    Plugin, PluginError, PluginHost, ProfileResult, ProgressChange, TextEdit,
     decorations::DecorationSet,
+    profiling::Measure,
     run::RunConfiguration,
     run::RunDebug,
     scm::{ChangeGroup, Repository},
@@ -221,6 +222,21 @@ impl HostHandler for Recorder {
             .lock()
             .unwrap()
             .push(format!("{plugin_id} run {run} finished"));
+    }
+
+    fn finish_profile(&mut self, plugin_id: &str, profile: u64, result: ProfileResult) {
+        let result = result.map(|profile| {
+            let functions = profile.functions().iter();
+            let functions = functions.map(|it| {
+                let (name, line) = (&it.frame.name, it.frame.line);
+                format!("{name}:{line:?} {}/{}", it.own, it.total)
+            });
+            let functions: Vec<_> = functions.collect();
+            let (total, unit) = (profile.total(), profile.unit());
+            format!("{total} {unit:?}: {}", functions.join(", "))
+        });
+        let line = format!("{plugin_id} profile {profile}: {result:?}");
+        self.0.lock().unwrap().push(line);
     }
 
     fn open_tab(&mut self, plugin_id: &str, instance: u64, title: &str, tree: view::Tree) {
@@ -1085,6 +1101,103 @@ fn a_plugin_is_asked_what_can_be_run_in_a_project() {
          shuffle (Shuffle): bin/shuffle [] in Some(\"/cards/tools\") with []",
     ];
     assert_eq!(recorder.calls()[start..], expected);
+}
+
+#[test]
+fn a_plugin_records_what_a_run_configuration_does() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.activate().unwrap();
+    let cards = Path::new("/cards");
+    let runs = |id: &str| RunConfiguration {
+        id: id.into(),
+        label: id.into(),
+        program: "deal".into(),
+        args: Vec::new(),
+        cwd: None,
+        env: Vec::new(),
+        debug: None,
+    };
+    let start = |plugin: &mut Plugin, id, what| {
+        plugin.start_profile(id, "counter", Measure::Cpu, cards, runs(what));
+    };
+    let last = || recorder.calls().last().unwrap().clone();
+
+    // Only what its manifest says, and where it was asked what can be run: the plugin is not
+    // called.
+    start(&mut plugin, 1, "deal");
+    let refused = "xmide.hello profile 1: Err(\"Card counter records nothing in /cards\")";
+    assert_eq!(last(), refused);
+    plugin.discover_run_configurations(cards, "cards").unwrap();
+    plugin.start_profile(2, "counter", Measure::Memory, cards, runs("deal"));
+    let refused = "xmide.hello profile 2: Err(\"Card counter does not measure that\")";
+    assert_eq!(last(), refused);
+    plugin.start_profile(3, "timer", Measure::Cpu, cards, runs("deal"));
+    let refused = "xmide.hello profile 3: Err(\"plugin xmide.hello has no profiler timer\")";
+    assert_eq!(last(), refused);
+
+    // What it says is one profile; what is wrong in it is refused, and so is what comes late.
+    let before = recorder.calls().len();
+    start(&mut plugin, 4, "deal");
+    let expected = [
+        "xmide.hello log LogLevel::Debug: Ok(()) Err(\"there is no frame 7\")",
+        "xmide.hello profile 4: Ok(\"8 Microseconds: main:None 0/8, deal:Some(4) 3/8, \
+         shuffle:None 5/5\")",
+        "xmide.hello log LogLevel::Debug: Err(\"there is no such profile, or it is over\")",
+    ];
+    assert_eq!(recorder.calls()[before + 1..], expected);
+
+    // One that goes on until it is stopped has a folder for its files, which it can read, also
+    // one larger than those of a project, and which goes with it.
+    let folder_of = |line: &str| PathBuf::from(line.rsplit_once(" into ").unwrap().1);
+    start(&mut plugin, 5, "shuffle");
+    let folder = folder_of(&last());
+    assert!(folder.is_dir());
+    let comment = "x".repeat(9 * 1024 * 1024);
+    let stacks = format!("#{comment}\nmain;shuffle 1000");
+    fs::write(folder.join("stacks.txt"), stacks).unwrap();
+    start(&mut plugin, 6, "shuffle");
+    let other = folder_of(&last());
+    plugin.stop_profile(5);
+    let stopped = "xmide.hello profile 5: Ok(\"1000 Microseconds: main:None 0/1000, \
+                   shuffle:None 1000/1000\")";
+    assert_eq!(last(), stopped);
+    assert!(!folder.exists() && other.exists());
+    // It is over: stopped again, nothing happens.
+    let before = recorder.calls().len();
+    plugin.stop_profile(5);
+    assert_eq!(recorder.calls().len(), before);
+
+    // It says why it cannot; and if it fails, or is unloaded, nothing is left without an end.
+    start(&mut plugin, 7, "score");
+    let refused = "xmide.hello profile 7: Err(\"only cards are counted\")";
+    assert_eq!(last(), refused);
+    start(&mut plugin, 8, "crash");
+    let calls = recorder.calls();
+    let mut ended = calls[calls.len() - 2..].to_vec();
+    ended.sort_unstable();
+    assert!(
+        ended[0].starts_with("xmide.hello profile 6: Err("),
+        "{ended:?}"
+    );
+    assert!(
+        ended[1].starts_with("xmide.hello profile 8: Err("),
+        "{ended:?}"
+    );
+    assert!(!other.exists());
+    start(&mut plugin, 9, "deal");
+    assert!(
+        last().starts_with("xmide.hello profile 9: Err("),
+        "{}",
+        last()
+    );
+
+    let (mut plugin, recorder) = load_fixture();
+    plugin.discover_run_configurations(cards, "cards").unwrap();
+    start(&mut plugin, 1, "shuffle");
+    let before = recorder.calls().len();
+    drop(plugin);
+    let expected = "xmide.hello profile 1: Err(\"the plugin that recorded it was stopped\")";
+    assert_eq!(recorder.calls()[before..], [expected]);
 }
 
 #[test]

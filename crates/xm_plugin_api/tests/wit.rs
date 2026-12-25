@@ -76,6 +76,8 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "debug-test",
             "cancel-test-run",
             "discover-run-configurations",
+            "start-profile",
+            "stop-profile",
             "handle-project-closed",
             "open-repository",
             "close-repository",
@@ -185,6 +187,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             .any(|key| *key == WorldKey::Interface(package.interfaces["run"])),
         "the plugin world imports the run interface"
     );
+
+    let profiling = &resolve.interfaces[package.interfaces["profiling"]];
+    let functions: Vec<&str> = profiling.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["add-frames", "add-samples", "finish", "fail"]);
 
     let servers = &resolve.interfaces[package.interfaces["language-servers"]];
     let functions: Vec<&str> = servers.functions.keys().map(String::as_str).collect();

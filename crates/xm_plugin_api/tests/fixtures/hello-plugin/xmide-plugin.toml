@@ -182,6 +182,13 @@ coverage = true
 [contributes.run]
 projects = ["cards"]
 
+# And recorded: where the time of a program about cards goes.
+[[contributes.profilers]]
+id = "counter"
+name = "Card counter"
+projects = ["cards"]
+measures = ["cpu"]
+
 # A folder that holds a .deck is a deck of cards, with a history: a repository.
 [contributes.scm]
 name = "Decks"

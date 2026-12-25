@@ -75,6 +75,8 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "debug-test",
             "cancel-test-run",
             "discover-run-configurations",
+            "start-profile",
+            "stop-profile",
             "handle-project-closed",
             "open-repository",
             "close-repository",

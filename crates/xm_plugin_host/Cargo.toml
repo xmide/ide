@@ -11,10 +11,12 @@ ignore.workspace = true
 image.workspace = true
 resvg.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 xm_plugin_api.workspace = true
 xm_process.workspace = true
+xm_profile.workspace = true
 xm_project.workspace = true
 
 [dev-dependencies]

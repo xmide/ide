@@ -3,8 +3,9 @@
 ///
 /// `root` is in both functions the folder of a project the IDE asked the plugin about, with
 /// `discover-tests` or `discover-run-configurations`, as it was given there, until
-/// `handle-project-closed`: for any other they return an error. They need no capability. They are of what is on disk, not of text
-/// being edited.
+/// `handle-project-closed`: for any other they return an error. It can also be the folder of a
+/// profile that is being recorded (`profiling`). They need no capability. They are of what is on
+/// disk, not of text being edited.
 ///
 /// A project may be on another machine: they are answered there, under the same limits, and
 /// return an error while it is not connected (decision-73).
@@ -30,6 +31,6 @@ interface files {
 
     /// What is in the file at `path`, from the root as in `file-info`; it need not be in the
     /// list. Returns an error if it is not there, is outside the root, also through a link, or
-    /// is larger than 8 MiB.
+    /// is larger than 8 MiB (128 MiB in the folder of a profile).
     read-file: func(root: string, path: string) -> result<list<u8>, string>;
 }

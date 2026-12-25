@@ -35,6 +35,7 @@ use decorations::DocumentId;
 use editor::{InstanceId, Request};
 use language_servers::CommandOutcome;
 use process::{OutputStream, ProcessId};
+use profiling::{ProfileId, ProfileRequest};
 use scm::RepositoryId;
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
@@ -161,6 +162,19 @@ pub trait Plugin {
     /// [`set_configurations`](run::set_configurations), now or later.
     fn discover_run_configurations(root: String, project: String) {}
 
+    /// Asks for the program of a run configuration to be recorded with one of the plugin's
+    /// profilers. What was recorded is said with [`add_frames`](profiling::add_frames) and
+    /// [`add_samples`](profiling::add_samples), and every profile has to be ended with
+    /// [`finish`](profiling::finish) or [`fail`](profiling::fail), which is all that is done by
+    /// default.
+    fn start_profile(profile: ProfileId, request: ProfileRequest) {
+        profiling::fail(profile, "the plugin records nothing");
+    }
+
+    /// The user wants no more recorded: the program is ended, and what there is until then is
+    /// said. The profile still has to be ended.
+    fn stop_profile(profile: ProfileId) {}
+
     /// Asks the plugin, a provider of source control, to look after the repository in the
     /// folder `root`, which holds `marker`. What it is and what changed in it are said with
     /// [`set_repository`](scm::set_repository) and [`set_changes`](scm::set_changes), now and
@@ -285,6 +299,14 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::discover_run_configurations(root, project)
     }
 
+    fn start_profile(profile: ProfileId, request: ProfileRequest) {
+        <P as Plugin>::start_profile(profile, request)
+    }
+
+    fn stop_profile(profile: ProfileId) {
+        <P as Plugin>::stop_profile(profile)
+    }
+
     fn handle_project_closed(root: String, project: String) {
         <P as Plugin>::handle_project_closed(root, project)
     }
@@ -379,6 +401,13 @@ pub mod tests {
 pub mod run {
     pub use super::bindings::xmide::plugin::run::{
         BuildStep, DebugRequest, RunConfiguration, RunDebug, set_configurations,
+    };
+}
+
+/// What the plugin's profilers record: the `profiling` interface.
+pub mod profiling {
+    pub use super::bindings::xmide::plugin::profiling::{
+        Frame, Measure, ProfileId, ProfileRequest, Sample, add_frames, add_samples, fail, finish,
     };
 }
 

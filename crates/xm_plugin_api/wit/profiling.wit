@@ -1,0 +1,81 @@
+/// Profiles: where a program spends its time or its memory, as a plugin has it recorded
+/// (decision-92). The IDE owns the profile and what is shown of it; the plugin knows the
+/// profiler of its language: how a program is started under it, and how to read what it
+/// writes.
+///
+/// The manifest's `contributes.profilers` say what the plugin can record and in which kinds of
+/// project. The IDE asks with `start-profile` of the `plugin` world for the program of a run
+/// configuration; the plugin starts it with the `process` interface, and when it ended says
+/// here what was recorded, in as many calls as it likes, and then `finish`, or `fail`. What it
+/// says of a profile it was not asked for, or that is over, is dropped or an error.
+interface profiling {
+    use run.{run-configuration};
+
+    /// Names one profile the IDE asked for. Never reused.
+    type profile-id = u64;
+
+    /// What is measured, and so what the weight of a sample is.
+    enum measure {
+        /// Where the time goes: weights are microseconds.
+        cpu,
+        /// Where memory is taken: weights are bytes.
+        memory,
+    }
+
+    record profile-request {
+        /// The id of the profiler, as written in the manifest.
+        profiler: string,
+        /// One of those the manifest says for it.
+        measure: measure,
+        /// The folder of the project, as an absolute path, as it was given in
+        /// `discover-run-configurations`.
+        root: string,
+        /// What is to be recorded: one the plugin gave with `set-configurations`, or another
+        /// of the same project, such as one the user wrote.
+        configuration: run-configuration,
+        /// An empty folder for what the profiler writes, as an absolute path. Until the
+        /// profile is over the functions of the `files` interface take it as a `root`, and
+        /// read files of up to 128 MiB in it; after that it is deleted, so the profiler has
+        /// to have ended.
+        folder: string,
+    }
+
+    /// A place in a stack.
+    record frame {
+        /// The function, as the user reads it: without what a compiler added to its name.
+        name: string,
+        /// The library or package it is in, if that is known.
+        module: option<string>,
+        /// Its source, as an absolute path, if that is known.
+        file: option<string>,
+        /// A line of the function in `file`; the first is 0. Where it starts, or a line of it
+        /// that ran if the profiler says only that.
+        line: option<u32>,
+    }
+
+    /// The program was found `weight` at `stack`.
+    record sample {
+        /// The frames by their index, the outermost first.
+        stack: list<u32>,
+        weight: u64,
+    }
+
+    /// Adds frames to a profile, for its samples to name. Returns the index of the first; the
+    /// others follow it. Those of the same name, module and file are the same function. An
+    /// error if they are too many, more than a million, or the profile is over.
+    add-frames: func(profile: profile-id, frames: list<frame>) -> result<u32, string>;
+
+    /// Adds samples to a profile. The order does not matter, and the same stack may come many
+    /// times. An error at the first one that names a frame that was not added, or if the
+    /// stacks are too many and too different: those before it are counted and those after it
+    /// are not. Also an error if the profile is over. The time this takes counts as that of
+    /// the `files` interface does, and not in the budget of the call it is made in. A call
+    /// takes at most 128 MiB: many samples are said some thousands at a time.
+    add-samples: func(profile: profile-id, samples: list<sample>) -> result<_, string>;
+
+    /// The profile is said: the IDE shows it.
+    finish: func(profile: profile-id);
+
+    /// There is no profile: `message` tells the user why.
+    fail: func(profile: profile-id, message: string);
+}

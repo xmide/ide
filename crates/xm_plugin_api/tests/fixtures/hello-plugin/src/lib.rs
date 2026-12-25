@@ -23,6 +23,7 @@ use xm_plugin_api::guest::{
     files,
     language_servers::{self, CommandOutcome, Locations},
     process::{self, OutputStream, ProcessId, SpawnOptions},
+    profiling::{self, Frame, ProfileId, ProfileRequest, Sample},
     run::{self, BuildStep, DebugRequest, RunConfiguration, RunDebug},
     scm::{
         self, ChangeGroup, ChangedFile, FileState, Head, Repository, RepositoryId, RepositoryKind,
@@ -376,6 +377,34 @@ fn probe_sandbox() -> Result<(), String> {
 
 /// The count on the badges of the views.
 static BADGE: Mutex<u32> = Mutex::new(0);
+
+/// The profiles being recorded, each with the folder of its files.
+static PROFILES: Mutex<Vec<(ProfileId, String)>> = Mutex::new(Vec::new());
+
+/// Says a profile written as profilers often do, a line for each stack: `main;deal 42`. A name
+/// may have the line it is at after a colon; `#` starts a comment.
+fn say_profile(profile: ProfileId, stacks: &str) -> Result<(), String> {
+    for line in stacks.lines().filter(|line| !line.starts_with('#')) {
+        let (stack, weight) = line.rsplit_once(' ').ok_or("a line without a weight")?;
+        let frames = stack.split(';').map(|name| {
+            let (name, line) = name.split_once(':').unwrap_or((name, ""));
+            Frame {
+                name: name.into(),
+                module: Some("cards".into()),
+                file: Some("/cards/deck.card".into()),
+                line: line.parse().ok(),
+            }
+        });
+        let frames: Vec<_> = frames.collect();
+        let first = profiling::add_frames(profile, &frames)?;
+        let sample = Sample {
+            stack: (first..).take(frames.len()).collect(),
+            weight: weight.parse().map_err(|_| "a weight that is no number")?,
+        };
+        profiling::add_samples(profile, &[sample])?;
+    }
+    Ok(())
+}
 
 struct Hello;
 
@@ -1091,6 +1120,47 @@ impl Plugin for Hello {
         // Said too late: the IDE has closed it already.
         report_deck(repository, &root, ".deck");
         guest::show_message(MessageLevel::Info, &format!("Closed the deck in {root}"));
+    }
+
+    /// The first configuration is recorded at once. The second goes on until it is stopped, and
+    /// what was recorded is then in its folder. Others fail, one of them badly.
+    fn start_profile(profile: ProfileId, request: ProfileRequest) {
+        let (what, folder) = (&request.configuration, request.folder);
+        let line = format!("records {} with {} into {folder}", what.id, request.profiler);
+        guest::log(LogLevel::Debug, &line);
+        match what.id.as_str() {
+            "deal" => {
+                // A frame that was not added is refused, and what came before it counts.
+                let wrong = Sample {
+                    stack: vec![7],
+                    weight: 1,
+                };
+                let said = say_profile(profile, "main;deal:7 3\nmain;deal:4;shuffle 5");
+                let refused = profiling::add_samples(profile, &[wrong]);
+                guest::log(LogLevel::Debug, &format!("{said:?} {refused:?}"));
+                profiling::finish(profile);
+                // It is over: nothing more is taken.
+                let late = say_profile(profile, "main 100");
+                guest::log(LogLevel::Debug, &format!("{late:?}"));
+            }
+            "shuffle" => PROFILES.lock().unwrap().push((profile, folder)),
+            "crash" => panic!("the profiler panics"),
+            _ => profiling::fail(profile, "only cards are counted"),
+        }
+    }
+
+    fn stop_profile(profile: ProfileId) {
+        let mut profiles = PROFILES.lock().unwrap();
+        let Some(at) = profiles.iter().position(|(id, _)| *id == profile) else {
+            return;
+        };
+        let (_, folder) = profiles.remove(at);
+        let said = files::read_file(&folder, "stacks.txt")
+            .and_then(|stacks| say_profile(profile, &String::from_utf8_lossy(&stacks)));
+        match said {
+            Ok(()) => profiling::finish(profile),
+            Err(error) => profiling::fail(profile, &error),
+        }
     }
 
     /// A project of cards can be dealt and shuffled.
