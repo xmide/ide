@@ -265,21 +265,33 @@ impl Document {
 }
 
 /// An arrow head to the right in a square of `size`, with its middle, which is a third of
-/// the way from its back to its tip, in that of the square.
-fn arrow(size: Pixels, color: gpui::Hsla, outline: bool) -> impl IntoElement {
+/// the way from its back to its tip, in that of the square. With a `rim`, on that colour, which
+/// goes round it.
+fn arrow(
+    size: Pixels,
+    color: gpui::Hsla,
+    outline: bool,
+    rim: Option<gpui::Hsla>,
+) -> impl IntoElement {
     let paint = move |bounds: gpui::Bounds<Pixels>, _, window: &mut Window, _: &mut gpui::App| {
-        let mut path = match outline {
-            true => PathBuilder::stroke(px(1.0)),
-            false => PathBuilder::fill(),
-        };
         let (middle, width) = (bounds.center(), size * 0.9);
         let back = middle.x - width / 3.0;
-        path.move_to(point(back, middle.y - size / 2.0));
-        path.line_to(point(middle.x + width * 2.0 / 3.0, middle.y));
-        path.line_to(point(back, middle.y + size / 2.0));
-        path.close();
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
+        let mut draw = |mut path: PathBuilder, color| {
+            path.move_to(point(back, middle.y - size / 2.0));
+            path.line_to(point(middle.x + width * 2.0 / 3.0, middle.y));
+            path.line_to(point(back, middle.y + size / 2.0));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        };
+        if let Some(rim) = rim {
+            draw(PathBuilder::stroke(px(2.0)), rim);
+            draw(PathBuilder::fill(), rim);
+        }
+        match outline {
+            true => draw(PathBuilder::stroke(px(1.0)), color),
+            false => draw(PathBuilder::fill(), color),
         }
     };
     canvas(|_, _, _| (), paint).size(size).flex_none()
@@ -290,11 +302,13 @@ fn icon(look: &MarkerLook, ghost: bool, size: Pixels, colors: &ThemeColors) -> D
     let color = look.color.resolve(colors);
     let color = if ghost { color.opacity(0.4) } else { color };
     let shape = div().size(size).flex_none().rounded_full();
+    // Over another marker, whose colour may be close to its own.
+    let rim = (size == OVER_SIZE).then_some(colors.editor_background);
     match &look.icon {
         MarkerIcon::Dot => shape.bg(color),
         MarkerIcon::Ring => shape.border_1().border_color(color),
-        MarkerIcon::Arrow => div().child(arrow(size, color, false)),
-        MarkerIcon::ArrowOutline => div().child(arrow(size, color, true)),
+        MarkerIcon::Arrow => div().child(arrow(size, color, false, rim)),
+        MarkerIcon::ArrowOutline => div().child(arrow(size, color, true, rim)),
         MarkerIcon::Glyph(glyph) => {
             let glyph = div().text_color(color).child(glyph.clone());
             // Alone it is as big as the text.
