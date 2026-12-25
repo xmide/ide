@@ -9748,7 +9748,10 @@ fn the_message_of_a_problem_is_after_its_line_as_the_setting_says(cx: &mut TestA
         editor.read_with(cx, |editor, cx| {
             let document = editor.document().read(cx);
             let texts = document.line_texts(&crate::line_messages::owner()).iter();
-            let texts = texts.map(|it| (it.line, it.text.to_string(), it.color, it.at_cursor));
+            let texts = texts.map(|it| {
+                let at_cursor = it.shown == xm_editor::ShownAt::Cursor;
+                (it.line, it.text.to_string(), it.color, at_cursor)
+            });
             texts.collect::<Vec<_>>()
         })
     };
@@ -14807,7 +14810,7 @@ fn decorators_are_told_of_their_open_files_and_draw_on_the_version_they_saw(
         color: None,
         hover: None,
         action: action.map(Into::into),
-        at_cursor: false,
+        shown: xm_editor::ShownAt::EveryLine,
     };
     let set = |cx: &mut gpui::VisualTestContext, version: u64| {
         let range = |range| RangeDecoration {

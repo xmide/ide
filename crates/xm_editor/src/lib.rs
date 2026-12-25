@@ -70,7 +70,7 @@ pub use comment::CommentMarkers;
 pub use comparison::{ComparedLines, Comparison, DrawnRows, same_lines};
 pub use completion::Completion;
 pub use decorations::{
-    DecorationClicked, DecorationOwner, InlineText, LineText, RangeDecoration, RangeStyle,
+    DecorationClicked, DecorationOwner, InlineText, LineText, RangeDecoration, RangeStyle, ShownAt,
     TextAbove,
 };
 pub use document::{Change, Document, DocumentEvent};

@@ -210,7 +210,7 @@ fn show(document: &mut Document, found: &[Conflict], cx: &mut Context<Document>)
         color: None,
         hover: None,
         action: None,
-        at_cursor: false,
+        shown: xm_editor::ShownAt::EveryLine,
     };
     let names = found
         .iter()

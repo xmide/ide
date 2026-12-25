@@ -53,9 +53,13 @@ impl Document {
     }
 }
 
-/// Moves `lines` to where they went when `changes`, made one after another, turned the text
-/// `old` into `new`.
-pub(crate) fn follow(lines: &mut [ChangedLines], old: &Buffer, changes: &[Change], new: &Buffer) {
+/// Where a line starts when `changes`, made one after another, turned the text `old` into
+/// `new`; the end of the text for one after the last. As [`line_after`], for many lines.
+pub(crate) fn lines_after(
+    old: &Buffer,
+    changes: &[Change],
+    new: &Buffer,
+) -> impl Fn(usize) -> usize {
     // What is before all the changes, and how much is after them all: nearly every line is in
     // one or the other, and there can be thousands to move with each key.
     let (mut before, mut after, mut len) = (old.len(), old.len(), old.len());
@@ -70,13 +74,18 @@ pub(crate) fn follow(lines: &mut [ChangedLines], old: &Buffer, changes: &[Change
         at.map_or(0, |at| at.line + usize::from(at.column > 0))
     };
     let (before, after) = (first_from(before), first_from(old.len() - after));
-    // Where a line starts now, or the end of the text.
-    let moved = |line: usize| match line {
+    move |line: usize| match line {
         _ if line >= old.line_count() => new.line_count(),
         _ if line < before => line,
         _ if line >= after => line + new.line_count() - old.line_count(),
         _ => line_after(line, old, changes, new),
-    };
+    }
+}
+
+/// Moves `lines` to where they went when `changes`, made one after another, turned the text
+/// `old` into `new`.
+pub(crate) fn follow(lines: &mut [ChangedLines], old: &Buffer, changes: &[Change], new: &Buffer) {
+    let moved = lines_after(old, changes, new);
     for it in lines {
         let start = moved(it.lines.start);
         // By the last of them: a line put after it is not one of them yet.

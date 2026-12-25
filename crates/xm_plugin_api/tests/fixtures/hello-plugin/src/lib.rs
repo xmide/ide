@@ -1086,11 +1086,12 @@ impl Plugin for Hello {
         guest::log(LogLevel::Debug, &message);
     }
 
-    /// Decorates a greeting card: its first word, how long it is after its first line, and
-    /// a marker by that line. An empty card has nothing to decorate.
+    /// Decorates a greeting card: its first word, how long it is after its first line, who wrote
+    /// each and a marker by the first. An empty card has nothing to decorate.
     fn handle_document_text(document: DocumentId, version: u64, text: String) {
         if text.is_empty() {
             decorations::clear(document, "card");
+            decorations::clear(document, "authors");
             return;
         }
         let word = text.find(char::is_whitespace).unwrap_or(text.len());
@@ -1112,6 +1113,7 @@ impl Plugin for Hello {
                 color: None,
                 hover: None,
                 action: Some("count".into()),
+                only_at_cursor: false,
             }],
             inline_texts: Vec::new(),
             gutter_markers: vec![GutterMarker {
@@ -1123,6 +1125,23 @@ impl Plugin for Hello {
             }],
         };
         decorations::set(document, version, "card", &set);
+
+        // Who wrote each line is said where the cursor is.
+        let authors = (0..text.lines().count()).map(|line| LineText {
+            line: line as u32,
+            text: if line % 2 == 0 { "Alice" } else { "Bob" }.into(),
+            color: None,
+            hover: Some("Wrote this line".into()),
+            action: None,
+            only_at_cursor: true,
+        });
+        let set = DecorationSet {
+            ranges: Vec::new(),
+            line_texts: authors.collect(),
+            inline_texts: Vec::new(),
+            gutter_markers: Vec::new(),
+        };
+        decorations::set(document, version, "authors", &set);
     }
 
     fn handle_document_visible(document: DocumentId, first: u32, last: u32) {

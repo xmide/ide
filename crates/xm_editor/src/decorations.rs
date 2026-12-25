@@ -35,7 +35,8 @@ use xm_theme::Color;
 use crate::display::{line_parts, merged_runs};
 use crate::document::{Change, Document, DocumentEvent};
 use crate::editor::Editor;
-use crate::markers::{line_after, line_start_after};
+use crate::line_changes::lines_after;
+use crate::markers::line_start_after;
 
 /// A feature that decorates text. Where two owners style the same text, the one that is
 /// later by `order`, then by `name`, is drawn over the other.
@@ -97,8 +98,18 @@ pub struct LineText {
     pub hover: Option<SharedString>,
     /// Makes the text something to click: see [`DecorationClicked`].
     pub action: Option<SharedString>,
-    /// Drawn only while a cursor is on the line. Each editor of the document goes by its own.
-    pub at_cursor: bool,
+    pub shown: ShownAt,
+}
+
+/// Where a text after a line is drawn. Each editor of the document goes by its own cursors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShownAt {
+    #[default]
+    EveryLine,
+    /// Only while a cursor is on its line.
+    Cursor,
+    /// Only while a cursor is on its line and nothing is selected there.
+    BareCursor,
 }
 
 /// A text drawn inside a line, before the character at `offset` (in bytes of the buffer),
@@ -154,7 +165,7 @@ impl Decorations {
     /// The texts after lines that are always shown, in no order.
     pub(crate) fn all_after(&self) -> impl Iterator<Item = &LineText> {
         let texts = self.line_texts.values().flatten();
-        texts.filter(|text| !text.at_cursor)
+        texts.filter(|text| text.shown == ShownAt::EveryLine)
     }
 
     /// The lines that have texts above them, in order.
@@ -276,18 +287,21 @@ impl Decorations {
             });
         }
         self.inline_texts.retain(|_, texts| !texts.is_empty());
-        // A text above a line goes with the start of its line too; those of lines that
-        // became one are all above it.
-        for texts in self.texts_above.values_mut() {
-            for text in texts.iter_mut() {
-                text.line = line_after(text.line, old, changes, new);
+        if !self.texts_above.is_empty() || !self.line_texts.is_empty() {
+            let line_after = lines_after(old, changes, new);
+            // A text above a line goes with the start of its line too; those of lines that
+            // became one are all above it.
+            for texts in self.texts_above.values_mut() {
+                for text in texts.iter_mut() {
+                    text.line = line_after(text.line);
+                }
             }
-        }
-        for texts in self.line_texts.values_mut() {
-            for text in texts.iter_mut() {
-                text.line = line_after(text.line, old, changes, new);
+            for texts in self.line_texts.values_mut() {
+                for text in texts.iter_mut() {
+                    text.line = line_after(text.line);
+                }
+                texts.dedup_by_key(|text| text.line);
             }
-            texts.dedup_by_key(|text| text.line);
         }
         for decorations in self.sets.values_mut() {
             for decoration in decorations.iter_mut() {
@@ -341,15 +355,28 @@ impl Editor {
         decorations: &'a Decorations,
         line: usize,
     ) -> impl Iterator<Item = (&'a DecorationOwner, &'a LineText)> {
+        let buffer = self.buffer();
+        let start = buffer.point_to_offset(xm_text::Point { line, column: 0 });
+        let (start, end) = match (start, buffer.line_len(line)) {
+            (Ok(start), Ok(len)) => (start, start + len),
+            _ => (1, 0),
+        };
+        // Whether a cursor is on the line, and whether something is selected there. By the
+        // bytes: there may be thousands of them.
         let has_cursor = move || {
-            let mut heads = self.selections.iter().map(|selection| selection.head());
-            heads.any(|head| {
-                let place = self.buffer().offset_to_point(head);
-                place.is_ok_and(|place| place.line == line)
-            })
+            let mut heads = self.selections.iter().map(|it| it.head());
+            heads.any(|head| start <= head && head <= end)
+        };
+        let has_selected = move || {
+            let mut selections = self.selections.iter().map(|it| it.range());
+            selections.any(|it| !it.is_empty() && it.start <= end && it.end >= start)
         };
         let texts = decorations.texts_after(line);
-        texts.filter(move |(_, text)| !text.at_cursor || has_cursor())
+        texts.filter(move |(_, text)| match text.shown {
+            ShownAt::EveryLine => true,
+            ShownAt::Cursor => has_cursor(),
+            ShownAt::BareCursor => has_cursor() && !has_selected(),
+        })
     }
 }
 
@@ -707,7 +734,7 @@ mod tests {
             color: None,
             hover: None,
             action: None,
-            at_cursor: false,
+            shown: ShownAt::EveryLine,
         };
         document.update(cx, |document, cx| {
             // Sorted, one per line, and none past the last line.
@@ -814,7 +841,10 @@ mod tests {
             hover: None,
             action: None,
             // Line 1 has one for any cursor.
-            at_cursor: line != 1,
+            shown: match line {
+                1 => ShownAt::EveryLine,
+                _ => ShownAt::Cursor,
+            },
         };
         let document = editor.read_with(cx, |editor, _| editor.document().clone());
         document.update(cx, |document, cx| {
@@ -853,6 +883,27 @@ mod tests {
         };
         assert_eq!(lines(&editor, cx), [1, 2]);
         assert_eq!(lines(&other, cx), [0, 1]);
+
+        // One that is only for a cursor with which nothing is selected.
+        document.update(cx, |document, cx| {
+            let texts = (0..3).map(|line| LineText {
+                shown: ShownAt::BareCursor,
+                ..text(line)
+            });
+            document.set_line_texts(owner(0, "problems"), texts.collect(), cx)
+        });
+        assert_eq!(drawn(cx), [2]);
+        select(from(9, 13), cx);
+        assert!(drawn(cx).is_empty());
+        let mut several = from(0, 2);
+        several.add(xm_text::Selection::new(5, 5));
+        select(several, cx);
+        assert_eq!(drawn(cx), [1]);
+        // Nor where another cursor has something selected.
+        let mut several = from(0, 2);
+        several.add(xm_text::Selection::new(3, 3));
+        select(several, cx);
+        assert!(drawn(cx).is_empty());
     }
 
     fn inline(offset: usize, text: &'static str) -> InlineText {
@@ -1003,7 +1054,7 @@ mod tests {
                 color: None,
                 hover,
                 action,
-                at_cursor: false,
+                shown: ShownAt::EveryLine,
             };
             let texts = vec![
                 after(0, "Ana", said("3 days ago"), None),
@@ -1397,7 +1448,10 @@ mod tests {
             color: None,
             hover: Some("more about it".into()),
             action: None,
-            at_cursor,
+            shown: match at_cursor {
+                true => ShownAt::Cursor,
+                false => ShownAt::EveryLine,
+            },
         };
         let problems = owner(0, "problems");
         let document = editor.read_with(cx, |editor, _| editor.document().clone());

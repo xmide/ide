@@ -73,7 +73,8 @@ interface decorations {
     }
 
     /// Text drawn after the end of a line (the first line is 0). It is not part of the
-    /// file: the cursor never enters it and it is not copied or searched.
+    /// file: the cursor never enters it and it is not copied or searched. A set has one for a
+    /// line; what is to stand beside it is in another set.
     record line-text {
         line: u32,
         text: string,
@@ -84,6 +85,11 @@ interface decorations {
         /// Makes it something to click: the plugin is told with `handle-document-action`,
         /// which is given this text back.
         action: option<string>,
+        /// It is shown only while a cursor is on the line and nothing is selected there, in
+        /// each editor by its own cursors. The plugin gives such texts for all the lines it has
+        /// one for, and is not called when the cursor moves. It is cut where the line has no
+        /// room for it.
+        only-at-cursor: bool,
     }
 
     /// Text drawn inside a line, in front of the character at `offset`. Not part of the

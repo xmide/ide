@@ -1588,7 +1588,11 @@ text that has changed since is dropped, as the newer text is on its way. Between
 the IDE moves the decorations with the edits. A colour is one of the theme (`Theme`), which
 follows light and dark, or a fixed one (`Rgba(0xRRGGBBAA)`). A line text, an inline text or
 a gutter marker with an `action` can be clicked: the plugin is told with
-`handle_document_action(document, action)`. `decorations::clear(document, name)` takes a set
+`handle_document_action(document, action)`. A line text with `only_at_cursor` is shown only on
+the line of the cursor, while nothing is selected there (decision-103): the plugin gives one for
+each line it has something to say of, as who wrote it, and is not called when the cursor moves.
+A set has one text for a line: what is to stand beside another is in a set of its own.
+`decorations::clear(document, name)` takes a set
 away.
 
 ## What a plugin can call

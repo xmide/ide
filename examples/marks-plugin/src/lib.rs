@@ -49,6 +49,7 @@ fn word_counts(text: &str) -> Vec<LineText> {
             words => format!("{words} words"),
         };
         Some(LineText {
+            only_at_cursor: false,
             line: line as u32,
             text,
             // Muted, as the theme has it.

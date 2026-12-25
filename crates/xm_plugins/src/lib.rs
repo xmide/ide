@@ -3603,6 +3603,7 @@ mod tests {
                 color: None,
                 hover: None,
                 action: Some("who".into()),
+                only_at_cursor: true,
             }],
             inline_texts: vec![wit::InlineText {
                 offset: 7,
@@ -3637,6 +3638,7 @@ mod tests {
             (3, "Ana", None)
         );
         assert_eq!(after.action, Some("who".into()));
+        assert_eq!(after.shown, xm_editor::ShownAt::BareCursor);
         let inline = &taken.inline_texts[0];
         assert_eq!((inline.offset, inline.text.as_ref()), (7, ": i32"));
         assert_eq!(inline.color, Some(Color::Muted));

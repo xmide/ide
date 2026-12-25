@@ -315,6 +315,11 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                 && decorations.line_texts[0].text == "11 bytes"
                 && decorations.gutter_markers.len() == 1
     ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsSet { version: 9, name, decorations, .. }
+            if name == "authors" && decorations.line_texts[0].only_at_cursor
+    ));
     runtime.send_document_visible("xmide.hello", 3, (0, 0));
     assert!(matches!(
         next(&events),
@@ -329,6 +334,10 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
     assert!(matches!(
         next(&events),
         PluginEvent::DecorationsCleared { document: 3, name, .. } if name == "card"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsCleared { document: 3, name, .. } if name == "authors"
     ));
     runtime.close_document("xmide.hello", 3);
     assert!(matches!(
@@ -1013,8 +1022,16 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
     ));
     assert!(matches!(
         next(&events),
+        PluginEvent::DecorationsSet { name, .. } if name == "authors"
+    ));
+    assert!(matches!(
+        next(&events),
         PluginEvent::DecorationsSet { document: 3, version: 3, decorations, .. }
             if decorations.line_texts[0].text == "3 bytes"
+    ));
+    assert!(matches!(
+        next(&events),
+        PluginEvent::DecorationsSet { name, .. } if name == "authors"
     ));
     assert!(matches!(
         next(&events),

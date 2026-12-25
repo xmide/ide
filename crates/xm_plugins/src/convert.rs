@@ -7,6 +7,7 @@ use std::ops::Range;
 use gpui::MouseButton;
 use xm_editor::{
     GutterMarker, InlineText, LineText, MarkerIcon, MarkerLook, RangeDecoration, RangeStyle,
+    ShownAt,
 };
 use xm_icons::Icon;
 use xm_plugin_api::{ScmAction, ScmActionOn};
@@ -510,7 +511,10 @@ pub(crate) fn decorations(set: decorations::DecorationSet) -> DocumentDecoration
         color: text.color.map(role),
         hover: text.hover.map(Into::into),
         action: text.action.map(Into::into),
-        at_cursor: false,
+        shown: match text.only_at_cursor {
+            true => ShownAt::BareCursor,
+            false => ShownAt::EveryLine,
+        },
     };
     let inline_text = |text: decorations::InlineText| InlineText {
         offset: text.offset as usize,

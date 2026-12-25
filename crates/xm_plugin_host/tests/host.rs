@@ -165,7 +165,15 @@ impl HostHandler for Recorder {
         let ranges = set.ranges.iter();
         let ranges: Vec<_> = ranges.map(|r| (r.start, r.end, &r.hover)).collect();
         let texts = set.line_texts.iter();
-        let texts: Vec<_> = texts.map(|t| (t.line, &t.text, &t.action)).collect();
+        let mark = |only_at_cursor| if only_at_cursor { " at the cursor" } else { "" };
+        let texts = texts.map(|t| {
+            (
+                t.line,
+                format!("{}{}", t.text, mark(t.only_at_cursor)),
+                &t.action,
+            )
+        });
+        let texts: Vec<_> = texts.collect();
         let (inline, markers) = (set.inline_texts.len(), set.gutter_markers.len());
         let line = format!(
             "{plugin_id} set {name} on {document} v{version}: {ranges:?} {texts:?} \
@@ -1046,6 +1054,8 @@ fn a_plugin_is_told_about_the_documents_it_decorates_and_decorates_them_while_op
         "xmide.hello log LogLevel::Debug: document 3 opened: /cards/wishes.greeting (greeting)",
         "xmide.hello set card on 3 v5: [(0, 5, Some(\"The greeting\"))] \
          [(0, \"18 bytes\", Some(\"count\"))] 0 inline, 1 markers",
+        "xmide.hello set authors on 3 v5: [] [(0, \"Alice at the cursor\", None), \
+         (1, \"Bob at the cursor\", None)] 0 inline, 0 markers",
         "xmide.hello log LogLevel::Debug: document 3 shows lines 0 to 1",
         "xmide.hello message MessageLevel::Info: Clicked count in document 3",
     ];
@@ -1058,7 +1068,8 @@ fn a_plugin_is_told_about_the_documents_it_decorates_and_decorates_them_while_op
         .unwrap();
     plugin.document_text(4, 1, "").unwrap();
     assert!(since(before)[0].ends_with("document 4 opened: /cards/other (no language)"));
-    assert_eq!(since(before)[1..], ["xmide.hello clear card on 4"]);
+    let cleared = ["card", "authors"].map(|set| format!("xmide.hello clear {set} on 4"));
+    assert_eq!(since(before)[1..], cleared);
 
     // Closed: the plugin is told once, and what it sets for it, even then, is dropped.
     let before = recorder.calls().len();

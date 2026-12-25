@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use gpui::Context;
-use xm_editor::{DecorationOwner, LineText};
+use xm_editor::{DecorationOwner, LineText, ShownAt};
 use xm_settings::{Kind, Setting, Settings, Value};
 use xm_text::Buffer;
 use xm_theme::Color;
@@ -44,7 +44,7 @@ pub(crate) fn owner() -> DecorationOwner {
 
 /// The first line of the message of the worst problem that starts on each line of `buffer`,
 /// the first of those that are as bad. `diagnostics` are in the order of the text.
-fn messages(diagnostics: &[Diagnostic], buffer: &Buffer, at_cursor: bool) -> Vec<LineText> {
+fn messages(diagnostics: &[Diagnostic], buffer: &Buffer, shown: ShownAt) -> Vec<LineText> {
     let mut worst: BTreeMap<usize, (Severity, &str)> = BTreeMap::new();
     for Diagnostic { range, problem } in diagnostics {
         let message = problem.message.trim().lines().next().unwrap_or_default();
@@ -70,7 +70,7 @@ fn messages(diagnostics: &[Diagnostic], buffer: &Buffer, at_cursor: bool) -> Vec
         }),
         hover: None,
         action: None,
-        at_cursor,
+        shown,
     };
     worst.into_iter().map(text).collect()
 }
@@ -93,10 +93,13 @@ impl Workspace {
                 Some(_) => self.diagnostics_of(&file.path),
                 None => Vec::new(),
             };
-            let at_cursor = lines.as_deref() == Some(CURSOR);
+            let shown = match lines.as_deref() == Some(CURSOR) {
+                true => ShownAt::Cursor,
+                false => ShownAt::EveryLine,
+            };
             let document = editor.read(cx).document().clone();
             document.update(cx, |document, cx| {
-                let texts = messages(&diagnostics, document.buffer(), at_cursor);
+                let texts = messages(&diagnostics, document.buffer(), shown);
                 document.set_line_texts(owner(), texts, cx);
             });
         }
@@ -130,9 +133,16 @@ mod tests {
             found(99, Severity::Error, "nowhere"),
         ];
         let buffer = Buffer::from("one\ntwo\nthree");
-        let shown: Vec<_> = messages(&diagnostics, &buffer, true)
+        let shown: Vec<_> = messages(&diagnostics, &buffer, ShownAt::Cursor)
             .into_iter()
-            .map(|it| (it.line, it.text.to_string(), it.color, it.at_cursor))
+            .map(|it| {
+                (
+                    it.line,
+                    it.text.to_string(),
+                    it.color,
+                    it.shown == ShownAt::Cursor,
+                )
+            })
             .collect();
         let expected = [
             (0, "mismatched types".to_owned(), Some(Color::Error), true),
