@@ -451,6 +451,7 @@ actions!(
         RemoveFolder,
         /// The coding agents there are, and how each is started.
         OpenAgents,
+        SearchAgentRoles,
         /// The own interface of an agent, which the user chooses.
         OpenAgentInTerminal,
         StopTrustingFolder,
@@ -643,6 +644,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         RemoveFolder,
     )?;
     registry.register("workspace.open_agents", "Agents: Open Agents", OpenAgents)?;
+    registry.register(
+        "workspace.search_agent_roles",
+        "Agents: Search Roles",
+        SearchAgentRoles,
+    )?;
     registry.register(
         "workspace.open_agent_in_terminal",
         "Agents: Open an Agent in a Terminal...",

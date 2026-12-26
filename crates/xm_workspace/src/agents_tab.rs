@@ -32,6 +32,7 @@ use crate::recent_folders::recent_folder_label;
 use crate::{AgentKey, Agents, DeclaredAgent, Workspace};
 
 mod own;
+pub(crate) mod roles;
 
 pub(crate) use own::button;
 
@@ -74,6 +75,8 @@ pub(crate) struct AgentsTab {
     to_name: bool,
     /// See [`NARROW`].
     is_narrow: bool,
+    /// The roles of the chosen agent. See `agents_tab/roles.rs`.
+    pub(crate) roles: roles::RolesPart,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,6 +115,7 @@ impl AgentsTab {
             is_new: false,
             to_name: false,
             is_narrow: false,
+            roles: roles::RolesPart::new(window, cx),
             _subscriptions: vec![edited, learnt],
         };
         this.learn(cx);
@@ -612,6 +616,7 @@ impl AgentsTab {
         );
         all.child(self.render_whole_actions(&agent, cx))
             .children(name)
+            .children(self.render_roles(&agent, window, cx))
             .child(self.render_program(Part::Command, &agent, &options, window, cx))
             .children(adapter)
             .child(
@@ -864,6 +869,7 @@ impl Render for AgentsTab {
                             .min_w_0()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.roles.page)
                             .when(is_narrow, |chosen| {
                                 chosen.border_t_1().border_color(colors.surface_border)
                             })

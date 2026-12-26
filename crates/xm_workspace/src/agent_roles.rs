@@ -257,7 +257,7 @@ impl Workspace {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::Path;
 
@@ -272,7 +272,7 @@ mod tests {
     /// One no program has, as nothing here may be moved by what the tests are run with.
     const MOVED: &str = "XM_TEST_HOME_OF_ONE";
 
-    fn with_roles(id: &str) -> DeclaredAgent {
+    pub(crate) fn with_roles(id: &str) -> DeclaredAgent {
         let mut agent = agent("acme", id);
         agent.roles = Some(RoleRules {
             format: RoleFormat::Markdown,
@@ -311,7 +311,7 @@ mod tests {
         folder
     }
 
-    fn next_look(cx: &mut VisualTestContext) {
+    pub(crate) fn next_look(cx: &mut VisualTestContext) {
         cx.executor().advance_clock(LOOK_INTERVAL);
         cx.run_until_parked();
     }

@@ -1,0 +1,456 @@
+//! The roles of the chosen agent in the Agents tab: those of the user and those of each folder of
+//! the project apart, with a search. A role opens as a file, also one that cannot be read.
+//!
+//! The list is gone through with up and down in its search field, and Enter opens.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, Pixels, ScrollHandle,
+    ScrollStrategy, Stateful, Subscription, UniformListScrollHandle, Window, canvas, div, point,
+    prelude::*, px, uniform_list,
+};
+use xm_agents::{FolderState, Role, RoleDoubt, RoleFolder, RoleList, RoleUse, RoleValue};
+use xm_editor::{Editor, EditorEvent};
+use xm_theme::OneLine;
+
+use super::{AgentsTab, column, section, small};
+use crate::agent_messages::words;
+use crate::shown_folder::seen;
+use crate::{AgentKey, AgentRoles, DeclaredAgent, NoRoles, Workspace, recent_folder_label};
+
+const ROW_HEIGHT: f32 = 28.0;
+/// How many rows are seen without scrolling the list.
+const MOST_SEEN: usize = 12;
+/// How many frames it can take until the page is where it goes to.
+const PLACINGS: u8 = 4;
+
+/// A line of the list. The numbers are those of a folder, and of a role in it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RoleRow {
+    /// Whose the roles after it are, and where.
+    Folder(String),
+    /// What there is to know of a folder.
+    Note(String),
+    Role {
+        at: (usize, usize),
+        name: String,
+        /// When it is used, in a few words, or what is wrong with it.
+        what: String,
+        is_wrong: bool,
+        /// Whether the agent uses it, if it does not or that is not known.
+        note: Option<&'static str>,
+    },
+}
+
+pub(crate) struct RolesPart {
+    query: Entity<Editor>,
+    /// Those of the agent that is shown, looked at while the tab is there.
+    held: Option<(AgentKey, Entity<AgentRoles>, Subscription)>,
+    list: Option<Result<Arc<RoleList>, String>>,
+    pub(crate) rows: Vec<RoleRow>,
+    /// The row that Enter opens.
+    chosen: usize,
+    /// Why it is not known of some whether they are used.
+    doubts: Vec<String>,
+    /// The search gets the keyboard once there is a list.
+    to_focus: bool,
+    /// In how many of the next frames the page still goes to the search.
+    to_place: u8,
+    scroll: UniformListScrollHandle,
+    /// The page of the agent, in which the roles are.
+    pub(crate) page: ScrollHandle,
+    _edited: Subscription,
+}
+
+impl RolesPart {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<AgentsTab>) -> Self {
+        let query = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder("Search roles");
+            editor
+        });
+        let edited = cx.subscribe(&query, |this: &mut AgentsTab, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.list_roles(cx);
+            }
+        });
+        Self {
+            query,
+            held: None,
+            list: None,
+            rows: Vec::new(),
+            chosen: 0,
+            doubts: Vec::new(),
+            to_focus: false,
+            to_place: 0,
+            scroll: UniformListScrollHandle::new(),
+            page: ScrollHandle::new(),
+            _edited: edited,
+        }
+    }
+}
+
+/// What a folder of the project is called, which somebody else may have named.
+pub(crate) fn folder_name(root: &Path) -> String {
+    words(&root.file_name().unwrap_or_default().to_string_lossy(), 24)
+}
+
+/// What is said of whether a role is used, and of why that is not known.
+fn use_of(its: &RoleUse, list: &RoleList, doubts: &mut Vec<String>) -> Option<&'static str> {
+    let shown = |path: &PathBuf| seen(&recent_folder_label(path));
+    let (note, doubt) = match its {
+        RoleUse::Used => return None,
+        // Some agents join both, so it is not said that only that one is used.
+        RoleUse::Hidden(by) => {
+            let mut folders = list.folders.iter();
+            let of_project = folders.any(|it| it.root.is_some() && by.starts_with(&it.path));
+            return Some(match of_project {
+                true => "the project's goes first",
+                false => "yours goes first",
+            });
+        }
+        RoleUse::Unclear(RoleDoubt::Same(_)) => return Some("same name twice here"),
+        RoleUse::Unclear(RoleDoubt::Wrong(path)) => (
+            "may not be used",
+            format!("{} cannot be read, and may have the same name", shown(path)),
+        ),
+        RoleUse::Unclear(RoleDoubt::NotWhole(path)) => (
+            "may not be used",
+            format!("{} was not looked at whole", shown(path)),
+        ),
+    };
+    // One wrong file puts all that come after its folder in doubt: that is said once.
+    if !doubts.contains(&doubt) {
+        doubts.push(doubt);
+    }
+    Some(note)
+}
+
+fn heading(folder: &RoleFolder) -> String {
+    let at = seen(&recent_folder_label(&folder.path));
+    match &folder.root {
+        None => format!("Yours, in {at}"),
+        Some(root) => {
+            format!("Of the project {}, in {at}", folder_name(root))
+        }
+    }
+}
+
+impl AgentsTab {
+    /// Looks at the roles of the chosen agent from now on, if it is another than before.
+    fn hold_roles(&mut self, cx: &mut Context<Self>) {
+        let agents = self.agents.read(cx);
+        let its = self.chosen.clone().filter(|key| {
+            let agent = agents.agent(key);
+            agent.is_some_and(|it| it.roles.is_some())
+        });
+        if self.roles.held.as_ref().map(|it| &it.0) == its.as_ref() {
+            return;
+        }
+        let held = its.and_then(|key| {
+            let hold = |it: &mut Workspace, cx: &mut Context<_>| it.agent_roles(&key, cx);
+            let roles = self.workspace.update(cx, hold).ok()?;
+            let watch = cx.observe(&roles, |this, _, cx| this.list_roles(cx));
+            Some((key, roles, watch))
+        });
+        (self.roles.held, self.roles.chosen) = (held, 0);
+        self.list_roles(cx);
+    }
+
+    /// Makes the rows, from what was found and what is searched.
+    fn list_roles(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let part = &mut self.roles;
+        let held = part.held.as_ref();
+        let found = held.and_then(|it| it.1.read(cx).found().cloned());
+        part.list = found.map(|found| {
+            found.map_err(|why| match why {
+                NoRoles::Elsewhere(why) => why,
+                NoRoles::Gone | NoRoles::HasNone => "The agent has no roles any more.".into(),
+            })
+        });
+        (part.rows, part.doubts) = (Vec::new(), Vec::new());
+        let Some(Ok(list)) = &part.list else {
+            return;
+        };
+        let keys = held.and_then(|it| self.agents.read(cx).agent(&it.0)?.roles.clone());
+        let query = part.query.read(cx).buffer().text().to_lowercase();
+        let what = |role: &Role| {
+            let key = keys.as_ref()?.keys.description.as_ref()?;
+            match role.file.as_ref()?.value(key)? {
+                RoleValue::Text(text) => Some(words(text, 160)),
+                _ => None,
+            }
+        };
+        // In each folder of the project it can be another one that is used.
+        let mut roots: Vec<_> = list
+            .folders
+            .iter()
+            .filter_map(|it| it.root.clone())
+            .collect();
+        roots.dedup();
+        let roots = match roots.is_empty() {
+            true => vec![None],
+            false => roots.into_iter().map(Some).collect(),
+        };
+        let uses = roots.iter().flat_map(|root| list.of_root(root.as_deref()));
+        let notes: HashMap<_, _> = uses
+            .filter_map(|(_, role, its)| {
+                Some((&*role.path, use_of(&its?, list, &mut part.doubts)?))
+            })
+            .collect();
+        for (at, folder) in list.folders.iter().enumerate() {
+            let mut rows = Vec::new();
+            for (nth, role) in folder.roles.iter().enumerate() {
+                let is_wrong = role.problem.is_some() || role.file.is_none();
+                let name = match &role.id {
+                    Some(id) => words(id, 60),
+                    None => {
+                        let inside = role.path.strip_prefix(&folder.path);
+                        let inside = inside.unwrap_or(&role.path).to_string_lossy();
+                        words(&inside, 60)
+                    }
+                };
+                let what = match &role.problem {
+                    Some(why) => seen(&why.to_string()),
+                    None => what(role).unwrap_or_default(),
+                };
+                let text = format!("{name} {what}").to_lowercase();
+                if !query.split_whitespace().all(|word| text.contains(word)) {
+                    continue;
+                }
+                rows.push(RoleRow::Role {
+                    at: (at, nth),
+                    name,
+                    what,
+                    is_wrong,
+                    note: notes.get(&*role.path).copied(),
+                });
+            }
+            let note = match &folder.state {
+                FolderState::Wrong(why) => Some(format!("Not looked in: {}", seen(why))),
+                FolderState::InPart(why) => Some(format!("There may be more: {}", seen(why))),
+                FolderState::NotThere => Some("It is not there yet".into()),
+                FolderState::Looked => None,
+            };
+            let is_searched = !query.trim().is_empty();
+            if rows.is_empty() && is_searched {
+                continue;
+            }
+            part.rows.push(RoleRow::Folder(heading(folder)));
+            part.rows.extend(note.map(RoleRow::Note));
+            part.rows.extend(rows);
+        }
+        let is_one = |row: &RoleRow| matches!(row, RoleRow::Role { .. });
+        let after = part.rows.iter().skip(part.chosen).position(is_one);
+        part.chosen = match after {
+            Some(after) => part.chosen + after,
+            None => part.rows.iter().rposition(is_one).unwrap_or(0),
+        };
+    }
+
+    fn step_role(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let part = &mut self.roles;
+        let is_one = |at: &usize| matches!(part.rows[*at], RoleRow::Role { .. });
+        let next = match forward {
+            true => (part.chosen + 1..part.rows.len()).find(is_one),
+            false => (0..part.chosen.min(part.rows.len())).rev().find(is_one),
+        };
+        if let Some(next) = next {
+            part.chosen = next;
+            part.scroll.scroll_to_item(next, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    fn open_role_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let part = &self.roles;
+        if let (Some(RoleRow::Role { at, .. }), Some(Ok(list))) = (part.rows.get(at), &part.list) {
+            let path = list.folders[at.0].roles[at.1].path.clone();
+            let open = |it: &mut Workspace, cx: &mut Context<_>| it.open_file(&path, window, cx);
+            let _ = self.workspace.update(cx, open);
+        }
+    }
+
+    fn render_role_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let colors = xm_theme::colors(cx);
+        let row = self.roles.rows.get(index)?;
+        let is_chosen = index == self.roles.chosen;
+        let line = |is_chosen: bool| {
+            xm_theme::popup_row(is_chosen, cx)
+                .id(("agents-role", index))
+                .h(px(ROW_HEIGHT))
+                .w_full()
+                .gap_2()
+        };
+        let open = cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+            this.roles.chosen = index;
+            this.open_role_row(index, window, cx);
+        });
+        Some(match row {
+            RoleRow::Folder(whose) => line(false)
+                .cursor_default()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colors.text_muted)
+                .child(div().min_w_0().one_line(whose.clone())),
+            RoleRow::Note(note) => line(false)
+                .cursor_default()
+                .text_color(colors.text_muted)
+                .child(div().min_w_0().one_line(note.clone())),
+            RoleRow::Role {
+                name,
+                what,
+                is_wrong,
+                note,
+                ..
+            } => {
+                let selector = format!("agents-role-{name}");
+                let color = match is_wrong {
+                    true => colors.notification_error,
+                    false => colors.text_muted,
+                };
+                let its = div().flex_1().min_w_0();
+                let its = its.text_size(px(12.0)).text_color(color);
+                line(is_chosen)
+                    .debug_selector(move || selector)
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(gpui::relative(0.5))
+                            .one_line(name.clone()),
+                    )
+                    .child(its.one_line(what.clone()))
+                    .children(note.map(|note| small(cx).flex_none().child(note)))
+                    .on_click(open)
+            }
+        })
+    }
+
+    /// The roles of `agent`, if its plugin says where they are.
+    pub(super) fn render_roles(
+        &mut self,
+        agent: &DeclaredAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        agent.roles.as_ref()?;
+        if self.roles.held.as_ref().map(|it| &it.0) != Some(&agent.key) {
+            // Not while something is drawn, or the workspace opens this tab.
+            let this = cx.entity();
+            window.defer(cx, move |_, cx| this.update(cx, Self::hold_roles));
+            return None;
+        }
+        let all = section(
+            "Roles",
+            "What the agent can start others as. There may be more that are not here, as its own.",
+            cx,
+        );
+        let list = match self.roles.list.clone() {
+            None => return Some(all.child(small(cx).child("Looking for them..."))),
+            Some(Err(why)) => return Some(all.child(small(cx).child(why))),
+            Some(Ok(list)) => list,
+        };
+        if std::mem::take(&mut self.roles.to_focus) {
+            let search = self.roles.query.focus_handle(cx);
+            window.defer(cx, move |window, _| search.focus(window));
+            self.roles.to_place = PLACINGS;
+        }
+        // Where it is in the page is known once that is laid out, which can be in another way in the
+        // next frame, as when the tab was made narrow while another was in view.
+        let to_top = (self.roles.to_place > 0).then(|| {
+            self.roles.to_place -= 1;
+            let this = cx.entity();
+            let place = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                window.defer(cx, move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        let page = &this.roles.page;
+                        let (offset, most) = (page.offset(), page.max_offset().height);
+                        let up = bounds.top() - page.bounds().top() - px(6.0);
+                        let to = (offset.y - up).clamp(-most, px(0.0));
+                        if (to - offset.y).abs() < px(1.0) {
+                            this.roles.to_place = 0;
+                        } else {
+                            page.set_offset(point(offset.x, to));
+                            cx.notify();
+                        }
+                    });
+                });
+            };
+            canvas(place, |_, (), _, _| {}).absolute().size_full()
+        });
+        let keys =
+            |this: &mut Self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<_>| {
+                match event.keystroke.key.as_str() {
+                    "down" => this.step_role(true, cx),
+                    "up" => this.step_role(false, cx),
+                    "enter" => this.open_role_row(this.roles.chosen, window, cx),
+                    _ => {}
+                }
+            };
+        let search = xm_theme::field(cx)
+            .debug_selector(|| "agents-roles-search".into())
+            .on_key_down(cx.listener(keys))
+            .child(self.roles.query.clone());
+        let count = self.roles.rows.len();
+        let nothing = (count == 0).then(|| small(cx).child("No roles found"));
+        let rows = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
+            let rows = range.filter_map(|at| this.render_role_row(at, cx));
+            rows.collect::<Vec<_>>()
+        });
+        // In a low window with the search over it, as the page does not go along with the keys.
+        let page = self.roles.page.bounds().size.height - px(ROW_HEIGHT * 4.0);
+        let most = ((page / px(ROW_HEIGHT)) as usize).clamp(2, MOST_SEEN);
+        let rows = uniform_list("agents-roles", count, rows)
+            .track_scroll(self.roles.scroll.clone())
+            .h(px(ROW_HEIGHT * count.min(most) as f32));
+        let doubts = self.roles.doubts.iter().take(3).map(|why| {
+            div()
+                .debug_selector(|| "agents-roles-doubt".into())
+                .text_color(xm_theme::colors(cx).notification_warning)
+                .child(format!("Some roles may not be used: {why}."))
+        });
+        // Whole, as the rows cut what they have.
+        let chosen = match self.roles.rows.get(self.roles.chosen) {
+            Some(RoleRow::Role {
+                at,
+                is_wrong: true,
+                what,
+                ..
+            }) => {
+                let path = &list.folders[at.0].roles[at.1].path;
+                let path = seen(&recent_folder_label(path));
+                Some(small(cx).child(format!("{path} {what}. It opens as a text.")))
+            }
+            _ => None,
+        };
+        Some(
+            all.child(search.relative().children(to_top))
+                .children(nothing)
+                .child(rows)
+                .children(chosen)
+                .child(column(4.0).children(doubts)),
+        )
+    }
+}
+
+impl Workspace {
+    /// Agents: Search Roles. Goes to the Agents tab, and to the search over the roles of the agent
+    /// that is chosen there.
+    pub fn search_agent_roles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agents(window, cx);
+        let tab = self.agents_tab.as_ref().and_then(|it| it.upgrade());
+        if let Some(tab) = tab {
+            tab.update(cx, |tab, cx| {
+                tab.roles.to_focus = true;
+                cx.notify();
+            });
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod tests;
