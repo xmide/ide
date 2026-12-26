@@ -812,10 +812,15 @@ mod tests {
     fn the_questions_are_asked_in_the_window_of_the_command(cx: &mut TestAppContext) {
         let mut room = open("terminal-windows", cx);
         let its = room.workspace.clone();
+        // The look ends, and the question comes, once the other window is in front.
+        let wait = room.folder.join("wait");
+        fs::write(&wait, "").unwrap();
         room.cx.dispatch_action(OpenAgentInTerminal);
         let main = room.cx.update(|window, _| window.window_handle());
         let (other, other_cx) = open_new_window(room.cx);
         other_cx.update(|window, _| window.activate_window());
+        assert!(its.read_with(other_cx, |it, _| it.question.is_none()));
+        fs::remove_file(wait).unwrap();
         wait_until(&its, "the question", other_cx, &|cx| {
             let is_asked = |it: &Workspace, _: &App| it.question.is_some();
             assert!(!other.read_with(cx, is_asked));
