@@ -5,7 +5,9 @@ use std::path::Path;
 use gpui::App;
 use xm_plugin_api::{AgentContribution, Manifest};
 use xm_plugin_host::PluginIcon;
-use xm_workspace::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent, OwnerIcon};
+use xm_workspace::{
+    AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, OwnerIcon,
+};
 
 use crate::render_image;
 
@@ -32,13 +34,19 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             args: agent.args.clone(),
             env: agent.env.clone(),
             install: agent.install.clone(),
-            has_own_interface: agent.has_own_interface(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),
                 args: adapter.args.clone(),
                 env: adapter.env.clone(),
                 command_env: adapter.command_env.clone(),
                 install: adapter.install.clone(),
+            }),
+            own_interface: agent.own_interface.as_ref().map(|its| {
+                let program = its.program_path(folder);
+                DeclaredInterface {
+                    program: program.map(|it| it.to_string_lossy().into_owned()),
+                    args: its.args.clone(),
+                }
             }),
         }
     };
@@ -116,6 +124,7 @@ mod tests {
             name = "OpenCode"
             program = "opencode"
             args = ["acp"]
+            terminal = ["bin/open", "chat"]
         "#;
         cx.update(|cx| {
             xm_theme::init(cx);
@@ -173,7 +182,15 @@ mod tests {
             assert_eq!(adapter.command_env, "CLAUDE");
             let open = agents.agent(open).unwrap();
             assert_eq!(open.args, ["acp"]);
-            assert!(open.has_own_interface && open.adapter.is_none());
+            assert!(open.adapter.is_none());
+            let its = open.own_interface.as_ref().unwrap();
+            assert_eq!(
+                its.program.as_deref(),
+                Some("/plugins/acme.agents/bin/open")
+            );
+            assert_eq!(its.args, ["chat"]);
+            let command = Some(DeclaredInterface::default());
+            assert_eq!(claude.own_interface, command);
 
             // Nobody needed to know, so nothing was run.
             assert!(!agents.is_looking());

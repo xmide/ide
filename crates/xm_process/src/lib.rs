@@ -117,8 +117,20 @@ pub fn interrupt_tree(child: &Child) {
 /// something before it is found, on macOS: nothing tells of it before it is there.
 #[cfg(unix)]
 pub fn kill_tree(child: &mut Child) {
+    if !kill_group(child.id()) {
+        // Fails only if it has just ended by itself.
+        let _ = child.kill();
+    }
+}
+
+/// [`kill_tree`] for a process that somebody else started and waits for, as the one in a
+/// terminal: `leader` is its id. It must lead a group of its own, and not have been waited for,
+/// or this ends what has nothing to do with it. Whether there was something to end.
+#[cfg(unix)]
+pub fn kill_group(leader: u32) -> bool {
     use rustix::process::{Pid, Signal, kill_process_group};
-    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    // Never 0, which would be the group of the IDE.
+    let group = i32::try_from(leader).ok().and_then(Pid::from_raw);
     let send = |signal| group.is_some_and(|group| kill_process_group(group, signal).is_ok());
     // The signal reaches one after the other, on macOS the last to be started first. A shell
     // could see the program it waits for end, or the pipe it reads, and take the next step of
@@ -127,9 +139,7 @@ pub fn kill_tree(child: &mut Child) {
     // moment of a microsecond.
     send(Signal::STOP);
     if !send(Signal::KILL) {
-        // Fails only if it has just ended by itself.
-        let _ = child.kill();
-        return;
+        return false;
     }
     // Linux does not start a process for one that is being killed. macOS may: the new one
     // is not reached by the signal and goes on by itself. So the group is killed until nobody
@@ -150,6 +160,7 @@ pub fn kill_tree(child: &mut Child) {
             }
         }
     }
+    true
 }
 
 /// Whether a process ended. It is not waited for, so that [`kill_tree`] still finds those it
@@ -249,6 +260,12 @@ fn has_ended(child: &mut Child) -> bool {
 pub fn kill_tree(child: &mut Child) {
     // Fails only if it has just ended by itself.
     let _ = child.kill();
+}
+
+/// Not done on this system yet.
+#[cfg(not(unix))]
+pub fn kill_group(_leader: u32) -> bool {
+    false
 }
 
 #[cfg(all(test, unix))]

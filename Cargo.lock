@@ -9162,6 +9162,7 @@ name = "xm_terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "xm_process",
 ]
 
 [[package]]

@@ -97,7 +97,7 @@ fn in_words(text: &str) -> String {
 
 /// A name as it is shown: one in a file may have been written by hand. What is not seen has a
 /// sign for it, but for what is a part of an emoji.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     let letters: Vec<char> = in_words(name).chars().collect();
     let is_emoji = |at: Option<usize>| at.and_then(|at| letters.get(at)).is_some_and(is_emoji);
     let shown = letters.iter().enumerate().map(|(at, &it)| {
@@ -209,11 +209,15 @@ impl Agents {
                     agent,
                     options: Some(options),
                     installed: None,
+                    interface: None,
                     to_look: true,
                 });
                 continue;
             };
             let before = entry.programs();
+            if entry.agent.own_interface != agent.own_interface {
+                entry.interface = None;
+            }
             (entry.agent, entry.options, entry.number) = (agent, Some(options), number);
             if before != entry.programs() {
                 entry.installed = None;
@@ -237,7 +241,6 @@ impl Agents {
             }
             None => {
                 let command = own.options.command.as_ref();
-                let args = own.options.args.as_ref();
                 DeclaredAgent {
                     key: key.clone(),
                     owner_name: "".into(),
@@ -246,10 +249,10 @@ impl Agents {
                     args: Vec::new(),
                     env: Default::default(),
                     install: None,
-                    // Without arguments it does nothing but speak the protocol, as one of a
-                    // plugin (decision-122).
-                    has_own_interface: args.is_some_and(|it| !it.is_empty()),
                     adapter: None,
+                    // Nobody said what opens it: the program can be a node or an npx, which
+                    // without its arguments is something else (decision-132).
+                    own_interface: None,
                 }
             }
         };

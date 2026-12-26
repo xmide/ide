@@ -36,6 +36,7 @@ mod agent_launch;
 mod agent_messages;
 mod agent_question;
 mod agent_request;
+mod agent_terminal;
 mod agent_text;
 mod agent_tool_parts;
 mod agent_tools;
@@ -247,7 +248,7 @@ mod workspace_edit;
 pub use agent_launch::NoLaunch;
 pub use agent_trust::AgentTrust;
 pub use agent_unsaved::register_agent_settings;
-pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent};
+pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface};
 pub use agents_panel::AgentsPanel;
 pub use auto_save::register_auto_save_settings;
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -441,6 +442,8 @@ actions!(
         RemoveFolder,
         /// The coding agents there are, and how each is started.
         OpenAgents,
+        /// The own interface of an agent, which the user chooses.
+        OpenAgentInTerminal,
         StopTrustingFolder,
         OpenRemoteFolder,
         OpenContainerFolder,
@@ -631,6 +634,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         RemoveFolder,
     )?;
     registry.register("workspace.open_agents", "Agents: Open Agents", OpenAgents)?;
+    registry.register(
+        "workspace.open_agent_in_terminal",
+        "Agents: Open an Agent in a Terminal...",
+        OpenAgentInTerminal,
+    )?;
     registry.register(
         "workspace.stop_trusting_folder",
         "Agents: Stop Trusting a Folder...",

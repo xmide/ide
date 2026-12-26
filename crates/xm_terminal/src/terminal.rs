@@ -5,7 +5,12 @@ use std::{
     collections::HashMap,
     io,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, channel},
+    },
+    time::Duration,
 };
 
 use alacritty_terminal::{
@@ -21,10 +26,13 @@ use alacritty_terminal::{
     vte::ansi::{NamedColor, Rgb},
 };
 
-use crate::Screen;
+use crate::{Screen, platform};
 
 /// Lines kept after they scroll off the top, unless the options say otherwise.
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
+
+/// How long [`Terminal::end`] waits at most.
+const END_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How big a terminal is: its grid, and a cell in pixels for the programs that ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +157,9 @@ pub struct TerminalOptions {
     pub palette: Palette,
     /// Lines kept after they scroll off the top.
     pub scrollback: usize,
+    /// Whether the program and those it started are ended by force when the terminal is
+    /// dropped. Without, the program is told that its terminal is gone, and may go on.
+    pub by_force: bool,
 }
 
 /// What a terminal tells its owner.
@@ -176,6 +187,8 @@ pub struct Terminal {
     sender: EventLoopSender,
     size: Arc<Mutex<Size>>,
     palette: Arc<Mutex<Palette>>,
+    /// Closed when what is ended by force has ended.
+    ended: Option<Receiver<()>>,
 }
 
 impl Terminal {
@@ -197,6 +210,7 @@ impl Terminal {
             size: size.clone(),
             palette: palette.clone(),
             exit_code: Arc::new(Mutex::new(None)),
+            is_waited_for: Arc::new(AtomicBool::new(false)),
         };
         let config = Config {
             scrolling_history: options.scrollback,
@@ -230,17 +244,43 @@ impl Terminal {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             tty::new(&pty_options, options.size.window(), 0)?
         };
+        let leader = platform::leader(&pty).filter(|_| options.by_force);
         let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
         let sender = event_loop.channel();
         let _ = listener.sender.set(sender.clone());
         // The thread ends by itself when the program does, or when this terminal is dropped.
-        event_loop.spawn();
+        let thread = event_loop.spawn();
+        let ended = leader.map(|leader| {
+            let (ending, ended) = channel();
+            std::thread::spawn(move || {
+                let Ok(it) = thread.join() else { return };
+                // Only that thread waits for the program, and it is over. If it did not, nobody
+                // else has the program's id, which is its group's too, until `it` is dropped.
+                if !listener.is_waited_for.load(Ordering::Acquire) {
+                    platform::kill_group(leader);
+                }
+                drop((it, ending));
+            });
+            ended
+        });
         Ok(Self {
             term,
             sender,
             size,
             palette,
+            ended,
         })
+    }
+
+    /// Drops it, and returns when what is ended by force ([`TerminalOptions::by_force`]) has
+    /// ended, which takes some milliseconds: for a process that is about to end itself.
+    pub fn end(mut self) {
+        let ended = self.ended.take();
+        drop(self);
+        if let Some(ended) = ended {
+            // It never says anything: that it is closed is the news.
+            let _ = ended.recv_timeout(END_TIMEOUT);
+        }
     }
 
     /// Sends the program what the user typed or pasted.
@@ -475,6 +515,8 @@ struct Listener {
     size: Arc<Mutex<Size>>,
     palette: Arc<Mutex<Palette>>,
     exit_code: Arc<Mutex<Option<i32>>>,
+    /// Whether the program has ended and was waited for: its id can be another's from then on.
+    is_waited_for: Arc<AtomicBool>,
 }
 
 impl Listener {
@@ -499,12 +541,15 @@ impl EventListener for Listener {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = status.code();
                 return;
             }
-            Event::Exit => TerminalEvent::Exited(
-                *self
-                    .exit_code
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
-            ),
+            Event::Exit => {
+                self.is_waited_for.store(true, Ordering::Release);
+                TerminalEvent::Exited(
+                    *self
+                        .exit_code
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                )
+            }
             Event::PtyWrite(text) => return self.answer(text),
             Event::TextAreaSizeRequest(format) => {
                 let size = *self
@@ -535,10 +580,7 @@ impl EventListener for Listener {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{
-        sync::mpsc::{Receiver, channel},
-        time::{Duration, Instant},
-    };
+    use std::{process::Command, time::Instant};
 
     use super::*;
     use crate::{Color, Cursor};
@@ -564,6 +606,10 @@ mod tests {
     }
 
     fn start(script: &str, size: Size) -> (Terminal, Receiver<TerminalEvent>) {
+        start_with(script, size, false)
+    }
+
+    fn start_with(script: &str, size: Size, by_force: bool) -> (Terminal, Receiver<TerminalEvent>) {
         let (sender, events) = channel();
         let options = TerminalOptions {
             program: "/bin/sh".to_owned(),
@@ -573,6 +619,7 @@ mod tests {
             size,
             palette: palette((0x1e, 0x1e, 0x1e)),
             scrollback: 100,
+            by_force,
         };
         let terminal = Terminal::start(options, move |event| {
             let _ = sender.send(event);
@@ -624,6 +671,55 @@ mod tests {
         }
     }
 
+    fn is_there(process: &str) -> bool {
+        let asked = Command::new("kill").args(["-0", process]).output();
+        asked.unwrap().status.success()
+    }
+
+    /// Has it run a script that says two processes, and gives them.
+    fn two_processes(script: &str) -> (Terminal, Receiver<TerminalEvent>, [String; 2]) {
+        let (terminal, events) = start_with(script, size(80, 10), true);
+        let screen = wait_for(&terminal, &events, |it| it.line_text(0).ends_with('.'));
+        let said = screen.line_text(0);
+        let (one, other) = said.trim_end_matches('.').split_once(' ').unwrap();
+        (terminal, events, [one.to_owned(), other.to_owned()])
+    }
+
+    #[test]
+    fn by_force_one_that_ignores_the_end_of_its_terminal_ends_with_those_it_started() {
+        let script = "trap '' HUP INT TERM; sleep 600 & echo \"$$ $!.\"; while :; do wait; done";
+        // The first is waited for by whoever drops it, the second not.
+        for is_awaited in [true, false] {
+            let (terminal, _events, its) = two_processes(script);
+            assert!(its.iter().all(|it| is_there(it)));
+            match is_awaited {
+                true => {
+                    terminal.end();
+                    assert!(!is_there(&its[0]));
+                }
+                false => drop(terminal),
+            }
+            let end = Instant::now() + TIMEOUT;
+            while its.iter().any(|it| is_there(it)) {
+                assert!(Instant::now() < end, "{its:?} go on");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_ended_with_the_id_of_a_program_that_was_waited_for() {
+        // What it leaves has the group of the program still, so a signal to that would show.
+        let script = "trap '' HUP; sleep 600 & echo \"$$ $!.\"; read line";
+        let (terminal, events, [_, left]) = two_processes(script);
+        terminal.write(&b"\r"[..]);
+        while !matches!(events.recv_timeout(TIMEOUT), Ok(TerminalEvent::Exited(_))) {}
+        terminal.end();
+        let goes_on = is_there(&left);
+        let _ = Command::new("kill").args(["-KILL", &left]).output();
+        assert!(goes_on);
+    }
+
     #[test]
     fn a_folder_that_does_not_exist_is_an_error() {
         let options = TerminalOptions {
@@ -634,6 +730,7 @@ mod tests {
             size: size(80, 10),
             palette: palette((0, 0, 0)),
             scrollback: 100,
+            by_force: false,
         };
         let error = Terminal::start(options, |_| {}).err().expect("no terminal");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);

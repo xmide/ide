@@ -23,16 +23,19 @@
 //! arrives piece by piece: whoever shows it observes the entity.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
 use xm_agents::{AgentPrograms, InstalledAgent, LookNews, Search, SearchPath, look_for};
+use xm_process::find_program;
 use xm_project::{AgentOptions, KeptAgentOptions};
 
 use crate::{OwnerIcon, SessionStore};
 
 mod own;
+
+pub(crate) use own::shown_name;
 
 /// Which agent it is. What is kept for one is kept under both: two plugins may name an agent
 /// alike, and what the user gave one of them is not the other's.
@@ -60,9 +63,17 @@ pub struct DeclaredAgent {
     pub env: BTreeMap<String, String>,
     /// The command that gets the program.
     pub install: Option<String>,
-    /// Whether the command without arguments is something to work with in a terminal.
-    pub has_own_interface: bool,
     pub adapter: Option<DeclaredAdapter>,
+    /// What the user works with in a terminal, if the agent has that.
+    pub own_interface: Option<DeclaredInterface>,
+}
+
+/// The command that opens the agent's own interface in a terminal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredInterface {
+    /// A path, or a name looked up in `PATH`. `None` if it is the agent's own command.
+    pub program: Option<String>,
+    pub args: Vec<String>,
 }
 
 /// How far an agent is from being started, the nearest first.
@@ -116,6 +127,8 @@ enum News {
     /// What the user changed of each of the agents, or why that cannot be read.
     Options(Vec<Result<AgentOptions, String>>),
     Found(LookNews),
+    /// Where the program of the own interface of an agent is, when it is another.
+    Interface(usize, Option<PathBuf>),
 }
 
 /// An agent, and what is known of it.
@@ -128,6 +141,8 @@ struct Entry {
     options: Option<Result<AgentOptions, String>>,
     /// What was found the last time. `None` until it was looked for.
     installed: Option<InstalledAgent>,
+    /// Where the program of its own interface was, if that is another than its command.
+    interface: Option<PathBuf>,
     /// Whether the next look is for it too.
     to_look: bool,
 }
@@ -202,6 +217,7 @@ impl Agents {
             agent,
             options: None,
             installed: None,
+            interface: None,
             to_look: true,
         });
         self.settle_own();
@@ -216,6 +232,10 @@ impl Agents {
     pub fn set_plugins_loading(&mut self, are_loading: bool, cx: &mut Context<Self>) {
         self.are_plugins_loading = are_loading;
         cx.notify();
+    }
+
+    pub(crate) fn are_plugins_loading(&self) -> bool {
+        self.are_plugins_loading
     }
 
     /// Gives an agent its icon, which may come before the agent does.
@@ -279,6 +299,12 @@ impl Agents {
     /// What was found of an agent. `None` if it was not looked for yet: see [`Self::look`].
     pub fn installed(&self, key: &AgentKey) -> Option<&InstalledAgent> {
         self.entry(key)?.installed.as_ref()
+    }
+
+    /// Where the program of an agent's own interface was found, if that is another than its
+    /// command.
+    pub(crate) fn interface(&self, key: &AgentKey) -> Option<&Path> {
+        self.entry(key)?.interface.as_deref()
     }
 
     /// What the user changed of how an agent is started, or why that cannot be read. `None` if
@@ -450,7 +476,19 @@ impl Agents {
                 .collect();
             // Nobody hears it when the IDE is quitting.
             drop(tell.send_blocking(News::Options(options)));
+            let interfaces: Vec<_> = agents
+                .iter()
+                .map(|(it, _)| it.own_interface.as_ref()?.program.as_ref())
+                .collect();
             look_for(&search, &programs, |it| {
+                // Before the agents, which are known then.
+                if let LookNews::Path(path) = &it {
+                    let interfaces = interfaces.iter().enumerate();
+                    for (index, program) in interfaces.filter_map(|(at, it)| Some((at, (*it)?))) {
+                        let found = find_program(program.as_ref(), &path.folders);
+                        drop(tell.send_blocking(News::Interface(index, found)));
+                    }
+                }
                 drop(tell.send_blocking(News::Found(it)));
             });
         });
@@ -501,6 +539,11 @@ impl Agents {
                     if let Some(entry) = self.entry_numbered(*number) {
                         entry.set_options(options);
                     }
+                }
+            }
+            News::Interface(index, found) => {
+                if let Some(entry) = self.entry_numbered(numbers[index]) {
+                    entry.interface = found;
                 }
             }
             News::Found(LookNews::Path(path)) => self.path = Some(path),
@@ -572,8 +615,8 @@ pub(crate) mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             install: None,
-            has_own_interface: true,
             adapter: None,
+            own_interface: Some(DeclaredInterface::default()),
         }
     }
 

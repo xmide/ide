@@ -14,7 +14,10 @@ use super::*;
 use crate::agent_chat::Chat;
 use crate::agents::tests::{agents_of, machine, times_asked};
 use crate::tests::{TestFolder, fake_agent, open_workspace, wait_until};
-use crate::{OutlinePanel, SecondarySidePanelRegistry, SessionStore, ShowAgents};
+use crate::{
+    BottomPanelRegistry, DeclaredInterface, OutlinePanel, SecondarySidePanelRegistry, SessionStore,
+    ShowAgents, TerminalPanel,
+};
 
 mod changes;
 mod offered;
@@ -43,8 +46,12 @@ fn agent(id: &str, args: &[&str]) -> DeclaredAgent {
         args: args.iter().map(ToString::to_string).collect(),
         env: BTreeMap::new(),
         install: Some(format!("get {id}")),
-        has_own_interface: false,
         adapter: None,
+        // Any program that waits in a terminal.
+        own_interface: Some(DeclaredInterface {
+            program: Some("cat".into()),
+            args: Vec::new(),
+        }),
     }
 }
 
@@ -588,6 +595,32 @@ fn no_agent_outlives_the_window_the_folder_or_the_application(cx: &mut TestAppCo
     let third = room.process();
     TestAppContext::update(room.cx, |cx| cx.shutdown());
     assert!(!is_there(third));
+}
+
+#[gpui::test]
+fn the_button_over_a_chat_opens_a_terminal_and_the_chat_stays(cx: &mut TestAppContext) {
+    let mut room = open_chat("own-interface", &[], cx);
+    room.cx.update(|_, cx| {
+        let panels = cx.default_global::<BottomPanelRegistry>();
+        let build = TerminalPanel::build();
+        panels
+            .register(TerminalPanel::ID, "Terminal", Icon::Terminal, build)
+            .unwrap();
+    });
+    room.workspace.update(room.cx, |it, cx| {
+        // Shown, it has a shell of its own.
+        if it.bottom_dock.is_visible() {
+            it.toggle_bottom_dock(cx);
+        }
+    });
+    let process = room.process();
+    room.click("agent-terminal-acme-fake");
+    wait_until(&room.workspace, "the terminal", room.cx, &|cx| {
+        let panel = room.workspace.read_with(cx, |it, _| it.terminal_panel());
+        panel.is_some_and(|it| it.read_with(cx, |it, _| it.titles() == ["The fake"]))
+    });
+    assert_eq!(room.state(), Some(ChatState::Ready));
+    assert_eq!(room.process(), process);
 }
 
 #[gpui::test]

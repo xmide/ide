@@ -164,6 +164,8 @@
 //! env = { LOG = "warn" }       # optional: added to its environment when it does
 //! install = "npm install -g opencode-ai"  # optional: the command that gets the program, a
 //!                              # line of at most 200 characters
+//! terminal = ["opencode"]      # optional: the command of its own interface, if it is not the
+//!                              # program alone; [] if it has none (decision-132)
 //!
 //! [[contributes.agents]]       # one whose command does not speak the protocol: it has no args
 //! id = "codex"                 # and no env, and says the program that does
@@ -1618,18 +1620,25 @@ fn check_install(field: String, install: Option<&str>) -> Result<(), ManifestErr
         return Ok(());
     };
     check_title(field.clone(), install)?;
-    if install.chars().any(char::is_control) {
+    check_seen(&field, install)?;
+    if install.chars().count() > MAX_INSTALL {
+        let message = format!("must be at most {MAX_INSTALL} characters");
+        return Err(invalid(field, message));
+    }
+    Ok(())
+}
+
+/// `text`, a part of a command that is shown to the user, must be one line, and be
+/// what they read.
+fn check_seen(field: &str, text: &str) -> Result<(), ManifestError> {
+    if text.chars().any(char::is_control) {
         return Err(invalid(field, "must be one line"));
     }
-    if let Some(hidden) = install.chars().find(|it| is_hidden(*it)) {
+    if let Some(hidden) = text.chars().find(|it| is_hidden(*it)) {
         let message = format!(
             "has the character U+{:04X}, which is not seen as it is",
             u32::from(hidden)
         );
-        return Err(invalid(field, message));
-    }
-    if install.chars().count() > MAX_INSTALL {
-        let message = format!("must be at most {MAX_INSTALL} characters");
         return Err(invalid(field, message));
     }
     Ok(())

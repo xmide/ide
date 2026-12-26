@@ -2,7 +2,8 @@
 //! ([`AgentOptions`]). [`Agents::launch`] is the one place that says it, for whoever starts
 //! one. It asks no settings, and nothing of the folder the agent is to work in, so the files of
 //! a project have no say in it (decision-125). Whether an agent may work in that folder is
-//! asked before, by who starts it (`agent_trust.rs`).
+//! asked before, by who starts it (`agent_trust.rs`). [`Agents::own_interface`] is the same for
+//! the agent's own interface, in a terminal (`agent_terminal.rs`).
 //!
 //! Also what the user can write for it: a list of arguments and one of variables, a line for
 //! each. They are given as they are: no shell reads them.
@@ -11,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use xm_agents::{AgentSpec, Installed};
+use xm_agents::{AgentSpec, Installed, InstalledAgent, SearchPath};
 use xm_project::{AgentOptions, is_program_name};
 
 use crate::{AgentKey, Agents, DeclaredAgent};
@@ -82,6 +83,39 @@ impl DeclaredAgent {
     }
 }
 
+/// What is started for an agent's own interface in a terminal.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct OwnInterface {
+    /// A path, or a name to look up in the `PATH` of [`Self::env`].
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// The names of the variables that are the user's.
+    pub given: Vec<String>,
+}
+
+/// Without the values of the variables, which may be secret.
+impl fmt::Debug for OwnInterface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self.env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("OwnInterface")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env", &names)
+            .field("given", &self.given)
+            .finish()
+    }
+}
+
+/// What is known of an agent that can be started: itself, what the user changed of it that is
+/// for its programs, what was found of it, and in which `PATH`.
+type Known<'a> = (
+    &'a DeclaredAgent,
+    AgentOptions,
+    &'a InstalledAgent,
+    &'a SearchPath,
+);
+
 impl Agents {
     /// What to start for an agent that is to run in `folder`: the program that speaks the
     /// protocol, which is its adapter if it has one, by its whole path.
@@ -90,19 +124,7 @@ impl Agents {
     /// Why it cannot be started, as when it was not looked for ([`Agents::look`]) or is not on
     /// this machine.
     pub fn launch(&self, key: &AgentKey, folder: &Path) -> Result<AgentSpec, NoLaunch> {
-        let agent = self.agent(key).ok_or(NoLaunch::Gone)?;
-        let options = self.options(key).ok_or(NoLaunch::NotLooked)?;
-        let options = options.as_ref();
-        let mut options = options
-            .map_err(|why| NoLaunch::Options(why.clone()))?
-            .clone();
-        agent.take_out_others(&mut options);
-        if agent.program.is_empty() {
-            return Err(NoLaunch::Options("it has no program yet".into()));
-        }
-        let (Some(found), Some(path)) = (self.installed(key), self.path()) else {
-            return Err(NoLaunch::NotLooked);
-        };
+        let (agent, options, found, path) = self.known(key)?;
         let command = path_of(
             &found.command,
             options.command.as_deref(),
@@ -136,6 +158,56 @@ impl Agents {
             env,
             cwd: folder.to_path_buf(),
         })
+    }
+
+    /// What to start for the agent's own interface in a terminal: the command the user has, or
+    /// the one its plugin says is for that (decision-132). It gets the variables the user added
+    /// or changed, and none of the plugin's, which are for the protocol, as all the arguments
+    /// are. The adapter is not needed.
+    ///
+    /// # Errors
+    /// As [`Self::launch`], and when it has no such interface.
+    pub(crate) fn own_interface(&self, key: &AgentKey) -> Result<OwnInterface, NoLaunch> {
+        let (agent, options, found, path) = self.known(key)?;
+        let Some(interface) = &agent.own_interface else {
+            let none = "it has no interface of its own for a terminal";
+            return Err(NoLaunch::Options(none.into()));
+        };
+        let (chose, install) = (options.command.as_deref(), agent.install.as_ref());
+        let command = path_of(&found.command, chose, &agent.program, install)?;
+        let program = match (&interface.program, self.interface(key)) {
+            (None, _) => command.into(),
+            (Some(_), Some(found)) => found.to_path_buf(),
+            // It may be there by now.
+            (Some(name), None) => name.into(),
+        };
+        let its = options.env.unwrap_or_default().into_iter();
+        let its = its.filter(|(name, value)| agent.declared_env().get(name) != Some(value));
+        let its: Vec<_> = its.collect();
+        let folders = path.folders.to_string_lossy().into_owned();
+        Ok(OwnInterface {
+            program,
+            args: interface.args.clone(),
+            given: its.iter().map(|(name, _)| name.clone()).collect(),
+            env: [("PATH".into(), folders)].into_iter().chain(its).collect(),
+        })
+    }
+
+    fn known(&self, key: &AgentKey) -> Result<Known<'_>, NoLaunch> {
+        let agent = self.agent(key).ok_or(NoLaunch::Gone)?;
+        let options = self.options(key).ok_or(NoLaunch::NotLooked)?;
+        let options = options.as_ref();
+        let mut options = options
+            .map_err(|why| NoLaunch::Options(why.clone()))?
+            .clone();
+        agent.take_out_others(&mut options);
+        if agent.program.is_empty() {
+            return Err(NoLaunch::Options("it has no program yet".into()));
+        }
+        let (Some(found), Some(path)) = (self.installed(key), self.path()) else {
+            return Err(NoLaunch::NotLooked);
+        };
+        Ok((agent, options, found, path))
     }
 }
 
@@ -477,6 +549,85 @@ mod tests {
     fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
         let own = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
         all.iter().map(own).collect()
+    }
+
+    #[gpui::test]
+    fn the_own_interface_gets_the_command_and_the_variables_of_the_user(cx: &mut TestAppContext) {
+        use crate::DeclaredInterface;
+
+        let folder = machine("interface");
+        cx.update(|cx| cx.set_global(SessionStore(folder.join("sessions"))));
+        let agents = agents_of(&folder, cx);
+        // Not its adapter: the interface works without.
+        write_program(&folder.join("one"), "echo 1.0.0");
+        write_program(&folder.join("mine"), "echo 1.0.0");
+        write_program(&folder.join("two"), "echo 1.0.0");
+        let mut two = agent("acme", "two");
+        two.own_interface = Some(DeclaredInterface {
+            program: Some("two-ui".into()),
+            args: vec!["chat".into()],
+        });
+        let mut none = agent("acme", "none");
+        (none.program, none.own_interface) = ("two".into(), None);
+        let absent = agent("acme", "absent");
+        let one = key("acme", "one");
+        agents.update(cx, |it, cx| {
+            for agent in [with_adapter(), two, none, absent] {
+                it.register(agent, cx);
+            }
+            assert_eq!(it.own_interface(&one), Err(NoLaunch::NotLooked));
+            it.look(cx);
+        });
+        wait_for_the_look(&agents, cx);
+
+        agents.update(cx, |it, cx| {
+            assert!(it.launch(&one, Path::new("")).is_err());
+            let path = it.path().unwrap().folders.to_str().unwrap().to_owned();
+            let its = it.own_interface(&one).unwrap();
+            let in_path = Path::new(&path).join("one");
+            assert_eq!((its.program, its.args.len()), (in_path, 0));
+            // What the plugin gives the adapter is not for it.
+            assert_eq!(its.env, pairs(&[("PATH", &path)]));
+
+            // The arguments of the user are for the adapter too.
+            let env = [("LOG", "1"), ("HOME_OF_ONE", "/work")];
+            let options = AgentOptions {
+                command: Some(folder.join("mine")),
+                args: Some(vec!["--quiet".into(), "--mine".into()]),
+                env: Some(pairs(&env).into_iter().collect()),
+                given_to: Some("one-acp".into()),
+                ..AgentOptions::default()
+            };
+            set(it, &one, options, cx);
+        });
+        wait_for_the_look(&agents, cx);
+        agents.update(cx, |it, cx| {
+            let its = it.own_interface(&one).unwrap();
+            assert_eq!((its.program, its.args.len()), (folder.join("mine"), 0));
+            assert_eq!(its.env[1..], pairs(&[("HOME_OF_ONE", "/work")]));
+            assert_eq!(its.given, ["HOME_OF_ONE"]);
+
+            // One that was given for another adapter is not used, as in a chat.
+            let options = AgentOptions {
+                env: Some(pairs(&[("OLD", "1")]).into_iter().collect()),
+                given_to: Some("another".into()),
+                ..AgentOptions::default()
+            };
+            set(it, &one, options, cx);
+        });
+        wait_for_the_look(&agents, cx);
+        agents.read_with(cx, |it, _| {
+            assert!(it.own_interface(&one).unwrap().given.is_empty());
+
+            let two = it.own_interface(&key("acme", "two")).unwrap();
+            assert_eq!(two.program, Path::new("two-ui"));
+            assert_eq!(two.args, ["chat"]);
+            let why = |id| it.own_interface(&key("acme", id)).unwrap_err().to_string();
+            assert!(why("none").contains("no interface of its own"));
+            assert_eq!(why("absent"), "absent is not found");
+            assert_eq!(it.own_interface(&key("acme", "x")), Err(NoLaunch::Gone));
+        });
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

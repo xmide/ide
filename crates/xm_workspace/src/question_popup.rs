@@ -459,8 +459,31 @@ pub fn ask_user(
     answered: impl FnOnce(Answer, &mut App) + 'static,
     cx: &mut App,
 ) -> Option<WeakEntity<QuestionPopup>> {
-    let active = cx.active_window();
     let asked = crate::folder_window::workspaces(cx).into_iter().next();
+    ask_over(asked, question, typed, answered, cx)
+}
+
+/// [`ask_user`], in the window of `workspace`, which comes to the front: for what the user began
+/// there, when another may be in front by now.
+pub(crate) fn ask_user_in(
+    workspace: &WeakEntity<Workspace>,
+    question: Question,
+    answered: impl FnOnce(Answer, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let mut all = crate::folder_window::workspaces(cx).into_iter();
+    let asked = all.find(|(it, _)| it == workspace);
+    ask_over(asked, question, |_, _| {}, answered, cx);
+}
+
+fn ask_over(
+    asked: Option<(Entity<Workspace>, gpui::AnyWindowHandle)>,
+    question: Question,
+    typed: impl Fn(&str, &mut App) + 'static,
+    answered: impl FnOnce(Answer, &mut App) + 'static,
+    cx: &mut App,
+) -> Option<WeakEntity<QuestionPopup>> {
+    let active = cx.active_window();
     // Answered here if there is no popup to do it.
     let answered = Rc::new(Cell::new(Some(answered)));
     let by_popup = answered.clone();

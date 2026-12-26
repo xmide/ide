@@ -4,7 +4,7 @@
 //!
 //! The agents are looked for when the tab is opened: that runs the user's shell and asks the
 //! programs found for their versions, but not those of the agents the user wrote
-//! ([`Agents::look`]). No agent is started here.
+//! ([`Agents::look`]). No agent is started here, but in a terminal when the user asks for it.
 //!
 //! What is only of the user's own agents is in `agents_tab/own.rs`.
 
@@ -31,6 +31,8 @@ use crate::{AgentKey, Agents, DeclaredAgent, Workspace};
 
 mod own;
 
+pub(crate) use own::button;
+
 /// A tab narrower than this has the list over what is shown of an agent, and not beside it.
 const NARROW: Pixels = px(480.0);
 
@@ -51,7 +53,8 @@ struct Field {
 }
 
 pub(crate) struct AgentsTab {
-    agents: Entity<Agents>,
+    pub(crate) workspace: WeakEntity<Workspace>,
+    pub(crate) agents: Entity<Agents>,
     query: Entity<Editor>,
     chosen: Option<AgentKey>,
     /// Those of the chosen agent, once it was drawn.
@@ -80,7 +83,7 @@ impl Focusable for AgentsTab {
 }
 
 impl AgentsTab {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder("Search agents");
@@ -95,6 +98,7 @@ impl AgentsTab {
         let learnt = cx.observe(&agents, |this: &mut Self, _, cx| this.learn(cx));
         agents.update(cx, Agents::look);
         let mut this = Self {
+            workspace,
             agents,
             query,
             chosen: None,
@@ -197,7 +201,7 @@ impl AgentsTab {
     }
 
     /// Takes what was typed. Whether the chosen agent may be left: see [`Self::choose`].
-    fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
         for part in Part::ALL {
             self.take_typed(part, cx);
         }
@@ -622,6 +626,7 @@ impl AgentsTab {
                 window,
                 cx,
             )))
+            .children(self.render_own_interface(&agent, cx))
             .child(small(cx).child(
                 "What you change is for the sessions started from then on. It is kept on this \
                  machine only, and the settings of a project cannot change it.",
@@ -751,11 +756,11 @@ impl AgentsTab {
 }
 
 /// Things under each other, with `gap` between them.
-fn column(gap: f32) -> Div {
+pub(crate) fn column(gap: f32) -> Div {
     div().flex().flex_col().min_w_0().gap(px(gap))
 }
 
-fn small(cx: &App) -> Div {
+pub(crate) fn small(cx: &App) -> Div {
     let muted = xm_theme::colors(cx).text_muted;
     div().text_size(px(12.0)).text_color(muted)
 }
@@ -770,7 +775,7 @@ fn link(id: String, cx: &App) -> Stateful<Div> {
 }
 
 /// A part of what is shown of an agent, with a few words on `what` it is.
-fn section(title: &'static str, what: impl Into<SharedString>, cx: &App) -> Div {
+pub(crate) fn section(title: &'static str, what: impl Into<SharedString>, cx: &App) -> Div {
     let what = Some(what.into()).filter(|what| !what.is_empty());
     let title = div().font_weight(FontWeight::SEMIBOLD).child(title);
     column(6.0)
@@ -869,7 +874,8 @@ impl Workspace {
         if let Some(view) = open.filter(|view| self.pane_of(*view, cx).is_some()) {
             return self.show_tab(view, window, cx);
         }
-        let tab = cx.new(|cx| AgentsTab::new(window, cx));
+        let workspace = cx.weak_entity();
+        let tab = cx.new(|cx| AgentsTab::new(workspace, window, cx));
         self.agents_tab = Some(tab.downgrade());
         let built = CustomEditorView::new(tab, cx);
         self.open_view_tab("Agents", built, window, cx);
@@ -877,7 +883,7 @@ impl Workspace {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::Path;
 
@@ -928,7 +934,7 @@ mod tests {
     }
 
     /// Types in a field in place of what it has.
-    pub(super) fn write(field: &'static str, text: &str, cx: &mut VisualTestContext) {
+    pub(crate) fn write(field: &'static str, text: &str, cx: &mut VisualTestContext) {
         click(field, cx);
         cx.simulate_keystrokes("cmd-a backspace");
         for (at, line) in text.split('\n').enumerate() {

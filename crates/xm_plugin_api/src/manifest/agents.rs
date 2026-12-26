@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::{
     Capability, ManifestError, check_icon, check_install, check_local_id, check_program,
-    check_title, invalid, program_path,
+    check_seen, check_title, invalid, program_path,
 };
 
 /// A coding agent the IDE starts and talks to itself, with the Agent Client Protocol on the
@@ -24,8 +24,7 @@ pub struct AgentContribution {
     /// The icon for dark themes, if it is not the same one.
     pub icon_dark: Option<PathBuf>,
     /// The agent's own command, which the user has or installs, named as the program of a
-    /// language server ([`super::LanguageServerContribution::program`]). Without arguments
-    /// it is the agent's own interface, for a terminal.
+    /// language server ([`super::LanguageServerContribution::program`]).
     pub program: String,
     /// What makes the program speak the protocol. Empty with an adapter, which speaks it.
     pub args: Vec<String>,
@@ -36,6 +35,17 @@ pub struct AgentContribution {
     pub install: Option<String>,
     /// The program that speaks the protocol for an agent whose own does not.
     pub adapter: Option<AgentAdapterContribution>,
+    /// What the user works with in a terminal, if the agent has that (decision-132).
+    pub own_interface: Option<AgentInterfaceContribution>,
+}
+
+/// The command that opens the agent's own interface in a terminal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentInterfaceContribution {
+    /// Named as the program of a language server. `None` if it is the agent's own command, also
+    /// when the user chose another for it.
+    pub program: Option<String>,
+    pub args: Vec<String>,
 }
 
 /// The program that speaks the Agent Client Protocol for an agent, and runs the agent's own
@@ -62,13 +72,15 @@ impl AgentContribution {
     pub fn program_path(&self, folder: &Path) -> PathBuf {
         program_path(&self.program, folder)
     }
+}
 
-    /// Whether the program, without arguments, is something the user can work with in a
-    /// terminal. One that speaks the protocol with no arguments and no adapter does nothing
-    /// else.
+impl AgentInterfaceContribution {
+    /// The program, if it is not the agent's command, for a plugin installed in `folder`; see
+    /// [`super::LanguageServerContribution::program_path`].
     #[must_use]
-    pub fn has_own_interface(&self) -> bool {
-        self.adapter.is_some() || !self.args.is_empty()
+    pub fn program_path(&self, folder: &Path) -> Option<PathBuf> {
+        let program = self.program.as_ref();
+        program.map(|program| program_path(program, folder))
     }
 }
 
@@ -93,6 +105,7 @@ pub(super) struct RawAgent {
     env: Option<BTreeMap<String, String>>,
     install: Option<String>,
     adapter: Option<RawAdapter>,
+    terminal: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +174,16 @@ fn check_agent(
         let field = |key: &str| field(&format!("adapter.{key}"));
         check_adapter(&field, adapter)
     });
+    let adapter = adapter.transpose()?;
+    let own_interface = match agent.terminal {
+        Some(command) => check_interface(&field("terminal"), command, &agent.program)?,
+        // The command alone. One that speaks the protocol with no arguments and no adapter does
+        // nothing else.
+        None => {
+            let is_there = adapter.is_some() || !args.is_empty();
+            is_there.then(AgentInterfaceContribution::default)
+        }
+    };
     Ok(AgentContribution {
         id: agent.id,
         name: agent.name,
@@ -170,8 +193,30 @@ fn check_agent(
         args,
         env,
         install: agent.install,
-        adapter: adapter.transpose()?,
+        adapter,
+        own_interface,
     })
+}
+
+/// `command`, the list at `field`, is a program and its arguments, or nothing if there is none.
+/// The page of the agent shows it to the user. `own` is the agent's own command.
+fn check_interface(
+    field: &str,
+    command: Vec<String>,
+    own: &str,
+) -> Result<Option<AgentInterfaceContribution>, ManifestError> {
+    for (at, part) in command.iter().enumerate() {
+        check_seen(&format!("{field}[{at}]"), part)?;
+    }
+    let mut args = command.into_iter();
+    let Some(program) = args.next() else {
+        return Ok(None);
+    };
+    check_program(format!("{field}[0]"), &program)?;
+    Ok(Some(AgentInterfaceContribution {
+        program: (program != own).then_some(program),
+        args: args.collect(),
+    }))
 }
 
 fn check_adapter(
@@ -334,9 +379,52 @@ program = "bin/bridge"
         assert_eq!(opencode.adapter, None);
 
         // Only a program that does nothing but speak the protocol has no interface.
-        let own = agents.iter().map(AgentContribution::has_own_interface);
-        assert_eq!(own.collect::<Vec<_>>(), [true, true, true, false]);
+        let own = agents.iter().map(|it| it.own_interface.clone());
+        let alone = || Some(AgentInterfaceContribution::default());
+        assert_eq!(own.collect::<Vec<_>>(), [alone(), alone(), alone(), None]);
         assert!(bridge.args.is_empty() && bridge.env.is_empty() && bridge.install.is_none());
+    }
+
+    #[test]
+    fn an_agent_can_say_what_opens_its_own_interface() {
+        let bridge = "program = \"bin/bridge\"\n";
+        let interface = |terminal: &str| {
+            let text = changed(bridge, &format!("{bridge}terminal = {terminal}\n"));
+            Manifest::parse(&text).map(|it| it.agents[3].own_interface.clone())
+        };
+        let chat = interface("['bridge-ui', 'chat', '']").unwrap().unwrap();
+        assert_eq!(chat.program.as_deref(), Some("bridge-ui"));
+        assert_eq!(chat.args, ["chat", ""]);
+        let folder = Path::new("/plugins/agents");
+        assert_eq!(chat.program_path(folder), Some("bridge-ui".into()));
+        // Its own command, which the user can have chosen another for.
+        let own = interface("['bin/bridge', 'chat']").unwrap().unwrap();
+        assert_eq!((own.program, own.args), (None, vec!["chat".into()]));
+
+        // One with arguments can have none.
+        let args = "args = [\"acp\"]\n";
+        let text = changed(args, &format!("{args}terminal = []\n"));
+        let agents = Manifest::parse(&text).unwrap().agents;
+        assert_eq!(agents[2].own_interface, None);
+
+        for (terminal, at) in [
+            ("['']", 0),
+            ("['../bridge']", 0),
+            ("['bridge', 'a\u{202e}b']", 1),
+            ("['bridge', \"a\\nb\"]", 1),
+            ("['bridge', \"\\u0000\"]", 1),
+        ] {
+            match interface(terminal) {
+                Err(ManifestError::Invalid { field, .. }) => {
+                    assert_eq!(field, format!("contributes.agents[3].terminal[{at}]"));
+                }
+                other => panic!("{terminal}: {other:?}"),
+            }
+        }
+        assert!(matches!(
+            interface("'bridge'"),
+            Err(ManifestError::Syntax(_))
+        ));
     }
 
     #[test]

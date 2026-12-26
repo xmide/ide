@@ -26,11 +26,12 @@ use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, ChatState};
 use crate::agent_messages::Messages;
 use crate::agent_question::Question;
+use crate::agent_terminal::terminal_button;
 use crate::agent_unsaved::BeforePrompt;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
-use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, OwnerIcon, SendPrompt, Workspace};
+use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
 
 mod offered;
 
@@ -209,8 +210,7 @@ impl AgentsPanel {
             let (agent, missing) = (agents.agent(key)?, missing.clone());
             let installed = agents.installed(&agent.key);
             let version = installed.and_then(|it| it.command.version());
-            let icon = agents.icon(&agent.key);
-            Some(self.render_agent(agent, version, missing, icon, colors, cx))
+            Some(self.render_agent(agent, version, missing, agents, colors, cx))
         });
         let rows: Vec<_> = rows.collect();
         let problem = agents.path().and_then(|it| it.problem.clone());
@@ -286,7 +286,7 @@ impl AgentsPanel {
         agent: &DeclaredAgent,
         version: Option<&str>,
         missing: Option<NoLaunch>,
-        icon: Option<&OwnerIcon>,
+        agents: &Agents,
         colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -297,6 +297,8 @@ impl AgentsPanel {
             colors.text_muted
         };
         let name = div().flex_1().min_w_0().one_line(agent.name.clone());
+        let icon = agents.icon(&agent.key);
+        let terminal = terminal_button(agents, &agent.key, self.workspace.clone(), cx);
         let line = div()
             .flex()
             .items_center()
@@ -306,7 +308,8 @@ impl AgentsPanel {
             .children(version.map(|it| {
                 let version = SharedString::from(it.to_owned());
                 div().text_color(colors.text_muted).child(version)
-            }));
+            }))
+            .children(terminal);
         // What is missing, and how to get it.
         let missing = missing.and_then(|missing| {
             let (what, install) = match missing {
@@ -328,6 +331,9 @@ impl AgentsPanel {
         div()
             .id(SharedString::from(id.clone()))
             .debug_selector(|| id)
+            // The line is as wide as the row then, and its button at the end.
+            .flex()
+            .flex_col()
             .px_2()
             .py(px(6.0))
             .rounded(xm_theme::CONTROL_RADIUS)
@@ -401,6 +407,7 @@ impl AgentsPanel {
         };
         let agents = Agents::global(cx);
         let icon = agents.read(cx).icon(&agent);
+        let terminal = terminal_button(agents.read(cx), &agent, self.workspace.clone(), cx);
         let header = div()
             .flex_none()
             .flex()
@@ -412,6 +419,7 @@ impl AgentsPanel {
             .border_color(colors.border)
             .child(render_icon(icon, &name, px(16.0), colors.text, cx))
             .child(div().flex_1().min_w_0().one_line(name.clone()))
+            .children(terminal)
             .child(
                 row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx).on_click(
                     cx.listener(|this, _, window, cx| {

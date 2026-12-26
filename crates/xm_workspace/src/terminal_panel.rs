@@ -11,8 +11,12 @@
 //! A program that rings the bell marks its terminal in the list until the user looks at it.
 //! One that asks for the colours is told the theme's, and one can put text in the
 //! clipboard, but not read it.
+//!
+//! A terminal can be of a coding agent, with the agent's own interface in place of a shell
+//! (`agent_terminal.rs`).
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler,
@@ -29,8 +33,11 @@ use xm_terminal::{
 };
 use xm_theme::{ActiveTheme, ThemeColors};
 
+use crate::agent_terminal::AgentProgram;
+use crate::agent_trust::AgentsAsked;
+use crate::owner_icons::render_icon;
 use crate::terminal_settings::TerminalFont;
-use crate::{Workspace, terminal_keys::key_bytes};
+use crate::{AgentTrust, Workspace, terminal_keys::key_bytes};
 
 /// Room between the panel's edge and the text, on each side.
 const PADDING: Pixels = px(8.0);
@@ -56,7 +63,29 @@ struct Session {
     machine: Option<String>,
     /// Whether its program rang the bell since the user last looked at it.
     rang: bool,
+    /// What runs in place of the shell, if it is an agent.
+    agent: Option<AgentProgram>,
     _events: Option<Task<()>>,
+}
+
+impl Session {
+    fn new(id: u64, agent: Option<AgentProgram>) -> Self {
+        Self {
+            id,
+            terminal: None,
+            ended: None,
+            problem: None,
+            title: None,
+            machine: None,
+            rang: false,
+            agent,
+            _events: None,
+        }
+    }
+
+    fn is_over(&self) -> bool {
+        self.ended.is_some() || self.problem.is_some()
+    }
 }
 
 /// What the mouse is doing while a button is held down after a press on the screen.
@@ -144,24 +173,101 @@ impl TerminalPanel {
             terminals.for_each(|terminal| terminal.set_palette(palette));
         })
         .detach();
+        // An answer about a folder is another.
+        cx.observe_global::<AgentsAsked>(Self::look_at_trust)
+            .detach();
+        // Quitting drops nothing.
+        cx.on_app_quit(|this, _| {
+            this.end_agents();
+            async {}
+        })
+        .detach();
         panel
     }
 
     /// Opens another terminal and shows it. Its shell starts when it is first drawn.
     pub fn new_terminal(&mut self, cx: &mut Context<Self>) {
-        self.sessions.push(Session {
-            id: self.next_id,
-            terminal: None,
-            ended: None,
-            problem: None,
-            title: None,
-            machine: None,
-            rang: false,
-            _events: None,
-        });
+        self.open(None, cx);
+    }
+
+    /// Opens another terminal and shows it, with `agent` or a shell.
+    fn open(&mut self, agent: Option<AgentProgram>, cx: &mut Context<Self>) {
+        self.sessions.push(Session::new(self.next_id, agent));
         self.next_id += 1;
         self.active = self.sessions.len() - 1;
         cx.notify();
+    }
+
+    /// Shows an agent in a terminal: the one with the id `again` if that is of an agent that is
+    /// over, or another. Whether it may work in its folder was asked just before.
+    pub(crate) fn open_agent(
+        &mut self,
+        agent: AgentProgram,
+        again: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        match again {
+            None => self.open(Some(agent), cx),
+            Some(again) => {
+                // It may have been closed meanwhile, or be there already.
+                let its = |it: &Session| it.id == again && it.is_over();
+                if let Some(at) = self.sessions.iter().position(its) {
+                    self.sessions[at] = Session::new(again, Some(agent));
+                    self.select(at, cx);
+                }
+            }
+        }
+        // What was asked may be another since, and that was not heard for one not there yet.
+        self.look_at_trust(cx);
+    }
+
+    /// Ends the agents, and returns when they have: the window closes, or xmide quits.
+    pub(crate) fn end_agents(&mut self) {
+        for session in self.sessions.iter_mut().filter(|it| !it.is_over()) {
+            let Some(agent) = &session.agent else {
+                continue;
+            };
+            // Without it, it would be started if it is drawn once more.
+            session.problem = Some(format!("{} was stopped.", agent.name));
+            if let Some(terminal) = session.terminal.take() {
+                terminal.end();
+            }
+        }
+    }
+
+    /// How many agents are at work, or about to be.
+    #[cfg(test)]
+    pub(crate) fn agents_at_work(&self) -> usize {
+        let agents = self.sessions.iter().filter(|it| it.agent.is_some());
+        agents.filter(|it| !it.is_over()).count()
+    }
+
+    /// Ends the agents that may not work in their folder any more.
+    fn look_at_trust(&mut self, cx: &mut Context<Self>) {
+        let at_work = self.sessions.iter().filter(|it| !it.is_over());
+        let at_work = at_work.filter_map(|it| Some((it.id, it.agent.as_ref()?.folder.clone())));
+        for (id, folder) in at_work.collect::<Vec<_>>() {
+            let workspace = self.workspace.clone();
+            cx.spawn(async move |this, cx| {
+                let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
+                let Ok(looked) = looked else { return };
+                if looked.await == AgentTrust::Yes(folder) {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    let mut sessions = this.sessions.iter_mut();
+                    let session = sessions.find(|it| it.id == id && !it.is_over());
+                    if let Some(session) = session
+                        && let Some(agent) = &session.agent
+                    {
+                        session.problem = Some(agent.not_trusted("stopped"));
+                        session.terminal = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// Shows the terminal at `index` in the list.
@@ -190,12 +296,15 @@ impl TerminalPanel {
     }
 
     /// The titles of the terminals, in the order of their tabs: what the program in each
-    /// called it, or else the shell's name.
+    /// called it, or else the shell's name. That of an agent has the agent's.
     pub fn titles(&self) -> Vec<String> {
         let shell = std::path::Path::new(&self.shell.0).file_name();
         let shell = shell.map(|name| name.to_string_lossy().into_owned());
         let shell = shell.unwrap_or_else(|| self.shell.0.clone());
         let title = |session: &Session| {
+            if let Some(agent) = &session.agent {
+                return agent.name.to_string();
+            }
             let named = session.title.clone().or_else(|| session.machine.clone());
             named.unwrap_or_else(|| shell.clone())
         };
@@ -235,6 +344,11 @@ impl TerminalPanel {
     }
 
     fn start(&mut self, size: xm_terminal::Size, cx: &mut Context<Self>) {
+        if let Some(agent) = &self.session().agent {
+            let command = (agent.program.clone(), agent.args.clone());
+            let (folder, environment) = (agent.folder.clone(), agent.env.clone());
+            return self.run(command, folder, environment, size, cx);
+        }
         let project = self.workspace.read_with(cx, |workspace, _| {
             let project = workspace.project()?;
             Some(project.entry(project.root()).path().to_path_buf())
@@ -275,15 +389,29 @@ impl TerminalPanel {
             }
             None => {}
         }
-        let (program, arguments) = shell;
+        let folder = folder.unwrap_or_else(std::env::temp_dir);
+        self.run(shell, folder, Vec::new(), size, cx);
+    }
+
+    /// Runs a program with its arguments in the terminal shown.
+    fn run(
+        &mut self,
+        (program, arguments): (String, Vec<String>),
+        folder: PathBuf,
+        environment: Vec<(String, String)>,
+        size: xm_terminal::Size,
+        cx: &mut Context<Self>,
+    ) {
         let options = TerminalOptions {
             program: program.clone(),
             arguments,
-            folder: folder.unwrap_or_else(std::env::temp_dir),
-            environment: Vec::new(),
+            folder,
+            environment,
             size,
             palette: palette(&xm_theme::colors(cx)),
             scrollback: DEFAULT_SCROLLBACK,
+            // One that ignores that its terminal is gone would work on in the folder.
+            by_force: self.session().agent.is_some(),
         };
         // The terminal reports on its own thread; the task below acts on it on this one.
         let (sender, events) = async_channel::unbounded();
@@ -345,9 +473,20 @@ impl TerminalPanel {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let session = &mut self.sessions[self.active];
+        // Enter starts the agent again, as a shell. It is asked for whether it may be, first.
+        if let Some(agent) = &session.agent
+            && session.is_over()
+            && keystroke.key == "enter"
+        {
+            let (key, again) = (agent.key.clone(), (session.id, agent.folder.clone()));
+            let _ = self.workspace.update(cx, |it, cx| {
+                it.open_agent_interface(&key, Some(again), window, cx);
+            });
+            return cx.stop_propagation();
+        }
         let Some(terminal) = &session.terminal else {
             return;
         };
@@ -567,6 +706,11 @@ impl TerminalPanel {
                             .bg(colors.accent),
                     )
                 })
+                .children(self.sessions[index].agent.as_ref().map(|agent| {
+                    let icon = agent.icon.as_ref();
+                    render_icon(icon, &agent.name, px(12.0), colors.text_muted, cx)
+                        .debug_selector(move || format!("terminal-agent-{index}"))
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -956,12 +1100,20 @@ impl Render for TerminalPanel {
         );
 
         let session = self.session();
+        let agent = session.agent.as_ref().map(|it| it.name.as_ref());
+        let name = agent.unwrap_or("The shell");
         let ended = session.ended.map(|code| match code {
-            Some(code) => format!("The shell has ended (exit code {code})."),
-            None => "The shell was ended by a signal.".to_owned(),
+            Some(code) => format!("{name} has ended (exit code {code})."),
+            None => format!("{name} was ended by a signal."),
         });
-        let ended = ended.map(|ended| format!("{ended} Press Enter to start another."));
-        let message = ended.or_else(|| session.problem.clone()).map(|message| {
+        let message = match (ended.or_else(|| session.problem.clone()), agent) {
+            (Some(message), Some(_)) => Some(format!("{message} Press Enter to start it again.")),
+            (Some(message), None) if session.ended.is_some() => {
+                Some(format!("{message} Press Enter to start another."))
+            }
+            (message, _) => message,
+        };
+        let message = message.map(|message| {
             let message_row = div()
                 .flex_none()
                 .py_1()

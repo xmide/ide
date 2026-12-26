@@ -9,7 +9,7 @@ use xm_project::OwnAgent;
 use super::{AgentsTab, column};
 use crate::{AgentKey, Agents, DeclaredAgent};
 
-fn button(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+pub(crate) fn button(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
     xm_theme::button(false, cx)
         .id(id)
         .debug_selector(move || id.into())
@@ -55,7 +55,9 @@ impl AgentsTab {
         ));
         let remove = agent.key.is_own();
         let remove = remove.then(|| self.render_remove(&agent.key, agent.name.to_string(), cx));
-        div().flex().gap_2().child(duplicate).children(remove)
+        let open = self.render_open_interface(&agent.key, cx);
+        let all = div().flex().flex_wrap().gap_2();
+        all.children(open).child(duplicate).children(remove)
     }
 
     /// Has `make` make an agent, and shows it.

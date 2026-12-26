@@ -1177,11 +1177,21 @@ program = "opencode"         # named as a language server's program
 args = ["acp"]               # optional: what makes it speak the protocol
 env = { NAME = "value" }     # optional: added to its environment when it does
 install = "npm install -g opencode-ai" # optional: the command that gets the program
+terminal = ["opencode"]      # optional: the command of its own interface; see below
 ```
 
-`program` is the command of the agent, the one its user types. Without `args` it is the agent's
-own interface in a terminal, so put in `args` only what makes it speak the protocol. A program
-with no `args` and no adapter does nothing but speak the protocol: it has no such interface.
+`program` is the command of the agent, the one its user types. Put in `args` only what makes it
+speak the protocol.
+
+The user can also open the agent's own interface in a terminal tab (decision-132). `terminal` says
+what opens it: a program, named as `program` is, and its arguments. Without the key it is `program`
+with no arguments, or nothing for an agent that has no `args` and no adapter, which does nothing but
+speak the protocol. So most agents do not need it. It is for one whose interface is another command
+(`["vibe"]` where `program` is `vibe-acp`) or needs arguments, and `[]` says that there is none.
+When the first of the list is the same as `program` it is the command of the user, also if they
+chose another in the IDE. `args` and `env`, those of the adapter too, are not given to it. No shell
+reads the list. The page of the agent shows it, and only that page: a terminal can be opened from
+other places without it. A character that is not seen is refused.
 
 `install` is one line of at most 200 characters. Unlike that of a language server it must be a
 command, right on every platform, and not words about one: the user is to be offered to run it

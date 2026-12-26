@@ -54,6 +54,8 @@ impl Workspace {
         let root = on::<ClearRecent>(root, recent, |it, _, cx| it.clear_recent(cx), cx);
 
         let root = on::<OpenAgents>(root, true, |it, w, cx| it.open_agents(w, cx), cx);
+        let choose: Act = |it, w, cx| it.choose_agent_interface(w, cx);
+        let root = on::<OpenAgentInTerminal>(root, folder, choose, cx);
         let stop: Act = |it, _, cx| it.stop_trusting_folder(cx);
         let root = on::<StopTrustingFolder>(root, true, stop, cx);
 

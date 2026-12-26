@@ -742,5 +742,8 @@ impl Workspace {
                 (it.chat, it.leaving) = (None, Vec::new());
             });
         }
+        if let Some(terminals) = self.terminal_panel() {
+            terminals.update(cx, |it, _| it.end_agents());
+        }
     }
 }

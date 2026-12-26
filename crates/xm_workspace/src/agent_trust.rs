@@ -273,7 +273,7 @@ fn in_words(is_for_itself: bool) -> SharedString {
 /// The folder is not trusted any more, nor those in it that were trusted by themselves: whoever
 /// takes back /work does not expect /work/site to stay. Not those in the user's own folder and
 /// others like it, whose trust never was theirs.
-fn stop_trusting(folder: PathBuf, cx: &mut App) {
+pub(crate) fn stop_trusting(folder: PathBuf, cx: &mut App) {
     let (sessions, mut run) = known(cx);
     let path = folder.clone();
     let done = cx.background_spawn(async move {
