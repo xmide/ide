@@ -79,6 +79,8 @@ impl Editor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // Its lines are measured without a suggestion.
+        self.clear_suggestion(cx);
         let left = anchor.column.min(head.column) as f32;
         let mut pieces = Vec::new();
         for line in anchor.line.min(head.line)..=anchor.line.max(head.line) {
@@ -120,11 +122,16 @@ impl Editor {
     ) {
         let (anchor, _) = self.box_corners(window, cx);
         let (line, x) = self.place_at(position);
+        // A suggestion ends when something is selected: the place is that without it.
+        let row = self.row_at(position).0;
+        let shift = self.shift_at(position, window, cx);
+        let shift = shift.filter(|_| line == self.line_of(self.selection().head()));
+        let (row, aside) = shift.map_or((row, gpui::px(0.0)), |it| (it.to_row, it.sideways));
         // Before the start of the line is its start: a negative number becomes 0.
-        let column = self.cells(gpui::px(x)).round() as usize;
+        let column = self.cells(gpui::px(x) - aside).round() as usize;
         // The rectangle is of lines and their columns: on a row that is not its line's
         // first, the column goes on from those of the rows before it.
-        let column = column + self.cells_before_row(position);
+        let column = column + self.cells_before_row(row);
         let head = Corner { line, column };
         // The mouse moves many times inside one cell.
         if self.current_box().is_none_or(|it| it.head != head) {
@@ -139,6 +146,7 @@ impl Editor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_suggestion(cx);
         let (anchor, mut head) = self.box_corners(window, cx);
         match movement {
             Movement::Up => head.line = head.line.saturating_sub(1),

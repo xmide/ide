@@ -61,6 +61,22 @@ pub(crate) fn drawn_offset(line: &str, column: usize, tab_size: usize) -> usize 
     expand_tabs(&line[..column], tab_size).len()
 }
 
+/// [`drawn_offset`] of every character of `line` from byte column `from` on, and of its end.
+pub(crate) fn drawn_offsets(line: &str, from: usize, tab_size: usize) -> Vec<usize> {
+    let before = expand_tabs(&line[..from], tab_size);
+    let (mut offset, mut column) = (before.len(), before.chars().count());
+    let mut offsets = vec![offset];
+    for character in line[from..].chars() {
+        let (bytes, cells) = match character {
+            '\t' if tab_size > 0 => [tab_size - column % tab_size; 2].into(),
+            _ => (character.len_utf8(), 1),
+        };
+        (offset, column) = (offset + bytes, column + cells);
+        offsets.push(offset);
+    }
+    offsets
+}
+
 /// The place a cursor can be that a horizontal position points at.
 ///
 /// `stops` are all such places on a line, in order: the byte column of each and how far

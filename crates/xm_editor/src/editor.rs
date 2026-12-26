@@ -26,8 +26,10 @@ use crate::removed::RemovedRow;
 use crate::scroll::{Scroll, ScrollLimits, centring, revealing, visible_rows};
 use crate::settings::{EditorOptions, observe_settings};
 use crate::suggestion::{Suggested, suggested_in, suggested_style};
+use crate::suggestion_places::{Shift, StyledLine};
 use crate::wrap::{
-    WrapMap, cells_between, cells_of, columns_of_row, line_breaks_with, row_of_column, rows_of_line,
+    WrapMap, cells_of, cells_of_last_row, columns_of_row, line_breaks_with, row_of_column,
+    rows_of_line,
 };
 
 /// Empty space kept to the right of the longest line, in characters, so its end is not glued
@@ -301,6 +303,9 @@ pub struct Editor {
     /// that ended it, until the pointer is dragged away from there.
     pointer_shift: f32,
     rows_to_go: usize,
+    /// The row that was dragged from when the suggestion before it ended, and how far to the
+    /// left its text went: the pointer is taken to be as much there too.
+    pointer_aside: Option<(usize, Pixels)>,
     ending_press: Option<EndingPress>,
     /// The rows of the text, as the last render made them: one for each line, or with word
     /// wrap as many as each line needs. See `wrap.rs`.
@@ -476,6 +481,7 @@ impl Editor {
             dragging_box: false,
             pointer_shift: 0.0,
             rows_to_go: 0,
+            pointer_aside: None,
             ending_press: None,
             rows,
             rows_key,
@@ -1019,7 +1025,7 @@ impl Editor {
     /// Where the positions of `line`, whose text is `text`, are drawn across: its own
     /// characters and the texts features put inside it (see `decorations`).
     pub(crate) fn measure_line<'a>(
-        &self,
+        &'a self,
         line: usize,
         text: &'a str,
         char_width: Pixels,
@@ -1034,6 +1040,28 @@ impl Editor {
             char_width,
             &self.options,
             self.suggestion.as_ref(),
+            window,
+        )
+    }
+
+    /// The same as if there was no suggestion.
+    pub(crate) fn measure_without_suggestion<'a>(
+        &self,
+        line: usize,
+        text: &'a str,
+        window: &Window,
+        cx: &App,
+    ) -> LineMeasure<'a> {
+        let document = self.document.read(cx);
+        let (buffer, options) = (&self.buffer, &self.options);
+        let line = (line, text);
+        measure_line(
+            buffer,
+            document,
+            line,
+            self.char_width,
+            options,
+            None,
             window,
         )
     }
@@ -1068,6 +1096,7 @@ impl Editor {
         let tab_size = self.options.tab_size;
         let (changed, any_changed) = std::mem::take(&mut self.insets_changed);
         let lines = self.buffer.line_count();
+        let mut suggested = self.draw_suggestion(wrap_width);
         let rows = match wrap_width {
             Some(width) => {
                 let key = Some((self.document_version, width, tab_size));
@@ -1077,10 +1106,17 @@ impl Editor {
                 let no_room = |line: usize, after: usize| {
                     let text = self.buffer.line_text(line).unwrap_or_default();
                     let breaks = line_breaks_with(&text, width, tab_size, insets(line));
-                    let start = breaks.last().copied().unwrap_or(0);
-                    let inside = insets(line).iter().filter(|(column, _)| *column >= start);
-                    let inside: usize = inside.map(|(_, cells)| cells).sum();
-                    cells_between(&text, start, text.len(), tab_size) + inside + after > width
+                    cells_of_last_row(&text, &breaks, tab_size, insets(line)) + after > width
+                };
+                // In the line of the suggestion, the room is that beside it.
+                let of_suggested = suggested.as_mut().and_then(|drawn| {
+                    let after = *self.after_cells.get(&drawn.line)?;
+                    drawn.without += usize::from(no_room(drawn.line, after));
+                    Some((drawn.line, drawn.last_row + after > width))
+                });
+                let no_room = |line: usize, after: usize| match of_suggested {
+                    Some((of, no_room)) if of == line => no_room,
+                    _ => no_room(line, after),
                 };
                 let below = self.after_cells.iter();
                 let below =
@@ -1118,7 +1154,7 @@ impl Editor {
             }
             None => rows,
         };
-        let rows = self.rows_with_suggestion(rows, wrap_width);
+        let rows = self.rows_with_suggestion(rows, suggested);
         let gaps_changed = std::mem::take(&mut self.gaps_changed);
         // What is before the first line is in view with it.
         let gaps_changed = gaps_changed && self.scroll.y > 0.0;
@@ -1127,9 +1163,11 @@ impl Editor {
             let line_height = f32::from(self.options.line_height);
             let row = (self.scroll.y / line_height) as usize;
             // With the row of a cut at the top, what is shown of the cut comes after that.
-            let top = match self.rows.cut_at(row) {
-                Some(_) => self.rows.line_before(row),
-                None => self.rows.line_at(row).0,
+            // And with one of a suggestion, what is after its line.
+            let top = match (self.rows.cut_at(row), self.rows.inserted_at(row)) {
+                (Some(_), _) => self.rows.line_before(row),
+                (_, Some(_)) => self.rows.line_at(row).0 + 1,
+                _ => self.rows.line_at(row).0,
             };
             let moved = rows.first_row(top) as f32 - self.rows.first_row(top) as f32;
             self.scroll.y = (self.scroll.y + moved * line_height).max(0.0);
@@ -1157,8 +1195,24 @@ impl Editor {
         text: &str,
         measure: &LineMeasure,
     ) -> (usize, Pixels) {
+        if self.rest_from(line).is_some_and(|from| column > from) {
+            return self.char_place(line, column, text, measure);
+        }
         let wrap = (&self.rows, self.wrap_width, self.options.tab_size);
         row_place(wrap, self.insets_of(line), line, column, text, measure)
+    }
+
+    /// [`Self::row_place`] of the character at byte `column`, which at the cursor is after the
+    /// suggestion.
+    pub(crate) fn char_place(
+        &self,
+        line: usize,
+        column: usize,
+        text: &str,
+        measure: &LineMeasure,
+    ) -> (usize, Pixels) {
+        let spans = self.row_spans(line, column..column + 1, text, measure);
+        spans.first().map_or((0, px(0.0)), |(row, x, _)| (*row, *x))
     }
 
     /// The stretches of rows that the byte columns `columns` of `line` are drawn over, in
@@ -1176,29 +1230,22 @@ impl Editor {
             true => self.breaks_of(line, text),
             false => Vec::new(),
         };
-        let from = row_of_column(&breaks, columns.start);
-        let to = row_of_column(&breaks, columns.end.max(columns.start));
-        let spans = (from..=to).filter_map(|row| {
-            let of_row = columns_of_row(&breaks, text.len(), row);
-            let start = columns.start.max(of_row.start);
-            let end = columns.end.min(of_row.end).max(start);
-            // Columns that end where a row begins have nothing in that row.
-            if start == end && row != from {
-                return None;
-            }
-            let origin = measure.x(of_row.start);
-            // What is drawn there begins after the suggestion, if that is there too.
-            let pushed = match start < end {
-                true => measure.pushed(start),
-                false => px(0.0),
-            };
-            Some((
-                first + row,
-                measure.x(start) + pushed - origin,
-                measure.x(end) - origin,
-            ))
-        });
-        spans.collect()
+        let Some((rest, of_rest)) = self.rest_of(line).zip(measure.rest()) else {
+            return spans_of_rows(first, &breaks, text.len(), columns, measure);
+        };
+        // What is after the cursor is at the end of the suggestion.
+        let from = measure.end();
+        let mut spans = Vec::new();
+        if columns.start < from || columns.end <= from {
+            let before = columns.start..columns.end.min(from);
+            spans = spans_of_rows(first, &breaks, from, before, measure);
+        }
+        if columns.end > from {
+            let after = rest.column(columns.start.max(from))..rest.column(columns.end);
+            let (first, len) = (self.first_row_of_rest(), rest.text.len());
+            spans.extend(spans_of_rows(first, &rest.breaks, len, after, of_rest));
+        }
+        spans
     }
 
     /// How far below the first row drawn the row `row` of the text is drawn: `None` if it
@@ -1230,15 +1277,25 @@ impl Editor {
         cx: &App,
     ) -> usize {
         let (row, x) = self.row_at(position);
-        if self.has_suggestion() && self.rows.is_gap(row) {
-            // On the rows of the suggestion, which goes on from the cursor.
-            return self.selection().head();
-        }
         let (line, of_line) = self.rows.line_at(row);
         // The rows are those last drawn: the text may be shorter by now.
         let line = line.min(self.buffer.line_count() - 1);
+        if self.rows.inserted_at(row).is_some() || self.rest_in_row(row).is_some() {
+            let start = self.buffer.point_to_offset(Point::new(line, 0));
+            let column = self.column_on_rest(row, x, nearest, window, cx);
+            // The suggestion goes on from the cursor.
+            return match (column, start) {
+                (Some(column), Ok(start)) => self.buffer.clip_offset(start + column),
+                _ => self.selection().head(),
+            };
+        }
+        // What is after the cursor is not in this row, if it is after the suggestion.
+        let up_to_cursor = |offset: usize| match self.rest_of(line) {
+            Some(_) => offset.min(self.selection().head()),
+            None => offset,
+        };
         if self.rows.rows_of(line) == 1 {
-            return self.offset_on_line(line, x, nearest, window, cx);
+            return up_to_cursor(self.offset_on_line(line, x, nearest, window, cx));
         }
         let text = self.buffer.line_text(line).unwrap_or_default();
         let breaks = self.breaks_of(line, &text);
@@ -1254,7 +1311,7 @@ impl Editor {
         };
         let start = self.buffer.point_to_offset(Point::new(line, 0));
         let start = start.unwrap_or(0);
-        offset.clamp(start + columns.start, start + end.max(columns.start))
+        up_to_cursor(offset.clamp(start + columns.start, start + end.max(columns.start)))
     }
 
     /// The line at a point of the window, the nearest if there is none, and how far across
@@ -1281,26 +1338,37 @@ impl Editor {
         // where it starts.
         let measure = self.measure_line(line, &line_text, self.char_width, window, cx);
         let x = f32::from(measure.without_insets(px(x)));
-        let column = if line_text.is_ascii() {
+        let column = self.column_across((&line_text, 0, line_start), x, nearest, &measure);
+        self.buffer.clip_offset(line_start + column)
+    }
+
+    /// The byte column of `text` that is `x` across it, without what is put in it. From its
+    /// column `from` on it is what the text of the document has at `start`.
+    pub(crate) fn column_across(
+        &self,
+        (text, from, start): (&str, usize, usize),
+        x: f32,
+        nearest: bool,
+        measure: &LineMeasure,
+    ) -> usize {
+        if text.is_ascii() {
             // Every character is one cell (a tab, a few): the place is a matter of counting.
             let cells = x / f32::from(self.char_width).max(1.0);
             let cells = if nearest { cells } else { cells.floor() };
-            column_at(&line_text, cells, self.options.tab_size)
-        } else {
-            // Characters of any width: look at where each place a cursor can be is drawn.
-            let mut stops = Vec::new();
-            let mut column = 0;
-            loop {
-                stops.push((column, f32::from(measure.text_x(column))));
-                if column >= line_text.len() {
-                    break;
-                }
-                let next = self.buffer.next_offset(line_start + column) - line_start;
-                column = next.min(line_text.len());
+            return column_at(text, cells, self.options.tab_size);
+        }
+        // Characters of any width: look at where each place a cursor can be is drawn.
+        let mut stops = Vec::new();
+        let mut column = from;
+        loop {
+            stops.push((column, f32::from(measure.text_x(column))));
+            if column >= text.len() {
+                break;
             }
-            stop_at(&stops, x, nearest)
-        };
-        self.buffer.clip_offset(line_start + column)
+            let next = self.buffer.next_offset(start + column - from) - start + from;
+            column = next.clamp(column + 1, text.len());
+        }
+        stop_at(&stops, x, nearest)
     }
 
     /// A press of the left button on the text: one click places the cursor (with shift, it
@@ -1323,26 +1391,28 @@ impl Editor {
                 event.position -= point(first.sideways, px(self.pointer_shift));
                 self.ending_press = Some(first);
             }
-            None => self.pointer_shift = 0.0,
+            None => (self.pointer_shift, self.pointer_aside) = (0.0, None),
         }
-        let over = self.suggested_rows_over(event.position);
-        let sideways = self.suggested_before(event.position, window, cx);
+        let shift = self.shift_at(event.position, window, cx);
         self.press(&event, window, cx);
-        self.note_rows_to_go(over);
-        if over.is_some() && !self.has_suggestion() {
+        if self.note_shift(shift) {
+            let sideways = shift.map_or(px(0.0), |it| it.sideways);
             self.ending_press = Some(EndingPress { at, sideways });
         }
     }
 
-    /// `over` is what [`Self::suggested_rows_over`] said before something was done with the
-    /// mouse, which may have ended the suggestion.
-    fn note_rows_to_go(&mut self, over: Option<usize>) {
-        if let Some(over) = over {
-            self.rows_to_go = match self.has_suggestion() {
-                true => 0,
-                false => over,
-            };
+    /// `shift` is what [`Self::shift_at`] said before something was done with the mouse. Whether
+    /// that ended the suggestion.
+    fn note_shift(&mut self, shift: Option<Shift>) -> bool {
+        let Some(shift) = shift else {
+            return false;
+        };
+        let ended = !self.has_suggestion();
+        self.rows_to_go = if ended { shift.rows } else { 0 };
+        if ended && shift.rows > 0 {
+            self.pointer_aside = Some((shift.to_row, shift.sideways));
         }
+        ended
     }
 
     /// [`Self::on_mouse_down`], at the place of the text that is meant.
@@ -1459,13 +1529,17 @@ impl Editor {
         if (top..top + self.text_area.height).contains(&position.y) {
             // Within the editor it does not scroll.
             position.y = (position.y - px(self.pointer_shift)).max(top);
+            let row = self.row_at(position).0;
+            if let Some((_, aside)) = self.pointer_aside.filter(|(of, _)| *of == row) {
+                position.x -= aside;
+            }
         } else {
             // Past an edge it does, and what is under the pointer is something else.
-            self.pointer_shift = 0.0;
+            (self.pointer_shift, self.pointer_aside) = (0.0, None);
         }
-        let over = self.suggested_rows_over(position);
+        let shift = self.shift_at(position, window, cx);
         self.drag_to(position, window, cx);
-        self.note_rows_to_go(over);
+        self.note_shift(shift);
     }
 
     fn drag_to(&mut self, position: gpui::Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
@@ -1947,10 +2021,8 @@ impl Render for Editor {
                 let (line, of_line) = self.rows.line_at(row);
                 let at = line.checked_sub(first_line)?;
                 let (text, breaks) = (raw_lines.get(at)?, breaks.get(at)?);
-                if self.rows.is_gap(row) {
-                    // Those under the line of the cursor are of the suggestion there.
-                    let of_gap = self.rows.place_in_gap(row).map(|(_, of_gap)| of_gap);
-                    let suggested = of_gap.filter(|at| *at < self.suggested_rows().len());
+                let suggested = self.rows.inserted_at(row);
+                if suggested.is_some() || self.rows.is_gap(row) {
                     return Some(DrawnRow {
                         line,
                         columns: 0..0,
@@ -1991,11 +2063,18 @@ impl Render for Editor {
                         cut: None,
                     });
                 }
+                let mut columns = columns_of_row(breaks, text.len(), of_line);
+                let mut last = of_line >= breaks.len();
+                if let Some(from) = self.rest_from(line)
+                    && of_line + 1 == self.rows.rows_of(line)
+                {
+                    (columns.end, last) = (from, true);
+                }
                 Some(DrawnRow {
                     line,
-                    columns: columns_of_row(breaks, text.len(), of_line),
+                    columns,
                     first: of_line == 0,
-                    last: of_line >= breaks.len(),
+                    last,
                     above: false,
                     below: false,
                     gap: false,
@@ -2079,9 +2158,7 @@ impl Render for Editor {
         self.drawn_styles.borrow_mut().clear();
         // Each line as it is drawn: its text, how it is styled, and the texts features put
         // inside it, which are not in that text yet.
-        type Styled = Vec<(Range<usize>, HighlightStyle)>;
-        type Inlaid = Vec<(usize, String, HighlightStyle)>;
-        let styled_lines: Vec<(String, Styled, Inlaid)> = lines
+        let mut styled_lines: Vec<StyledLine> = lines
             .iter()
             .zip(visible_lines.clone())
             .map(|(drawn, line)| {
@@ -2211,6 +2288,18 @@ impl Render for Editor {
             })
             .collect();
 
+        // What the line of the cursor has after it, if that is after the suggestion.
+        let line_of_rest = self
+            .line_of_rest()
+            .filter(|line| visible_lines.contains(line));
+        let rest = line_of_rest.and_then(|line| {
+            let (at, rest) = (line - first_line, self.rest_of(line)?);
+            let inline = usize::from(self.suggested_in(line).is_some());
+            let (text, styled) = (&raw_lines[at], &mut styled_lines[at]);
+            let drawn = rest.styled(text, styled, inline, suggested_style(&colors), tab_size);
+            Some((rest, drawn))
+        });
+
         // Those of the empty rows that show what an old version had there.
         let removed = compared.and_then(|it| it.removed.as_ref());
         let mut last = None;
@@ -2239,8 +2328,20 @@ impl Render for Editor {
                 let text = StyledText::new(removed.text.clone());
                 return text.with_highlights(removed.runs.iter().cloned());
             }
+            let rows = self.suggested_rows();
+            if let Some(at) = row.suggested.and_then(|at| at.checked_sub(rows.len())) {
+                let Some((rest, drawn)) = &rest else {
+                    return StyledText::new(String::new());
+                };
+                let columns = columns_of_row(&rest.breaks, rest.text.len(), at);
+                let last = at == rest.breaks.len();
+                let (text, runs) = part_of_line(&rest.text, drawn, columns, last, tab_size);
+                #[cfg(test)]
+                self.drawn_rows.borrow_mut().push(format!("~ {text}"));
+                return StyledText::new(text).with_highlights(runs);
+            }
             if let Some(at) = row.suggested {
-                let suggested = self.suggested_rows()[at].clone();
+                let suggested = rows[at].clone();
                 #[cfg(test)]
                 self.drawn_rows.borrow_mut().push(format!("~ {suggested}"));
                 let whole = 0..suggested.len();
@@ -2277,24 +2378,8 @@ impl Render for Editor {
                 return StyledText::new(String::new());
             }
             let at = row.line - first_line;
-            let (drawn, runs, insertions) = &styled_lines[at];
-            let from = drawn_offset(&raw_lines[at], row.columns.start, tab_size);
-            let to = match row.last {
-                true => drawn.len(),
-                false => drawn_offset(&raw_lines[at], row.columns.end, tab_size),
-            };
-            let runs = runs
-                .iter()
-                .filter(|(run, _)| run.start < to && run.end > from);
-            let cut = |run: &Range<usize>| run.start.max(from) - from..run.end.min(to) - from;
-            let runs: Styled = runs.map(|(run, style)| (cut(run), *style)).collect();
-            // A text put where a row begins is in that row, not at the end of the one before.
-            let inside = |at: usize| from <= at && (at < to || row.last);
-            let insertions = insertions.iter().filter(|(at, ..)| inside(*at));
-            let insertions: Vec<_> = insertions
-                .map(|(at, text, style)| (*at - from, text.as_str(), *style))
-                .collect();
-            let (text, runs) = with_insertions(&drawn[from..to], &runs, &insertions);
+            let (raw, columns) = (&raw_lines[at], row.columns.clone());
+            let (text, runs) = part_of_line(raw, &styled_lines[at], columns, row.last, tab_size);
             #[cfg(test)]
             self.drawn_rows.borrow_mut().push(text.clone());
             match runs.is_empty() {
@@ -2378,12 +2463,17 @@ impl Render for Editor {
                 let after = self.texts_after(&document.decorations, line);
                 let after = after.map(|(_, after)| LINE_TEXT_GAP + after.text.chars().count());
                 let after = char_width * after.sum::<usize>() as f32;
-                if drawn.is_ascii() && !inlaid && self.suggested_in(line).is_none() {
+                let has_rest = line_of_rest == Some(line);
+                let suggested = has_rest || self.suggested_in(line).is_some();
+                if drawn.is_ascii() && !inlaid && !suggested {
                     return char_width * drawn.len() as f32 + after;
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
                 let measure = self.measure_line(line, &text, char_width, window, cx);
-                measure.width() + after
+                match measure.rest() {
+                    Some(rest) => measure.width().max(rest.width() + after),
+                    None => measure.width() + after,
+                }
             });
         // Wrapped lines are never wider than the editor: there is nothing to scroll across.
         let content_width = match wrap_width {
@@ -2392,7 +2482,7 @@ impl Render for Editor {
                 let removed = removed_rows.iter().flatten();
                 let removed = removed.map(|it| char_width * cells_of(&it.text) as f32);
                 let suggested = drawn_rows.iter().filter_map(|row| row.suggested);
-                let suggested = suggested.map(|at| &self.suggested_rows()[at]);
+                let suggested = suggested.filter_map(|at| self.suggested_rows().get(at));
                 let suggested = suggested.map(|text| char_width * cells_of(text) as f32);
                 let widths = widths.chain(removed).chain(suggested);
                 let widest_visible = widths.fold(px(0.0), |widest, width| widest.max(width));
@@ -2433,6 +2523,11 @@ impl Render for Editor {
         if gone > 0 {
             // Less what the text was scrolled the other way for it.
             self.pointer_shift += gone as f32 * line_height + self.scroll.y - scrolled.y;
+            let across = px(self.scroll.x - scrolled.x);
+            self.pointer_aside = self.pointer_aside.map(|(row, aside)| (row, aside + across));
+            if let Some(press) = &mut self.ending_press {
+                press.sideways += across;
+            }
         }
         // Whoever scrolls another with it hears of what drawing it did.
         if self.compared.is_some() && self.scroll != scrolled {
@@ -2701,7 +2796,10 @@ impl Render for Editor {
         let line_backgrounds: Vec<(usize, Color)> = drawn_rows
             .iter()
             .enumerate()
-            .filter(|(_, drawn)| !drawn.above && !drawn.gap)
+            .filter(|(_, drawn)| {
+                let has_rest = |at| at >= self.suggested_rows().len();
+                !drawn.above && (!drawn.gap || drawn.suggested.is_some_and(has_rest))
+            })
             .filter_map(|(row, drawn)| {
                 let of_marker = markers.line_background(drawn.line);
                 let differs = || differ(drawn).map(|(color, _)| color);
@@ -2812,7 +2910,11 @@ impl Render for Editor {
                             return row().flex().children(above);
                         }
                         let own_row = self.rows.has_below(drawn.line);
-                        let after = match drawn.below || (drawn.last && !own_row) {
+                        let ends_line = match line_of_rest == Some(drawn.line) {
+                            true => drawn.suggested.map(|at| at + 1) == Some(self.suggested_rows),
+                            false => drawn.last,
+                        };
+                        let after = match drawn.below || (ends_line && !own_row) {
                             true => std::mem::take(&mut line_texts[drawn.line - first_line]),
                             false => Vec::new(),
                         };
@@ -2900,6 +3002,34 @@ struct DrawnRow {
     cut: Option<usize>,
 }
 
+/// The part of a line that a row shows, its byte columns `columns` of the text `raw`, and how it
+/// is styled. After the `last` row there is no more of the line.
+fn part_of_line(
+    raw: &str,
+    (drawn, runs, insertions): &StyledLine,
+    columns: Range<usize>,
+    last: bool,
+    tab_size: usize,
+) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
+    let from = drawn_offset(raw, columns.start, tab_size);
+    let to = match last && columns.end >= raw.len() {
+        true => drawn.len(),
+        false => drawn_offset(raw, columns.end, tab_size),
+    };
+    let runs = runs
+        .iter()
+        .filter(|(run, _)| run.start < to && run.end > from);
+    let cut = |run: &Range<usize>| run.start.max(from) - from..run.end.min(to) - from;
+    let runs: Vec<_> = runs.map(|(run, style)| (cut(run), *style)).collect();
+    // A text put where a row begins is in that row, not at the end of the one before.
+    let inside = |at: usize| from <= at && (at < to || last);
+    let insertions = insertions.iter().filter(|(at, ..)| inside(*at));
+    let insertions: Vec<_> = insertions
+        .map(|(at, text, style)| (*at - from, text.as_str(), *style))
+        .collect();
+    with_insertions(&drawn[from..to], &runs, &insertions)
+}
+
 /// What is between two texts above a line.
 pub(crate) const ABOVE_SEPARATOR: &str = " | ";
 
@@ -2969,6 +3099,40 @@ fn row_place(
     (first + row, measure.x(column) - measure.x(start))
 }
 
+/// [`Editor::row_spans`] of a line `len` bytes long whose first row is `first` and that goes on in
+/// new rows at `breaks`.
+fn spans_of_rows(
+    first: usize,
+    breaks: &[usize],
+    len: usize,
+    columns: Range<usize>,
+    measure: &LineMeasure,
+) -> Vec<(usize, Pixels, Pixels)> {
+    let from = row_of_column(breaks, columns.start);
+    let to = row_of_column(breaks, columns.end.max(columns.start));
+    let spans = (from..=to).filter_map(|row| {
+        let of_row = columns_of_row(breaks, len, row);
+        let start = columns.start.max(of_row.start);
+        let end = columns.end.min(of_row.end).max(start);
+        // Columns that end where a row begins have nothing in that row.
+        if start == end && row != from {
+            return None;
+        }
+        let origin = measure.x(of_row.start);
+        // What is drawn there begins after the suggestion, if that is there too.
+        let pushed = match start < end {
+            true => measure.pushed(start),
+            false => px(0.0),
+        };
+        Some((
+            first + row,
+            measure.x(start) + pushed - origin,
+            measure.x(end) - origin,
+        ))
+    });
+    spans.collect()
+}
+
 /// [`Editor::measure_line`], for an editor showing `buffer`, the text of `document`.
 fn measure_line<'a>(
     buffer: &Buffer,
@@ -2976,14 +3140,15 @@ fn measure_line<'a>(
     (line, text): (usize, &'a str),
     char_width: Pixels,
     options: &EditorOptions,
-    suggestion: Option<&Suggested>,
+    suggestion: Option<&'a Suggested>,
     window: &Window,
 ) -> LineMeasure<'a> {
-    let measure = LineMeasure::new(text, char_width, options, window);
+    let measured = |text| LineMeasure::new(text, char_width, options, window);
     let decorations = &document.decorations;
-    let suggested = suggested_in(suggestion, line);
-    if !decorations.has_inline() && suggested.is_none() {
-        return measure;
+    let drawn = suggestion.and_then(|it| it.drawn.as_ref());
+    let drawn = drawn.filter(|it| it.line == line);
+    if !decorations.has_inline() && drawn.is_none() {
+        return measured(text);
     }
     let start = buffer.point_to_offset(Point::new(line, 0)).unwrap_or(0);
     let inline = decorations.inline_in(start, text.len()).into_iter();
@@ -2993,12 +3158,31 @@ fn measure_line<'a>(
         let width = LineMeasure::new(&inline.text, char_width, options, window).width();
         (column.min(text.len()), width)
     });
-    let measure = measure.with_insets(insets.collect());
-    let Some((column, suggested)) = suggested else {
-        return measure;
+    let mut insets: Vec<_> = insets.collect();
+    let Some(drawn) = drawn else {
+        return measured(text).with_insets(insets);
     };
-    let width = LineMeasure::new(suggested, char_width, options, window).width();
-    measure.with_suggestion(text.floor_char_boundary(column.min(text.len())), width)
+    let cursor = text.floor_char_boundary(drawn.column.min(text.len()));
+    let rest = drawn.rest.as_ref().map(|rest| {
+        let after = insets.partition_point(|(column, _)| *column < cursor);
+        let after = insets.split_off(after).into_iter();
+        let after = after.map(|(column, width)| (rest.column(column), width));
+        measured(&rest.text).with_insets(after.collect())
+    });
+    let own = if rest.is_some() {
+        &text[..cursor]
+    } else {
+        text
+    };
+    let mut measure = measured(own).with_insets(insets);
+    if let Some((_, suggested)) = suggested_in(suggestion, line) {
+        let width = LineMeasure::new(suggested, char_width, options, window).width();
+        measure = measure.with_suggestion(cursor, width);
+    }
+    match rest {
+        Some(rest) => measure.with_rest(rest),
+        None => measure,
+    }
 }
 
 /// The texts put inside lines, as the rows count them: see [`Editor::insets`].

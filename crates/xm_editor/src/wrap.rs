@@ -90,6 +90,20 @@ impl Row {
     }
 }
 
+/// How many cells the last row of `line` has, which goes on in new rows at `breaks`, with
+/// `insets` in it ([`line_breaks_with`]).
+pub(crate) fn cells_of_last_row(
+    line: &str,
+    breaks: &[usize],
+    tab_size: usize,
+    insets: &[(usize, usize)],
+) -> usize {
+    let start = breaks.last().copied().unwrap_or(0);
+    let inside = insets.iter().filter(|(column, _)| *column >= start);
+    let inside: usize = inside.map(|(_, cells)| cells).sum();
+    cells_between(line, start, line.len(), tab_size) + inside
+}
+
 /// How many cells a text put inside a line takes.
 pub(crate) fn cells_of(text: &str) -> usize {
     text.chars().map(|c| c.width().unwrap_or(1)).sum()
@@ -186,6 +200,17 @@ pub(crate) struct WrapMap {
     /// that are cut out: for each cut, the line its row is before, or how many there are. In
     /// order.
     cuts: Vec<usize>,
+    /// The rows of a suggestion, among those of the line of the cursor.
+    inserted: Option<Inserted>,
+}
+
+/// Rows that are not only of the text, after the first `own` rows of `line` and before the one
+/// it may have for what is after it.
+#[derive(Clone, Debug, PartialEq)]
+struct Inserted {
+    line: usize,
+    own: usize,
+    rows: usize,
 }
 
 impl WrapMap {
@@ -245,6 +270,7 @@ impl WrapMap {
             gaps: Vec::new(),
             tail: 0,
             cuts: Vec::new(),
+            inserted: None,
         }
     }
 
@@ -295,14 +321,32 @@ impl WrapMap {
         self
     }
 
-    /// The same with so many empty rows after those of `line`: before the next that is
-    /// drawn, or after the last.
-    pub(crate) fn with_rows_after(self, line: usize, rows: usize) -> Self {
-        let mut next = line + 1..self.starts.len() - 1;
-        match next.find(|line| self.starts[line + 1] > self.starts[*line]) {
-            Some(next) => self.with_gaps(&[(next, rows)], 0),
-            None => self.with_gaps(&[], rows),
+    /// The same with `rows` rows of a suggestion after the first `own` of `line`, which has no
+    /// others then: what they had is drawn in those of the suggestion. To be called once, after
+    /// the gaps are there.
+    pub(crate) fn with_inserted(mut self, line: usize, own: usize, rows: usize) -> Self {
+        let had = self.rows_of(line);
+        if rows == 0 || had == 0 {
+            return self;
         }
+        for start in &mut self.starts[line + 1..] {
+            *start = *start + own + rows - had;
+        }
+        self.inserted = Some(Inserted { line, own, rows });
+        self
+    }
+
+    /// Which of the rows of the suggestion `row` is, if it is one.
+    pub(crate) fn inserted_at(&self, row: usize) -> Option<usize> {
+        let it = self.inserted.as_ref()?;
+        let at = row.checked_sub(self.first_row(it.line) + it.own)?;
+        (at < it.rows).then_some(at)
+    }
+
+    /// How many `line` has.
+    fn inserted_in(&self, line: usize) -> usize {
+        let here = self.inserted.as_ref().filter(|it| it.line == line);
+        here.map_or(0, |it| it.rows)
     }
 
     /// How many empty rows are before those of `line`.
@@ -370,7 +414,7 @@ impl WrapMap {
     /// The rows of `line`, those that are left empty not counted.
     pub(crate) fn rows_with_texts(&self, line: usize) -> DrawnRows {
         let above = usize::from(self.has_above(line));
-        let own = self.rows_of(line) + usize::from(self.has_below(line));
+        let own = self.rows_of(line) + self.inserted_in(line) + usize::from(self.has_below(line));
         DrawnRows { above, own }
     }
 
@@ -388,10 +432,11 @@ impl WrapMap {
         self.has_below(line) && row + 1 + self.tail_of(line) == self.starts[line + 1]
     }
 
-    /// Whether `row` is not of the text: [`Self::is_above`], [`Self::is_below`] or
-    /// [`Self::is_gap`].
+    /// Whether `row` is not of the text: [`Self::is_above`], [`Self::is_below`],
+    /// [`Self::is_gap`] or [`Self::inserted_at`], which can have some of it all the same.
     pub(crate) fn is_extra(&self, row: usize) -> bool {
-        self.is_above(row) || self.is_below(row) || self.is_gap(row)
+        let inserted = self.inserted_at(row).is_some();
+        inserted || self.is_above(row) || self.is_below(row) || self.is_gap(row)
     }
 
     /// Whether `line` has a row before its own that is not of the text.
@@ -434,11 +479,11 @@ impl WrapMap {
         start..end
     }
 
-    /// How many rows the text of `line` is.
+    /// How many rows the text of `line` is, those of a suggestion not counted.
     pub(crate) fn rows_of(&self, line: usize) -> usize {
         let line = line.min(self.starts.len() - 2);
         let extra = usize::from(self.has_above(line)) + usize::from(self.has_below(line));
-        let extra = extra + self.gap(line) + self.tail_of(line);
+        let extra = extra + self.gap(line) + self.tail_of(line) + self.inserted_in(line);
         self.starts[line + 1] - self.starts[line] - extra
     }
 
@@ -450,8 +495,8 @@ impl WrapMap {
 
     /// The line `row` is of, and which of the line's rows it is, the first being 0. A row
     /// the text does not have is its last. The row before a line that is not of the text
-    /// ([`Self::is_above`]) counts as the line's first; the one after ([`Self::is_below`])
-    /// is one more than the line has. Those after the last line are of the last that is
+    /// ([`Self::is_above`]) counts as the line's first; those after ([`Self::is_below`],
+    /// [`Self::inserted_at`]) are more than the line has. Those after the last line are of the last that is
     /// drawn.
     pub(crate) fn line_at(&self, row: usize) -> (usize, usize) {
         let row = row.min(self.row_count() - 1);
@@ -713,5 +758,30 @@ mod tests {
         let plain = WrapMap::unwrapped(3, &[], &[2, 9]);
         assert_eq!(plain.row_count(), 4);
         assert_eq!((plain.first_row(2), plain.is_above(2)), (3, true));
+    }
+
+    #[test]
+    fn the_rows_of_a_suggestion_are_among_those_of_its_line() {
+        // The second line has three rows and one for what is after it; the third is hidden.
+        let lines = [1, 3, 1, 2].into_iter();
+        let map = WrapMap::of_rows(lines, std::slice::from_ref(&(2..3)), &[1], &[1]);
+        assert_eq!(
+            (map.first_row(1), map.first_row(3), map.row_count()),
+            (2, 6, 8)
+        );
+        // After the first of the three: the others are in its four.
+        let map = map.with_inserted(1, 1, 4);
+        assert_eq!(
+            (map.first_row(1), map.first_row(3), map.row_count()),
+            (2, 8, 10)
+        );
+        assert_eq!((map.rows_of(1), map.rows_with_texts(1).own), (1, 6));
+        let inserted: Vec<_> = (0..11).map(|row| map.inserted_at(row)).collect();
+        let (none, some) = (None, Some);
+        let expected = [none, none, none, some(0), some(1), some(2), some(3)];
+        assert_eq!(inserted[..7], expected);
+        assert_eq!(inserted[7..], [none; 4]);
+        assert!(map.is_below(7) && !map.is_below(6) && map.is_extra(6) && !map.is_extra(2));
+        assert_eq!((map.line_at(6).0, map.line_at(8)), (1, (3, 0)));
     }
 }

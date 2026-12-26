@@ -150,16 +150,16 @@ impl Editor {
             }
             let line = self.buffer.line_text(place.line).ok()?;
             let measure = self.measure_line(place.line, &line, char_width, window, cx);
-            let pushed = measure.pushed(place.column);
-            let width = measure.x(place.column + 1) - measure.x(place.column) - pushed;
-            let (row, from) = self.row_place(place.line, place.column, &line, &measure);
+            let columns = place.column..place.column + 1;
+            let spans = self.row_spans(place.line, columns, &line, &measure);
+            let (row, from, to) = *spans.first()?;
             let top = self.row_top(row)?;
             let bracket = div()
                 .debug_selector(|| id.into())
                 .absolute()
                 .top(top)
-                .left(from + pushed)
-                .w(width.max(px(2.0)))
+                .left(from)
+                .w((to - from).max(px(2.0)))
                 .h(row_height)
                 .border_1()
                 .border_color(colors.text_muted);

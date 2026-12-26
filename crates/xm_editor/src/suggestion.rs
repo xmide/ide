@@ -13,23 +13,25 @@
 //! compared with another, nor in a field.
 //!
 //! The text does not change until it is accepted. The first line of the suggestion is drawn
-//! after the cursor, and what the line has there goes on after it. The others have rows of
-//! their own under the line, which the text knows nothing of (`wrap.rs`). While lines are
-//! wrapped no row of the text breaks elsewhere for it: what does not fit in the cursor's row
-//! goes on in those rows, or is whole in them if the line has more after the cursor.
+//! after the cursor. The others have rows of their own under it, which the text knows nothing
+//! of (`wrap.rs`), and what the line has after the cursor goes on after the last of them
+//! (`suggestion_places.rs`). While lines are wrapped no row up to the cursor's breaks elsewhere
+//! for it: what does not fit in that one goes on in those rows. If it is of a single line and
+//! the line has more after the cursor, it is whole in them, under the line.
 
 use std::ops::Range;
 
-use gpui::{App, Context, Div, HighlightStyle, Pixels, Window, prelude::*, px};
+use gpui::{Context, Div, HighlightStyle, Window, prelude::*};
 use xm_text::{Buffer, Movement, Selection};
 
 use crate::Editor;
 use crate::actions::{AcceptSuggestion, AcceptSuggestionWord};
 use crate::display::expand_tabs;
 use crate::editor::EditorEvent;
+use crate::suggestion_places::{Drawn, Rest};
 use crate::wrap::{
-    WrapMap, cells_between, cells_of, column_at_cells, columns_of_row, line_breaks_with,
-    row_of_column,
+    WrapMap, cells_between, cells_of, cells_of_last_row, column_at_cells, columns_of_row,
+    line_breaks_with, row_of_column,
 };
 
 /// How much of the colour of the text a suggestion loses.
@@ -82,18 +84,7 @@ pub(crate) struct Suggested {
     /// The version of the text all this is about.
     version: u64,
     was_shown: bool,
-    drawn: Option<Drawn>,
-}
-
-/// How a suggestion is drawn, as the rows were last made.
-struct Drawn {
-    /// The line of the cursor and its byte column.
-    line: usize,
-    column: usize,
-    /// What is drawn there, in the row of the cursor, with its tabs as spaces.
-    inline: String,
-    /// What each of the rows under the line has.
-    rows: Vec<String>,
+    pub(crate) drawn: Option<Drawn>,
 }
 
 impl Suggested {
@@ -417,32 +408,22 @@ impl Editor {
         })
     }
 
-    /// Works out how the suggestion is drawn, with lines wrapped at `wrap_width` cells if at
-    /// any, and gives `rows` with those it needs.
-    pub(crate) fn rows_with_suggestion(
-        &mut self,
-        rows: WrapMap,
-        wrap_width: Option<usize>,
-    ) -> WrapMap {
-        let drawn = self.draw_suggestion(wrap_width);
-        let Some(suggested) = &mut self.suggestion else {
-            return match std::mem::take(&mut self.suggested_rows) {
-                0 => rows,
-                _ => {
-                    self.gaps_changed = true;
-                    rows
-                }
-            };
-        };
-        suggested.drawn = drawn;
-        let under = suggested.drawn.as_ref().map(|it| (it.line, it.rows.len()));
-        let (line, under) = under.unwrap_or_default();
-        self.gaps_changed |= under != self.suggested_rows;
-        self.suggested_rows = under;
-        rows.with_rows_after(line, under)
+    /// The suggestion is drawn as `drawn` says, as [`Self::draw_suggestion`] made it: gives
+    /// `rows` with those it needs.
+    pub(crate) fn rows_with_suggestion(&mut self, rows: WrapMap, drawn: Option<Drawn>) -> WrapMap {
+        let place = drawn.as_ref().map(|it| (it.line, it.own, it.row_count()));
+        let (line, own, under) = place.unwrap_or_default();
+        let had = std::mem::replace(&mut self.suggested_rows, under);
+        self.gaps_changed |= under + had > 0;
+        if let Some(suggested) = &mut self.suggestion {
+            suggested.drawn = drawn;
+        }
+        rows.with_inserted(line, own, under)
     }
 
-    fn draw_suggestion(&self, wrap_width: Option<usize>) -> Option<Drawn> {
+    /// Works out how the suggestion that is shown is drawn, with lines wrapped at `wrap_width`
+    /// cells if at any.
+    pub(crate) fn draw_suggestion(&self, wrap_width: Option<usize>) -> Option<Drawn> {
         let suggested = self.shown_suggestion()?;
         let at = self.buffer.offset_to_point(suggested.end()).ok()?;
         let (line, column) = (at.line, at.column);
@@ -453,21 +434,30 @@ impl Editor {
         let before = &text[..column];
         let mut inline = expand_tabs(&format!("{before}{}", lines.next()?), tab_size);
         inline.drain(..expand_tabs(before, tab_size).len());
+        let mut lines: Vec<&str> = lines.collect();
+        let has_rest = column < text.len() && !lines.is_empty();
+        let last = lines.pop_if(|_| has_rest);
+        let mut rest = last.map(|last| Rest::new(last, &text, column));
+        let lines = lines.into_iter();
         let mut rows: Vec<String> = lines.map(|line| expand_tabs(line, tab_size)).collect();
+        let (mut own, mut last_row, mut without) = (1, 0, 1);
         if let Some(width) = wrap_width {
             let insets = self.insets_of(line);
             let breaks = line_breaks_with(&text, width, tab_size, insets);
             let row = row_of_column(&breaks, column);
-            let columns = columns_of_row(&breaks, text.len(), row);
-            let is_last = row == breaks.len();
+            let mut columns = columns_of_row(&breaks, text.len(), row);
+            let is_last = row == breaks.len() && !has_rest;
+            if has_rest {
+                columns.end = column;
+            }
             let in_row = |at: usize| columns.contains(&at) || (is_last && at >= columns.end);
-            let insets = insets.iter().filter(|(at, _)| in_row(*at));
+            let of_row = insets.iter().filter(|(at, _)| in_row(*at));
             let used = cells_between(&text, columns.start, columns.end, tab_size)
-                + insets.map(|(_, cells)| cells).sum::<usize>();
+                + of_row.map(|(_, cells)| cells).sum::<usize>();
             let room = width.saturating_sub(used);
             if cells_of(&inline) > room {
                 let fits = column_at_cells(&inline, 0, room, tab_size);
-                let fits = match text[column..].trim().is_empty() {
+                let fits = match has_rest || text[column..].trim().is_empty() {
                     // After the last space there is, or inside a word that has none before.
                     true => inline[..fits].rfind(' ').map_or(fits, |space| space + 1),
                     // The rest of the line would be between two parts of it.
@@ -482,74 +472,35 @@ impl Editor {
                 rows.map(of_row).collect::<Vec<_>>()
             });
             rows = wrapped.collect();
+            without = breaks.len() + 1;
+            (own, last_row) = match &mut rest {
+                Some(rest) => {
+                    let insets = rest.wrap(width, tab_size, insets);
+                    let cells = cells_of_last_row(&rest.text, &rest.breaks, tab_size, &insets);
+                    (row + 1, cells)
+                }
+                None => {
+                    let cells = cells_of_last_row(&text, &breaks, tab_size, insets);
+                    let inline = if is_last { cells_of(&inline) } else { 0 };
+                    (breaks.len() + 1, cells + inline)
+                }
+            };
         }
         Some(Drawn {
             line,
             column,
             inline,
             rows,
+            rest,
+            own,
+            last_row,
+            without,
         })
     }
 
     /// What of the suggestion is drawn inside `line`, and before which byte column.
     pub(crate) fn suggested_in(&self, line: usize) -> Option<(usize, &str)> {
         suggested_in(self.suggestion.as_ref(), line)
-    }
-
-    /// How many of the rows of the suggestion are over a point of the window, as last drawn:
-    /// `None` without a suggestion.
-    pub(crate) fn suggested_rows_over(&self, position: gpui::Point<Pixels>) -> Option<usize> {
-        let drawn = self.shown_suggestion()?.drawn.as_ref()?;
-        let own = self.rows.rows_of(drawn.line) + usize::from(self.rows.has_below(drawn.line));
-        let first = self.rows.first_row(drawn.line) + own;
-        let over = self.row_at(position).0.saturating_sub(first);
-        Some(over.min(drawn.rows.len()))
-    }
-
-    /// What is drawn of the suggestion inside the line, across the row a point of the window is
-    /// in, and how far across that row the point is.
-    fn suggested_across(
-        &self,
-        position: gpui::Point<Pixels>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<(Range<Pixels>, Pixels)> {
-        let (row, x) = self.row_at(position);
-        let (line, _) = self.rows.line_at(row);
-        let (column, _) = self.suggested_in(line)?;
-        let text = self.buffer.line_text(line).unwrap_or_default();
-        let measure = self.measure_line(line, &text, self.char_width, window, cx);
-        let (of, start) = self.row_place(line, column, &text, &measure);
-        (of == row).then(|| (start..start + measure.pushed(column), px(x)))
-    }
-
-    pub(crate) fn is_on_suggestion(
-        &self,
-        position: gpui::Point<Pixels>,
-        window: &Window,
-        cx: &App,
-    ) -> bool {
-        let across = self.suggested_across(position, window, cx);
-        across.is_some_and(|(span, x)| span.contains(&x))
-    }
-
-    /// How much of the suggestion is before a point of the window in its row: what is there
-    /// goes as much to the left when the suggestion ends.
-    pub(crate) fn suggested_before(
-        &self,
-        position: gpui::Point<Pixels>,
-        window: &Window,
-        cx: &App,
-    ) -> Pixels {
-        let across = self.suggested_across(position, window, cx);
-        let before = across.filter(|(span, x)| *x >= span.end);
-        before.map_or(px(0.0), |(span, _)| span.end - span.start)
-    }
-
-    /// What each row under the line of the cursor has of the suggestion.
-    pub(crate) fn suggested_rows(&self) -> &[String] {
-        let drawn = self.suggestion.as_ref().and_then(|it| it.drawn.as_ref());
-        drawn.map_or(&[], |drawn| &drawn.rows)
     }
 }
 
@@ -571,12 +522,12 @@ pub(crate) fn suggested_style(colors: &xm_theme::ThemeColors) -> HighlightStyle 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
     use gpui::{
-        AppContext, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
+        AppContext, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, TestAppContext,
         VisualTestContext, point, px, size,
     };
 
@@ -586,10 +537,10 @@ mod tests {
     use crate::indent::tests::{select, state};
     use crate::{Completion, InlineText};
 
-    type Fates = Rc<RefCell<Vec<(u64, SuggestionFate)>>>;
+    pub(crate) type Fates = Rc<RefCell<Vec<(u64, SuggestionFate)>>>;
 
     /// An editor with the keyboard and what it tells of its suggestions.
-    fn open<'a>(
+    pub(crate) fn open<'a>(
         text: &str,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Editor>, Fates, &'a mut VisualTestContext) {
@@ -609,7 +560,7 @@ mod tests {
     }
 
     /// Puts the cursor at `place` and suggests `text` there.
-    fn suggest(
+    pub(crate) fn suggest(
         editor: &Entity<Editor>,
         place: usize,
         id: u64,
@@ -640,7 +591,7 @@ mod tests {
         taken
     }
 
-    fn rows(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(crate) fn rows(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| editor.drawn_rows.borrow().clone())
     }
@@ -657,8 +608,8 @@ mod tests {
         let (editor, fates, cx) = open("fn a(b) {\n\tc\n}\nend", cx);
         let before = state(&editor, cx);
         assert!(suggest(&editor, 5, 1, "x: u8,\n\ty: u8,\n", cx));
-        // What the line has after the cursor stays in it, after the first of the suggestion.
-        let drawn = ["fn a(x: u8,b) {", "~     y: u8,", "~ ", "    c", "}", "end"];
+        // What the line has after the cursor is after the last of the suggestion.
+        let drawn = ["fn a(x: u8,", "~     y: u8,", "~ b) {", "    c", "}", "end"];
         assert_eq!(rows(&editor, cx), drawn);
         cx.update(|_, cx| {
             let colors = xm_theme::colors(cx);
@@ -671,8 +622,15 @@ mod tests {
         });
         assert_eq!(*fates.borrow(), [(1, Shown)]);
         assert_eq!(before.replace('|', ""), state(&editor, cx).replace('|', ""));
-        editor.update_in(cx, |editor, window, cx| {
+        editor.read_with(cx, |editor, cx| {
             assert!(!editor.is_modified(cx));
+            assert_eq!(editor.rows.first_row(1), 3);
+        });
+
+        // Of one line, it is before what is after the cursor.
+        assert!(suggest(&editor, 5, 2, "x: u8,", cx));
+        assert_eq!(rows(&editor, cx)[0], "fn a(x: u8,b) {");
+        editor.update_in(cx, |editor, window, cx| {
             let width = editor.char_width;
             // The cursor is before it, and what is after the cursor further right.
             let measure = editor.measure_line(0, "fn a(b) {", width, window, cx);
@@ -680,18 +638,18 @@ mod tests {
             assert_eq!(measure.x(6), width * 12.0);
             let spans = editor.row_spans(0, 5..6, "fn a(b) {", &measure);
             assert_eq!(spans, [(0, width * 11.0, width * 12.0)]);
-            assert_eq!(editor.rows.first_row(1), 3);
         });
 
         // Drawing it again tells nothing more, and another takes its place.
         editor.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert!(suggest_here(&editor, 2, "z", cx));
+        fates.borrow_mut().clear();
+        assert!(suggest_here(&editor, 3, "z", cx));
         assert_eq!(rows(&editor, cx), ["fn a(zb) {", "    c", "}", "end"]);
-        assert_eq!(*fates.borrow(), [(1, Shown), (1, Gone), (2, Shown)]);
+        assert_eq!(*fates.borrow(), [(2, Gone), (3, Shown)]);
         editor.update(cx, |editor, cx| editor.clear_suggestion(cx));
         assert_eq!(rows(&editor, cx), ["fn a(b) {", "    c", "}", "end"]);
-        assert_eq!(fates.borrow().last(), Some(&(2, Gone)));
+        assert_eq!(fates.borrow().last(), Some(&(3, Gone)));
 
         // After the last line, which has no line break, and before a text of a feature.
         assert!(suggest(&editor, 18, 3, "\nmore", cx));
@@ -944,9 +902,10 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (editor, fates, cx) = open("a\tb\r\nend", cx);
-        // From the third cell a tab is two cells more, and under the line four.
+        // From the third cell a tab is two cells more, and under the line four. That of the
+        // line is as wide as it will be there.
         assert!(suggest(&editor, 1, 1, "日\t|\n\t日", cx));
-        assert_eq!(rows(&editor, cx), ["a日  |   b", "~     日", "end"]);
+        assert_eq!(rows(&editor, cx), ["a日  |", "~     日   b", "end"]);
         cx.simulate_keystrokes("tab");
         assert_eq!(state(&editor, cx), "a日\t|\r\n\t日|\tb\r\nend");
         assert_eq!(*fates.borrow(), [(1, Shown), (1, Accepted)]);
@@ -1039,7 +998,7 @@ mod tests {
     }
 
     /// The point of the window at `cells` cells into the row `row` that is drawn.
-    fn on_row(
+    pub(crate) fn on_row(
         row: usize,
         cells: f32,
         editor: &Entity<Editor>,

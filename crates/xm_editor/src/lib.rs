@@ -25,6 +25,7 @@
 //! - `occurrences`: selecting the other places that have what is selected.
 //! - `actions`: the editor's keyboard actions and their default keys.
 //! - `suggestion`: text proposed at the cursor, drawn dimmed until it is accepted.
+//! - `suggestion_places`: where its rows and the rest of its line are, and what is at a point.
 //! - `input`: how typed text reaches the editor, including dead keys and input methods.
 //! - `focused`: the editor that has the keyboard, for what the system asks of it.
 //! - `scroll`: the scroll position, its limits and the rows it makes visible, also pure.
@@ -65,6 +66,7 @@ mod signature;
 mod snippet;
 mod sticky;
 mod suggestion;
+mod suggestion_places;
 mod wrap;
 
 pub use actions::*;

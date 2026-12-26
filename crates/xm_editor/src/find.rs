@@ -419,11 +419,24 @@ impl Editor {
                 continue;
             }
             let measure = self.measure_line(line, &text, char_width, window, cx);
-            let x = |offset: usize| measure.x(offset.saturating_sub(start));
+            // What is after a suggestion of several lines is measured by itself.
+            let rest = self.rest_of(line).zip(measure.rest());
+            let cursor = start + measure.end();
+            let is_after = |it: &Range<usize>| rest.is_some() && it.start >= cursor;
+            let x = |it: &Range<usize>, offset: usize| match rest {
+                Some((rest, after)) if is_after(it) => after.x(rest.column(offset - start)),
+                _ => measure.x(offset.saturating_sub(start)),
+            };
             // Of a very long line, only those in view.
-            let from = found.partition_point(|it| !wrapped && x(it.end) < left);
-            let found = found[from..].iter();
-            for range in found.take_while(|it| wrapped || x(it.start) <= right) {
+            let in_view = |in_part: Range<usize>| {
+                let of = &found[in_part.clone()];
+                let from = of.partition_point(|it| !wrapped && x(it, it.end) < left);
+                let to = of.partition_point(|it| wrapped || x(it, it.start) <= right);
+                in_part.start + from..in_part.start + to.max(from)
+            };
+            let after = found.partition_point(|it| !is_after(it));
+            let (before, after) = (in_view(0..after), in_view(after..found.len()));
+            for range in found[before].iter().chain(&found[after]) {
                 let Some((columns, line_ending)) = selected_columns(&text, start, range) else {
                     continue;
                 };

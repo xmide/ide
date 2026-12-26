@@ -123,7 +123,11 @@ impl Editor {
             return None;
         }
         // A row that is not of the text has no word.
-        if self.rows.is_extra(row as usize) || self.is_on_suggestion(position, window, cx) {
+        let no_text = self.rows.is_extra(row as usize) && self.rest_in_row(row as usize).is_none();
+        if no_text
+            || self.rows.is_below(row as usize)
+            || self.is_on_suggestion(position, window, cx)
+        {
             return None;
         }
         let offset = self.offset_at(position, false, window, cx);
@@ -165,7 +169,8 @@ impl Editor {
         let start = start.ok()?;
         // In the row before the line: the texts above it, as `render` lays them out.
         let above = (y / f32::from(self.options.line_height)).floor() as usize;
-        if self.rows.is_gap(above) {
+        let rest = self.rest_in_row(above);
+        if self.rows.is_gap(above) || (self.rows.inserted_at(above).is_some() && rest.is_none()) {
             return None;
         }
         if self.rows.is_above(above) {
@@ -197,8 +202,14 @@ impl Editor {
             true => self.breaks_of(line, &text),
             false => Vec::new(),
         };
-        let columns = crate::wrap::columns_of_row(&breaks, text.len(), row);
-        let last = row >= breaks.len();
+        // What is after the cursor can be at the end of a suggestion: a line by itself.
+        let from = self.rest_from(line).map(|from| start + from);
+        let (measure, breaks, len, row) = match rest.zip(measure.rest()) {
+            Some(((rest, row), measure)) => (measure, &rest.breaks, rest.text.len(), row),
+            None => (&measure, &breaks, text.len(), row),
+        };
+        let columns = crate::wrap::columns_of_row(breaks, len, row);
+        let last = row >= breaks.len() && rest.is_some() == from.is_some();
         let (across, x) = (x, x + measure.x(columns.start));
         // The row after the line has only what is after it, from its start.
         let below = self.rows.is_below(above);
@@ -206,6 +217,8 @@ impl Editor {
             return None;
         }
         let inline = decorations.inline_owned_in(start, text.len()).into_iter();
+        let here = |offset: usize| from.is_none_or(|from| (offset >= from) == rest.is_some());
+        let inline = inline.filter(|(_, inline)| here(inline.offset));
         let mut inline = inline.zip(measure.inset_spans());
         if let Some(((owner, inline), _)) = inline.find(|(_, span)| !below && span.contains(&x)) {
             let (owner, place) = (owner.clone(), inline.offset);
@@ -492,7 +505,7 @@ impl Editor {
             .ok()?;
         let line_text = self.buffer.line_text(place.line).ok()?;
         let measure = self.measure_line(place.line, &line_text, self.char_width, window, cx);
-        let (row, x) = self.row_place(place.line, place.column, &line_text, &measure);
+        let (row, x) = self.char_place(place.line, place.column, &line_text, &measure);
         // A view can grow under the pointer: it does so downwards, and the popup does not
         // go to another side then.
         let side = match self

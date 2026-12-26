@@ -27,6 +27,9 @@ pub(crate) struct LineMeasure<'a> {
     insets: Vec<(usize, Pixels)>,
     /// Which of them is the suggestion at the cursor (`suggestion.rs`), if any is.
     suggested: Option<usize>,
+    /// If that has several lines, `line` is only what is before the cursor, and this is the last
+    /// of them with the rest of the line after it (`suggestion_places.rs`).
+    rest: Option<Box<LineMeasure<'a>>>,
 }
 
 impl<'a> LineMeasure<'a> {
@@ -59,6 +62,7 @@ impl<'a> LineMeasure<'a> {
             shaped,
             insets: Vec::new(),
             suggested: None,
+            rest: None,
         }
     }
 
@@ -78,6 +82,21 @@ impl<'a> LineMeasure<'a> {
         self
     }
 
+    /// The same with what is after the cursor measured by `rest`.
+    pub(crate) fn with_rest(mut self, rest: LineMeasure<'a>) -> Self {
+        self.rest = Some(Box::new(rest));
+        self
+    }
+
+    pub(crate) fn rest(&self) -> Option<&LineMeasure<'a>> {
+        self.rest.as_deref()
+    }
+
+    /// The byte column its text ends at.
+    pub(crate) fn end(&self) -> usize {
+        self.line.len()
+    }
+
     /// How much further right than [`Self::x`] the character at byte `column` is drawn: by
     /// the suggestion, if it is there.
     pub(crate) fn pushed(&self, column: usize) -> Pixels {
@@ -86,7 +105,7 @@ impl<'a> LineMeasure<'a> {
         here.map_or(Pixels::ZERO, |(_, width)| width)
     }
 
-    /// How wide the whole line is drawn, its insets included.
+    /// How wide the whole line is drawn, its insets included, but for [`Self::rest`].
     pub(crate) fn width(&self) -> Pixels {
         let insets = self.insets.iter().map(|(_, width)| *width);
         insets.fold(self.text_x(self.line.len()), |width, inset| width + inset)

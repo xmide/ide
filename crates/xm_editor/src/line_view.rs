@@ -50,7 +50,7 @@ impl Editor {
     /// further than that.
     pub fn make_room_under(&mut self, line: usize, height: Pixels, cx: &mut Context<Self>) {
         let line = self.line_drawn_for(line);
-        let own = self.rows.rows_of(line) + usize::from(self.rows.has_below(line));
+        let own = self.rows.rows_with_texts(line).own;
         let row = self.rows.first_row(line);
         let line_height = f32::from(self.options.line_height);
         let end = line_height * (row + own) as f32 + f32::from(height);
@@ -81,8 +81,9 @@ impl Editor {
         if !rows.contains(&line) || self.rows.rows_of(line) == 0 {
             return None;
         }
-        // Under the last row of its line, and the one after it for what is after the line.
-        let own = self.rows.rows_of(line) + usize::from(self.rows.has_below(line));
+        // Under the last row of its line, with those of a suggestion and the one for what is
+        // after the line.
+        let own = self.rows.rows_with_texts(line).own;
         let under = self.rows.first_row(line) + own;
         let top = self.options.line_height * under as f32 - px(self.scroll.y);
         // A line cut off by the bottom of the editor has nothing under it to draw on.

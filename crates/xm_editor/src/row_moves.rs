@@ -67,6 +67,15 @@ impl Editor {
 
     /// Moves every cursor by rows, selecting what it passes over with `extend`.
     pub(crate) fn move_rows(&mut self, movement: RowMove, extend: bool, cx: &mut Context<Self>) {
+        // The rows below the cursor have what they have without a suggestion, which ends.
+        let down = matches!(movement, RowMove::Rows(1..));
+        if down
+            && self
+                .rest_of(self.line_of(self.selection().head()))
+                .is_some()
+        {
+            self.clear_suggestion(cx);
+        }
         self.refresh_rows();
         let kept = self.row_goals.0.take();
         let kept = kept.filter(|(of, _)| *of == self.selections);
@@ -166,10 +175,10 @@ impl Editor {
         (self.buffer.clip_offset(head), goal)
     }
 
-    /// How many cells of its line are in the rows before the one at a point of the window:
-    /// none while lines are not wrapped.
-    pub(crate) fn cells_before_row(&self, position: gpui::Point<gpui::Pixels>) -> usize {
-        let (line, row) = self.rows.line_at(self.row_at(position).0);
+    /// How many cells of its line are in the rows before `row` of the text: none while lines
+    /// are not wrapped.
+    pub(crate) fn cells_before_row(&self, row: usize) -> usize {
+        let (line, row) = self.rows.line_at(row);
         if row == 0 || line >= self.buffer.line_count() {
             return 0;
         }
