@@ -193,6 +193,7 @@ impl Render for ContextMenu {
         let items = self.items.iter().enumerate().map(|(index, item)| {
             xm_theme::popup_row(self.highlighted == Some(index), cx)
                 .id(index)
+                .debug_selector(|| format!("menu-item-{index}"))
                 .h(ROW_HEIGHT)
                 .flex_none()
                 .on_hover(cx.listener(move |menu, hovered: &bool, _, cx| {
@@ -232,6 +233,8 @@ impl Render for ContextMenu {
             .track_scroll(&self.scroll)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // It may hang over another view, which would take the press before its rows.
+            .occlude()
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             // A press inside the menu is the menu's: not a focus change of what is below.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

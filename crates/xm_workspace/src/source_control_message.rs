@@ -577,6 +577,19 @@ mod tests {
         cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         assert_eq!(asked.take(), [r#"run 3 amend in 1 with "First""#]);
+        cx.update(|_, cx| {
+            crate::finish_repository_action("acme", ActionRun(3), None, cx);
+        });
+        // With the pointer too, where the menu hangs over the editors.
+        click("source-control-message-more-1", cx);
+        cx.run_until_parked();
+        let item = cx.debug_bounds("menu-item-0").unwrap();
+        let view = cx.debug_bounds("source-control-row-0").unwrap().right();
+        let over = gpui::point(item.right() - px(2.0), item.center().y);
+        assert!(over.x > view + px(50.0), "{item:?} beside {view:?}");
+        cx.simulate_click(over, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(asked.take(), [r#"run 4 amend in 1 with "First""#]);
 
         // Those whose box is drawn.
         let boxes = |cx: &mut VisualTestContext| {
