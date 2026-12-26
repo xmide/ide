@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod changes;
+mod install;
 mod links;
 mod offered;
 mod questions;

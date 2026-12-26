@@ -1194,8 +1194,9 @@ reads the list. The page of the agent shows it, and only that page: a terminal c
 other places without it. A character that is not seen is refused.
 
 `install` is one line of at most 200 characters. Unlike that of a language server it must be a
-command, right on every platform, and not words about one: the user is to be offered to run it
-in a terminal, after seeing it. An agent that no such command gets has no `install`.
+command, right on every platform, and not words about one: the user is offered to run it in a
+terminal, after seeing all of it (decision-133). It runs in their shell and home folder. An agent
+that no such command gets has no `install`.
 
 Some agents do not speak the protocol, and another program, an adapter, does it for them and
 runs their command. Both are said, each with its own way to get it:

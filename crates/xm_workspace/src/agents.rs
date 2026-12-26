@@ -32,6 +32,7 @@ use xm_agents::{AgentPrograms, InstalledAgent, LookNews, Search, SearchPath, loo
 use xm_process::find_program;
 use xm_project::{AgentOptions, KeptAgentOptions};
 
+use crate::agent_install::Installing;
 use crate::{OwnerIcon, SessionStore};
 
 mod own;
@@ -206,6 +207,8 @@ pub struct Agents {
     asking: HashMap<u64, Task<()>>,
     /// Whether plugins are being loaded, which may bring agents.
     are_plugins_loading: bool,
+    /// Those that are being installed, or whose user is asked about it (`agent_install.rs`).
+    pub(crate) installing: HashMap<AgentKey, Installing>,
     own: own::OwnAgents,
 }
 

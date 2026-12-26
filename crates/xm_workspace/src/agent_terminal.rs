@@ -16,6 +16,7 @@ use gpui::{
 use xm_icons::Icon;
 use xm_process::find_program;
 
+use crate::agent_install::Purpose;
 use crate::agent_launch::{NoLaunch, OwnInterface};
 use crate::agents::shown_name;
 use crate::agents_tab::{AgentsTab, button, column, section, small};
@@ -39,6 +40,7 @@ pub(crate) struct AgentProgram {
     /// Added to the environment of xmide.
     pub env: Vec<(String, String)>,
     pub folder: PathBuf,
+    pub purpose: Purpose,
 }
 
 impl AgentProgram {
@@ -98,7 +100,7 @@ fn look(key: Option<AgentKey>, cx: &mut App) -> Task<()> {
     })
 }
 
-fn tell(level: NotificationLevel, text: String, cx: &mut App) {
+pub(crate) fn tell(level: NotificationLevel, text: String, cx: &mut App) {
     notify(Notification::new(level, "Agents", text), cx);
 }
 
@@ -175,6 +177,7 @@ impl Workspace {
                     args,
                     env,
                     folder,
+                    purpose: Purpose::Interface,
                 };
                 if trust != AgentTrust::Yes(agent.folder.clone()) {
                     let text = agent.not_trusted("not opened");
@@ -192,7 +195,7 @@ impl Workspace {
         view.clone().downcast().ok()
     }
 
-    fn show_agent_terminal(
+    pub(crate) fn show_agent_terminal(
         &mut self,
         agent: AgentProgram,
         again: Option<u64>,

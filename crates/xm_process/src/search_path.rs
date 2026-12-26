@@ -82,6 +82,17 @@ impl UserShell {
         SearchPath { folders, problem }
     }
 
+    /// The program and arguments that run `line` in this shell on a terminal, as if the user had
+    /// typed it in a new one. `None` on a system where there is none, or if its path is not
+    /// Unicode.
+    pub fn command(&self, line: &str) -> Option<(String, Vec<String>)> {
+        let program = self.program.clone()?.into_string().ok()?;
+        let command = platform::login_shell(program.as_ref(), line, true);
+        let args = command.get_args().map(|it| it.to_str().map(str::to_owned));
+        let args = args.collect::<Option<_>>()?;
+        Some((program, args))
+    }
+
     /// Has the shell print its `PATH`, between two marks, as the files it reads may print too.
     fn ask(&self, program: &OsStr, interactive: bool) -> Result<OsString, String> {
         let mark = format!("xmide-{}", token());
@@ -218,6 +229,15 @@ mod tests {
                 let made = folders(&path).into_iter();
                 let made: Vec<_> = made.filter(|it| it.starts_with("/from")).collect();
                 assert_eq!(made, expected.iter().map(PathBuf::from).collect::<Vec<_>>());
+                // A line runs in it as it is, and how it ends is known.
+                let (program, args) = shell.command("echo 'a  b' && exit 3").unwrap();
+                let mut line = std::process::Command::new(program);
+                line.args(args)
+                    .envs(shell.env.iter().map(|(it, value)| (it, value)));
+                let ran = line.stdin(std::process::Stdio::null()).output().unwrap();
+                let printed = String::from_utf8_lossy(&ran.stdout);
+                assert!(printed.ends_with("a  b\n"), "{name}: {printed}");
+                assert_eq!(ran.status.code(), Some(3), "{name}");
                 asked += 1;
             }
         }

@@ -22,6 +22,7 @@ use xm_project::AgentOptions;
 use xm_text::Selection;
 use xm_theme::OneLine;
 
+use crate::agent_install::{install_button, install_line};
 use crate::agent_launch::Part;
 use crate::agents::Standing;
 use crate::custom_editors::CustomEditorView;
@@ -488,15 +489,18 @@ impl AgentsTab {
                 let warning = colors.notification_warning;
                 let is_chosen = part.is_changed(options) && !agent.key.is_custom();
                 let install = install.as_ref().filter(|_| !is_chosen).map(|line| {
-                    let line = div()
+                    let workspace = self.workspace.clone();
+                    let agents = self.agents.read(cx);
+                    let button = install_button(agents, &agent.key, declared, line, workspace, cx);
+                    let line = install_line(line)
                         .px(px(8.0))
                         .py(px(4.0))
                         .rounded(px(5.0))
-                        .bg(colors.input_background)
-                        .child(line.clone());
+                        .bg(colors.input_background);
                     column(4.0)
-                        .child("To install it, run this in a terminal, and then look again:")
+                        .child("This gets it, in a terminal:")
                         .child(line)
+                        .child(button)
                 });
                 let what = match is_chosen {
                     // It is that one or none: another of the name is not used in its place.
@@ -1009,6 +1013,27 @@ pub(crate) mod tests {
         wait_for_the_look(&agents, cx);
         let rows = tab.read_with(cx, |tab, cx| tab.rows(cx));
         assert_eq!(rows[0], Row::Heading("Installed", 1));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn what_an_agent_lacks_is_installed_from_its_page_after_a_question(cx: &mut TestAppContext) {
+        let folder = machine("tab-install");
+        let mut one = agent("acme", "one");
+        one.install = Some("get  one".into());
+        let (tab, cx) = open(&folder, vec![one], cx);
+        click("agent-install-one", cx);
+        let workspace = tab.read_with(cx, |tab, _| tab.workspace.upgrade().unwrap());
+        workspace.read_with(cx, |it, _| {
+            let command = it.question_folder_shown().concat();
+            assert_eq!(command, "get\u{2423}\u{2423}one");
+        });
+        assert!(cx.debug_bounds("get\u{2423}\u{2423}one").is_some());
+        let agents = tab.read_with(cx, |tab, _| tab.agents.clone());
+        assert!(agents.read_with(cx, |it, _| it.installing.contains_key(&key("acme", "one"))));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(agents.read_with(cx, |it, _| it.installing.is_empty()));
         fs::remove_dir_all(&folder).unwrap();
     }
 

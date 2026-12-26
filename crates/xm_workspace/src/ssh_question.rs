@@ -401,6 +401,8 @@ impl Workspace {
                     let now = cx.background_executor().now();
                     let is_new = |it: &SshQuestion| now.duration_since(it.since) < NOT_YET;
                     let is_new = main && this.ssh_question.as_ref().is_some_and(is_new);
+                    // Nor is one that brings the window to the front.
+                    let is_new = is_new || (main && click.first_focus());
                     if is_new || click.click_count() > 1 {
                         return;
                     }

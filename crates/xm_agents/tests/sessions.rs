@@ -723,11 +723,16 @@ fn what_is_asked_waits_in_one_line_and_is_put_away_by_who_asked_or_the_user() {
         .answer_elicitation(key, id, ElicitationAnswer::Accept);
     let first = owner.sessions.get(key).unwrap().asked_first();
     assert!(matches!(first, Some(Asked::Permission(_))));
-    // What is finished after it was opened changes nothing.
+    // What is finished after it was opened changes nothing. It is there before the answer.
     owner.ask(
-        "_ask",
+        "_tell",
         json!({"method": "elicitation/complete", "params": {"elicitationId": "a"}}),
     );
+    let came: Vec<_> = owner.news.try_iter().collect();
+    assert!(format!("{came:?}").contains("elicitation/complete"));
+    for news in came {
+        owner.events.extend(owner.sessions.receive(news));
+    }
     assert_eq!(owner.sessions.get(key).unwrap().waiting(), 1);
     owner.sessions.cancel(key);
     owner.until(key, SessionState::Idle);

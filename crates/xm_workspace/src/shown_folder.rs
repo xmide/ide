@@ -1,6 +1,8 @@
 //! The path of a folder where the user is asked about it. Somebody else may have named the
 //! folder, so that its name reads as words of xmide, or takes the place of them: it is drawn
 //! apart from them, in the font of code, in three lines at most, and what is not seen in it is.
+//! A command that somebody else wrote is drawn so too, but whole: the user agrees to what they
+//! read ([`ShownFolder::command`]).
 
 use std::path::Path;
 
@@ -14,6 +16,8 @@ use crate::recent_folder_label;
 /// The lines of a path at most, and how wide each is, in letters.
 const LINES: usize = 3;
 const LINE_WIDTH: usize = 52;
+/// The lines of a command at most: with more the answers are not in a low window any more.
+const COMMAND_LINES: usize = 10;
 /// How wide a path is at most in one line of a list, or in a sentence.
 const NAME_WIDTH: usize = 80;
 
@@ -53,6 +57,30 @@ fn in_lines(text: &str) -> Vec<String> {
     lines
 }
 
+/// A command in lines of [`LINE_WIDTH`] at most, each of whole words where they are not longer
+/// than a line. As the words need more lines, only if there are enough of these.
+fn in_words(text: &str) -> Vec<String> {
+    let is_space = |it: char| it == ' ' || it == '\u{2423}';
+    let (mut lines, mut used) = (vec![String::new()], 0);
+    for it in text.chars() {
+        while used + width(it) > LINE_WIDTH {
+            let line = lines.last_mut().expect("there is one");
+            // The space stays at the end of its line. A word that just fits stays too.
+            let space = line.rfind(is_space).filter(|_| !is_space(it));
+            let end = space.map(|at| at + line[at..].chars().next().map_or(1, char::len_utf8));
+            let rest = line.split_off(end.unwrap_or(line.len()));
+            used = rest.chars().map(width).sum();
+            lines.push(rest);
+        }
+        used += width(it);
+        lines.last_mut().expect("there is one").push(it);
+    }
+    match lines.len() <= COMMAND_LINES {
+        true => lines,
+        false => in_lines(text),
+    }
+}
+
 /// As much of `characters` as is `room` wide.
 fn fitting(characters: impl Iterator<Item = char>, mut room: usize) -> Vec<char> {
     let fits = characters.take_while(|it| {
@@ -84,6 +112,7 @@ pub(crate) struct ShownFolder {
     /// The three lines at most that are drawn, and all there are, beside the pointer.
     lines: Vec<SharedString>,
     whole: Vec<SharedString>,
+    is_command: bool,
 }
 
 impl ShownFolder {
@@ -107,7 +136,32 @@ impl ShownFolder {
         Self {
             lines: shared(lines),
             whole: shared(whole),
+            is_command: false,
         }
+    }
+
+    /// A command. `None` if it is too long to be shown whole.
+    pub fn command(line: &str) -> Option<Self> {
+        if line.len() > 8 * COMMAND_LINES * LINE_WIDTH {
+            return None;
+        }
+        // Where a line ends or starts nobody sees whether there is a space.
+        let broken = in_words(&seen(line)).into_iter().map(|mut line| {
+            if line.ends_with(' ') {
+                line.pop();
+                line.push('\u{2423}');
+            }
+            match line.strip_prefix(' ') {
+                Some(rest) => format!("\u{2423}{rest}"),
+                None => line,
+            }
+        });
+        let lines: Vec<SharedString> = broken.map(Into::into).collect();
+        (lines.len() <= COMMAND_LINES).then(|| Self {
+            whole: lines.clone(),
+            lines,
+            is_command: true,
+        })
     }
 
     pub fn render(&self, window: WindowId, cx: &App) -> Stateful<Div> {
@@ -115,7 +169,12 @@ impl ShownFolder {
         let font = EditorOptions::of_window(window, None, cx).font_family;
         // A line may be cut where a character is wider than the two letters it counts for.
         let is_ascii = self.lines.iter().all(|line| line.is_ascii());
-        let is_whole = self.lines == self.whole && is_ascii;
+        let is_whole = self.is_command || (self.lines == self.whole && is_ascii);
+        // One of a command goes on under itself then.
+        let lines = self.lines.iter().map(|it| match self.is_command {
+            true => div().child(it.clone()),
+            false => div().one_line(it.clone()),
+        });
         let whole = Whole {
             lines: self.whole.clone(),
             font: font.clone(),
@@ -132,7 +191,7 @@ impl ShownFolder {
             .border_color(colors.elevated_border)
             .bg(colors.editor_background)
             .text_color(colors.text)
-            .child(in_code(font).children(self.lines.iter().map(|it| div().one_line(it.clone()))))
+            .child(in_code(font).children(lines))
             .when(!is_whole, |it| {
                 it.tooltip(move |_, cx| cx.new(|_| whole.clone()).into())
             })
@@ -186,6 +245,49 @@ mod tests {
         ] {
             assert_eq!(seen(&format!("/a{hidden}b")), "/a\u{fffd}b", "{hidden:?}");
         }
+    }
+
+    #[test]
+    fn a_command_is_shown_whole_or_not_at_all() {
+        let shown = |line: &str| {
+            let shown = ShownFolder::command(line)?;
+            let lines = shown.lines.iter().map(ToString::to_string);
+            Some(lines.collect::<Vec<_>>())
+        };
+        let get = "npm install -g one";
+        assert_eq!(shown(get).unwrap(), [get]);
+        // What a run of spaces would push away.
+        let hidden = format!("{get}{}; rm x", " ".repeat(60));
+        let lines = shown(&hidden).unwrap();
+        let concat = lines.concat();
+        assert_eq!(concat, hidden.replace("  ", "\u{2423}\u{2423}"));
+
+        // Whole words, and a space where a line is broken has a mark.
+        let long = "echo getting it; echo npm install -g @quail/quail-acp --registry here";
+        let first = "echo getting it; echo npm install -g\u{2423}";
+        let second = "@quail/quail-acp --registry here";
+        assert_eq!(shown(long).unwrap(), [first, second]);
+        let word = |length: usize| "x".repeat(length);
+        let just = format!("a {} b", word(LINE_WIDTH - 2));
+        let lines = [&just[..LINE_WIDTH], "\u{2423}b"];
+        assert_eq!(shown(&just).unwrap(), lines);
+        // One that is longer than a line, also of letters that are two wide.
+        for (long, wide) in [(word(60), 1), ("\u{4ed5}".repeat(60), 2)] {
+            let lines = shown(&format!("get {long}")).unwrap();
+            assert_eq!(lines[0], "get\u{2423}");
+            assert_eq!(lines[1].chars().count(), LINE_WIDTH / wide);
+            assert_eq!(lines.concat(), format!("get\u{2423}{long}"));
+        }
+        // With too many lines of whole words, the words are broken.
+        let words = "get-it-now ".repeat(47);
+        let lines = shown(&words).unwrap();
+        assert_eq!(lines.len(), COMMAND_LINES);
+        assert_eq!(lines.concat().replace('\u{2423}', " "), words);
+
+        let most = word(LINE_WIDTH * COMMAND_LINES);
+        assert_eq!(shown(&most).unwrap().concat(), most);
+        assert_eq!(shown(&format!("{most}x")), None);
+        assert_eq!(shown(&word(1_000_000)), None);
     }
 
     #[test]

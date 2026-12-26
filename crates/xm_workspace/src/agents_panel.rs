@@ -24,6 +24,7 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, ChatState};
+use crate::agent_install::{install_button, install_line};
 use crate::agent_messages::Messages;
 use crate::agent_question::Question;
 use crate::agent_terminal::terminal_button;
@@ -312,17 +313,21 @@ impl AgentsPanel {
             .children(terminal);
         // What is missing, and how to get it.
         let missing = missing.and_then(|missing| {
-            let (what, install) = match missing {
+            let (what, program, install) = match missing {
                 NoLaunch::NotFound { program, install } => {
-                    (format!("Not found: {program}"), install)
+                    (format!("Not found: {program}"), program, install)
                 }
-                NoLaunch::Options(why) => (format!("It cannot be started: {why}"), None),
+                NoLaunch::Options(why) => {
+                    (format!("It cannot be started: {why}"), String::new(), None)
+                }
                 // Said once for all of them.
                 NoLaunch::NotLooked | NoLaunch::Gone => return None,
             };
             let how = install.map(|install| {
-                let install = div().font_family(self.code_font.clone()).child(install);
-                div().child("Get it with:").child(install)
+                let line = install_line(&install).font_family(self.code_font.clone());
+                let workspace = self.workspace.clone();
+                let button = install_button(agents, &agent.key, &program, &install, workspace, cx);
+                div().child("Get it with:").child(line).child(button)
             });
             Some(div().pl(px(24.0)).child(what).children(how))
         });

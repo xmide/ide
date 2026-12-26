@@ -32,6 +32,7 @@
 //! - `_ask`: sends the client the request `method` with `params` of the parameters, as `id` if
 //!   that is there, and with `cancel` cancels it at once. The whole answer to it is given back
 //!   in a notification `_answer`.
+//! - `_tell`: sends the client the notification `method` with `params` of the parameters.
 //! - `_sessions`: with what each session that is open was asked for with.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
@@ -152,6 +153,11 @@ impl Agent {
                 let started = json!({"folder": folder, "variable": env::var("FAKE").ok(),
                     "greeting": self.greeting});
                 respond(id, started);
+            }
+            Some("_tell") => {
+                let method = params["method"].as_str().expect("a method");
+                notify(method, params["params"].clone());
+                respond(id, Value::Null);
             }
             Some("_wait") => self.waiting.push(id.clone()),
             Some("_ask") => {

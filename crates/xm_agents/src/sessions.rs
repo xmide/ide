@@ -582,7 +582,7 @@ impl Sessions {
             Err(message) => return Some(Err(wrong(message))),
         };
         let cancel = Some(Ok(ElicitationAnswer::Cancel.write()));
-        // Of no session, as while signing in: there is no place to ask that yet (TASK-174).
+        // Of no session, as while signing in: there is no place to ask that yet (TASK-731).
         if is_of_request {
             return cancel;
         }
