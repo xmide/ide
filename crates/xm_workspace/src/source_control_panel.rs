@@ -296,13 +296,17 @@ impl SourceControlPanel {
                 let file = repository.groups.get(group)?.files.get(file)?;
                 let path = repository.root.join(&file.path);
                 let change = ChangeOfFile::new(repository, &repository.groups[group], file);
-                // One kept inside another is a change of that: its own are where it is shown.
-                if let Some(inside) = all.iter().find(|it| it.root == path) {
+                // One kept inside another is a change of that: its own are where it is shown. What
+                // it is for the other may have been said too, as which commit.
+                let inside = all.iter().find(|it| it.root == path);
+                let is_said = repository.groups[group].compares_versions();
+                if let Some(inside) = inside.filter(|_| !is_said) {
                     let place = place(inside);
                     return Some(Err(rows.iter().position(|row| row.place == place)?));
                 }
-                // There is no file to open of one that was deleted.
-                let path = (file.state != FileState::Deleted).then_some(path);
+                // There is no file to open of one that was deleted, nor of a folder.
+                let is_file = file.state != FileState::Deleted && inside.is_none();
+                let path = is_file.then_some(path);
                 Some(Ok((change, path)))
             }),
             // The second click of a double one has nothing more to do.

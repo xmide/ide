@@ -479,7 +479,7 @@ impl SourceControlPanel {
     }
 
     /// Those that open the file of a row, or what changed in it, or a version of it. None if
-    /// several are chosen, nor for a repository inside another, whose changes are its own.
+    /// several are chosen. Of a repository inside another only what it is for that, if it is said.
     pub(crate) fn open_items(&self, index: usize, rows: &[Row], cx: &App) -> Vec<ContextMenuItem> {
         let RowKind::File(group, file) = rows[index].kind else {
             return Vec::new();
@@ -497,7 +497,8 @@ impl SourceControlPanel {
             let file = group.files.get(file)?;
             let path = repository.root.join(&file.path);
             if all.iter().any(|it| it.root == path) {
-                return None;
+                let changes = item("Open Changes".into(), OpenWhat::Changes);
+                return group.compares_versions().then(|| vec![changes]);
             }
             let is_there = file.state != FileState::Deleted;
             let open = is_there.then(|| item("Open File".into(), OpenWhat::File));

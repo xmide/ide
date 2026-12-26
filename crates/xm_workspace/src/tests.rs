@@ -32986,6 +32986,110 @@ fn the_conflicts_of_a_file_are_shown_and_accepted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_repository_inside_another_is_compared_only_if_both_versions_are_said(cx: &mut TestAppContext) {
+    use xm_scm::{ChangeGroup, ChangedFile, Comparison, FileState, FileVersion};
+    use xm_scm::{RepositoryInfo, RepositoryKind};
+    let base = TestFolder::new("scm-inside", &["w/.deck", "w/lib/.deck"]);
+    let home = base.0.canonicalize().unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        let panels = cx.global_mut::<SidePanelRegistry>();
+        let (id, build) = (SourceControlPanel::ID, SourceControlPanel::build());
+        let icon = xm_icons::Icon::GitBranch;
+        panels.register(id, "Changes", icon, build).unwrap();
+    });
+    workspace.update(cx, |workspace, cx| {
+        workspace.select_panel(&SourceControlPanel::ID.into(), cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(700.0)));
+    let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(home.join("w"), window, cx).unwrap();
+    });
+    wait_until(&workspace, "the repositories", cx, &|_| {
+        asked.borrow().len() == 2
+    });
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.active_panel_view(window, cx).unwrap()
+    });
+    let panel = view.downcast::<SourceControlPanel>().unwrap();
+    let version = |id: &str| FileVersion {
+        id: id.into(),
+        title: id.into(),
+        stamp: None,
+    };
+    let say = |new: Option<&str>, cx: &mut gpui::VisualTestContext| {
+        let group = ChangeGroup {
+            id: "parts".into(),
+            label: "Parts".into(),
+            files: vec![ChangedFile {
+                path: "lib".into(),
+                state: FileState::Modified,
+                original_path: None,
+            }],
+            compare: Some(Comparison {
+                old: version("index"),
+                new: new.map(version),
+            }),
+        };
+        let info = |name: &str| RepositoryInfo {
+            name: name.into(),
+            kind: RepositoryKind::Main,
+            parent: None,
+            head: None,
+            watched: Vec::new(),
+            offers: Vec::new(),
+            base: None,
+            versions: vec![version("head")],
+            history: None,
+        };
+        cx.update(|_, cx| {
+            let all = cx.default_global::<crate::SourceControl>();
+            let all = all.repositories_mut();
+            for (root, groups) in [("w", vec![group]), ("w/lib", Vec::new())] {
+                let id = all.at("acme", &home.join(root)).unwrap().id;
+                all.set_info("acme", id, info(root));
+                all.set_changes("acme", id, groups);
+            }
+        });
+        cx.run_until_parked();
+        asked.borrow_mut().clear();
+    };
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| panel.row_texts(cx))
+    };
+    let change = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("source-control-row-2").unwrap().center()
+    };
+    let menu = |cx: &mut gpui::VisualTestContext| {
+        let at = change(cx);
+        right_click(at, cx);
+        let labels = panel.read_with(cx, |panel, cx| panel.menu_labels(cx));
+        cx.simulate_keystrokes("escape");
+        labels.unwrap_or_default()
+    };
+    // Beside the disk there is a folder: its own changes are where it is.
+    say(None, cx);
+    let at = change(cx);
+    cx.simulate_click(at, Default::default());
+    assert_eq!(rows(cx), ["w", "  Parts 1", "    M lib", "> w/lib"]);
+    assert_eq!(asked.take(), [""; 0]);
+    assert!(!menu(cx).contains(&"Open Changes".into()));
+
+    say(Some("folder"), cx);
+    let at = change(cx);
+    cx.simulate_click(at, Default::default());
+    assert_eq!(rows(cx)[2], "    > M lib");
+    let read = asked.take();
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(read[0].contains("index:lib") && read[1].contains("folder:lib"));
+    let menu = menu(cx);
+    assert!(menu.contains(&"Open Changes".into()) && !menu.contains(&"Open File".into()));
+}
+
+#[gpui::test]
 fn a_version_of_a_file_is_read_from_the_provider_of_its_repository(cx: &mut TestAppContext) {
     use crate::{FileContent, VersionRequest, give_file_version, read_file_version};
     use xm_scm::RepositoryId;

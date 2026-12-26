@@ -88,6 +88,13 @@ pub struct Comparison {
     pub new: Option<FileVersion>,
 }
 
+impl ChangeGroup {
+    /// Whether nothing on disk is needed to show what changed: both versions are the provider's.
+    pub fn compares_versions(&self) -> bool {
+        self.compare.as_ref().is_some_and(|it| it.new.is_some())
+    }
+}
+
 /// What happened to a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileState {
