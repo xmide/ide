@@ -5,7 +5,8 @@
 //!
 //! A page that the agent asks to open (`agent_link.rs`) is a question as those are, in the same
 //! line and with the same guards. The answer that opens it is the last, away from where the keys
-//! start.
+//! start. So is a form that it asks to fill in (`agent_form.rs`), which can have the keyboard in
+//! its fields too.
 //!
 //! It stands between the agent and the machine of the user:
 //! - What will be done is what the agent said of it (`agent_request.rs`), quoted apart from what
@@ -32,13 +33,15 @@ use gpui::{
 };
 use xm_actions::{Keymap, display_keystrokes};
 use xm_agents::{
-    Asked, ElicitationAnswer, ElicitationId, PermissionId, PermissionKind, PermissionOption,
+    Asked, ElicitationAnswer, ElicitationId, PermissionId, PermissionKind, PermissionOption, Wanted,
 };
+use xm_editor::{InsertTab, Outdent};
 use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::Workspace;
 use crate::agent_chat::{AgentChat, Chat};
+use crate::agent_form::{self, Filling};
 use crate::agent_link::{self, Page};
 use crate::agent_request::{Part, Quote, Request, is_turned, one_line};
 use crate::agents_panel::AgentsPanel;
@@ -48,9 +51,11 @@ const NOT_YET: Duration = Duration::from_millis(500);
 /// How high what will be done is at most, and the answers; and at least, in a low panel. What
 /// does not fit scrolls.
 const WHAT_HEIGHT: [Pixels; 2] = [px(260.0), px(44.0)];
+/// The same of a form, which is worked in.
+const FORM_HEIGHT: [Pixels; 2] = [px(420.0), px(60.0)];
 const ANSWERS_HEIGHT: [Pixels; 2] = [px(230.0), px(48.0)];
 /// A window lower than this has no room beside the answers for what is to be known of a request.
-const LOW: Pixels = px(640.0);
+pub(crate) const LOW: Pixels = px(640.0);
 /// What is said under each when there is more of it, with a name for the tests.
 const WHAT: (&str, &str) = (
     "agent-question-more",
@@ -67,35 +72,39 @@ pub(crate) struct Question {
     id: AskedId,
     revision: u64,
     request: Request,
-    answers_to: AnswersTo,
+    pub(crate) answers_to: AnswersTo,
     rows: Vec<Row>,
     /// Its own among those that were shown: a button pressed on one and released on the next is
     /// of neither.
-    number: usize,
+    pub(crate) number: usize,
     since: Instant,
     /// Whether the button of the mouse went down when it could be answered.
     is_pressed: bool,
+    /// Whether the user answered it.
+    is_answered: bool,
     /// The answer that Enter gives, by its row.
-    chosen: Option<usize>,
+    pub(crate) chosen: Option<usize>,
     /// The window it is in, and what tells when that is not in front any more: one that is
     /// covered is not drawn.
     window: (WindowId, Subscription),
-    what: ScrollHandle,
+    pub(crate) what: ScrollHandle,
     answers: ScrollHandle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AskedId {
     Permission(PermissionId),
-    Page(ElicitationId),
+    Elicitation(ElicitationId),
 }
 
 /// What the answers are to, with what giving one needs.
-enum AnswersTo {
+pub(crate) enum AnswersTo {
     /// The entry of the tool call, and the answers there are.
     Permission(usize, Vec<PermissionOption>),
     /// The answers are those of [`agent_link::ANSWERS`].
     Page(Page),
+    /// And here those of [`agent_form::ANSWERS`].
+    Form(Box<Filling>),
 }
 
 /// A row of the answers.
@@ -147,7 +156,7 @@ fn id_of(asked: Asked<'_>) -> (AskedId, u64) {
     match asked {
         Asked::Permission(it) => (AskedId::Permission(it.id), it.revision),
         // Nothing changes it.
-        Asked::Elicitation(it) => (AskedId::Page(it.id), 0),
+        Asked::Elicitation(it) => (AskedId::Elicitation(it.id), 0),
     }
 }
 
@@ -174,22 +183,38 @@ impl AgentsPanel {
     /// Has what the agent asks now, if it does.
     pub(crate) fn follow_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_keyboard = self.question_focus.is_focused(window);
+        // Also in a field of a form.
+        let is_in_it = self.question_focus.contains_focused(window, cx);
+        // In a form that goes by itself, or while something is put in it: the keys that come next
+        // are for what is not there any more. They are for nothing then: neither for the prompt,
+        // where Enter sends them, nor for the answers of another question.
+        let is_loose = self.filling().is_some_and(|it| it.is_in_field(window, cx))
+            || self
+                .question
+                .as_ref()
+                .is_some_and(|it| matches!(it.answers_to, AnswersTo::Form(_)) && !it.is_answered);
         let id = window.window_handle().window_id();
         let chat = self.chat.read(cx).chat();
         let Some((chat, asked)) = chat.zip(chat.and_then(Chat::asked_first)) else {
-            // The keyboard goes back to where the user writes.
-            if self.question.take().is_some() && has_keyboard {
-                window.focus(&self.prompt.focus_handle(cx));
+            if self.question.take().is_some() && is_in_it {
+                // Else it goes back to where the user writes.
+                window.focus(&match is_loose {
+                    true => self.focus_handle.clone(),
+                    false => self.prompt.focus_handle(cx),
+                });
             }
             return;
         };
-        let (asked_id, revision) = id_of(asked);
+        let (number, (asked_id, revision)) = (chat.number, id_of(asked));
         let known = self.question.as_mut();
-        let known = known.filter(|it| (it.chat, it.id) == (chat.number, asked_id));
+        let known = known.filter(|it| (it.chat, it.id) == (number, asked_id));
         if let Some(known) = known {
             // What was chosen a while ago is not what Enter is for now.
             if !has_keyboard {
                 known.chosen = None;
+                if let AnswersTo::Form(filling) = &mut known.answers_to {
+                    filling.leave_list();
+                }
             }
             if known.window.0 != id {
                 known.window = (id, Self::forget_when_behind(window, cx));
@@ -205,16 +230,35 @@ impl AgentsPanel {
                 AnswersTo::Permission(it.entry, it.options.clone()),
             ),
             Asked::Elicitation(it) => {
-                let (page, request) = Page::of(&chat.name, it);
-                // Without what opens it if it cannot be.
-                let count = agent_link::ANSWERS.len() - usize::from(page.address.is_none());
+                let name = chat.name.clone();
+                let (request, is_open, answers_to) = match &it.wanted {
+                    Wanted::Page { url, .. } => {
+                        let (page, request) = Page::of(&name, &it.message, url);
+                        (request, page.address.is_some(), AnswersTo::Page(page))
+                    }
+                    Wanted::Form(form) => {
+                        let (message, form) = (it.message.clone(), form.clone());
+                        let (filling, request) = Filling::of(name, &message, form, window, cx);
+                        let is_open = filling.is_open();
+                        (request, is_open, AnswersTo::Form(Box::new(filling)))
+                    }
+                };
+                // Without what opens or sends it if it cannot be.
+                let count = agent_link::ANSWERS.len() - usize::from(!is_open);
                 let rows = (0..count).map(Row::Answer);
-                (request, rows.collect(), AnswersTo::Page(page))
+                (request, rows.collect(), answers_to)
             }
         };
         self.questions += 1;
+        // It is not where the one before was.
+        if is_in_it {
+            window.focus(match is_loose {
+                true => &self.focus_handle,
+                false => &self.question_focus,
+            });
+        }
         self.question = Some(Question {
-            chat: chat.number,
+            chat: number,
             id: asked_id,
             revision,
             request,
@@ -223,6 +267,7 @@ impl AgentsPanel {
             number: self.questions,
             since: cx.background_executor().now(),
             is_pressed: false,
+            is_answered: false,
             chosen: None,
             window: (id, Self::forget_when_behind(window, cx)),
             what: ScrollHandle::new(),
@@ -257,16 +302,17 @@ impl AgentsPanel {
     /// Gives the answer at this place to the question with this number: nothing if another is
     /// drawn now.
     pub(crate) fn answer_question(&mut self, number: usize, option: usize, cx: &mut Context<Self>) {
-        let question = self.question.as_ref().filter(|it| it.number == number);
-        let Some(question) = question.filter(|_| self.can_answer(cx)) else {
+        let can_answer = self.can_answer(cx);
+        let question = self.question.as_mut().filter(|it| it.number == number);
+        let Some(question) = question.filter(|_| can_answer) else {
             return;
         };
-        match (question.id, &question.answers_to) {
+        match (question.id, &mut question.answers_to) {
             (AskedId::Permission(id), AnswersTo::Permission(entry, _)) => {
                 self.messages.measure_entry(*entry);
                 self.chat.update(cx, |it, cx| it.answer(id, option, cx));
             }
-            (AskedId::Page(id), AnswersTo::Page(page)) => {
+            (AskedId::Elicitation(id), AnswersTo::Page(page)) => {
                 let answer = agent_link::ANSWERS[option].0;
                 let is_open = answer == ElicitationAnswer::Accept;
                 let address = page.address.clone().filter(|_| is_open);
@@ -274,16 +320,32 @@ impl AgentsPanel {
                     return;
                 }
                 let chat = self.chat.clone();
-                let was_asked = chat.update(cx, |it, cx| it.answer_page(id, answer, cx));
+                let was_asked = chat.update(cx, |it, cx| it.answer_elicitation(id, answer, cx));
                 if let Some(address) = address.filter(|_| was_asked) {
                     cx.open_url(&address);
                 }
+            }
+            (AskedId::Elicitation(id), AnswersTo::Form(filling)) => {
+                let answer = agent_form::ANSWERS[option].0;
+                if answer != ElicitationAnswer::Accept {
+                    self.chat
+                        .update(cx, |it, cx| it.answer_elicitation(id, answer, cx));
+                    question.is_answered = true;
+                } else if let Some(filled) = filling.fill(cx) {
+                    self.chat.update(cx, |it, cx| it.send_form(id, filled, cx));
+                    question.is_answered = true;
+                }
+                cx.notify();
             }
             _ => {}
         }
     }
 
     fn question_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form_key(event, window, cx) {
+            cx.stop_propagation();
+            return cx.notify();
+        }
         let Some(question) = &mut self.question else {
             return;
         };
@@ -321,6 +383,7 @@ impl AgentsPanel {
                 let number = question.number;
                 if let Some(Row::Answer(option)) = row {
                     self.answer_question(number, option, cx);
+                    self.go_to_wrong(window, cx);
                 }
             }
             _ => return,
@@ -389,19 +452,21 @@ impl AgentsPanel {
                 .children(its)
         });
         // Letters from right to left are drawn as they are read, which is how a system draws them.
-        let (is_page, options) = match &question.answers_to {
-            AnswersTo::Permission(_, options) => (false, &options[..]),
-            AnswersTo::Page(_) => (true, &[][..]),
+        let options = match &question.answers_to {
+            AnswersTo::Permission(_, options) => &options[..],
+            _ => &[],
         };
+        let is_tool = !options.is_empty();
         let mut options = options.iter();
         let is_turned = request.is_turned || options.any(|it| is_turned(&it.name));
-        let (cut, more) = match is_page {
-            true => (
+        let (cut, more) = match is_tool {
+            false => (
                 "Not all of what it says is shown",
                 "There is more: scroll down",
             ),
-            false => ("Not all of what it will do is shown", WHAT.1),
+            true => ("Not all of what it will do is shown", WHAT.1),
         };
+        let filling = self.filling();
         let notes = [
             (
                 request.since.is_some(),
@@ -413,6 +478,11 @@ impl AgentsPanel {
                 is_turned,
                 "agent-question-turned",
                 "Letters from right to left: mind the order",
+            ),
+            (
+                filling.is_some_and(Filling::is_wrong),
+                "agent-question-wrong",
+                "Not sent: an answer is not right yet",
             ),
         ];
         // One line for each, however narrow the panel is.
@@ -427,7 +497,8 @@ impl AgentsPanel {
                 .flex_none()
                 .debug_selector(|| format!("agent-question-warning-{at}"));
             let line = line.text_color(colors.notification_warning);
-            line.one_line(it.clone()).into_any_element()
+            // Whole: it is why something cannot be answered.
+            line.child(it.clone()).into_any_element()
         });
         // First, and not cut: that much is in view without scrolling in a low window too.
         let end = request.end.iter().map(|it| {
@@ -444,18 +515,31 @@ impl AgentsPanel {
             true => (notes, Vec::new()),
             false => (Vec::new(), notes),
         };
-        let what = div()
+        // What is over the fields in what scrolls.
+        let over = first.len() + request.parts.len() + usize::from(request.tool.is_some());
+        let fields = self.render_form(question, over, colors, window, cx);
+        let [most, least] = match filling.is_some_and(Filling::is_open) {
+            true => FORM_HEIGHT,
+            false => WHAT_HEIGHT,
+        };
+        let mut what = div()
             .id(("agent-question-what", question.number))
             .debug_selector(|| "agent-question-what".into())
-            .max_h(WHAT_HEIGHT[0])
-            .min_h(WHAT_HEIGHT[1])
+            .max_h(most)
+            .min_h(least)
             .overflow_y_scroll()
             .track_scroll(&question.what)
             .children(first)
             .children(tool(&request.tool))
             .children(parts)
             .children(request.is_empty().then(|| warning(nothing.into())))
+            .children(fields)
             .children(since);
+        if filling.is_some() && !is_low {
+            // What is to be known before a form is sent is at the end of the answers: its fields
+            // get lower first, and the answers only where a long prompt leaves no more room.
+            what.style().flex_shrink = Some(1000.0);
+        }
         let rows = question.rows.iter().enumerate();
         let over = |text: String| {
             let line = div().flex_none().pt_1().text_color(colors.text_muted);
@@ -479,9 +563,13 @@ impl AgentsPanel {
             .flex_col()
             .gap_1()
             .children(rows);
-        let has_keyboard = self.question_focus.is_focused(window);
+        let has_keyboard = self.question_focus.contains_focused(window, cx);
         let keys = match has_keyboard {
-            true => "Up and Down choose, Enter answers, Escape goes back".to_owned(),
+            true => {
+                let of_form = self.keys_of_form(window, cx);
+                let keys = of_form.unwrap_or("Up and Down choose, Enter answers, Escape goes back");
+                keys.to_owned()
+            }
             false => {
                 let keymap = cx.try_global::<Keymap>();
                 let keys = keymap.and_then(|it| it.keystrokes_for("workspace.show_agents"));
@@ -497,6 +585,13 @@ impl AgentsPanel {
                 .debug_selector(|| "agent-question".into())
                 .track_focus(&self.question_focus)
                 .on_key_down(cx.listener(Self::question_key))
+                // The box of a text would take them.
+                .capture_action(cx.listener(|this, _: &InsertTab, window, cx| {
+                    this.tab_in_form(false, window, cx);
+                }))
+                .capture_action(cx.listener(|this, _: &Outdent, window, cx| {
+                    this.tab_in_form(true, window, cx);
+                }))
                 // The keyboard stays where the user writes.
                 .on_any_mouse_down(|_, window, _| window.prevent_default())
                 .min_h_0()
@@ -623,7 +718,27 @@ impl AgentsPanel {
                 let is_open = answer == ElicitationAnswer::Accept;
                 (if is_open { &page.host } else { "" }, None, (does, sign))
             }
+            AnswersTo::Form(filling) => {
+                let (answer, does, sign) = agent_form::ANSWERS[option];
+                let is_sent = answer == ElicitationAnswer::Accept;
+                let name = if is_sent { &filling.agent } else { "" };
+                (name, None, (does, sign))
+            }
         };
+        let is_accept = option == agent_form::ANSWERS.len() - 1;
+        let secret = self.filling().filter(|_| is_accept);
+        let secret = secret.and_then(Filling::says_of_secrets);
+        let secret = secret.map(|(says, is_warning)| {
+            let line = match is_warning {
+                true => div()
+                    .text_color(colors.notification_warning)
+                    .debug_selector(|| "agent-answer-secret".into()),
+                false => div()
+                    .text_color(colors.text_muted)
+                    .debug_selector(|| "agent-answer-no-secret".into()),
+            };
+            line.child(says)
+        });
         let color = match kind {
             Some(PermissionKind::Other) => colors.notification_warning,
             _ => colors.text_muted,
@@ -683,24 +798,36 @@ impl AgentsPanel {
                         let its = div().debug_selector(|| format!("agent-answer-name-{name}"));
                         it.child(its.font_family(self.code_font.clone()).child(name))
                     })
-                    .children(is_cut),
+                    .children(is_cut)
+                    .children(secret),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    // A click that brings the window to the front is only for that.
-                    let can_answer = this.can_answer(cx) && !event.first_mouse;
-                    if let Some(question) = &mut this.question {
-                        question.is_pressed = can_answer;
-                    }
-                }),
-            )
-            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-                let is_pressed = this.question.as_ref().is_some_and(|it| it.is_pressed);
-                if is_pressed && click.click_count() == 1 {
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_question))
+            .on_click(cx.listener(move |this, click, window, cx| {
+                if this.is_click(number, click) {
                     this.answer_question(number, option, cx);
+                    this.go_to_wrong(window, cx);
                 }
             }))
+    }
+
+    /// The button goes down on something of the question.
+    pub(crate) fn press_question(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A click that brings the window to the front is only for that.
+        let can_answer = self.can_answer(cx) && !event.first_mouse;
+        if let Some(question) = &mut self.question {
+            question.is_pressed = can_answer;
+        }
+    }
+
+    /// Whether a click is for the question with this number, and not for what was there before.
+    pub(crate) fn is_click(&self, number: usize, click: &ClickEvent) -> bool {
+        let question = self.question.as_ref().filter(|it| it.number == number);
+        question.is_some_and(|it| it.is_pressed) && click.click_count() == 1
     }
 }
 

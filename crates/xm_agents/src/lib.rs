@@ -10,7 +10,8 @@
 //!   cancelled and closed. How a view follows it is said there.
 //! - `early`: what is said of a session before it is known to be there.
 //! - `session`: one of them: its state, how its last prompt ended, what it asks the user.
-//! - `elicitation`: what an agent asks the user beside that: to open a page.
+//! - `elicitation`: what an agent asks the user beside that: to open a page, or to fill in a form.
+//! - `form`: the fields of a form, and whether what is written in them is right.
 //! - `conversation`: what was said and done in one, in order.
 //! - `tool_call`: what an agent does with a tool, one of the entries of a conversation.
 //! - `content`: what messages and tool calls hold.
@@ -30,6 +31,7 @@ mod content;
 mod conversation;
 mod early;
 mod elicitation;
+mod form;
 mod greeting;
 mod installed;
 mod mcp;
@@ -48,7 +50,8 @@ pub use conversation::{
     Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,
     PlanStatus,
 };
-pub use elicitation::{Elicitation, ElicitationAnswer, ElicitationId};
+pub use elicitation::{Elicitation, ElicitationAnswer, ElicitationId, Wanted};
+pub use form::{Choice, Field, FieldKind, Filled, Form, Format, Limits, Pattern, Real, Written};
 pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_VERSION};
 pub use installed::{
     AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,

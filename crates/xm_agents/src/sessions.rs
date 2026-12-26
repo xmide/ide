@@ -20,8 +20,9 @@
 //!
 //! What an agent asks of the user is held until it is answered ([`Session::permissions`] and
 //! [`Session::elicitations`]). The model answers by itself only what is cancelled, and what leaves
-//! nothing to choose; whoever owns it answers the rest, with [`Sessions::answer`] and
-//! [`Sessions::answer_elicitation`] or, without asking, with [`Sessions::refuse`].
+//! nothing to choose; whoever owns it answers the rest, with [`Sessions::answer`],
+//! [`Sessions::answer_elicitation`] and [`Sessions::fill`] or, without asking, with
+//! [`Sessions::refuse`].
 //!
 //! What an agent asks of the tools it was lent ([`Sessions::create_with_tools`]) is answered here
 //! too, but for using one: whoever owns the model does that. It takes what is asked after each
@@ -40,7 +41,8 @@ use crate::agent::{Agent, AgentEvent, AgentSpec, ELICIT, REQUEST_PERMISSION};
 use crate::content::{Content, take, take_list, take_text};
 use crate::conversation::EntryKind;
 use crate::early::EarlyUpdates;
-use crate::elicitation::{Elicitation, ElicitationAnswer, ElicitationId};
+use crate::elicitation::{Elicitation, ElicitationAnswer, ElicitationId, Wanted};
+use crate::form::Filled;
 use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
 use crate::served::Served;
@@ -351,11 +353,35 @@ impl Sessions {
         id: ElicitationId,
         answer: ElicitationAnswer,
     ) -> bool {
+        self.answer_asked(key, id, |wanted| match (wanted, answer) {
+            // Nobody filled it in.
+            (Wanted::Form(_), ElicitationAnswer::Accept) => ElicitationAnswer::Cancel.write(),
+            _ => answer.write(),
+        })
+    }
+
+    /// Sends the agent a form that it asked for, `filled` in. Returns whether it still waited for
+    /// that. Nothing of it is kept.
+    pub fn fill(&mut self, key: SessionKey, id: ElicitationId, filled: Filled) -> bool {
+        self.answer_asked(
+            key,
+            id,
+            |_| json!({"action": "accept", "content": filled.0}),
+        )
+    }
+
+    fn answer_asked(
+        &mut self,
+        key: SessionKey,
+        id: ElicitationId,
+        answer: impl FnOnce(&Wanted) -> Value,
+    ) -> bool {
         let session = self.sessions.get_mut(&key);
         let Some(asked) = session.and_then(|it| it.take_elicitation(id)) else {
             return false;
         };
-        self.agent.respond(&asked.request, Ok(answer.write()));
+        self.agent
+            .respond(&asked.request, Ok(answer(&asked.wanted)));
         self.changes.insert(Change::Session(key));
         true
     }
@@ -608,7 +634,7 @@ impl Sessions {
     /// answered whether to open it, there is nothing to ask any more; if they have, the agent
     /// goes on by itself.
     fn completed(&mut self, params: &Value) {
-        self.put_away(|it| params["elicitationId"] == it.name);
+        self.put_away(|it| it.is_page(&params["elicitationId"]));
     }
 
     /// Answers as cancelled what else was asked, where it is what `is_it` says.

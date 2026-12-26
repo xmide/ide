@@ -137,11 +137,11 @@ fn text(value: &Value, field: &str) -> Option<String> {
 }
 
 /// What `initialize` is asked with. A capability is declared when xmide does something with it
-/// (decision-121): of what an agent can ask the user, links and not forms.
+/// (decision-121).
 pub(crate) fn params() -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
-        "clientCapabilities": {"elicitation": {"url": {}}},
+        "clientCapabilities": {"elicitation": {"form": {}, "url": {}}},
         "clientInfo": {
             "name": "xmide",
             "title": "xmide",

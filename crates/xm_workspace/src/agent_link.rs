@@ -8,7 +8,7 @@
 //! shown whole, is shown and cannot be opened.
 
 use url::{Host, Url};
-use xm_agents::{Elicitation, ElicitationAnswer};
+use xm_agents::ElicitationAnswer;
 use xm_icons::Icon;
 use xm_markdown::is_hidden;
 
@@ -35,7 +35,7 @@ const LONGEST_HOST: usize = 253;
 /// Of one longer than this it is said apart how it ends, which says whose it is: with so many of
 /// its last letters.
 const LONG_HOST: usize = 30;
-const ITS_END: usize = 24;
+const ITS_END: usize = 20;
 
 /// A page that can be opened, or not.
 pub(crate) struct Page {
@@ -46,9 +46,10 @@ pub(crate) struct Page {
 }
 
 impl Page {
-    /// What `agent` asks with `asked`, and how that is shown.
-    pub fn of(agent: &str, asked: &Elicitation) -> (Self, Request) {
-        let read = read(&asked.url);
+    /// What `agent` asks when it wants `asked` to be opened, and says `message` of it. And how
+    /// that is shown.
+    pub fn of(agent: &str, message: &str, asked: &str) -> (Self, Request) {
+        let read = read(asked);
         let mut warnings = Vec::new();
         let (address, host) = match &read {
             Ok(url) => {
@@ -60,21 +61,23 @@ impl Page {
                 (None, "")
             }
         };
-        if asked.url.contains(is_hidden) {
+        if asked.contains(is_hidden) {
             warnings.push("It was given with characters that are not seen".into());
         }
-        let shown = address.as_deref().unwrap_or(&asked.url);
+        let shown = address.as_deref().unwrap_or(asked);
         // First where it leads: what the agent says of it can be long.
         let mut quotes = vec![("The whole address", shown)];
         if address.is_some() {
             quotes.insert(0, ("It is a page of", host));
         }
-        quotes.push(("In the words of the agent", &asked.message));
+        quotes.push(("In the words of the agent", message));
         let asks = format!("{agent} wants you to open a page");
         let mut request = Request::quoting(asks, &quotes, warnings);
-        request.end = (host.len() > LONG_HOST).then(|| {
+        // The end of a number says nothing.
+        let is_name = read.as_ref().is_ok_and(|it| !is_number(it));
+        request.end = (is_name && host.len() > LONG_HOST).then(|| {
             let end = &host[host.len() - ITS_END..];
-            format!("\u{2026}{end} is its end")
+            format!("Server: \u{2026}{end}")
         });
         let host = host.to_owned();
         (Self { address, host }, request)

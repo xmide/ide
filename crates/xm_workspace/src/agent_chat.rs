@@ -10,8 +10,8 @@
 //!   changes: an agent at work is then ended.
 //! - Each chat has an agent process of its own. Decision-121 has one for all the sessions of an
 //!   agent: that comes with more than one chat (TASK-180, TASK-181).
-//! - What the agent asks, permission for something or to open a page, waits for the user
-//!   (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
+//! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
+//!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force: none outlives them.
 
@@ -25,8 +25,8 @@ use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
     AgentEvent, Asked, Change, Content, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure,
-    News, Permission, PermissionId, Session, SessionKey, SessionState, Sessions, StopReason,
-    ToolCall, ToolContent,
+    Filled, News, Permission, PermissionId, Session, SessionKey, SessionState, Sessions,
+    StopReason, ToolCall, ToolContent,
 };
 use xm_markdown::harmless;
 
@@ -663,22 +663,31 @@ impl AgentChat {
         }
     }
 
-    /// Answers a page that the agent of the chat asks to open. Whether it still waited for that:
-    /// only then is the page to be opened.
-    pub fn answer_page(
+    /// Answers a page that the agent of the chat asks to open, or a form. Whether it still waited
+    /// for that: only then is the page to be opened.
+    pub fn answer_elicitation(
         &mut self,
         id: ElicitationId,
         answer: ElicitationAnswer,
         cx: &mut Context<Self>,
     ) -> bool {
-        let chat = self.chat.as_mut().filter(|it| it.waiting() > 0);
-        let Some(running) = chat.and_then(|it| it.running.as_mut()) else {
-            return false;
-        };
+        self.asking_in(cx)
+            .is_some_and(|(sessions, key)| sessions.answer_elicitation(key, id, answer))
+    }
+
+    /// Sends the agent of the chat the form that it asks for.
+    pub fn send_form(&mut self, id: ElicitationId, filled: Filled, cx: &mut Context<Self>) {
+        if let Some((sessions, key)) = self.asking_in(cx) {
+            sessions.fill(key, id, filled);
+        }
+    }
+
+    /// The session that waits for an answer, to be given one.
+    fn asking_in(&mut self, cx: &mut Context<Self>) -> Option<(&mut Sessions, SessionKey)> {
+        let chat = self.chat.as_mut().filter(|it| it.waiting() > 0)?;
+        let running = chat.running.as_mut()?;
         cx.notify();
-        running
-            .key
-            .is_some_and(|key| running.sessions.answer_elicitation(key, id, answer))
+        Some((&mut running.sessions, running.key?))
     }
 
     /// Tells the agent to stop what it does.
@@ -741,11 +750,15 @@ impl AgentChat {
             return;
         };
         let is_trusted = matches!(trust, AgentTrust::Yes(folder) if *folder == chat.folder);
-        let Some(running) = chat.running.as_ref().filter(|it| !it.has_exited) else {
+        let Some(running) = chat.running.as_mut().filter(|it| !it.has_exited) else {
             return;
         };
         if is_trusted || chat.problem.is_some() {
             return;
+        }
+        // Nothing that it asked can be answered any more.
+        if let Some(key) = running.key {
+            running.sessions.cancel(key);
         }
         running.sessions.agent().end();
         let folder = folder_name(&chat.folder);

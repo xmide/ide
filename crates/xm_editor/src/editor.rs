@@ -568,6 +568,18 @@ impl Editor {
         self.rows.row_count()
     }
 
+    /// Whether the line of a field is wider than it was last drawn: some of it is not seen.
+    pub fn is_line_cut(&self, window: &Window, cx: &App) -> bool {
+        let text = self.buffer.line_text(0).unwrap_or_default();
+        let width = self.text_area.width;
+        let is_drawn = self.single_line && width > px(0.0);
+        is_drawn
+            && self
+                .measure_line(0, &text, self.char_width, window, cx)
+                .width()
+                > width
+    }
+
     /// It will be drawn this high: known before it is, no line goes out of view for the one
     /// that was typed. Nothing happens before it is drawn once.
     pub fn set_height(&mut self, height: Pixels) {

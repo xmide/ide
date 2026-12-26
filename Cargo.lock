@@ -8942,11 +8942,13 @@ dependencies = [
 name = "xm_agents"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "regex",
  "rustix 1.1.6",
  "saphyr-parser",
  "serde_json",
  "toml_edit 0.25.21+spec-1.1.0",
+ "url",
  "xm_process",
 ]
 

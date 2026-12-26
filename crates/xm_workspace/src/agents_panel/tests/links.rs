@@ -17,14 +17,14 @@ fn page(word: &str, url: &str) -> String {
 }
 
 impl Room<'_> {
-    fn waiting(&mut self) -> usize {
+    pub(super) fn waiting(&mut self) -> usize {
         self.cx.run_until_parked();
         self.chat(Chat::waiting).unwrap()
     }
 
     /// Has the agent do what `prompt` says until it waits for `count` answers, and waits until
     /// they can be given.
-    fn say_until_waiting(&mut self, prompt: &str, count: usize) {
+    pub(super) fn say_until_waiting(&mut self, prompt: &str, count: usize) {
         self.click("agent-prompt");
         self.send(prompt);
         let panel = self.panel.clone();
@@ -35,7 +35,7 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
-    fn let_pass(&mut self, time: Duration) {
+    pub(super) fn let_pass(&mut self, time: Duration) {
         self.cx.executor().advance_clock(time);
         self.cx.run_until_parked();
     }
@@ -103,7 +103,7 @@ fn the_end_of_a_long_name_of_a_server_is_in_view(cx: &mut TestAppContext) {
         let request = it.question.as_ref().unwrap().request();
         request.end.clone()
     });
-    let ends = "\u{2026}aaaaaaaaaaa.evil.example is its end";
+    let ends = "Server: \u{2026}aaaaaaa.evil.example";
     assert_eq!(end.as_deref(), Some(ends));
     // All of it is on the answer, in as many lines as it takes.
     let its = room.name_drawn(&host).expect("its whole name");
@@ -131,9 +131,12 @@ fn the_end_of_a_long_name_of_a_server_is_in_view(cx: &mut TestAppContext) {
         ]
         .map(|it| room.cx.debug_bounds(it).unwrap());
         // It is not cut: it takes more than a line where that is too narrow.
-        assert!(end.size.height > px(30.0), "{height}: {end:?}");
+        assert!(width > 220.0 || end.size.height > px(30.0), "{end:?}");
         if height < 640.0 {
-            assert!(end.top() >= what.top() && end.bottom() <= what.bottom());
+            assert!(
+                end.top() >= what.top() && end.bottom() <= what.bottom(),
+                "{end:?} {what:?}"
+            );
         } else {
             assert!(end.top() >= what.bottom() && end.bottom() <= answers.top());
         }
@@ -223,7 +226,7 @@ fn a_page_that_is_withdrawn_is_gone_and_is_not_opened(cx: &mut TestAppContext) {
                 panic!("no page");
             };
             let id = first.id;
-            assert!(chat.answer_page(id, ElicitationAnswer::Cancel, cx));
+            assert!(chat.answer_elicitation(id, ElicitationAnswer::Cancel, cx));
         });
         it.answer_question(it.questions, 2, cx);
     });

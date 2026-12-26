@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use xm_agents::{
-    AgentEvent, AgentSpec, Asked, Change, Content, ElicitationAnswer, EntryKind, Exit, Failure,
-    MessageKind, News, PermissionKind, ResponseError, SessionKey, SessionState, Sessions,
-    StopReason, ToolContent, ToolStatus,
+    AgentEvent, AgentSpec, Asked, Change, Content, Elicitation, ElicitationAnswer, EntryKind, Exit,
+    Failure, MessageKind, News, PermissionKind, ResponseError, SessionKey, SessionState, Sessions,
+    StopReason, ToolContent, ToolStatus, Wanted, Written,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -663,6 +663,72 @@ fn page(name: &str) -> Value {
         "url": format!("https://example.com/{name}")})
 }
 
+fn address(asked: &Elicitation) -> &str {
+    match &asked.wanted {
+        Wanted::Page { url, .. } => url,
+        Wanted::Form(_) => panic!("a form"),
+    }
+}
+
+fn form(properties: Value) -> Value {
+    json!({"mode": "form", "message": "How?", "requestedSchema": {"properties": properties}})
+}
+
+#[test]
+fn a_form_is_asked_for_and_sent_once_as_it_was_filled_in() {
+    let (mut owner, key) = connect(&[]);
+    let asks = form(json!({"why": {"type": "string", "default": "x"}}));
+    let ask = |owner: &mut Owner| {
+        owner.prompt(key, &format!("elicit {asks}\nsay on"));
+        owner.until(key, SessionState::WaitingForUser);
+        let asked = &owner.sessions.get(key).unwrap().elicitations()[0];
+        let Wanted::Form(form) = &asked.wanted else {
+            panic!("no form");
+        };
+        (asked.id, form.clone())
+    };
+    let answered = |owner: &mut Owner, answer: Value| {
+        owner.until(key, SessionState::Idle);
+        assert_eq!(owner.lines(key).last(), Some(&format!("{answer}on")));
+    };
+    let written = || Written::Text("a secret".into());
+    let (id, first) = ask(&mut owner);
+    assert!(
+        owner
+            .sessions
+            .fill(key, id, first.fill(&[written()]).unwrap())
+    );
+    // Once.
+    assert!(
+        !owner
+            .sessions
+            .fill(key, id, first.fill(&[written()]).unwrap())
+    );
+    let content = json!({"action": "accept", "content": {"why": "a secret"}});
+    answered(&mut owner, content);
+    // It is not accepted with nothing in it.
+    use ElicitationAnswer::{Accept, Decline};
+    for (answer, action) in [(Decline, "decline"), (Accept, "cancel")] {
+        let (id, _) = ask(&mut owner);
+        owner.sessions.answer_elicitation(key, id, answer);
+        answered(&mut owner, json!({"action": action}));
+    }
+    // Stopped.
+    let (id, form) = ask(&mut owner);
+    owner.sessions.cancel(key);
+    assert!(
+        !owner
+            .sessions
+            .fill(key, id, form.fill(&[written()]).unwrap())
+    );
+    owner.until(key, SessionState::Idle);
+    let outcomes = owner.ask("_outcomes", Value::Null);
+    assert_eq!(
+        outcomes.as_array().unwrap()[3..],
+        [json!({"action": "cancel"})]
+    );
+}
+
 #[test]
 fn a_page_is_asked_for_and_answered_once_as_the_user_says() {
     let (mut owner, key) = connect(&[]);
@@ -675,7 +741,7 @@ fn a_page_is_asked_for_and_answered_once_as_the_user_says() {
             panic!("not one");
         };
         assert_eq!(
-            (&*asked.message, &*asked.url),
+            (&*asked.message, address(asked)),
             ("Sign in", "https://example.com/one")
         );
         // Its address may let whoever has it in.
@@ -716,7 +782,7 @@ fn what_is_asked_waits_in_one_line_and_is_put_away_by_who_asked_or_the_user() {
     let Some(Asked::Elicitation(first)) = session.asked_first() else {
         panic!("not in the order they came");
     };
-    assert_eq!(first.url, "https://example.com/a");
+    assert_eq!(address(first), "https://example.com/a");
     let id = first.id;
     owner
         .sessions
@@ -760,8 +826,8 @@ fn what_is_asked_waits_in_one_line_and_is_put_away_by_who_asked_or_the_user() {
 #[test]
 fn what_cannot_be_asked_is_answered_as_the_protocol_says() {
     let (mut owner, key) = connect(&[]);
-    let mut form = page("a");
-    form["mode"] = "form".into();
+    let mut other = page("a");
+    other["mode"] = "_other".into();
     let mut nowhere = page("a");
     nowhere["sessionId"] = "fake-9".into();
     let mut nameless = page("a");
@@ -769,7 +835,9 @@ fn what_cannot_be_asked_is_answered_as_the_protocol_says() {
     let mut of_request = page("a");
     of_request["requestId"] = 1.into();
     for (params, answer) in [
-        (form, "-32602"),
+        (other, "-32602"),
+        (form(json!({"a": {}})), "-32602"),
+        (json!({"mode": "form", "message": "How?"}), "-32602"),
         (nowhere, "-32602"),
         (nameless, "-32602"),
         // While signing in there is no session.

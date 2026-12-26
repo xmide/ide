@@ -56,7 +56,7 @@ pub struct AgentsPanel {
     pub(crate) prompt: Entity<Editor>,
     pub(crate) unsaved: BeforePrompt,
     offered: offered::Offered,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
     pub(crate) question: Option<Question>,
     pub(crate) questions: usize,

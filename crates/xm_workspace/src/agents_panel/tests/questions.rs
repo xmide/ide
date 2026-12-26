@@ -459,7 +459,7 @@ fn a_request_of_which_the_agent_says_something_else_is_as_another(cx: &mut TestA
     room.click("agent-answer-0");
     assert_eq!(room.asked(), 0);
 
-    // An agent that may not work in the folder any more is not answered.
+    // An agent that may not work in the folder any more is given no answer of the user's.
     room.click("agent-stop");
     room.until(ChatState::Ready);
     room.ask(&ask("ask", "d", "d"), 1);
@@ -469,7 +469,7 @@ fn a_request_of_which_the_agent_says_something_else_is_as_another(cx: &mut TestA
     chat.update(room.cx, |it, cx| {
         it.keep_if_trusted(number, &crate::AgentTrust::No, cx);
         let chat = it.chat().unwrap();
-        assert_eq!(chat.session().unwrap().permissions().len(), 1);
+        assert_eq!(chat.session().unwrap().waiting(), 0);
         assert!(chat.asked().is_empty());
     });
     room.until(ChatState::Over);
