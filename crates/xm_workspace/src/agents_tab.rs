@@ -24,7 +24,8 @@ use xm_theme::OneLine;
 
 use crate::agent_install::{install_button, install_line};
 use crate::agent_launch::Part;
-use crate::agents::Standing;
+use crate::agents::{Standing, shown_name};
+use crate::agents_panel::signed_in_in_words;
 use crate::custom_editors::CustomEditorView;
 use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
@@ -596,6 +597,7 @@ impl AgentsTab {
             let text = div().text_color(colors.notification_warning).child(text);
             column(4.0).child(text).child(div().flex().child(forget))
         });
+        let signed_in = self.agents.read(cx).signed_in(&agent.key);
         let adapter = agent.adapter.is_some();
         let adapter =
             adapter.then(|| self.render_program(Part::Adapter, &agent, &options, window, cx));
@@ -615,7 +617,11 @@ impl AgentsTab {
             .child(
                 section("Sign-in", "", cx)
                     .debug_selector(|| "agent-sign-in".into())
-                    .child("Not known: only the agent can say it, once it is connected."),
+                    .child(signed_in_in_words(signed_in, &shown_name(&agent.name)))
+                    .child(small(cx).child(
+                        "An agent can say it only while it runs. You sign in, and out, in a chat \
+                         with it, if it lets you.",
+                    )),
             )
             .children(other)
             .child(section("Arguments", args, cx).child(self.render_field(

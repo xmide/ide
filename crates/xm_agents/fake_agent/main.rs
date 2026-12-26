@@ -18,12 +18,17 @@
 //! - `--eager`: with `--tools`, also uses the tool that has the name of the server before that.
 //! - `--signed-out`: answers `session/new` with the error of one who has to sign in.
 //! - `--account=<file>`: the user is signed in while this file is there. Without it a session is
-//!   refused as with `--signed-out`. `authenticate` makes the file.
+//!   refused as with `--signed-out`. `authenticate` makes the file, and `logout` deletes it.
 //! - `--late-refusal`: with `--account`, sessions are made anyway, and prompts are refused.
 //! - `--authenticate=<how>`: what `authenticate` does before that. `refuse`: it is refused.
 //!   `ask`: it asks the user to open a page, and is refused if they do not. `form`: it asks for
 //!   a `team`, and is refused if that is not `red`. `wait`: it does
 //!   nothing, until it is cancelled. `deaf`: nor then, until `_go_on`.
+//! - `--auth-status`: with `--account`, knows `auth/status` too.
+//! - `--expired`: sessions are refused also when `auth/status` says that the user is signed in.
+//! - `--keep-in`: refuses `logout`.
+//! - `--no-logout`: does not know it.
+//! - `--key`: the user is signed in by a key too, which `logout` does not take away.
 //! - `login`: is the program that signs in, in a terminal: it waits for a line, and with `ok`
 //!   makes the file of `--account`. With another it exits with code 3.
 //! - `--same-id`: gives each session the same id.
@@ -121,7 +126,8 @@ impl Agent {
 
     fn is_signed_out(&self) -> bool {
         let account = self.value("--account=");
-        self.told("--signed-out") || account.is_some_and(|it| !Path::new(it).exists())
+        let is_out = account.is_some_and(|it| !Path::new(it).exists());
+        self.told("--signed-out") || (is_out && !self.told("--key"))
     }
 
     fn sign_in(&self) {
@@ -211,7 +217,8 @@ impl Agent {
                         self.ask(&"mcp/message".into(), &used);
                     }
                 }
-                if self.is_signed_out() && !self.told("--late-refusal") {
+                let is_out = self.is_signed_out() && !self.told("--late-refusal");
+                if is_out || self.told("--expired") {
                     return refuse(id, -32000, "Authentication required");
                 }
                 let (early, same_id) = (self.told("--early"), self.told("--same-id"));
@@ -222,6 +229,20 @@ impl Agent {
             }
             Some("session/prompt") => self.sessions.prompt(id, params),
             Some("authenticate") => self.authenticate(id, params),
+            Some("logout") if self.told("--keep-in") => refuse(id, -32603, "not now"),
+            Some("logout") => {
+                let file = self.value("--account=").expect("it has an account");
+                fs::remove_file(file).expect("the user is signed in");
+                respond(id, json!({}));
+            }
+            Some("auth/status") if self.told("--auth-status") => {
+                let state = match self.is_signed_out() {
+                    true => "unauthenticated",
+                    false => "authenticated",
+                };
+                let accounts = json!([{"label": "Pro", "email": "a@b.c"}]);
+                respond(id, json!({"state": state, "accounts": accounts}));
+            }
             Some("_go_on") => {
                 self.go_on(true);
                 respond(id, Value::Null);
@@ -294,11 +315,18 @@ impl Agent {
             can["close"] = Value::Null;
         }
         let mcp = json!({"http": true, "acp": self.told("--tools")});
+        let mut auth = json!({});
+        if self.value("--account=").is_some() && !self.told("--no-logout") {
+            auth["logout"] = json!({});
+        }
+        if self.told("--auth-status") {
+            auth["status"] = json!({});
+        }
         let version = self.value("--version=").unwrap_or("1");
         let answer = json!({
             "protocolVersion": version.parse::<u64>().expect("a number"),
             "agentCapabilities": {"loadSession": true, "mcpCapabilities": mcp,
-                "sessionCapabilities": can},
+                "sessionCapabilities": can, "auth": auth},
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "0.1"},
             "authMethods": [
                 {"id": "browser", "name": "In the browser"},

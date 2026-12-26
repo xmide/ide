@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use xm_agents::{
-    AUTH_REQUIRED, AgentEvent, AgentSpec, Change, Content, ElicitationAnswer, Failure, News,
-    SessionKey, SessionState, Sessions, SignedIn, Wanted, Written,
+    AUTH_REQUIRED, AgentEvent, AgentSpec, AuthWork, Change, Content, ElicitationAnswer, Failure,
+    News, SessionKey, SessionState, Sessions, SignedIn, Wanted, Written,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -47,6 +47,7 @@ impl Owner {
     fn until(&mut self, done: impl Fn(&Sessions) -> bool) {
         while !done(&self.sessions) {
             let news = self.news.recv_timeout(WAIT).expect("the agent answers");
+            assert!(!format!("{news:?}").contains("a@b.c"));
             self.sessions.receive(news);
         }
     }
@@ -58,6 +59,8 @@ impl Owner {
         self.sessions.agent().request(method, params, send);
         answer.recv_timeout(WAIT).unwrap().unwrap();
         while let Ok(news) = self.news.try_recv() {
+            // Who the user is stays with the agent.
+            assert!(!format!("{news:?}").contains("a@b.c"));
             self.sessions.receive(news);
         }
     }
@@ -100,10 +103,11 @@ fn a_refused_user_is_signed_in_by_the_way_of_the_agent() {
     owner.sign_in();
     // One at a time.
     assert!(!owner.sessions.sign_in("browser"));
-    owner.until(|it| !it.auth().is_signing_in());
+    owner.until(|it| !it.auth().work().is_some());
     assert!(account.exists());
     assert_eq!(owner.sessions.auth().said(), SignedIn::Yes);
-    assert!(owner.sessions.take_signed_in() && !owner.sessions.take_signed_in());
+    assert_eq!(owner.sessions.take_auth_done(), Some(AuthWork::SigningIn));
+    assert_eq!(owner.sessions.take_auth_done(), None);
     // On the same connection.
     let key = owner.create();
     assert_eq!(owner.sessions.get(key).unwrap().state(), SessionState::Idle);
@@ -121,11 +125,11 @@ fn a_prompt_can_be_what_is_refused_and_a_failure_changes_nothing() {
     owner.prompt(key);
     assert_eq!(owner.sessions.auth().said(), SignedIn::No);
     owner.sign_in();
-    owner.until(|it| !it.auth().is_signing_in());
+    owner.until(|it| !it.auth().work().is_some());
     let auth = owner.sessions.auth();
     assert_eq!(auth.said(), SignedIn::No);
-    assert_eq!(auth.failure().unwrap().message, "no\u{202e} browser");
-    assert!(!owner.sessions.take_signed_in());
+    assert_eq!(auth.failure().unwrap().1.message, "no\u{202e} browser");
+    assert_eq!(owner.sessions.take_auth_done(), None);
 
     // Signed in elsewhere: an answer takes the no back, and is no yes.
     let elsewhere = account("elsewhere");
@@ -152,7 +156,7 @@ fn what_is_asked_while_signing_in_is_answered_and_goes_with_it() {
         let id = asked.id;
         assert!(owner.sessions.answer_elicitation(None, id, answer));
         assert!(!owner.sessions.answer_elicitation(None, id, answer));
-        owner.until(|it| !it.auth().is_signing_in());
+        owner.until(|it| !it.auth().work().is_some());
         assert_eq!(owner.sessions.auth().said(), said);
     }
     // It is not wanted once the agent went on without it, or says that it is finished.
@@ -160,7 +164,7 @@ fn what_is_asked_while_signing_in_is_answered_and_goes_with_it() {
     owner.until(|it| it.asked_outside().len() == 1);
     owner.ask("_go_on", Value::Null);
     assert_eq!(
-        (owner.asked(), owner.sessions.auth().is_signing_in()),
+        (owner.asked(), owner.sessions.auth().work().is_some()),
         (0, false)
     );
     owner.sign_in();
@@ -168,10 +172,10 @@ fn what_is_asked_while_signing_in_is_answered_and_goes_with_it() {
     let finished = json!({"elicitationId": "in"});
     let finished = json!({"method": "elicitation/complete", "params": finished});
     owner.sessions.agent().request("_tell", finished, |_| {});
-    owner.until(|it| it.asked_outside().len() == 0 && !it.auth().is_signing_in());
+    owner.until(|it| it.asked_outside().len() == 0 && !it.auth().work().is_some());
     // Its question was answered as cancelled.
     let failure = owner.sessions.auth().failure().unwrap();
-    assert_eq!(failure.message, "not opened");
+    assert_eq!(failure.1.message, "not opened");
 
     // No more than there is room for, and none when the agent has ended.
     owner.sign_in();
@@ -199,7 +203,7 @@ fn what_is_asked_while_signing_in_is_answered_and_goes_with_it() {
         Some(AgentEvent::Exited(_))
     ) {}
     assert_eq!(
-        (owner.asked(), owner.sessions.auth().is_signing_in()),
+        (owner.asked(), owner.sessions.auth().work().is_some()),
         (0, false)
     );
     assert!(owner.sessions.auth().failure().is_none());
@@ -225,20 +229,22 @@ fn signing_in_is_stopped_also_when_the_agent_does_not_hear() {
     let mut owner = start(&account("stopped"), &["--authenticate=ask"]);
     owner.sign_in();
     owner.until(|it| it.asked_outside().len() == 1);
-    owner.sessions.stop_sign_in();
+    owner.sessions.stop_auth();
     assert_eq!(
-        (owner.asked(), owner.sessions.auth().is_signing_in()),
+        (owner.asked(), owner.sessions.auth().work().is_some()),
         (0, false)
     );
     owner.ask("_echo", Value::Null);
     let auth = owner.sessions.auth();
     assert!(auth.failure().is_none() && auth.said() == SignedIn::Unknown);
+    // A try that comes to nothing says nothing.
+    assert_eq!(owner.sessions.take_auth_said(), None);
 
     // It does not, and asks for the one that was stopped while there is another.
     let mut owner = start(&account("deaf"), &["--authenticate=deaf"]);
     owner.sign_in();
     let stopped = owner.last_request();
-    owner.sessions.stop_sign_in();
+    owner.sessions.stop_auth();
     owner.sign_in();
     let ask = |of: u64| {
         json!({"method": "elicitation/create", "params": {"mode": "url", "message": "Go",
@@ -246,16 +252,16 @@ fn signing_in_is_stopped_also_when_the_agent_does_not_hear() {
     };
     owner.ask("_ask", ask(stopped));
     assert_eq!(
-        (owner.asked(), owner.sessions.auth().is_signing_in()),
+        (owner.asked(), owner.sessions.auth().work().is_some()),
         (0, true)
     );
     // What is asked for another request stays, until the agent is left.
     owner.sessions.agent().request("_wait", Value::Null, |_| {});
     let other = owner.last_request();
     owner.ask("_ask", ask(other));
-    owner.sessions.stop_sign_in();
+    owner.sessions.stop_auth();
     assert_eq!(
-        (owner.asked(), owner.sessions.auth().is_signing_in()),
+        (owner.asked(), owner.sessions.auth().work().is_some()),
         (1, false)
     );
     owner.sessions.leave_outside();
@@ -263,7 +269,7 @@ fn signing_in_is_stopped_also_when_the_agent_does_not_hear() {
     // What it did all the same is so.
     owner.ask("_go_on", Value::Null);
     assert_eq!(owner.sessions.auth().said(), SignedIn::Yes);
-    assert!(owner.sessions.take_signed_in());
+    assert_eq!(owner.sessions.take_auth_done(), Some(AuthWork::SigningIn));
 }
 
 #[test]
@@ -283,25 +289,80 @@ fn a_form_asked_while_signing_in_is_filled_in_without_a_session() {
     let (id, _) = asked(&mut owner);
     let accept = ElicitationAnswer::Accept;
     assert!(owner.sessions.answer_elicitation(None, id, accept));
-    owner.until(|it| !it.auth().is_signing_in());
+    owner.until(|it| it.auth().work().is_none());
     assert!(owner.sessions.auth().failure().is_some() && !account.exists());
 
     let (id, form) = asked(&mut owner);
     let filled = |text: &str| form.fill(&[Written::Text(text.into())]).unwrap();
     assert!(owner.sessions.fill(None, id, filled("red")));
     assert!(!owner.sessions.fill(None, id, filled("red")));
-    owner.until(|it| !it.auth().is_signing_in());
+    owner.until(|it| it.auth().work().is_none());
     assert_eq!(owner.sessions.auth().said(), SignedIn::Yes);
     assert!(account.exists());
     // With a session too: it is of none all the same.
     let key = owner.create();
     let (id, _) = asked(&mut owner);
     assert!(owner.sessions.fill(key, id, filled("red")));
-    owner.until(|it| !it.auth().is_signing_in());
+    owner.until(|it| it.auth().work().is_none());
     assert!(owner.sessions.auth().failure().is_none());
 
     let (id, _) = asked(&mut owner);
-    owner.sessions.stop_sign_in();
+    owner.sessions.stop_auth();
     assert_eq!(owner.asked(), 0);
     assert!(!owner.sessions.fill(None, id, filled("red")));
+}
+
+#[test]
+fn the_user_is_signed_out_by_an_agent_that_can() {
+    let account = account("out");
+    std::fs::write(&account, "").unwrap();
+    let mut owner = start(&account, &[]);
+    assert!(owner.sessions.sign_out());
+    assert_eq!(owner.sessions.auth().work(), Some(AuthWork::SigningOut));
+    assert!(!owner.sessions.sign_in("browser") && !owner.sessions.sign_out());
+    owner.until(|it| it.auth().work().is_none());
+    assert_eq!(owner.sessions.auth().said(), SignedIn::No);
+    assert!(!account.exists());
+    assert_eq!(owner.sessions.take_auth_done(), Some(AuthWork::SigningOut));
+    assert_eq!(owner.sessions.take_auth_said(), Some(SignedIn::No));
+
+    let mut owner = start(&account, &["--keep-in"]);
+    assert!(owner.sessions.sign_out());
+    owner.until(|it| it.auth().work().is_none());
+    let auth = owner.sessions.auth();
+    assert_eq!(auth.said(), SignedIn::Unknown);
+    assert_eq!(auth.failure().unwrap().0, AuthWork::SigningOut);
+}
+
+#[test]
+fn an_agent_that_knows_is_asked_and_says_when_it_changes() {
+    let mut owner = start(&account("status"), &["--auth-status"]);
+    // Not before somebody wants to know.
+    owner.ask("_echo", Value::Null);
+    assert_eq!(owner.sessions.auth().said(), SignedIn::Unknown);
+    owner.sessions.ask_auth_status();
+    owner.until(|it| it.auth().said() == SignedIn::No);
+    for (state, said) in [
+        ("authenticated", SignedIn::Yes),
+        ("not_required", SignedIn::NotNeeded),
+        ("_theirs", SignedIn::Unknown),
+        ("unauthenticated", SignedIn::No),
+    ] {
+        let params = json!({"method": "auth/status_update",
+            "params": {"state": state, "accounts": [{"label": "Pro", "email": "a@b.c"}]}});
+        owner.ask("_tell", params);
+        assert_eq!(owner.sessions.auth().said(), said);
+        assert_eq!(owner.sessions.take_auth_said(), Some(said));
+    }
+}
+
+#[test]
+fn an_agent_is_not_sent_what_it_does_not_say_that_it_knows() {
+    let mut owner = start(&account("less"), &["--no-logout"]);
+    let before = owner.last_request();
+    owner.sessions.ask_auth_status();
+    assert!(!owner.sessions.sign_out());
+    // Only what was sent to know the number.
+    assert_eq!(owner.last_request(), before + 1);
+    assert_eq!(owner.sessions.auth().work(), None);
 }

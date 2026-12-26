@@ -12,7 +12,7 @@
 //!   agent: that comes with more than one chat (TASK-180, TASK-181).
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
-//! - Signing in to it is in `agent_chat/account.rs`.
+//! - Signing in to it and out is in `agent_chat/account.rs`.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force: none outlives them.
 
@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AUTH_REQUIRED, AgentEvent, AgentSpec, Asked, Change, Content, Elicitation, ElicitationAnswer,
-    ElicitationId, EntryKind, Exit, Failure, Filled, News, Permission, PermissionId, Session,
-    SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent,
+    AUTH_REQUIRED, AgentEvent, AgentSpec, Asked, AuthWork, Change, Content, Elicitation,
+    ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, Permission,
+    PermissionId, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent,
 };
 use xm_markdown::harmless;
 
@@ -136,6 +136,8 @@ pub(crate) struct Chat {
     /// stays so.
     failed_before: usize,
     login: Login,
+    /// How many times the agent has signed the user in.
+    pub sign_ins: usize,
 }
 
 /// What the user answered to a request.
@@ -173,6 +175,8 @@ pub(crate) struct AgentChat {
     last_number: u64,
     /// See [`Self::take_unsent`].
     unsent: Option<String>,
+    /// Whether the user is asked whether to sign out.
+    is_asked_out: bool,
     /// Why there is no chat, if the user should know.
     pub notice: Option<String>,
 }
@@ -406,6 +410,7 @@ impl AgentChat {
             leaving: Vec::new(),
             last_number: 0,
             unsent: None,
+            is_asked_out: false,
             notice: None,
         }
     }
@@ -450,6 +455,7 @@ impl AgentChat {
             answers: HashMap::new(),
             failed_before: 0,
             login: Login::None,
+            sign_ins: 0,
         });
         cx.spawn(async move |this, cx| {
             let trust = asked.recv().await.unwrap_or(AgentTrust::NotAsked);
@@ -583,8 +589,8 @@ impl AgentChat {
                         .update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
                 }
                 let sessions = chat.running.as_mut().map(|it| &mut it.sessions);
-                let (changes, is_signed_in) = sessions
-                    .map(|it| (it.take_changes(), it.take_signed_in()))
+                let (changes, done, said) = sessions
+                    .map(|it| (it.take_changes(), it.take_auth_done(), it.take_auth_said()))
                     .unwrap_or_default();
                 for change in &changes {
                     if let Change::Entry(_, entry) = change {
@@ -594,8 +600,16 @@ impl AgentChat {
                 if !changes.is_empty() || !printed.is_empty() {
                     cx.notify();
                 }
-                if is_signed_in {
+                if let Some(said) = said {
+                    self.keep_signed_in(said, cx);
+                }
+                if done == Some(AuthWork::SigningIn) {
                     self.signed_in(cx);
+                }
+                if is_ready || done.is_some() {
+                    // The panel and the Agents screen say it. After signing out too: a key in a
+                    // variable of the agent is another way to be signed in.
+                    self.ask_auth_status();
                 }
                 if is_ready {
                     self.make_session(number, cx);

@@ -214,6 +214,8 @@ impl Agents {
                 });
                 continue;
             };
+            // It may be of another account now.
+            self.signed_in.remove(&agent.key);
             let before = entry.programs();
             if entry.agent.own_interface != agent.own_interface {
                 entry.interface = None;
@@ -443,7 +445,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use gpui::{Entity, TestAppContext};
-    use xm_agents::AgentSpec;
+    use xm_agents::{AgentSpec, SignedIn};
 
     use super::super::tests::{
         agent, agents_of, key, machine, times_asked, wait_for_the_look, write_program,
@@ -532,6 +534,24 @@ mod tests {
         let acp = || vec!["acp".to_owned()];
         assert_eq!(log(&first, cx), (acp(), "1".into()));
         assert_eq!(log(&copy, cx), (acp(), "2".into()));
+
+        // Whether the user is signed in is known of each, until it is started in another way. What
+        // runs since before that may be of another account.
+        let started = launch(&agents, &copy, cx).unwrap();
+        let first_started = launch(&agents, &first, cx).unwrap();
+        agents.update(cx, |it, cx| {
+            it.set_signed_in(&first, &first_started, SignedIn::No, cx);
+            it.set_signed_in(&copy, &started, SignedIn::Yes, cx);
+            assert_eq!(it.signed_in(&copy), SignedIn::Yes);
+        });
+        change(&agents, &copy, Part::Env, "LOG=3", cx).unwrap();
+        agents.update(cx, |it, cx| {
+            assert_eq!(it.signed_in(&copy), SignedIn::Unknown);
+            it.set_signed_in(&copy, &started, SignedIn::Yes, cx);
+            assert_eq!(it.signed_in(&copy), SignedIn::Unknown);
+            assert_eq!(it.signed_in(&first), SignedIn::No);
+        });
+        change(&agents, &copy, Part::Env, "LOG=2", cx).unwrap();
 
         // One of the user's own can be duplicated too, and is of the same agent.
         let third = agents.update(cx, |it, cx| it.duplicate(&copy, cx).unwrap());

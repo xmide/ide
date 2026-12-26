@@ -2,12 +2,14 @@
 
 use std::fs;
 
-use xm_agents::SignedIn;
+use xm_agents::{AuthWork, SignedIn};
 
 use super::install::with_terminals;
 use super::*;
 use crate::AgentTrust;
 use crate::agent_chat::{AgentChat, Login};
+use crate::agent_launch::Part;
+use crate::agents::tests::key;
 use crate::tests::told;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -21,9 +23,22 @@ fn open_signed_out<'a>(
     args: &[&str],
     cx: &'a mut TestAppContext,
 ) -> (Room<'a>, PathBuf) {
+    open_account(name, args, false, cx)
+}
+
+/// The same, or one who is from before the agent is started.
+fn open_account<'a>(
+    name: &str,
+    args: &[&str],
+    is_in: bool,
+    cx: &'a mut TestAppContext,
+) -> (Room<'a>, PathBuf) {
     let account = format!("xm-account-{name}-{}", std::process::id());
     let account = std::env::temp_dir().join(account);
     let _ = fs::remove_file(&account);
+    if is_in {
+        fs::write(&account, "").unwrap();
+    }
     let its = format!("--account={}", account.display());
     let mut room = open(name, &[&[&*its], args].concat(), cx);
     with_terminals("/bin/cat".into(), &mut room);
@@ -37,7 +52,7 @@ impl Room<'_> {
     fn ways(&mut self) -> Option<usize> {
         self.cx.run_until_parked();
         self.panel.read_with(self.cx, |it, _| {
-            it.account.shown.as_ref().map(|(_, _, ways)| ways.len())
+            it.account.shown.as_ref().map(|it| it.3.len())
         })
     }
 
@@ -123,7 +138,7 @@ fn the_agent_signs_the_user_in(cx: &mut TestAppContext) {
         });
     }
     room.cx.run_until_parked();
-    assert_eq!(room.chat(Chat::is_signing_in), Some(false));
+    assert_eq!(room.chat(Chat::is_at_account), Some(false));
     assert!(!account.exists());
     room.choose(ITSELF);
     room.until(ChatState::Ready);
@@ -165,7 +180,7 @@ fn what_the_agent_asks_while_it_signs_in_is_answered_over_the_prompt(cx: &mut Te
     assert!(room.cx.debug_bounds("agent-status").is_some());
     // Stopped, which takes the question away.
     assert_eq!(room.ways(), Some(0));
-    room.choose("agent-stop-sign-in");
+    room.choose("agent-stop-auth");
     assert_eq!(room.chat(Chat::waiting), Some(0));
     assert!(room.panel.read_with(room.cx, |it, _| it.question.is_none()));
     assert_eq!((room.ways(), room.number()), (Some(2), 1));
@@ -201,7 +216,7 @@ fn what_the_agent_asks_while_it_signs_in_is_answered_over_the_prompt(cx: &mut Te
         .update(|_, cx| crate::agent_trust::stop_trusting(folder, cx));
     room.until_chat("the end", |it| {
         let is_over = it.state() == ChatState::Over;
-        assert!(!is_over || (it.waiting() == 0 && !it.is_signing_in()));
+        assert!(!is_over || (it.waiting() == 0 && !it.is_at_account()));
         is_over
     });
 }
@@ -234,11 +249,11 @@ fn a_form_asked_while_signing_in_is_filled_in_and_leaves_the_keyboard_to_nothing
     room.cx.simulate_resize(gpui::size(px(1200.0), px(460.0)));
     room.cx.run_until_parked();
     let mut bounds = |name| room.cx.debug_bounds(name).unwrap();
-    let (stop, block) = (bounds("agent-stop-sign-in"), bounds("agent-account-block"));
+    let (stop, block) = (bounds("agent-stop-auth"), bounds("agent-account-block"));
     assert!(block.top() <= stop.top() && stop.bottom() <= block.bottom());
     assert!(block.bottom() <= bounds("agent-question").top());
     assert!(bounds("agent-question-answers").bottom() <= bounds("agent-question").bottom());
-    room.choose("agent-stop-sign-in");
+    room.choose("agent-stop-auth");
     is_for_nobody(&mut room);
     assert_eq!((room.ways(), account.exists()), (Some(2), false));
     room.cx.simulate_resize(gpui::size(px(1200.0), px(800.0)));
@@ -262,7 +277,7 @@ fn a_form_asked_while_signing_in_is_filled_in_and_leaves_the_keyboard_to_nothing
         let number = it.chat().unwrap().number;
         it.keep_if_trusted(number, &AgentTrust::No, cx);
         let chat = it.chat().unwrap();
-        assert_eq!((chat.waiting(), chat.is_signing_in()), (0, false));
+        assert_eq!((chat.waiting(), chat.is_at_account()), (0, false));
     });
     is_for_nobody(&mut room);
 }
@@ -308,6 +323,8 @@ fn the_program_of_the_agent_signs_in_in_a_terminal_and_it_is_connected_again(
     room.until(ChatState::Ready);
     room.until_gone(process);
     assert_eq!((room.number(), room.ways()), (first + 1, None));
+    // Its program ended well, which is all that this one says of it.
+    assert_eq!(on_screen(&mut room), SignedIn::Yes);
     // What was refused is there to be sent.
     assert_eq!(room.written(), "say hello");
     room.click("agent-prompt");
@@ -445,6 +462,258 @@ fn one_login_program_of_an_agent_runs_at_a_time_and_is_of_the_chat_there_is(
     assert_eq!(room.number(), number + 1);
     let agents = room.cx.update(|_, cx| Agents::global(cx));
     assert!(agents.read_with(room.cx, |it, _| it.signing_in.is_empty()));
+    fs::remove_file(&account).unwrap();
+}
+
+/// What the Agents screen has of it.
+fn on_screen(room: &mut Room) -> SignedIn {
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    agents.read_with(room.cx, |it, _| it.signed_in(&key("acme", "fake")))
+}
+
+/// Has the Agents screen say this, as another window would.
+fn say_on_screen(said: SignedIn, room: &mut Room) {
+    room.cx.update(|_, cx| {
+        Agents::global(cx).update(cx, |it, cx| {
+            let key = key("acme", "fake");
+            let folder = std::env::temp_dir();
+            let spec = it.launch(&key, &folder).unwrap();
+            it.set_signed_in(&key, &spec, said, cx);
+        });
+    });
+    assert_eq!(on_screen(room), said);
+}
+
+/// Has the chat do this, as its panel does.
+fn with_chat(
+    room: &mut Room,
+    act: impl FnOnce(&mut AgentChat, &mut Window, &mut Context<AgentChat>),
+) {
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    chat.update_in(room.cx, act);
+    room.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_user_is_signed_out_after_a_yes_and_the_screen_has_what_the_agent_said(
+    cx: &mut TestAppContext,
+) {
+    // One that does not say whether they are.
+    let (mut room, account) = open_signed_out("sign-out", &[], cx);
+    room.until(ChatState::Over);
+    assert_eq!(on_screen(&mut room), SignedIn::No);
+    room.choose(ITSELF);
+    room.until(ChatState::Ready);
+    assert_eq!(on_screen(&mut room), SignedIn::Yes);
+    room.click("agent-account");
+    room.choose("agent-sign-out");
+    let (_, text) = room.asked_over().unwrap();
+    assert!(text.contains("in other windows"), "{text}");
+    room.answer("ssh-no");
+    assert!(account.exists());
+    room.choose("agent-sign-out");
+    room.answer("ssh-yes");
+    room.until_chat("the end", |it| it.auth().unwrap().said() == SignedIn::No);
+    room.cx.run_until_parked();
+    assert!(!account.exists());
+    assert_eq!((room.ways(), on_screen(&mut room)), (Some(2), SignedIn::No));
+    // With other options it can be another account, and what runs is of the one before.
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    agents.update(room.cx, |it, cx| {
+        let change = |agent: &DeclaredAgent, options: &mut AgentOptions| {
+            Part::Args.change(Some("--other"), agent, options)
+        };
+        it.change_options(&key("acme", "fake"), change, cx).unwrap();
+    });
+    assert_eq!(on_screen(&mut room), SignedIn::Unknown);
+    room.choose(ITSELF);
+    room.until_chat("the account", |it| it.sign_ins == 2);
+    room.cx.run_until_parked();
+    assert_eq!(on_screen(&mut room), SignedIn::Unknown);
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn a_question_to_sign_out_is_asked_once_and_a_late_yes_is_told(cx: &mut TestAppContext) {
+    let args = ["--late-refusal", "--authenticate=wait"];
+    let (mut room, account) = open_account("sign-out-once", &args, true, cx);
+    room.until(ChatState::Ready);
+    for _ in 0..2 {
+        with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
+    }
+    room.answer("ssh-no");
+    assert!(room.asked_over().is_none());
+    // The user begins to sign in while it is asked, as from a window of the panel.
+    with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
+    with_chat(&mut room, |it, window, cx| {
+        it.sign_in("browser", window, cx)
+    });
+    room.answer("ssh-yes");
+    let told = told(room.cx).concat();
+    assert!(told.contains("were not signed out of The fake"), "{told}");
+    assert!(account.exists());
+    let work = room.chat(|it| it.auth().unwrap().work()).unwrap();
+    assert_eq!(work, Some(AuthWork::SigningIn));
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn an_agent_that_does_not_sign_out_is_not_asked_to(cx: &mut TestAppContext) {
+    let (mut room, account) = open_account("no-logout", &["--no-logout"], true, cx);
+    room.until(ChatState::Ready);
+    room.click("agent-account");
+    assert_eq!(room.ways(), Some(2));
+    assert!(room.cx.debug_bounds("agent-sign-out").is_none());
+    with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
+    assert!(room.asked_over().is_none());
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn who_is_signed_in_by_a_key_still_is_after_signing_out(cx: &mut TestAppContext) {
+    let (mut room, account) = open_account("key", &["--auth-status", "--key"], true, cx);
+    room.until(ChatState::Ready);
+    room.until_chat("what it says", |it| {
+        it.auth().unwrap().said() == SignedIn::Yes
+    });
+    room.click("agent-account");
+    room.choose("agent-sign-out");
+    room.answer("ssh-yes");
+    let has_gone = account.clone();
+    room.until_chat("the end", |it| {
+        !has_gone.exists() && it.auth().unwrap().work().is_none()
+    });
+    // It said no by doing it, and then that they are.
+    room.until_chat("what it says", |it| {
+        it.auth().unwrap().said() == SignedIn::Yes
+    });
+    room.cx.run_until_parked();
+    assert_eq!(
+        (on_screen(&mut room), room.ways()),
+        (SignedIn::Yes, Some(2))
+    );
+}
+
+#[gpui::test]
+fn who_is_refused_is_shown_the_ways_also_if_the_agent_says_they_are_signed_in(
+    cx: &mut TestAppContext,
+) {
+    let args = ["--auth-status", "--expired"];
+    let (mut room, account) = open_account("expired", &args, true, cx);
+    room.until(ChatState::Over);
+    // Another, which is not drawn until the agent has said both.
+    let show = |room: &mut Room, id: &'static str| {
+        room.workspace
+            .update(room.cx, |it, cx| it.select_secondary_panel(&id.into(), cx));
+        room.cx.run_until_parked();
+    };
+    show(&mut room, OutlinePanel::ID);
+    with_chat(&mut room, |it, _, cx| it.start_again(cx));
+    room.until(ChatState::Over);
+    with_chat(&mut room, |it, _, _| it.ask_auth_status());
+    room.until_chat("what it says", |it| {
+        it.auth().unwrap().said() == SignedIn::Yes
+    });
+    show(&mut room, AgentsPanel::ID);
+    assert_eq!(room.ways(), Some(2));
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn a_chat_that_the_agent_signed_in_is_not_to_be_started_again_for_a_login_program(
+    cx: &mut TestAppContext,
+) {
+    let args = ["--late-refusal", "--authenticate=ask"];
+    let (mut room, account) = open_signed_out("both-ways", &args, cx);
+    room.until(ChatState::Ready);
+    // The login program is of the chat before.
+    room.click("agent-account");
+    room.choose(PROGRAM);
+    room.answer("ssh-yes");
+    room.until_printed("the fake agent signs in");
+    with_chat(&mut room, |it, _, cx| it.start_again(cx));
+    room.until(ChatState::Ready);
+    // This one has a conversation, which starting again would end.
+    room.click("agent-prompt");
+    for count in 1..=2 {
+        room.send("say hello");
+        room.until_chat("the no", |it| {
+            let its = it.session().unwrap();
+            let entries = its.conversation().entries().len();
+            entries == count && matches!(its.last_answer(), Some(Err(_)))
+        });
+    }
+    room.choose(ITSELF);
+    room.until_one_waits();
+    room.type_in_terminal("o k enter");
+    room.until_login(Login::Done);
+    room.choose("agent-answer-2");
+    room.until_chat("the account", |it| it.sign_ins == 1);
+    assert_eq!(room.ways(), None);
+    room.click("agent-account");
+    assert_eq!(room.ways(), Some(2));
+    assert!(room.cx.debug_bounds("agent-account-again").is_none());
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn a_try_that_comes_to_nothing_says_nothing_on_the_screen(cx: &mut TestAppContext) {
+    let (mut room, _) = open_signed_out("nothing", &["--authenticate=wait"], cx);
+    room.until(ChatState::Over);
+    assert_eq!(on_screen(&mut room), SignedIn::No);
+    // They signed in in another window.
+    say_on_screen(SignedIn::Yes, &mut room);
+    room.choose(ITSELF);
+    room.choose("agent-stop-auth");
+    // The agent answers that it was cancelled.
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    chat.read_with(room.cx, |it, _| it.ask_auth_status());
+    room.cx.run_until_parked();
+    assert_eq!(on_screen(&mut room), SignedIn::Yes);
+}
+
+#[gpui::test]
+fn an_agent_that_knows_is_asked_when_somebody_looks(cx: &mut TestAppContext) {
+    let args = ["--late-refusal", "--auth-status", "--keep-in"];
+    let (mut room, account) = open_signed_out("status", &args, cx);
+    // Before it refuses anything.
+    room.until_chat("what it says", |it| {
+        it.auth().is_some_and(|it| it.said() == SignedIn::No)
+    });
+    assert_eq!((room.ways(), on_screen(&mut room)), (Some(2), SignedIn::No));
+    // Signed in elsewhere, which it says when the user looks. What they opened stays.
+    fs::write(&account, "").unwrap();
+    room.click("agent-account");
+    assert_eq!(room.ways(), None);
+    room.click("agent-account");
+    room.until_chat("what it says", |it| {
+        it.auth().unwrap().said() == SignedIn::Yes
+    });
+    assert_eq!(
+        (on_screen(&mut room), room.ways()),
+        (SignedIn::Yes, Some(2))
+    );
+    // And so it does with what opened by itself. What comes with the answer cannot be pressed at
+    // once.
+    fs::remove_file(&account).unwrap();
+    with_chat(&mut room, |it, _, _| it.ask_auth_status());
+    room.until_chat("what it says", |it| {
+        it.auth().unwrap().said() == SignedIn::No
+    });
+    room.cx.run_until_parked();
+    assert!(room.cx.debug_bounds("agent-sign-out").is_none());
+    room.cx.executor().advance_clock(HALF_SECOND);
+    fs::write(&account, "").unwrap();
+    with_chat(&mut room, |it, _, _| it.ask_auth_status());
+    room.until_chat("what it says", |it| {
+        it.auth().unwrap().said() == SignedIn::Yes
+    });
+    room.click("agent-sign-out");
+    assert!(room.asked_over().is_none());
+    room.choose("agent-sign-out");
+    room.answer("ssh-yes");
+    room.until_chat("the no", |it| it.auth().unwrap().failure().is_some());
+    assert_eq!(on_screen(&mut room), SignedIn::Yes);
     fs::remove_file(&account).unwrap();
 }
 

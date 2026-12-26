@@ -40,7 +40,7 @@ pub(crate) const ELICIT: &str = "elicitation/create";
 const CANCEL: &str = "$/cancel_request";
 
 /// What to run as an agent.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct AgentSpec {
     /// A path, or a name looked up in `PATH`.
     pub program: String,

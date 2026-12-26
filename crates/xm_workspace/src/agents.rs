@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
-use xm_agents::{AgentPrograms, InstalledAgent, LookNews, Search, SearchPath, look_for};
+use xm_agents::{
+    AgentPrograms, AgentSpec, InstalledAgent, LookNews, Search, SearchPath, SignedIn, look_for,
+};
 use xm_process::find_program;
 use xm_project::{AgentOptions, KeptAgentOptions};
 
@@ -212,6 +214,8 @@ pub struct Agents {
     /// Those whose login program runs, or whose user is asked about it, in any window
     /// (`agent_chat/account.rs`).
     pub(crate) signing_in: HashSet<AgentKey>,
+    /// Whether the user is signed in to each, as it said last while xmide runs.
+    signed_in: HashMap<AgentKey, SignedIn>,
     own: own::OwnAgents,
 }
 
@@ -337,6 +341,28 @@ impl Agents {
         self.entry(key)?.interface.as_deref()
     }
 
+    /// Whether the user is signed in to an agent, as it said last.
+    pub(crate) fn signed_in(&self, key: &AgentKey) -> SignedIn {
+        self.signed_in.get(key).copied().unwrap_or_default()
+    }
+
+    /// An agent that was `started` said whether the user is signed in to it. That is not kept of one
+    /// that would be started in another way by now: it may be of another account.
+    pub(crate) fn set_signed_in(
+        &mut self,
+        key: &AgentKey,
+        started: &AgentSpec,
+        said: SignedIn,
+        cx: &mut Context<Self>,
+    ) {
+        let is_so_now = self
+            .launch(key, &started.cwd)
+            .is_ok_and(|it| it == *started);
+        if is_so_now && self.signed_in.insert(key.clone(), said) != Some(said) {
+            cx.notify();
+        }
+    }
+
     /// What the user changed of how an agent is started, or why that cannot be read. `None` if
     /// it was not read yet, which [`Self::look`] does first.
     pub fn options(&self, key: &AgentKey) -> Option<&Result<AgentOptions, String>> {
@@ -387,6 +413,8 @@ impl Agents {
             .write(&key.owner, &key.id, &options)
             .map_err(|error| format!("it cannot be written: {error}"))?;
         entry.set_options(Ok(options));
+        // It may be of another account now.
+        self.signed_in.remove(key);
         entry.to_look |= is_looking || entry.installed.is_none();
         self.last_number += 1;
         entry.number = self.last_number;

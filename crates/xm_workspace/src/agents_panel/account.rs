@@ -1,5 +1,5 @@
 //! The account of the user with the agent of a chat, over the box of the prompt: whether they are
-//! signed in, if the agent said it, and the ways to sign in that it offers.
+//! signed in, as the agent said it last, the ways to sign in that it offers, and signing out.
 //!
 //! It is there when the agent says that the user has to sign in, and when they ask for it, with
 //! the button beside the name of the agent. The names of the ways and what is said of them are
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     ClickEvent, Context, Div, MouseDownEvent, SharedString, Stateful, Window, div, prelude::*, px,
 };
-use xm_agents::{Auth, AuthKind, AuthMethod, SignedIn};
+use xm_agents::{Auth, AuthKind, AuthMethod, AuthWork, SignedIn};
 use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
@@ -31,11 +31,13 @@ const DESCRIPTION_LENGTH: usize = 200;
 #[derive(Default)]
 pub(super) struct Account {
     is_open: bool,
-    /// The chat, and what is known in it that opens this by itself when it changes.
-    known: Option<(u64, SignedIn, bool)>,
-    /// The chat, how far its login program is and the ways to sign in, that are shown, and since
-    /// when.
-    pub shown: Option<(u64, Login, Vec<String>)>,
+    /// The chat, and what is known in it that opens this by itself or closes it when it changes:
+    /// what the agent said, whether its login program is over, and how many times it signed the
+    /// user in and refused them.
+    known: (u64, SignedIn, bool, usize, usize),
+    /// The chat, how far its login program is, whether the user is signed in and the ways to sign
+    /// in, that are shown, and since when.
+    pub shown: Option<(u64, Login, SignedIn, Vec<String>)>,
     since: Option<Instant>,
     /// Whether the button of the mouse went down when a click counts.
     is_pressed: bool,
@@ -46,48 +48,62 @@ fn small(button: Div) -> Div {
     button.h(px(20.0)).px(px(8.0)).text_size(px(11.0))
 }
 
+/// Whether the user is signed in to the agent called `name`, in words.
+pub(crate) fn signed_in_in_words(said: SignedIn, name: &str) -> String {
+    match said {
+        SignedIn::Yes => format!("Signed in, as {name} said last."),
+        SignedIn::No => format!("Not signed in, as {name} said last."),
+        SignedIn::NotNeeded => format!("{name} says that it needs no account."),
+        SignedIn::Unknown => {
+            format!("Whether you are signed in is not known: {name} did not say.")
+        }
+    }
+}
+
 impl Account {
     /// Has what is known now. Whether it is shown for this chat.
     fn follow(&mut self, chat: &Chat) -> bool {
         let said = chat.auth().map(Auth::said).unwrap_or_default();
         let is_over = matches!(chat.login(), Login::Failed | Login::Done);
-        let known = Some((chat.number, said, is_over));
-        if self.known != known {
-            self.known = known;
-            self.is_open = is_over || said == SignedIn::No;
-        }
-        self.is_open || chat.is_signing_in()
+        let (number, was_said, was_over, sign_ins, was_refused) = self.known;
+        let refusals = chat.auth().map_or(0, Auth::refusals);
+        self.known = (chat.number, said, is_over, chat.sign_ins, refusals);
+        // Nothing else that the agent says closes it: the user may be about to use it.
+        let is_another = number != chat.number || sign_ins != chat.sign_ins;
+        let ends = is_over && (is_another || !was_over);
+        let is_out = said == SignedIn::No && (is_another || was_said != said)
+            || refusals
+                > if number == chat.number {
+                    was_refused
+                } else {
+                    0
+                };
+        self.is_open = ends || is_out || (self.is_open && !is_another);
+        self.is_open || chat.is_at_account()
     }
 
     /// How it goes, in the words of xmide.
     fn in_words(chat: &Chat, name: &str) -> String {
         let auth = chat.auth();
-        if auth.is_some_and(Auth::is_signing_in) {
-            return match chat.waiting() {
-                0 => format!(
-                    "{name} is signing you in: go on where it asks you to, as in your browser."
-                ),
-                _ => format!("{name} is signing you in."),
-            };
-        }
-        match (chat.login(), auth.map(Auth::said).unwrap_or_default()) {
-            (Login::Going, _) => {
+        match (auth.and_then(Auth::work), chat.login()) {
+            (Some(AuthWork::SigningIn), _) if chat.waiting() == 0 => {
+                format!("{name} is signing you in: go on where it asks you to, as in your browser.")
+            }
+            (Some(AuthWork::SigningIn), _) => format!("{name} is signing you in."),
+            (Some(AuthWork::SigningOut), _) => format!("{name} is signing you out."),
+            (None, Login::Going) => {
                 "You are asked about it, or sign in in a terminal: close that to give up.".into()
             }
-            (Login::Done, _) => format!(
+            (None, Login::Done) => format!(
                 "You signed in. {name} has to be started again to know it, which ends this chat."
             ),
-            (_, SignedIn::Yes) => format!("{name} has signed you in."),
-            (_, SignedIn::No) => format!("{name} says that you are not signed in."),
-            (_, SignedIn::Unknown) => {
-                format!("Whether you are signed in is not known: {name} did not say.")
-            }
+            _ => signed_in_in_words(auth.map(Auth::said).unwrap_or_default(), name),
         }
     }
 
-    /// Why the user was not signed in when they last tried.
+    /// Why the user was not signed in, or out, when they last tried.
     fn failure(chat: &Chat, name: &str) -> Option<Problem> {
-        if chat.is_signing_in() {
+        if chat.is_at_account() {
             return None;
         }
         if chat.login() == Login::Failed {
@@ -97,8 +113,11 @@ impl Account {
                     .into(),
             );
         }
-        let error = chat.auth()?.failure()?;
-        let text = format!("{name} did not sign you in.");
+        let (work, error) = chat.auth()?.failure()?;
+        let text = match work {
+            AuthWork::SigningIn => format!("{name} did not sign you in."),
+            AuthWork::SigningOut => format!("{name} did not sign you out."),
+        };
         Some(Problem::said(text, &error.to_string()))
     }
 }
@@ -106,15 +125,19 @@ impl Account {
 impl AgentsPanel {
     /// The button that shows the account and hides it, if there is something to do with it.
     pub(super) fn render_account_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if self.chat.read(cx).chat()?.ways_in().is_empty() {
+        let chat = self.chat.read(cx).chat()?;
+        if chat.ways_in().is_empty() && !chat.can_sign_out() {
             return None;
         }
         let button = small(xm_theme::button(false, cx))
             .id("agent-account")
             .debug_selector(|| "agent-account".into())
-            .child("Sign In");
+            .child("Account");
         Some(button.on_click(cx.listener(|this, _, _, cx| {
             this.account.is_open = !this.account.is_open;
+            if this.account.is_open {
+                this.chat.read(cx).ask_auth_status();
+            }
             cx.notify();
         })))
     }
@@ -143,7 +166,7 @@ impl AgentsPanel {
             return None;
         };
         let (number, name) = (chat.number, shown_name(&chat.name));
-        let is_going = chat.is_signing_in();
+        let is_going = chat.is_at_account();
         // It is under this, and needs the room: then this is one line.
         let is_asked = is_going && chat.waiting() > 0;
         let all = match is_going {
@@ -153,19 +176,27 @@ impl AgentsPanel {
         let ways: Vec<AuthMethod> = all.iter().take(WAYS).map(|it| (*it).clone()).collect();
         let more = all.len() - ways.len();
         let ids = ways.iter().map(|it| it.id.clone()).collect();
-        let shown = (number, chat.login(), ids);
+        let said = chat.auth().map(Auth::said).unwrap_or_default();
+        let shown = (number, chat.login(), said, ids);
         if self.account.shown.as_ref() != Some(&shown) {
             self.account.shown = Some(shown);
             self.account.since = Some(cx.background_executor().now());
         }
         type Act = fn(&mut AgentChat, &mut Context<AgentChat>);
-        let action = if chat.auth().is_some_and(Auth::is_signing_in) {
-            Some(("agent-stop-sign-in", "Stop", AgentChat::stop_sign_in as Act))
+        let is_out = chat.auth().map(Auth::said) == Some(SignedIn::No);
+        let action = if chat.auth().is_some_and(|it| it.work().is_some()) {
+            Some(("agent-stop-auth", "Stop", AgentChat::stop_auth as Act))
         } else if chat.login() == Login::Done {
             Some((
                 "agent-account-again",
                 "Start Again",
                 AgentChat::start_again as Act,
+            ))
+        } else if chat.can_sign_out() && !is_out && !chat.is_at_account() {
+            Some((
+                "agent-sign-out",
+                "Sign Out...",
+                AgentChat::ask_to_sign_out as Act,
             ))
         } else {
             None

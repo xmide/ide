@@ -6,7 +6,7 @@
 //! - `agent`: an agent as a process, greeted, talked to, and ended.
 //! - `greeting`: what is said in the first message, and what the agent answers: its name, what
 //!   it can do and how one signs in to it.
-//! - `auth`: whether the user is signed in to it, and signing in.
+//! - `auth`: whether the user is signed in to it, and signing in and out.
 //! - `sessions`: the sessions of an agent, the model that a view draws: made, prompted,
 //!   cancelled and closed. How a view follows it is said there.
 //! - `early`: what is said of a session before it is known to be there.
@@ -47,7 +47,7 @@ mod tool_call;
 mod tools;
 
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
-pub use auth::{AUTH_REQUIRED, Auth, SignedIn};
+pub use auth::{AUTH_REQUIRED, Auth, AuthWork, SignedIn};
 pub use content::Content;
 pub use conversation::{
     Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,

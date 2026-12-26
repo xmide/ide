@@ -41,7 +41,7 @@ use xm_process::rpc::{RequestError, RequestId, ResponseError};
 use xm_process::{Exit, LocalPrograms, Programs, StartError};
 
 use crate::agent::{Agent, AgentEvent, AgentSpec, Call, ELICIT, REQUEST_PERMISSION};
-use crate::auth::{Attempt, Auth};
+use crate::auth::{Attempt, Auth, AuthWork, SignedIn};
 use crate::content::{Content, take, take_list, take_text};
 use crate::conversation::EntryKind;
 use crate::early::EarlyUpdates;
@@ -83,8 +83,11 @@ enum Kind {
     Created(SessionKey, Result<Value, RequestError>),
     /// The answer to `session/prompt`.
     Answered(SessionKey, Result<Value, RequestError>),
-    /// The answer to `authenticate`, with the number of the attempt.
-    SignedIn(u64, Result<Value, RequestError>),
+    /// The answer to `authenticate` or `logout`, with the number of the attempt.
+    AuthDone(u64, Result<Value, RequestError>),
+    /// The answer to `auth/status`, or its update. Who the user is was in it, and is left out here
+    /// already: this can be printed.
+    AuthStatus(SignedIn),
 }
 
 /// Names a session here, from before the agent has made it. Never given twice by one
@@ -155,7 +158,12 @@ impl Sessions {
         let send: Arc<dyn Fn(News) + Send + Sync> = Arc::new(send);
         let events = send.clone();
         let agent = Agent::start_through(programs, spec, move |event| {
-            events(News(Kind::Agent(event)));
+            events(News(match event {
+                AgentEvent::Notification { method, params } if method == "auth/status_update" => {
+                    Kind::AuthStatus(SignedIn::read(&params))
+                }
+                event => Kind::Agent(event),
+            }));
         })?;
         Ok(Self {
             agent,
@@ -417,10 +425,15 @@ impl Sessions {
         &self.auth
     }
 
-    /// Whether the agent has signed the user in since this was last asked: what it refused
-    /// before can be asked for again.
-    pub fn take_signed_in(&mut self) -> bool {
+    /// What the agent has done about the account since this was last asked. After signing in, what
+    /// it refused before can be asked for again.
+    pub fn take_auth_done(&mut self) -> Option<AuthWork> {
         self.auth.take_done()
+    }
+
+    /// Whether the user is signed in, if the agent said it since this was last asked.
+    pub fn take_auth_said(&mut self) -> Option<SignedIn> {
+        self.auth.take_said()
     }
 
     /// Asks the agent to sign the user in, by the way that it calls `method`. Returns whether it
@@ -429,23 +442,54 @@ impl Sessions {
         let details = self.agent.details();
         let mut methods = details.iter().flat_map(|it| &it.auth_methods);
         let is_its = methods.any(|it| it.id == method && it.kind == AuthKind::Agent);
-        if !is_its || self.exit.is_some() || self.auth.is_signing_in() {
+        is_its && self.ask_auth(AuthWork::SigningIn, json!({"methodId": method}))
+    }
+
+    /// Asks the agent to sign the user out, if it says that it can. The sessions there are may go
+    /// on, end, or be refused: that is of the agent.
+    pub fn sign_out(&mut self) -> bool {
+        let details = self.agent.details();
+        let can = details.is_some_and(|it| it.supports("auth.logout"));
+        can && self.ask_auth(AuthWork::SigningOut, json!({}))
+    }
+
+    fn ask_auth(&mut self, work: AuthWork, params: Value) -> bool {
+        if self.exit.is_some() || self.auth.work().is_some() {
             return false;
         }
         self.last_number += 1;
         let (number, send) = (self.last_number, self.send.clone());
-        let params = json!({"methodId": method});
-        let call = self.agent.request("authenticate", params, move |answer| {
-            send(News(Kind::SignedIn(number, answer)));
+        let method = match work {
+            AuthWork::SigningIn => "authenticate",
+            AuthWork::SigningOut => "logout",
+        };
+        let call = self.agent.request(method, params, move |answer| {
+            send(News(Kind::AuthDone(number, answer)));
         });
-        self.auth.start(Attempt { number, call });
+        self.auth.start(Attempt { work, number, call });
         self.changes.insert(Change::Auth);
         true
     }
 
-    /// Does not wait any more for the agent to sign the user in, and answers what it asks for
-    /// that as cancelled. The agent is told, and may have done it all the same: that is heard.
-    pub fn stop_sign_in(&mut self) {
+    /// Asks the agent whether the user is signed in, if it says that it knows. For who shows the
+    /// answer: it is [`Auth::said`] when it comes, and the agent tells its changes by itself.
+    pub fn ask_auth_status(&self) {
+        let details = self.agent.details();
+        if self.exit.is_none() && details.is_some_and(|it| it.supports("auth.status")) {
+            let send = self.send.clone();
+            self.agent.request("auth/status", json!({}), move |answer| {
+                // An error says nothing of it.
+                if let Ok(status) = answer {
+                    send(News(Kind::AuthStatus(SignedIn::read(&status))));
+                }
+            });
+        }
+    }
+
+    /// Does not wait any more for the agent to sign the user in or out, and answers what it asks
+    /// for that as cancelled. The agent is told, and may have done it all the same: that is
+    /// heard.
+    pub fn stop_auth(&mut self) {
         if let Some(call) = self.auth.give_up() {
             self.agent.cancel(call);
             self.put_away_outside(|of, _| of == call);
@@ -461,7 +505,7 @@ impl Sessions {
 
     /// Answers all of that as cancelled, and stops signing in: nobody is there to answer.
     pub fn leave_outside(&mut self) {
-        self.stop_sign_in();
+        self.stop_auth();
         self.put_away_outside(|_, _| true);
     }
 
@@ -498,8 +542,12 @@ impl Sessions {
         match news.0 {
             Kind::Created(key, answer) => self.created(key, answer),
             Kind::Answered(key, answer) => self.answered(key, answer),
-            Kind::SignedIn(number, answer) => {
+            Kind::AuthDone(number, answer) => {
                 self.auth.finish(number, answer);
+                self.changes.insert(Change::Auth);
+            }
+            Kind::AuthStatus(said) => {
+                self.auth.hear(said);
                 self.changes.insert(Change::Auth);
             }
             Kind::Agent(AgentEvent::Notification { method, params })

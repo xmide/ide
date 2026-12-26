@@ -39,6 +39,8 @@ use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
 mod account;
 mod offered;
 
+pub(crate) use account::signed_in_in_words;
+
 /// How many lines of a prompt are shown; with more it scrolls.
 const MOST_LINES: usize = 10;
 /// How many of the last lines an agent printed are shown when it fails.
@@ -471,7 +473,7 @@ impl AgentsPanel {
     /// not answer. No higher than it may be: what is under it stays in view.
     fn render_problem(&self, colors: &ThemeColors, cx: &App) -> Option<Stateful<Div>> {
         // What is asked to sign the user in needs the room, and is about that.
-        let is_asked = |it: &&Chat| it.is_signing_in() && it.waiting() > 0;
+        let is_asked = |it: &&Chat| it.is_at_account() && it.waiting() > 0;
         let chat = self.chat.read(cx).chat().filter(|it| !is_asked(it))?;
         let problem = chat.problem()?;
         // The path of a program can be in it.

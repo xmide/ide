@@ -1,6 +1,6 @@
-//! Signing in to the agent of a chat. The agent says which ways there are, and does it: it itself
-//! (`authenticate`), or its program in a terminal, which is what was started for the chat with
-//! what the agent adds. No key or token comes here, and xmide has no login of its own
+//! Signing in to the agent of a chat, and out of it. The agent says which ways there are, and does
+//! it: it itself (`authenticate`), or its program in a terminal, which is what was started for the
+//! chat with what the agent adds. No key or token comes here, and xmide has no login of its own
 //! (decision-121).
 //!
 //! What an agent adds to its program is as dangerous as any command it could send. So the user
@@ -9,13 +9,15 @@
 
 use gpui::{AsyncApp, Context, Window};
 use xm_agents::{AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, Content, EntryKind};
-use xm_agents::{Failure, MessageKind, ResponseError};
+use xm_agents::{Failure, MessageKind, ResponseError, SignedIn};
+use xm_ssh::QuestionKind;
 
 use super::{AgentChat, Chat, ChatState};
 use crate::agent_install::{Purpose, ask_to_run};
 use crate::agent_terminal::{AgentProgram, shown_command, tell};
 use crate::agents::shown_name;
 use crate::shown_folder::folder_name;
+use crate::ssh_question::{AskedBy, Words, ask_in};
 use crate::{AgentKey, AgentTrust, Agents, NotificationLevel};
 
 /// How far the login program of the agent of a chat is, if there was one.
@@ -39,8 +41,15 @@ impl Chat {
         self.login
     }
 
-    pub fn is_signing_in(&self) -> bool {
-        self.login == Login::Going || self.auth().is_some_and(Auth::is_signing_in)
+    /// Whether the user is being signed in or out.
+    pub fn is_at_account(&self) -> bool {
+        self.login == Login::Going || self.auth().is_some_and(|it| it.work().is_some())
+    }
+
+    pub fn can_sign_out(&self) -> bool {
+        let running = self.running.as_ref().filter(|it| !it.has_exited);
+        let details = running.and_then(|it| it.sessions.agent().details());
+        details.is_some_and(|it| it.supports("auth.logout"))
     }
 
     /// The ways to sign in that the agent offers and that can be used now.
@@ -97,7 +106,7 @@ fn is_for_it(error: &ResponseError) -> bool {
 impl AgentChat {
     /// Signs the user in by one of the ways of the agent, by what it calls it.
     pub fn sign_in(&mut self, method: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat.as_mut().filter(|it| !it.is_signing_in()) else {
+        let Some(chat) = self.chat.as_mut().filter(|it| !it.is_at_account()) else {
             return;
         };
         let way = chat.ways_in().into_iter().find(|it| it.id == method);
@@ -141,6 +150,8 @@ impl AgentChat {
         cx: &mut Context<Self>,
     ) {
         let (line, text) = login_in_words(&name, &spec, &added);
+        let started = self.chat.as_ref().and_then(|it| it.running.as_ref());
+        let started = started.map(|it| it.spec.clone());
         let agents = Agents::global(cx);
         let (tell_end, end) = async_channel::bounded(1);
         let program = AgentProgram {
@@ -180,7 +191,13 @@ impl AgentChat {
             }
             // Not through the window: it may be closed by now.
             let cx: &mut AsyncApp = cx;
-            let _ = agents.update(cx, |it, _| it.signing_in.remove(&key));
+            let _ = agents.update(cx, |it, cx| {
+                it.signing_in.remove(&key);
+                // Also when the chat was left meanwhile.
+                if let Some(started) = started.filter(|_| is_done == Some(true)) {
+                    it.set_signed_in(&key, &started, SignedIn::Yes, cx);
+                }
+            });
             let _ = this.update(cx, |this, cx| this.login_ended(&key, is_done, cx));
         })
         .detach();
@@ -208,11 +225,84 @@ impl AgentChat {
         }
     }
 
-    /// Does not wait any more for the agent to sign the user in.
-    pub fn stop_sign_in(&mut self, cx: &mut Context<Self>) {
+    /// Does not wait any more for the agent to sign the user in or out.
+    pub fn stop_auth(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = self.chat.as_mut().and_then(|it| it.running.as_mut()) {
-            running.sessions.stop_sign_in();
+            running.sessions.stop_auth();
             cx.notify();
+        }
+    }
+
+    /// Asks the user, and then the agent, to sign them out.
+    pub fn ask_to_sign_out(&mut self, cx: &mut Context<Self>) {
+        let can = |it: &&Chat| it.can_sign_out() && !it.is_at_account();
+        // Asked once, however many times the button is pressed.
+        let Some(chat) = self
+            .chat
+            .as_ref()
+            .filter(|it| can(it) && !self.is_asked_out)
+        else {
+            return;
+        };
+        let (number, name) = (chat.number, shown_name(&chat.name));
+        let workspace = self.workspace.clone();
+        self.is_asked_out = true;
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let answered = cx.update(|cx| {
+                let text = format!(
+                    "{name} is asked to do it, for all that uses its account on this computer, \
+                     also outside xmide. Chats with it, here and in other windows, may stop in \
+                     the middle of what they do, or be refused until you sign in again."
+                );
+                let words = Words {
+                    title: format!("Sign out of {name}?").into(),
+                    folder: None,
+                    text: text.into(),
+                };
+                let (kind, buttons) = (QuestionKind::YesOrNo, ["Stay Signed In", "Sign Out"]);
+                let workspace = workspace.upgrade()?;
+                Some(ask_in(&workspace, words, kind, buttons, AskedBy::Xmide, cx))
+            });
+            let answer = match answered {
+                Ok(Some(answered)) => answered.recv().await.ok().flatten(),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.is_asked_out = false;
+                if answer.as_deref() != Some("yes") {
+                    return;
+                }
+                // It may have been long since it was asked.
+                let chat = this.chat_mut(number).filter(|it| can(&&**it));
+                let running = chat.and_then(|it| it.running.as_mut());
+                if !running.is_some_and(|it| it.sessions.sign_out()) {
+                    let text = format!(
+                        "You were not signed out of {name}: you are signing in to it, or its chat \
+                         is over."
+                    );
+                    tell(NotificationLevel::Info, text, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the agent of the chat whether the user is signed in, for who looks at it now.
+    pub fn ask_auth_status(&self) {
+        if let Some(running) = self.chat.as_ref().and_then(|it| it.running.as_ref()) {
+            running.sessions.ask_auth_status();
+        }
+    }
+
+    /// Keeps what the agent of the chat said of the account, for the Agents screen.
+    pub(super) fn keep_signed_in(&self, said: SignedIn, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.chat
+            && let Some(running) = &chat.running
+        {
+            Agents::global(cx).update(cx, |it, cx| {
+                it.set_signed_in(&chat.agent, &running.spec, said, cx);
+            });
         }
     }
 
@@ -222,6 +312,8 @@ impl AgentChat {
         let Some(chat) = &mut self.chat else {
             return;
         };
+        chat.sign_ins += 1;
+        chat.login = Login::None;
         self.unsent = chat.refused_prompt();
         if chat.is_refused()
             && let Some(running) = &mut chat.running

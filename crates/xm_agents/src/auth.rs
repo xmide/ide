@@ -1,5 +1,5 @@
 //! Whether the user is signed in to an agent, as the agent says it, and signing them in
-//! (`authenticate`).
+//! (`authenticate`) or out (`logout`).
 //!
 //! The agent does all of it. Its tokens are its own: nothing here asks for one, and the
 //! protocol has no place for one either. A way to sign in that is a program in a terminal
@@ -19,14 +19,36 @@ pub const AUTH_REQUIRED: i64 = -32000;
 pub enum SignedIn {
     Yes,
     No,
-    /// The agent did not say it.
+    /// The agent works without, as with a model of this machine.
+    NotNeeded,
+    /// The agent did not say it, or does not know.
     #[default]
     Unknown,
 }
 
-/// A request to sign the user in, with the number that its answer comes with.
+impl SignedIn {
+    /// Reads the answer to `auth/status`, or its update. Of who the user is nothing is kept.
+    pub(crate) fn read(status: &Value) -> Self {
+        match status["state"].as_str() {
+            Some("authenticated") => Self::Yes,
+            Some("unauthenticated") => Self::No,
+            Some("not_required") => Self::NotNeeded,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// What an agent is asked to do about the account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthWork {
+    SigningIn,
+    SigningOut,
+}
+
+/// A request to sign the user in or out, with the number that its answer comes with.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Attempt {
+    pub work: AuthWork,
     pub number: u64,
     pub call: Call,
 }
@@ -35,12 +57,15 @@ pub(crate) struct Attempt {
 #[derive(Debug, Default)]
 pub struct Auth {
     said: SignedIn,
-    /// What signs the user in now.
+    /// Whether it was said since this was last asked.
+    is_said: bool,
+    /// What signs the user in or out now.
     attempt: Option<Attempt>,
     /// Those that the user gave up, which the agent may still answer.
     given_up: Vec<Attempt>,
-    failure: Option<ResponseError>,
-    is_done: bool,
+    failure: Option<(AuthWork, ResponseError)>,
+    done: Option<AuthWork>,
+    refusals: usize,
 }
 
 impl Auth {
@@ -49,19 +74,29 @@ impl Auth {
         self.said
     }
 
-    /// Whether the agent signs the user in now, which can take as long as they do in a browser.
-    pub fn is_signing_in(&self) -> bool {
-        self.attempt.is_some()
+    /// What the agent does now. Signing in can take as long as the user does in a browser.
+    pub fn work(&self) -> Option<AuthWork> {
+        Some(self.attempt?.work)
     }
 
-    /// Why the agent did not sign the user in when it was last asked to.
-    pub fn failure(&self) -> Option<&ResponseError> {
+    /// How many times something was refused as the user was not signed in.
+    pub fn refusals(&self) -> usize {
+        self.refusals
+    }
+
+    /// Why the agent did not do what it was last asked to.
+    pub fn failure(&self) -> Option<&(AuthWork, ResponseError)> {
         self.failure.as_ref()
     }
 
-    /// Whether the agent has signed the user in since this was last asked.
-    pub(crate) fn take_done(&mut self) -> bool {
-        std::mem::take(&mut self.is_done)
+    /// What the agent has done since this was last asked, the last of it.
+    pub(crate) fn take_done(&mut self) -> Option<AuthWork> {
+        self.done.take()
+    }
+
+    /// What the agent said since this was last asked, also if it is the same as before.
+    pub(crate) fn take_said(&mut self) -> Option<SignedIn> {
+        std::mem::take(&mut self.is_said).then_some(self.said)
     }
 
     pub(crate) fn start(&mut self, attempt: Attempt) {
@@ -82,21 +117,40 @@ impl Auth {
     /// The answer to the attempt with this number. What was given up can still have been done,
     /// and then counts.
     pub(crate) fn finish(&mut self, number: u64, answer: Result<Value, RequestError>) {
+        let of_given_up = self.given_up.iter().find(|it| it.number == number).copied();
+        let awaited = self.attempt.take_if(|it| it.number == number);
         self.given_up.retain(|it| it.number != number);
-        let is_awaited = self.attempt.take_if(|it| it.number == number).is_some();
+        let Some(work) = awaited.or(of_given_up).map(|it| it.work) else {
+            return;
+        };
         match answer {
-            Ok(_) => (self.said, self.is_done, self.failure) = (SignedIn::Yes, true, None),
-            Err(RequestError::Response(error)) if is_awaited => self.failure = Some(error),
+            Ok(_) => {
+                self.failure = None;
+                self.done = Some(work);
+                self.hear(match work {
+                    AuthWork::SigningIn => SignedIn::Yes,
+                    AuthWork::SigningOut => SignedIn::No,
+                });
+            }
+            Err(RequestError::Response(error)) if awaited.is_some() => {
+                self.failure = Some((work, error));
+            }
             // Nobody waits for that one, or the agent ended, which is told as that.
             Err(_) => {}
         }
+    }
+
+    /// What the agent says now takes the place of all that it said.
+    pub(crate) fn hear(&mut self, said: SignedIn) {
+        (self.said, self.is_said) = (said, true);
     }
 
     /// A session or a prompt was refused with `error`. Returns whether that is news of this.
     pub(crate) fn refused(&mut self, error: &ResponseError) -> bool {
         let is_news = error.code == AUTH_REQUIRED;
         if is_news {
-            self.said = SignedIn::No;
+            self.refusals += 1;
+            self.hear(SignedIn::No);
         }
         is_news
     }
@@ -106,7 +160,7 @@ impl Auth {
     pub(crate) fn answered(&mut self) -> bool {
         let is_news = self.said == SignedIn::No;
         if is_news {
-            self.said = SignedIn::Unknown;
+            self.hear(SignedIn::Unknown);
         }
         is_news
     }
