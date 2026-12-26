@@ -77,6 +77,8 @@ pub(super) fn fields(text: &str, at: Range<usize>) -> Result<Vec<RoleField>, Rol
         unmasked: 0,
         starts: yaml.char_indices().map(|(byte, _)| byte).collect(),
         end: 0,
+        start: 0,
+        items: Vec::new(),
     };
     let (mut event, mut span) = header.next()?;
     while matches!(event, Event::StreamStart | Event::DocumentStart(_)) {
@@ -102,10 +104,29 @@ pub(super) fn fields(text: &str, at: Range<usize>) -> Result<Vec<RoleField>, Rol
     if header.unmasked != header.masked.len() {
         return Err(RoleError::new("the header is not YAML"));
     }
-    for place in fields.iter_mut().filter_map(|field| field.at.as_mut()) {
-        *place = at.start + place.start..at.start + place.end;
+    for field in &mut fields {
+        field.start += at.start;
+        for place in field.at.iter_mut().chain(&mut field.items) {
+            *place = at.start + place.start..at.start + place.end;
+        }
     }
     Ok(fields)
+}
+
+/// How long the text in quotes is that `text` starts with, if it does: the parser says that it goes
+/// on over a comment beside it.
+fn in_quotes(text: &str) -> Option<usize> {
+    let mut rest = text.char_indices().peekable();
+    let (_, quote) = rest.next_if(|(_, it)| matches!(it, '"' | '\''))?;
+    while let Some((at, it)) = rest.next() {
+        let is_two = |next: &(usize, char)| it == '\'' && next.1 == '\'';
+        if quote == '"' && it == '\\' {
+            rest.next();
+        } else if it == quote && rest.next_if(is_two).is_none() {
+            return Some(at + 1);
+        }
+    }
+    None
 }
 
 fn is_yaml(text: &str) -> bool {
@@ -178,6 +199,9 @@ struct Header<'a> {
     starts: Vec<usize>,
     /// Where the last word that was read ended, in bytes.
     end: usize,
+    /// Where the last key starts, and what the last list has that is the value of one.
+    start: usize,
+    items: Vec<Range<usize>>,
 }
 
 impl<'a> Header<'a> {
@@ -209,6 +233,7 @@ impl<'a> Header<'a> {
             let after = rest
                 .filter(|rest| self.end > before && (rest.is_empty() || rest.starts_with(SPACE)))
                 .map(|rest| self.text.len() - rest.len());
+            let start = self.start;
             let (event, span) = self.next()?;
             let is_list = matches!(event, Event::SequenceStart(..));
             let is_empty = matches!(event, Event::Scalar(..)) && span.is_empty();
@@ -221,7 +246,13 @@ impl<'a> Header<'a> {
             if let (RoleValue::Text(text), Some(at)) = (&mut value, &at) {
                 self.unmask(text, at.start);
             }
-            fields.push(RoleField { key, value, at });
+            fields.push(RoleField {
+                key,
+                value,
+                at,
+                start,
+                items: std::mem::take(&mut self.items),
+            });
         }
     }
 
@@ -270,6 +301,7 @@ impl<'a> Header<'a> {
             }
             Event::Scalar(key, ..) => {
                 self.ended(span);
+                self.start = self.byte(span.start.index());
                 key.into_owned()
             }
             _ => return Err(self.error("a key is a list or a table", span)),
@@ -326,7 +358,11 @@ impl<'a> Header<'a> {
                         self.closed(span);
                         return Ok(RoleValue::List(items));
                     }
+                    let start = self.byte(span.start.index());
                     items.push(self.value(event, span, depth + 1)?);
+                    if depth == 1 {
+                        self.items.push(start..self.end.max(start));
+                    }
                 }
             }
             Event::MappingStart(..) => {
@@ -348,7 +384,8 @@ impl<'a> Header<'a> {
             let end = self.byte(span.end.index());
             let start = self.byte(span.start.index());
             // A block of lines goes up to the next thing that is written.
-            self.end = start + self.text[start..end].trim_end_matches(SPACE).len();
+            let all = self.text[start..end].trim_end_matches(SPACE);
+            self.end = start + in_quotes(all).unwrap_or(all.len());
         }
     }
 

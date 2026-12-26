@@ -9,7 +9,8 @@
 //!
 //! Nothing is run for it and nothing is written, so the user is not asked about the folder: one
 //! that is not trusted has its roles listed too (decision-123). Which are of the project is said
-//! of each ([`xm_agents::RoleFolder::root`]).
+//! of each ([`xm_agents::RoleFolder::root`]). Only what the user asks for is written
+//! ([`AgentRoles::write`]).
 //!
 //! The list is to be shown. It is some seconds old, and a file may be written so that it looks as
 //! it was: who starts an agent with a role reads its file anew just before (`RoleFile::read`).
@@ -19,8 +20,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::channel::oneshot;
 use gpui::{App, AppContext, Context, Entity, Subscription, Task, WeakEntity};
-use xm_agents::RoleList;
+use xm_agents::{RoleList, RoleRules, RoleWriteError};
 use xm_project::{AgentOptions, KeptAgentOptions};
 
 use crate::agents::kept_options;
@@ -143,6 +145,38 @@ impl AgentRoles {
         }
     }
 
+    /// Has `write` make, change or remove a role on the disk ([`RoleRules::create`] and those
+    /// beside it), away from the thread that draws, and looks again. Never for a window whose
+    /// folder is on another machine, also when the role was listed before it went there. Once asked
+    /// for it is done, also if nobody waits for the answer any more.
+    pub fn write<T: Send + 'static>(
+        &mut self,
+        write: impl FnOnce(&RoleRules) -> Result<T, RoleWriteError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<T, RoleWriteError>> {
+        let rules = match self.asked(cx).map(|asked| asked.agent.roles) {
+            Ok(Some(rules)) => rules,
+            Err(NoRoles::Elsewhere(why)) => {
+                return Task::ready(Err(RoleWriteError::Elsewhere(why)));
+            }
+            Ok(None) | Err(NoRoles::Gone | NoRoles::HasNone) => {
+                let why = "the agent has no roles any more".into();
+                return Task::ready(Err(RoleWriteError::Failed(why)));
+            }
+        };
+        let (tell, told) = oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(async move { write(&rules) }).await;
+            let _ = this.update(cx, |this, cx| this.look_now(cx));
+            let _ = tell.send(done);
+        })
+        .detach();
+        cx.background_spawn(async move {
+            let gone = |_| Err(RoleWriteError::Failed("xmide is closing".into()));
+            told.await.unwrap_or_else(gone)
+        })
+    }
+
     /// Looks, now and every few seconds. What a look needs is asked for each time: the project,
     /// the plugin or the variables of the agent may be others.
     fn look_on(cx: &mut Context<Self>) -> Task<()> {
@@ -228,7 +262,7 @@ mod tests {
     use std::path::Path;
 
     use gpui::{TestAppContext, VisualTestContext};
-    use xm_agents::{FolderState, RoleFormat, RoleId, RoleRules, RoleUse};
+    use xm_agents::{FolderState, RoleFormat, RoleId, RoleRemoval, RoleUse};
 
     use super::*;
     use crate::SessionStore;
@@ -247,6 +281,8 @@ mod tests {
             project: vec![".one/agents".into()],
             id: RoleId::Name,
             name_key: Some("name".into()),
+            instructions_key: None,
+            new: Vec::new(),
             path_separator: "/".into(),
             endings: vec![".md".into()],
             is_user_first: false,
@@ -431,7 +467,8 @@ mod tests {
     fn nothing_of_this_machine_is_listed_for_a_folder_on_another(cx: &mut TestAppContext) {
         let folder = at_home("agent-roles-there", cx);
         write(&folder.0.join("home/.one/agents/a.md"), "a");
-        write(&folder.0.join("site/.one/agents/a.md"), "a");
+        let mine = folder.0.join("site/.one/agents/a.md");
+        write(&mine, "a");
         let (workspace, cx) = open_workspace(cx);
         let agents = cx.update(|_, cx| Agents::global(cx));
         agents.update(cx, |it, cx| it.register(with_roles("one"), cx));
@@ -441,6 +478,7 @@ mod tests {
         let one = key("acme", "one");
         let before = workspace.update(cx, |it, cx| it.agent_roles(&one, cx));
         assert_eq!(names(&before, cx), [["a"], ["a"]]);
+        let listed = list(&before, cx).folders[1].clone();
         // One that waits for the disk of this machine when the window goes to the other.
         let waiting = workspace.update(cx, |it, cx| it.agent_roles(&one, cx));
         waiting.update(cx, |it, _| it.is_waiting = true);
@@ -457,6 +495,50 @@ mod tests {
                 other => panic!("{other:?}"),
             });
         }
+        // Nor is anything written here, though the role was listed before.
+        let done = before.update(cx, |it, cx| {
+            it.write(
+                move |_| listed.roles[0].remove(&listed, RoleRemoval::ForGood, |_| Ok(())),
+                cx,
+            )
+        });
+        let done = cx.executor().block_test(done);
+        assert!(
+            matches!(done, Err(RoleWriteError::Elsewhere(_))),
+            "{done:?}"
+        );
+        assert!(mine.exists());
+    }
+
+    #[gpui::test]
+    fn a_role_is_written_and_then_listed(cx: &mut TestAppContext) {
+        let folder = at_home("agent-roles-write", cx);
+        let (workspace, cx) = open_workspace(cx);
+        let agents = cx.update(|_, cx| Agents::global(cx));
+        agents.update(cx, |it, cx| it.register(with_roles("one"), cx));
+        let one = key("acme", "one");
+        let roles = workspace.update(cx, |it, cx| it.agent_roles(&one, cx));
+        let home = list(&roles, cx).folders[0].clone();
+        let done = roles.update(cx, |it, cx| {
+            let make = move |rules: &RoleRules| {
+                let new = rules.new_role("qa", &[], "Do it.\n")?;
+                rules.create(&home, "qa", &new)
+            };
+            it.write(make, cx)
+        });
+        cx.run_until_parked();
+        // At once: no time went by.
+        assert_eq!(names(&roles, cx), [["qa"]]);
+        let path = cx.executor().block_test(done).unwrap();
+        assert_eq!(path, folder.0.join("home/.one/agents/qa.md"));
+
+        // Whoever asked for it can be gone before it begins, with the list too.
+        let gone = path.clone();
+        let remove = move |_: &RoleRules| Ok(fs::remove_file(gone)?);
+        drop(roles.update(cx, |it, cx| it.write(remove, cx)));
+        drop(roles);
+        cx.run_until_parked();
+        assert!(!path.exists());
     }
 
     #[gpui::test]

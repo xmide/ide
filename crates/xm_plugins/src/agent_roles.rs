@@ -18,6 +18,8 @@ pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
             AgentRoleId::NameOrPath => RoleId::NameOrPath,
         },
         name_key: its.keys.name.clone(),
+        instructions_key: its.keys.instructions.clone(),
+        new: its.new.clone().into_iter().collect(),
         path_separator: its.path_separator.clone(),
         endings: its.endings.clone(),
         is_user_first: its.first == AgentRoleOwner::User,

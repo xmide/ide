@@ -43,9 +43,13 @@ pub struct RoleRules {
     pub id: RoleId,
     /// The key of the name.
     pub name_key: Option<String>,
+    /// That of the instructions, in a format that has them in one.
+    pub instructions_key: Option<String>,
+    /// What every new file is given beside what is asked for, each a key with a text.
+    pub new: Vec<(String, String)>,
     /// What joins the folders and the file in a path that is an id.
     pub path_separator: String,
-    /// How the names of the files end.
+    /// How the names of the files end, new ones as the first.
     pub endings: Vec<String>,
     /// Whether the user's role is used, and not the project's, when both have it.
     pub is_user_first: bool,
@@ -203,6 +207,14 @@ impl RoleRules {
             (None, Some(home)) => Ok(home.join(user)),
             (None, None) => Err((user.into(), "the folder of the user is not known".into())),
         })
+    }
+
+    /// How long the ending is that `name` has, the longest of those of a role. `None` if it has
+    /// none, or nothing before it.
+    pub(super) fn ending_of(&self, name: &str) -> Option<usize> {
+        let endings = self.endings.iter().map(String::as_str);
+        let its = endings.filter(|it| name.len() > it.len() && name.ends_with(it));
+        its.map(str::len).max()
     }
 }
 
@@ -362,7 +374,7 @@ struct Walk<'a> {
     more: Option<String>,
 }
 
-const LEADS_OUT: &str = "is not read: a link leads out of the project";
+pub(super) const LEADS_OUT: &str = "is not read: a link leads out of the project";
 
 impl Walk<'_> {
     fn start(&mut self, root: Option<&Path>, path: &Path) -> FolderState {
@@ -430,7 +442,7 @@ impl Walk<'_> {
         for name in all {
             let at = path.join(&name);
             let shown = name.to_string_lossy();
-            let ending = self.ending_of(&shown);
+            let ending = self.rules.ending_of(&shown);
             // Without links, unless it is one.
             let (mut real, mut about) = (here.join(&name), here.join(&name).symlink_metadata());
             if about.as_ref().is_ok_and(fs::Metadata::is_symlink) {
@@ -496,14 +508,6 @@ impl Walk<'_> {
             way.pop();
         }
         Ok(())
-    }
-
-    /// How long the ending is that `name` has, the longest of those of a role. `None` if it has
-    /// none, or nothing before it.
-    fn ending_of(&self, name: &str) -> Option<usize> {
-        let endings = self.rules.endings.iter().map(String::as_str);
-        let its = endings.filter(|it| name.len() > it.len() && name.ends_with(it));
-        its.map(str::len).max()
     }
 
     /// Whether one more can be listed. If not, it is noted.

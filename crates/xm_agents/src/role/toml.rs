@@ -1,6 +1,6 @@
 //! The fields of a role that is a file of TOML.
 
-use toml_edit::{Document, Item, TableLike, Value};
+use toml_edit::{Document, Item, Table, TableLike, Value};
 
 use super::{DEEPEST, RoleError, RoleField, RoleValue, line_of, too_deep};
 
@@ -15,13 +15,50 @@ pub(super) fn fields(text: &str) -> Result<Vec<RoleField>, RoleError> {
     })?;
     let fields = document.as_table().iter().map(|(key, item)| {
         let written = item.as_value().filter(|value| !value.is_inline_table());
+        let items = item.as_array().into_iter().flatten();
+        let start = document.as_table().key(key).and_then(|key| key.span());
         Ok(RoleField {
             key: key.to_owned(),
             value: of_item(text, item, 1)?,
             at: written.and_then(Value::span),
+            start: start.map_or(0, |at| at.start),
+            items: items.filter_map(Value::span).collect(),
         })
     });
     fields.collect()
+}
+
+/// Where a new key goes in a file that is TOML: after the line of the last one that is in no
+/// table, or before the first table.
+pub(super) fn end(text: &str) -> usize {
+    let Ok(document) = Document::parse(text) else {
+        return text.len();
+    };
+    let table = document.as_table();
+    if let Some(last) = last_value(table) {
+        return text[last..]
+            .find('\n')
+            .map_or(text.len(), |end| last + end + 1);
+    }
+    let headers = table.iter().filter_map(|(key, _)| table.key(key)?.span());
+    let first = headers.map(|at| at.start).min();
+    first.map_or(text.len(), |at| {
+        text[..at].rfind('\n').map_or_else(
+            || text.len() - text.trim_start_matches('\u{feff}').len(),
+            |end| end + 1,
+        )
+    })
+}
+
+/// Where the last value ends that is written before the first table: with dots, as `a.b = 1`, it
+/// is in a table that has no line of its own.
+fn last_value(table: &Table) -> Option<usize> {
+    let ends = table.iter().filter_map(|(_, item)| match item {
+        Item::Value(value) => value.span().map(|at| at.end),
+        Item::Table(table) if table.is_dotted() => last_value(table),
+        _ => None,
+    });
+    ends.max()
 }
 
 fn of_item(text: &str, item: &Item, depth: usize) -> Result<RoleValue, RoleError> {

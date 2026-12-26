@@ -9,13 +9,16 @@
 //! Only the two formats are known here. Which agent has which, where its files are and what
 //! its keys mean is said by the plugin of the agent.
 
+mod edit;
 mod header;
 mod list;
 mod toml;
+mod write;
 
 pub use list::{FolderState, Role, RoleDoubt, RoleFolder, RoleId, RoleList, RoleRules, RoleUse};
+pub use write::{RoleRemoval, RoleWriteError};
 
-use std::fs::Metadata;
+use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
@@ -61,6 +64,10 @@ pub struct RoleField {
     /// `None` for a table, which can be in several places, and for the few others that have no
     /// place of which one can be sure.
     pub at: Option<Range<usize>>,
+    /// Where the key starts.
+    start: usize,
+    /// Where each thing is that a list has.
+    items: Vec<Range<usize>>,
 }
 
 /// What a key has.
@@ -101,14 +108,18 @@ impl RoleFile {
     /// The same of the file that is at `inside` in `folder`, if no link is on the way from one to
     /// the other.
     fn read_in(folder: &Path, inside: &Path, format: RoleFormat) -> Result<Self, RoleError> {
-        let check = |about: io::Result<Metadata>| match about.map_err(cannot)?.is_file() {
-            true => Ok(()),
-            false => Err(RoleError::new("is not a file")),
-        };
         // Before it is opened, which is not nothing for a device, and again what was opened.
-        check(folder.join(inside).symlink_metadata())?;
-        let file = open_in(folder, inside).map_err(cannot)?;
-        check(file.metadata())?;
+        let about = folder.join(inside).symlink_metadata().map_err(cannot)?;
+        if !about.is_file() {
+            return Err(RoleError::new("is not a file"));
+        }
+        Self::read_from(open_in(folder, inside).map_err(cannot)?, format)
+    }
+
+    fn read_from(file: File, format: RoleFormat) -> Result<Self, RoleError> {
+        if !file.metadata().map_err(cannot)?.is_file() {
+            return Err(RoleError::new("is not a file"));
+        }
         let mut bytes = Vec::new();
         // One more than it may have, to know that there is more.
         file.take(LONGEST + 1)

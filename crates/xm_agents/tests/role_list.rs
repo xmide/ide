@@ -105,6 +105,8 @@ fn rules(folder: &str) -> RoleRules {
         project: vec![folder.into()],
         id: RoleId::Name,
         name_key: Some("name".into()),
+        instructions_key: None,
+        new: Vec::new(),
         path_separator: "/".into(),
         endings: vec![".md".into()],
         is_user_first: false,
