@@ -295,6 +295,16 @@ impl WrapMap {
         self
     }
 
+    /// The same with so many empty rows after those of `line`: before the next that is
+    /// drawn, or after the last.
+    pub(crate) fn with_rows_after(self, line: usize, rows: usize) -> Self {
+        let mut next = line + 1..self.starts.len() - 1;
+        match next.find(|line| self.starts[line + 1] > self.starts[*line]) {
+            Some(next) => self.with_gaps(&[(next, rows)], 0),
+            None => self.with_gaps(&[], rows),
+        }
+    }
+
     /// How many empty rows are before those of `line`.
     fn gap(&self, line: usize) -> usize {
         let at = self.gaps.binary_search_by_key(&line, |(line, _)| *line);

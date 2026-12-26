@@ -1657,6 +1657,8 @@ impl Workspace {
                 }
                 EditorEvent::GutterClicked(place) => this.marker_clicked(editor, place, cx),
                 EditorEvent::GutterMenuRequested(_) | EditorEvent::GutterHovered(_) => {}
+                // Nobody gives suggestions yet.
+                EditorEvent::Suggestion { .. } => {}
             },
         )
         .detach();

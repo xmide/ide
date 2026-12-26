@@ -25,6 +25,8 @@ pub(crate) struct LineMeasure<'a> {
     /// The texts drawn inside the line that are not part of it: the byte column each is
     /// drawn at and how wide it is, sorted by column.
     insets: Vec<(usize, Pixels)>,
+    /// Which of them is the suggestion at the cursor (`suggestion.rs`), if any is.
+    suggested: Option<usize>,
 }
 
 impl<'a> LineMeasure<'a> {
@@ -56,6 +58,7 @@ impl<'a> LineMeasure<'a> {
             tab_size: options.tab_size,
             shaped,
             insets: Vec::new(),
+            suggested: None,
         }
     }
 
@@ -64,6 +67,23 @@ impl<'a> LineMeasure<'a> {
     pub(crate) fn with_insets(mut self, insets: Vec<(usize, Pixels)>) -> Self {
         self.insets = insets;
         self
+    }
+
+    /// The same with the suggestion drawn at byte `column`, so wide: before whatever else is
+    /// drawn there, for it goes on from the cursor.
+    pub(crate) fn with_suggestion(mut self, column: usize, width: Pixels) -> Self {
+        let at = self.insets.partition_point(|(place, _)| *place < column);
+        self.insets.insert(at, (column, width));
+        self.suggested = Some(at);
+        self
+    }
+
+    /// How much further right than [`Self::x`] the character at byte `column` is drawn: by
+    /// the suggestion, if it is there.
+    pub(crate) fn pushed(&self, column: usize) -> Pixels {
+        let suggested = self.suggested.map(|at| self.insets[at]);
+        let here = suggested.filter(|(at, _)| *at == column);
+        here.map_or(Pixels::ZERO, |(_, width)| width)
     }
 
     /// How wide the whole line is drawn, its insets included.
@@ -80,14 +100,19 @@ impl<'a> LineMeasure<'a> {
         before.fold(self.text_x(column), |x, (_, width)| x + *width)
     }
 
-    /// Where each inset is drawn across the line, in their order.
+    /// Where each inset is drawn across the line, in their order; not the suggestion.
     pub(crate) fn inset_spans(&self) -> impl Iterator<Item = std::ops::Range<Pixels>> + '_ {
         let mut before = Pixels::ZERO;
-        self.insets.iter().map(move |(column, width)| {
+        let spans = self.insets.iter().map(move |(column, width)| {
             let start = self.text_x(*column) + before;
             before += *width;
             start..start + *width
-        })
+        });
+        let suggested = self.suggested;
+        let others = spans
+            .enumerate()
+            .filter(move |(at, _)| Some(*at) != suggested);
+        others.map(|(_, span)| span)
     }
 
     /// Where a place `x` across the line as it is drawn would be if the line had no

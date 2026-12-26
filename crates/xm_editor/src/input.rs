@@ -109,6 +109,9 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = self.replacement_range(range_utf16);
+        if self.is_suggested(&range, text) {
+            return self.replace(range, text, cx);
+        }
         if self.type_pair(&range, text, cx) {
             return;
         }
@@ -135,6 +138,7 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = self.replacement_range(range_utf16);
+        let suggested = self.suspend_suggestion(&range);
         self.replace(range, new_text, cx);
         // Every cursor is now right after its copy of the text. The one remembered as
         // marked is the primary's; the next replacement finds the others from it.
@@ -150,6 +154,9 @@ impl EntityInputHandler for Editor {
                 let start = start(selection);
                 Selection::new(start + from, start + to)
             });
+        }
+        if let Some(suggested) = suggested {
+            self.resume_suggestion(suggested, new_text.len(), cx);
         }
     }
 

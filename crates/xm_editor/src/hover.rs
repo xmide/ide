@@ -123,7 +123,7 @@ impl Editor {
             return None;
         }
         // A row that is not of the text has no word.
-        if self.rows.is_extra(row as usize) {
+        if self.rows.is_extra(row as usize) || self.is_on_suggestion(position, window, cx) {
             return None;
         }
         let offset = self.offset_at(position, false, window, cx);
@@ -458,6 +458,10 @@ impl Editor {
         if hover.place.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub(crate) fn shows_hover(&self) -> bool {
+        !self.hover.answers.is_empty()
     }
 
     /// Whether Escape has a popup to close, or a question to take back.

@@ -68,6 +68,8 @@ actions!(
         RenameSymbol,
         CodeActions,
         ClosePopup,
+        AcceptSuggestion,
+        AcceptSuggestionWord,
         Find,
         Replace,
         FindNext,
@@ -251,6 +253,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Close Hover and Suggestions",
         ClosePopup,
     )?;
+    registry.register(
+        "editor.accept_suggestion",
+        "Accept Inline Suggestion",
+        AcceptSuggestion,
+    )?;
+    registry.register(
+        "editor.accept_suggestion_word",
+        "Accept Next Word of Inline Suggestion",
+        AcceptSuggestionWord,
+    )?;
     registry.register("editor.find", "Find", Find)?;
     registry.register("editor.replace", "Replace", Replace)?;
     registry.register("editor.find_next", "Find Next", FindNext)?;
@@ -414,6 +426,9 @@ pub fn bind_default_keys(keymap: Keymap) -> Keymap {
         ("escape", "editor.close_find"),
         // After the other escapes: the key first closes the popup, while there is one.
         ("escape", "editor.close_popup"),
+        // After what these keys do otherwise: theirs only while a suggestion is shown.
+        ("tab", "editor.accept_suggestion"),
+        ("cmd-right", "editor.accept_suggestion_word"),
     ]
     .into_iter()
     .fold(keymap, |keymap, (keys, id)| {
@@ -479,8 +494,8 @@ pub(crate) fn keep_from_host(element: Div) -> Div {
     )
 }
 
-/// For the same reason escape is only handled while there is a `popup` to close (hover or
-/// completions) or
+/// For the same reason escape is only handled while there is a `popup` to close (hover,
+/// completions, or a suggestion to dismiss) or
 /// there are `several_cursors` to go back from: otherwise it is for whoever is around, to
 /// close a popup of their own.
 pub(crate) fn handle_actions(
@@ -585,11 +600,9 @@ pub(crate) fn handle_actions(
         .on_action(cx.listener(|editor, _: &RenameSymbol, _window, cx| editor.ask_rename(cx)))
         .on_action(cx.listener(|editor, _: &CodeActions, _window, cx| editor.ask_code_actions(cx)))
         .when(popup, |element| {
-            element.on_action(cx.listener(|editor, _: &ClosePopup, _window, cx| {
-                editor.hide_hover(cx);
-                editor.hide_completions(cx);
-                editor.hide_signature(cx);
-            }))
+            element.on_action(
+                cx.listener(|editor, _: &ClosePopup, _window, cx| editor.close_popup(cx)),
+            )
         });
     // While the list of completions shows, up and down move in it, and enter and tab
     // write the chosen one.

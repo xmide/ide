@@ -150,14 +150,15 @@ impl Editor {
             }
             let line = self.buffer.line_text(place.line).ok()?;
             let measure = self.measure_line(place.line, &line, char_width, window, cx);
-            let width = measure.x(place.column + 1) - measure.x(place.column);
+            let pushed = measure.pushed(place.column);
+            let width = measure.x(place.column + 1) - measure.x(place.column) - pushed;
             let (row, from) = self.row_place(place.line, place.column, &line, &measure);
             let top = self.row_top(row)?;
             let bracket = div()
                 .debug_selector(|| id.into())
                 .absolute()
                 .top(top)
-                .left(from)
+                .left(from + pushed)
                 .w(width.max(px(2.0)))
                 .h(row_height)
                 .border_1()
