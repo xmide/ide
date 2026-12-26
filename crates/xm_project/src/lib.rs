@@ -10,6 +10,7 @@
 //! - `roots`: which folders of the folder are the root of a project.
 //! - `search`: the files of the folder that contain some text, found in the background.
 //! - `session`: what was open in the folder, kept between runs of the IDE.
+//! - `trust`: which folders agents may work in.
 
 mod breakpoints;
 mod excludes;
@@ -25,6 +26,7 @@ mod recent;
 mod roots;
 mod search;
 mod session;
+mod trust;
 mod watch;
 mod window_place;
 mod worktree;
@@ -58,6 +60,7 @@ pub use session::{
     ChangesPlace, ChosenRun, DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab,
     SessionWindow, SourceControlLayout, sessions_dir,
 };
+pub use trust::{RealFolder, TrustOfRun, TrustedFolders};
 pub use watch::{FolderWatcher, take_watch_limit};
 pub use window_place::WindowPlace;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

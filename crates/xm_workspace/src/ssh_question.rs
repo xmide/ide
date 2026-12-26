@@ -1,26 +1,40 @@
 //! What ssh asks while it connects to another machine, asked in the window that connects:
 //! a password, the passphrase of a key, a code; or whether to trust a machine it does not
 //! know (decision-54, `xm_ssh::Asker`). And what a process of a plugin asks, as git does
-//! (decision-107).
+//! (decision-107); and whether agents may work in a folder (`agent_trust.rs`).
 //!
 //! What is typed is shown as dots. It is in a text of this view only, not in an editor
 //! with an undo history, and leaves the view when it is given to ssh: nothing keeps it.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
 use async_channel::{Receiver, Sender};
 use gpui::{
-    App, Context, Div, FocusHandle, KeyDownEvent, MouseButton, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use xm_ssh::{Question, QuestionKind};
 use xm_theme::OneLine;
 
 use crate::Workspace;
 use crate::folder_window::workspaces;
+use crate::shown_folder::ShownFolder;
 
 /// How wide the question is.
 const WIDTH: f32 = 460.0;
 /// How high its words are at most: a program may say as much as it likes.
 const WORDS_HEIGHT: f32 = 240.0;
+/// How far from the top of the window it is, where there is room.
+const FROM_TOP: f32 = 120.0;
+/// And from its edges, where there is not.
+const MARGIN: f32 = 4.0;
+/// How long a question is there before a click says yes: whoever clicks sooner was clicking on
+/// something else, as the button of the question before.
+const NOT_YET: Duration = Duration::from_millis(500);
+
+/// How many were shown so far.
+static SHOWN: AtomicUsize = AtomicUsize::new(0);
 
 /// Something that a process of a plugin asks the user (decision-107).
 #[derive(Clone, Debug)]
@@ -34,16 +48,32 @@ pub struct ProcessQuestion {
     pub kind: QuestionKind,
 }
 
+/// Who asks. A connection is made meanwhile, so it asks at once; the others wait for what is
+/// asked already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AskedBy {
+    Connection,
+    /// A process of a plugin, with the id of its question.
+    Process(u64),
+    Xmide,
+}
+
+/// What a question says.
+pub(crate) struct Words {
+    pub title: SharedString,
+    /// The folder it is about, drawn apart: its name is not xmide's to choose.
+    pub folder: Option<ShownFolder>,
+    pub text: SharedString,
+}
+
 pub(crate) struct Asked {
-    title: SharedString,
-    text: SharedString,
+    words: Words,
     kind: QuestionKind,
     /// What the buttons that answer `no` and `yes` say.
     no_or_yes: [&'static str; 2],
     /// Where the answer goes. Dropped without one, there is none.
     answer: Sender<Option<String>>,
-    /// Its id, if it is of a process of a plugin. Those wait for one another.
-    of: Option<u64>,
+    by: AskedBy,
     /// Hears that the window closes.
     _closed: Option<Subscription>,
 }
@@ -51,6 +81,11 @@ pub(crate) struct Asked {
 /// A question while it is shown.
 pub(crate) struct SshQuestion {
     asked: Asked,
+    /// Which it is of all that were shown: a button pressed on one and released on the next is
+    /// of neither.
+    number: usize,
+    /// Since when it is shown.
+    since: Instant,
     /// What was typed so far.
     typed: String,
     focus_handle: FocusHandle,
@@ -68,10 +103,29 @@ fn is_typed(kind: QuestionKind) -> bool {
 /// closing the window, and nothing if it is withdrawn or there is no window. To a question of
 /// yes or no the answer is `yes` or `no`.
 pub fn ask_for_process(question: ProcessQuestion, cx: &mut App) -> Receiver<Option<String>> {
-    let (answer, answered) = async_channel::bounded(1);
     let Some((workspace, _)) = workspaces(cx).into_iter().next() else {
-        return answered;
+        return async_channel::bounded(1).1;
     };
+    let words = Words {
+        title: question.title,
+        folder: None,
+        text: question.text,
+    };
+    let by = AskedBy::Process(question.id);
+    ask_in(&workspace, words, question.kind, ["No", "Yes"], by, cx)
+}
+
+/// [`ask_for_process`], over the main window of `workspace`. `no_or_yes` is what the buttons
+/// that answer that say.
+pub(crate) fn ask_in(
+    workspace: &Entity<Workspace>,
+    words: Words,
+    kind: QuestionKind,
+    no_or_yes: [&'static str; 2],
+    by: AskedBy,
+    cx: &mut App,
+) -> Receiver<Option<String>> {
+    let (answer, answered) = async_channel::bounded(1);
     // It is drawn over the main window, whichever of its windows is in use.
     let main = workspace.read(cx).main_area().window;
     let is_in_use = cx.active_window() == Some(main);
@@ -88,12 +142,11 @@ pub fn ask_for_process(question: ProcessQuestion, cx: &mut App) -> Receiver<Opti
         }
     });
     let asked = Asked {
-        title: question.title,
-        text: question.text,
-        kind: question.kind,
-        no_or_yes: ["No", "Yes"],
+        words,
+        kind,
+        no_or_yes,
         answer,
-        of: Some(question.id),
+        by,
         _closed: Some(closed),
     };
     // Fails if the window is closing: the question goes, with no answer.
@@ -116,11 +169,12 @@ pub fn ask_for_process(question: ProcessQuestion, cx: &mut App) -> Receiver<Opti
 pub fn withdraw_process_question(id: u64, cx: &mut App) {
     for (workspace, _) in workspaces(cx) {
         let its = workspace.read(cx);
-        let is_shown = |it: &SshQuestion| it.asked.of == Some(id);
+        let is_shown = |it: &SshQuestion| it.asked.by == AskedBy::Process(id);
         let is_shown = its.ssh_question.as_ref().is_some_and(is_shown);
         let main = its.main_area().window;
         workspace.update(cx, |it, _| {
-            it.waiting_questions.retain(|it| it.of != Some(id));
+            it.waiting_questions
+                .retain(|it| it.by != AskedBy::Process(id));
         });
         if is_shown {
             let _ = main.update(cx, |_, window, cx| {
@@ -152,10 +206,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Receiver<Option<String>> {
-        // One at a time: ssh asks the next when it has the answer to this one. That of a process
-        // waits until this is answered.
-        let of_process = |it: &mut SshQuestion| it.asked.of.is_some();
-        let before = match self.ssh_question.take_if(of_process) {
+        // One at a time: ssh asks the next when it has the answer to this one. That of somebody
+        // else waits until this is answered.
+        let waits = |it: &mut SshQuestion| it.asked.by != AskedBy::Connection;
+        let before = match self.ssh_question.take_if(waits) {
             Some(shown) => {
                 self.waiting_questions.push_front(shown.asked);
                 shown.before
@@ -167,12 +221,15 @@ impl Workspace {
         };
         let (answer, answered) = async_channel::bounded(1);
         let asked = Asked {
-            title: format!("Connecting to {}", question.machine).into(),
-            text: question.text.into(),
+            words: Words {
+                title: format!("Connecting to {}", question.machine).into(),
+                folder: None,
+                text: question.text.into(),
+            },
             kind: question.kind,
             no_or_yes: ["Don't Connect", yes],
             answer,
-            of: None,
+            by: AskedBy::Connection,
             _closed: None,
         };
         self.show_asked(asked, before, window, cx);
@@ -190,6 +247,8 @@ impl Workspace {
         focus_handle.focus(window);
         self.ssh_question = Some(SshQuestion {
             asked,
+            number: SHOWN.fetch_add(1, Ordering::Relaxed),
+            since: cx.background_executor().now(),
             typed: String::new(),
             focus_handle,
             before,
@@ -336,7 +395,15 @@ impl Workspace {
                 .debug_selector(|| name.into())
                 .hover(|this| this.opacity(0.85))
                 .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    // The rest of a double click is not for this question, but for the one
+                    // that was here.
+                    let now = cx.background_executor().now();
+                    let is_new = |it: &SshQuestion| now.duration_since(it.since) < NOT_YET;
+                    let is_new = main && this.ssh_question.as_ref().is_some_and(is_new);
+                    if is_new || click.click_count() > 1 {
+                        return;
+                    }
                     let answer = match (&answer, &mut this.ssh_question) {
                         // The button of what is typed gives that.
                         (Some(answer), Some(shown)) if answer.is_empty() => {
@@ -368,13 +435,25 @@ impl Workspace {
             .overflow_hidden()
             .child(typed)
             .child(div().w(px(1.0)).h(px(14.0)).bg(colors.text));
-        let title = asked.title.clone();
+        let title = asked.words.title.clone();
+        let folder = asked.words.folder.as_ref();
+        let folder = folder.map(|it| it.render(window.window_handle().window_id(), cx));
         // The words of ssh, line by line: for a machine it does not know, they have the
         // fingerprint of its key.
-        let words = asked.text.trim().lines();
-        let words = words.map(|line| div().child(SharedString::from(line.to_owned())));
+        let words = asked.words.text.trim().lines();
+        let words = words.map(|line| match line.trim().is_empty() {
+            true => div().flex_none().h(px(8.0)),
+            false => div().flex_none().child(SharedString::from(line.to_owned())),
+        });
+        // In a low window it is higher up, and its words scroll: its buttons are always seen.
+        let height = f32::from(window.viewport_size().height);
+        let from_top = (height - 2.0 * WORDS_HEIGHT).clamp(MARGIN, FROM_TOP);
+        let (above, between) = match from_top < FROM_TOP {
+            true => (px(8.0), px(6.0)),
+            false => (px(16.0), px(10.0)),
+        };
         let question = xm_theme::popup(cx)
-            .id("ssh-question")
+            .id(("ssh-question", shown.number))
             .debug_selector(|| "ssh-question".into())
             .track_focus(&shown.focus_handle)
             .on_key_down(cx.listener(Self::ssh_question_key))
@@ -382,26 +461,33 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .occlude()
             .w(px(WIDTH))
-            .p(px(16.0))
+            .max_h(px(height - from_top - MARGIN))
+            .px(px(16.0))
+            .py(above)
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(between)
             .text_sm()
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .one_line(title),
             )
+            .children(folder)
             .child(
                 div()
                     .id("ssh-question-words")
+                    .debug_selector(|| "ssh-question-words".into())
                     .max_h(px(WORDS_HEIGHT))
+                    .min_h_0()
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .text_xs()
                     .text_color(colors.text_muted)
-                    .children(words),
+                    .children(words)
+                    // Tests find whether all of them are seen.
+                    .child(div().debug_selector(|| "ssh-question-end".into())),
             )
             .children(is_typed.then_some(field))
             .child(div().flex().justify_end().gap(px(8.0)).children(buttons));
@@ -412,7 +498,7 @@ impl Workspace {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(120.0));
+            .pt(px(from_top));
         Some(behind.child(question))
     }
 
@@ -420,6 +506,18 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn ssh_question_shown(&self) -> Option<(String, usize)> {
         let shown = self.ssh_question.as_ref()?;
-        Some((shown.asked.text.to_string(), shown.typed.chars().count()))
+        Some((
+            shown.asked.words.text.to_string(),
+            shown.typed.chars().count(),
+        ))
+    }
+
+    /// The lines of the folder that the question on screen is about, for the tests.
+    #[cfg(test)]
+    pub(crate) fn question_folder_shown(&self) -> Vec<String> {
+        let shown = self.ssh_question.as_ref();
+        let folder = shown.and_then(|it| it.asked.words.folder.as_ref());
+        let lines = folder.map_or(&[][..], ShownFolder::lines).iter();
+        lines.map(ToString::to_string).collect()
     }
 }

@@ -30,6 +30,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity_bar;
+mod agent_trust;
 mod agents;
 mod asked;
 mod asked_diagnostics;
@@ -193,6 +194,7 @@ mod session;
 mod settings;
 mod settings_tab;
 mod settings_transfer;
+mod shown_folder;
 mod source_control_actions;
 mod source_control_chosen;
 mod source_control_commands;
@@ -228,6 +230,7 @@ mod window_frame;
 mod window_place;
 mod workspace_edit;
 
+pub use agent_trust::AgentTrust;
 pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent};
 pub use auto_save::register_auto_save_settings;
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -411,6 +414,7 @@ actions!(
         OpenFolder,
         AddFolder,
         RemoveFolder,
+        StopTrustingFolder,
         OpenRemoteFolder,
         OpenContainerFolder,
         OpenFtpFolder,
@@ -590,6 +594,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.remove_folder",
         "Remove Folder from Project",
         RemoveFolder,
+    )?;
+    registry.register(
+        "workspace.stop_trusting_folder",
+        "Agents: Stop Trusting a Folder...",
+        StopTrustingFolder,
     )?;
     registry.register(
         "workspace.open_remote_folder",

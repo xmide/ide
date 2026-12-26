@@ -25330,6 +25330,7 @@ fn what_ssh_asks_is_shown_over_the_window_and_what_is_typed_is_hidden(cx: &mut T
     // Its button gives it too; Cancel and Escape give up, whatever was typed.
     let answered = ask(password, Secret, cx);
     cx.simulate_input("abc");
+    pass_time(500, cx);
     click("ssh-ok", cx);
     assert_eq!(answered.try_recv(), Ok(Some("abc".to_owned())));
     let answered = ask("Verification code: ", Secret, cx);
@@ -25351,6 +25352,7 @@ fn what_ssh_asks_is_shown_over_the_window_and_what_is_typed_is_hidden(cx: &mut T
     cx.simulate_keystrokes("enter");
     assert_eq!(shown(cx), Some((unknown.to_owned(), 0)));
     assert!(answered.try_recv().is_err());
+    pass_time(500, cx);
     click("ssh-yes", cx);
     assert_eq!(answered.try_recv(), Ok(Some("yes".to_owned())));
     let answered = ask(unknown, YesOrNo, cx);
@@ -25365,6 +25367,7 @@ fn what_ssh_asks_is_shown_over_the_window_and_what_is_typed_is_hidden(cx: &mut T
     let first = ask(password, Secret, cx);
     let second = ask(unknown, YesOrNo, cx);
     assert_eq!(first.try_recv(), Ok(None));
+    pass_time(500, cx);
     click("ssh-yes", cx);
     assert_eq!(second.try_recv(), Ok(Some("yes".to_owned())));
 }
@@ -26495,6 +26498,7 @@ fn a_certificate_that_is_not_valid_is_asked_about_once_for_a_server(cx: &mut Tes
     connect(cx);
     wait_until(&workspace, "the password taken", cx, &gone);
     assert_eq!(ftp_question(&workspace, cx), asked);
+    pass_time(500, cx);
     click_named("ssh-yes", cx);
     wait_until(&workspace, "the folder there", cx, &browsing);
     let fingerprint = format!("{}{}", lines[2], lines[3]);
@@ -26516,6 +26520,7 @@ fn a_certificate_that_is_not_valid_is_asked_about_once_for_a_server(cx: &mut Tes
     let asked = ftp_question(&workspace, cx);
     let changed = "It is not the certificate that was accepted for this server before.";
     assert_eq!(asked.lines().nth(1), Some(changed));
+    pass_time(500, cx);
     click_named("ssh-yes", cx);
     wait_until(&workspace, "the folder there", cx, &browsing);
     let both = format!("elsewhere:21 AB\n{remembered}");
@@ -26557,6 +26562,7 @@ fn plain_ftp_is_connected_to_only_after_saying_that_nothing_is_encrypted(cx: &mu
 
     // Yes: the password is asked for, saying how it travels, and the folder is opened.
     assert_eq!(ask(cx), said);
+    pass_time(500, cx);
     click_named("ssh-yes", cx);
     let password = "Password of tester on localhost (plain FTP, not encrypted)";
     wait_until(&workspace, "the password", cx, &|cx| {

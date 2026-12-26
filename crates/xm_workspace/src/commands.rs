@@ -53,6 +53,9 @@ impl Workspace {
         let recent = !RecentFolders::folders(cx).is_empty();
         let root = on::<ClearRecent>(root, recent, |it, _, cx| it.clear_recent(cx), cx);
 
+        let stop: Act = |it, _, cx| it.stop_trusting_folder(cx);
+        let root = on::<StopTrustingFolder>(root, true, stop, cx);
+
         // A match to go to.
         let found = self.panel_view(SearchPanel::ID).cloned();
         let found = found.and_then(|view| view.downcast::<SearchPanel>().ok());

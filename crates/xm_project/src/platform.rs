@@ -24,6 +24,18 @@ pub fn user_data_dir() -> Option<PathBuf> {
     }
 }
 
+/// The folders where the system puts the disks that are connected, each in one of its own.
+#[cfg(target_os = "macos")]
+pub(crate) const DISKS: &[&str] = &["/Volumes"];
+
+/// The folders where the system puts the disks that are connected, each in one of its own.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) const DISKS: &[&str] = &["/media", "/mnt"];
+
+/// The folders where the system puts the disks that are connected: none, each has a letter.
+#[cfg(not(unix))]
+pub(crate) const DISKS: &[&str] = &[];
+
 /// Makes a folder, and those it is in, that only the user can look in, if it is not there.
 #[cfg(unix)]
 pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
