@@ -14,6 +14,7 @@ use xm_syntax::{Language, SyntaxTree};
 use xm_text::Buffer;
 
 use crate::changed_lines::ChangeMarks;
+use crate::disk_changes::Differs;
 use crate::files::in_open_window;
 use crate::grammars::embed_languages;
 use crate::{CustomEditorRegistry, Pane, Workspace, custom_editors::OpenWith};
@@ -31,6 +32,10 @@ pub(crate) struct OpenFile {
     /// How the file looked on disk when it was read or last saved here, to notice that
     /// another program changed it. See `disk_changes.rs`.
     pub(crate) disk: Option<FileStamp>,
+    /// Why what is on disk is not what was read or saved here, if it is not.
+    pub(crate) differs: Option<Differs>,
+    /// The saves of the user that wait until the file is read: dropped, they go on.
+    pub(crate) waiting: Vec<async_channel::Sender<()>>,
     /// What the file is highlighted with, if xmide has its language's grammar and it is
     /// loaded. Kept up to date by [`Workspace::sync_colours`].
     pub(crate) language: Option<Arc<Language>>,
@@ -60,6 +65,8 @@ impl OpenFile {
             views: Vec::new(),
             format: None,
             disk: None,
+            differs: None,
+            waiting: Vec::new(),
             language: None,
             syntax: None,
             custom_editor: None,

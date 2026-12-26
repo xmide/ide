@@ -113,7 +113,7 @@ impl Workspace {
 
 /// Saves what those tabs show, one after another. Whether nothing is left: not if the user
 /// cancelled a question, or a file could not be written.
-async fn save(
+pub(crate) async fn save(
     workspace: &WeakEntity<Workspace>,
     views: Vec<EntityId>,
     cx: &mut AsyncWindowContext,

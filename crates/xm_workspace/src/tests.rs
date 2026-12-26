@@ -30920,9 +30920,13 @@ fn earlier_versions_of_files_are_kept(cx: &mut TestAppContext) {
     expected.push((Changed, "from outside"));
     assert_eq!(versions("open.txt"), texts(&expected));
 
-    // Written over by a save before anybody saw it.
+    // Written over by a save before anybody looked: the user is asked.
     std::fs::write(path("open.txt"), "not seen").unwrap();
     type_and_save("3 ", cx);
+    pass_time(500, cx);
+    cx.simulate_prompt_answer("Keep My Changes");
+    cx.run_until_parked();
+    type_and_save("", cx);
     let saved = std::fs::read_to_string(path("open.txt")).unwrap();
     assert!(saved.contains("3 "), "{saved}");
     expected.extend([(Before, "not seen"), (Saved, saved.as_str())]);

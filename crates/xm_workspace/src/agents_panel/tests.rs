@@ -17,6 +17,7 @@ use crate::tests::{TestFolder, fake_agent, open_workspace, wait_until};
 use crate::{OutlinePanel, SecondarySidePanelRegistry, SessionStore, ShowAgents};
 
 mod questions;
+mod unsaved;
 
 /// A window with a folder and the Agents panel, whose agents are the fake one and one that is
 /// not on this machine.

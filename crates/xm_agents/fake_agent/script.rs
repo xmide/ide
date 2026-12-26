@@ -19,12 +19,16 @@
 //! - `fail <message>`: answers the prompt with an error, in which `\n` is a line break, and does
 //!   nothing more.
 //! - `print <n>`: prints a line of so many letters on its standard error.
+//! - `write <name> <text>`: writes this file of the folder of the session, in which `\n` is a line
+//!   break.
+//! - `delete <name>`, `rename <name> <name>`: does that to a file of it.
 //! - `exit`: the agent ends, with code 3.
 //!
 //! After the last line the prompt is answered, if it was not.
 
 use std::collections::VecDeque;
-use std::process;
+use std::path::Path;
+use std::{fs, process};
 
 use serde_json::{Value, json};
 
@@ -206,6 +210,7 @@ impl Sessions {
                     session.lines.clear();
                 }
                 "print" => eprintln!("{}", "x".repeat(rest.parse().expect("a number"))),
+                "write" | "delete" | "rename" => session.change_file(word, rest),
                 "exit" => process::exit(3),
                 _ => session.say("agent_message_chunk", &line),
             }
@@ -254,6 +259,19 @@ impl Session {
         send(&json!({"jsonrpc": "2.0", "id": id, "method": "mcp/message", "params": params}));
         self.asked.push(id.clone());
         self.waits = Some(id);
+    }
+
+    /// What the tools of an agent do: nothing of it goes through the client.
+    fn change_file(&self, what: &str, rest: &str) {
+        let folder = Path::new(self.folder.as_str().expect("a folder"));
+        let (name, more) = rest.split_once(' ').unwrap_or((rest, ""));
+        let path = folder.join(name);
+        let done = match what {
+            "write" => fs::write(path, more.replace("\\n", "\n")),
+            "delete" => fs::remove_file(path),
+            _ => fs::rename(path, folder.join(more)),
+        };
+        done.expect("a file of the folder");
     }
 
     fn answer(&mut self, reason: Option<&str>) {

@@ -4,16 +4,19 @@
 //! Only the text of a file: a tab that has no file yet is left alone, and so is a custom
 //! editor that keeps the file's data. The text is written as it is, not formatted first
 //! (`lsp_formatting.rs`), which would change it under the user's hands. A file that could
-//! not be written is told once, and not tried again until a save of it works.
+//! not be written is told once, and not tried again until a save of it works. One that another
+//! program changed is never replaced by itself: the user is asked, and if they keep what they
+//! have, it is theirs to save (`disk_changes.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, EntityId, Task, Window};
-use xm_editor::Editor;
+use xm_editor::{Document, Editor};
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 
 use crate::Workspace;
+use crate::save::SavedBy;
 
 const AUTO_SAVE_KEY: &str = "files.auto_save";
 const DELAY_KEY: &str = "files.auto_save_delay";
@@ -62,6 +65,8 @@ pub(crate) struct AutoSave {
     waiting: HashMap<EntityId, Task<()>>,
     /// Those that could not be written: see [`Workspace::auto_saved`].
     failed: HashSet<EntityId>,
+    /// Those whose file was not found on another machine, which the user was told.
+    missed: HashSet<EntityId>,
 }
 
 impl Workspace {
@@ -120,6 +125,9 @@ impl Workspace {
         let Some(file) = self.open_files.iter().find(of_view) else {
             return;
         };
+        if file.differs.is_some() {
+            return;
+        }
         let (path, format) = (file.path.clone(), file.format.unwrap_or_default());
         let Some(document) = self.view_document(view, cx) else {
             return;
@@ -137,17 +145,36 @@ impl Workspace {
         if self.not_connected().is_some() {
             return;
         }
-        let saving = self.save_document(&document, &path, format, window, cx);
-        cx.spawn(async move |workspace, cx| {
-            if !saving.await {
-                let _ = workspace.update(cx, |workspace, _| workspace.auto_save.failed.insert(id));
-            }
-        })
-        .detach();
+        self.write_document(&document, &path, format, SavedBy::Itself, window, cx)
+            .detach();
+    }
+
+    /// `document` was not saved while its file was read again, which has the text it had: it is
+    /// saved after the delay, where the settings say so.
+    pub(crate) fn auto_save_later(
+        &mut self,
+        document: &Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.editors_of_document(document, cx).first() {
+            self.auto_save_after_edit(editor, window, cx);
+        }
+    }
+
+    /// The document with this id could not be written: it is not tried again.
+    pub(crate) fn auto_save_failed(&mut self, document: EntityId) {
+        self.auto_save.failed.insert(document);
+    }
+
+    /// The file of the document with this id was not found. Whether that is new.
+    pub(crate) fn auto_save_missed(&mut self, document: EntityId) -> bool {
+        self.auto_save.missed.insert(document)
     }
 
     /// The document with this id was written: auto save may try it again.
     pub(crate) fn auto_saved(&mut self, document: EntityId) {
         self.auto_save.failed.remove(&document);
+        self.auto_save.missed.remove(&document);
     }
 }

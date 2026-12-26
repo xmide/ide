@@ -783,6 +783,7 @@ impl Workspace {
     ) {
         let document = self.view_document(views[0], cx);
         let file = self.open_files.iter().find(|file| file.path == path);
+        let differs = file.and_then(|file| file.differs);
         let of_file = || {
             let (file, document) = file.zip(document)?;
             Some(LoadedText {
@@ -810,6 +811,8 @@ impl Workspace {
             own.append(&mut diffs);
         } else if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
             file.views.append(&mut diffs);
+            // The text is not of what is on disk in the new tab either.
+            file.differs = differs;
             self.sync_colours(cx);
         }
         for view in own {

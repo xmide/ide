@@ -147,16 +147,10 @@ impl Workspace {
             if edited {
                 // No file on disk to compare with any more.
                 if let Some(file) = self.open_files.iter_mut().find(|f| f.path == file_path) {
-                    file.disk = None;
+                    (file.disk, file.differs) = (None, None);
+                    file.waiting.clear();
                 }
-                for view in views {
-                    if let Some(pane) = self.pane_of(view, cx) {
-                        pane.update(cx, |pane, cx| {
-                            pane.set_deleted(view, true);
-                            cx.notify();
-                        });
-                    }
-                }
+                self.mark_deleted(&views, true, cx);
             } else {
                 self.open_files.retain(|file| file.path != file_path);
                 for view in views {
@@ -165,6 +159,22 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Marks the tabs with these views as those of a deleted file, or not any more.
+    pub(crate) fn mark_deleted(&self, views: &[EntityId], deleted: bool, cx: &mut Context<Self>) {
+        for view in views {
+            let Some(pane) = self.pane_of(*view, cx) else {
+                continue;
+            };
+            let is_marked = |pane: &crate::Pane| Some(pane.is_tab_deleted(pane.index_of(*view)?));
+            if is_marked(pane.read(cx)) != Some(deleted) {
+                pane.update(cx, |pane, cx| {
+                    pane.set_deleted(*view, deleted);
+                    cx.notify();
+                });
+            }
+        }
     }
 
     /// What was deleted at `path` is there again: tabs that were marked are not any more.
@@ -207,14 +217,8 @@ impl Workspace {
                 continue;
             };
             file.disk = *stamp;
-            for view in file.views.clone() {
-                if let Some(pane) = self.pane_of(view, cx) {
-                    pane.update(cx, |pane, cx| {
-                        pane.set_deleted(view, false);
-                        cx.notify();
-                    });
-                }
-            }
+            let views = file.views.clone();
+            self.mark_deleted(&views, false, cx);
         }
     }
 }

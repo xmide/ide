@@ -28,6 +28,7 @@ use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, ChatState};
 use crate::agent_messages::Messages;
 use crate::agent_question::Question;
+use crate::agent_unsaved::BeforePrompt;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
@@ -47,10 +48,11 @@ const PROBLEM_HEIGHT: Pixels = px(220.0);
 const TEXT: Pixels = px(12.0);
 
 pub struct AgentsPanel {
-    workspace: WeakEntity<Workspace>,
+    pub(crate) workspace: WeakEntity<Workspace>,
     pub(crate) chat: Entity<AgentChat>,
     pub(crate) messages: Messages,
     pub(crate) prompt: Entity<Editor>,
+    pub(crate) unsaved: BeforePrompt,
     focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
     pub(crate) question: Option<Question>,
@@ -124,15 +126,18 @@ impl AgentsPanel {
             ],
             chat,
             prompt,
+            unsaved: BeforePrompt::default(),
         }
     }
 
-    /// Sends what is written, if the agent takes a prompt now. It stays in the box until then.
+    /// Sends what is written, if the agent takes a prompt now, once the files with unsaved
+    /// changes are seen to (`agent_unsaved.rs`). It stays in the box until then.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.prompt.read(cx).buffer().text();
-        if text.trim().is_empty() {
-            return;
-        }
+        self.look_before_sending(None, window, cx);
+    }
+
+    /// Sends `text`, which is written there.
+    pub(crate) fn send_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let sending = self.chat.update(cx, |chat, cx| chat.send(text.clone(), cx));
         cx.spawn_in(window, async move |this, cx| {
             if !sending.await {
@@ -384,6 +389,7 @@ impl AgentsPanel {
             .child(messages)
             .children(self.render_problem(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
+            .children(self.render_unsaved(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx))
     }
 

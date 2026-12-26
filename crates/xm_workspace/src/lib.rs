@@ -38,6 +38,7 @@ mod agent_request;
 mod agent_text;
 mod agent_tools;
 mod agent_trust;
+mod agent_unsaved;
 mod agents;
 mod agents_panel;
 mod agents_tab;
@@ -243,6 +244,7 @@ mod workspace_edit;
 
 pub use agent_launch::NoLaunch;
 pub use agent_trust::AgentTrust;
+pub use agent_unsaved::register_agent_settings;
 pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent};
 pub use agents_panel::AgentsPanel;
 pub use auto_save::register_auto_save_settings;
@@ -1046,7 +1048,7 @@ pub struct Workspace {
     remote_retry: Option<gpui::Task<()>>,
     remote_tries: u32,
     /// The last write asked for of each file, closed once it ended. See `files.rs`.
-    writes: HashMap<std::path::PathBuf, async_channel::Receiver<()>>,
+    writes: HashMap<std::path::PathBuf, async_channel::Receiver<Option<xm_project::FileStamp>>>,
     /// Where paths really are, as the files said: see `real_paths.rs`.
     real_paths: HashMap<std::path::PathBuf, Option<std::path::PathBuf>>,
     /// What is known of how the project's tree is being read again (`project.rs`).

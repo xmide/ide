@@ -6,9 +6,19 @@ use gpui::{Context, Entity, EntityId, PromptLevel, Task, Window};
 use xm_editor::{Document, Editor};
 use xm_project::{FileFormat, FileStamp};
 
+use crate::disk_changes::Differs;
 use crate::file_tab::{OpenFile, tab_title};
-use crate::files::in_open_window;
+use crate::files::{Known, Written, in_open_window};
 use crate::{EditorRequest, Workspace};
+
+/// Who saves a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SavedBy {
+    /// The user, who is asked if another program changed it, and puts it back if it is gone.
+    User,
+    /// `auto_save.rs`.
+    Itself,
+}
 
 impl Workspace {
     /// Saves the text of the active tab. A tab that has no file yet (Untitled-1) first
@@ -210,7 +220,7 @@ impl Workspace {
             self.say_not_saved(&path, reason, window, cx);
             return Task::ready(false);
         }
-        let written = self.write_document(document, &path, format, window, cx);
+        let written = self.write_document(document, &path, format, SavedBy::User, window, cx);
         let document = document.clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let Some(disk) = written.await else {
@@ -259,6 +269,8 @@ impl Workspace {
             Some(file) => OpenFile {
                 path: path.clone(),
                 disk,
+                differs: None,
+                waiting: Vec::new(),
                 as_text: file.custom_editor.is_none(),
                 ..file
             },
@@ -266,6 +278,8 @@ impl Workspace {
                 language: None,
                 syntax: None,
                 disk,
+                differs: None,
+                waiting: Vec::new(),
                 path: path.clone(),
                 views: {
                     let editors = self.editors_of_document(document, cx);
@@ -286,16 +300,11 @@ impl Workspace {
         }
         for &view in &file.views {
             self.name_tab_after(view, &path, cx);
-            if let Some(pane) = self.pane_of(view, cx) {
-                pane.update(cx, |pane, cx| {
-                    pane.set_deleted(view, false);
-                    cx.notify();
-                });
-            }
             if let Some(editor_moved) = self.editor_moves.get(&view).cloned() {
                 editor_moved(&path, cx);
             }
         }
+        self.mark_deleted(&file.views, false, cx);
         self.add_text_file(file, cx);
         self.remember_recent_file(&path);
         self.sync_decorators(cx);
@@ -311,7 +320,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
-        let written = self.write_document(document, path, format, window, cx);
+        let written = self.write_document(document, path, format, SavedBy::User, window, cx);
         cx.spawn(async move |_, _| written.await.is_some())
     }
 
@@ -320,11 +329,16 @@ impl Workspace {
     /// marker of every tab showing that text. If it did not, tells the user why and leaves
     /// the document modified. The answer is how the file looks once written; `None` if it
     /// was not, or the workspace is gone.
-    fn write_document(
+    ///
+    /// If another program changed the file since it was read here, it is not replaced before
+    /// the user says so: they keep what they have, and save it again, or read the file again,
+    /// and then nothing is left unsaved either.
+    pub(crate) fn write_document(
         &mut self,
         document: &Entity<Document>,
         path: &Path,
         format: FileFormat,
+        by: SavedBy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<Option<FileStamp>>> {
@@ -337,18 +351,31 @@ impl Workspace {
         let text = document.read(cx).buffer().clone();
         let file = self.open_files.iter().find(|file| file.path == path);
         let is_its = |view: &EntityId| self.view_document(*view, cx).as_ref() == Some(document);
-        let is_there = file.is_some_and(|file| file.views.iter().any(is_its));
-        let last = is_there.then(|| document.read(cx).saved().clone());
-        let writing = self.write_in_order(path, text.clone(), format, last, cx);
+        let file = file.filter(|file| file.views.iter().any(is_its));
+        // The user is being asked which of the two to keep, or will be.
+        let differs = file.and_then(|file| file.differs);
+        match differs {
+            Some(Differs::Reading) if by == SavedBy::User => {
+                return self.save_once_read(document, window, cx);
+            }
+            Some(Differs::Reading | Differs::Asking) => return Task::ready(None),
+            _ => {}
+        }
+        let last = file.map(|_| document.read(cx).saved().clone());
+        let known = file.map(|file| Known {
+            disk: file.disk.filter(|_| differs != Some(Differs::Undecided)),
+            or_gone: by == SavedBy::User,
+        });
+        let writing = self.write_in_order(path, text.clone(), format, last, known, cx);
         let (document, path) = (document.clone(), path.to_path_buf());
         let then = move |this: &mut Self,
-                         (written, disk): (std::io::Result<()>, _),
+                         written: Written,
                          window: &mut Window,
                          cx: &mut Context<Self>| {
-            this.document_written(&document, text, &path, written.map(|()| disk), window, cx)
+            this.document_written(&document, text, &path, (written, by), window, cx)
         };
         let written = self.after_files(writing, window, cx, then);
-        cx.spawn(async move |_, _| written.await.flatten())
+        cx.spawn(async move |_, _| written.await?.await)
     }
 
     /// What [`Self::write_document`] does when the file was written, or could not be.
@@ -357,12 +384,12 @@ impl Workspace {
         document: &Entity<Document>,
         text: xm_text::Buffer,
         path: &Path,
-        written: std::io::Result<Option<FileStamp>>,
+        (written, by): (Written, SavedBy),
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Option<FileStamp>> {
+    ) -> Task<Option<Option<FileStamp>>> {
         match written {
-            Ok(disk) => {
+            Written::Done(disk) => {
                 document.update(cx, |document, cx| document.mark_saved_as(text, cx));
                 self.auto_saved(document.entity_id());
                 self.sync_saved_document(path, cx);
@@ -373,22 +400,41 @@ impl Workspace {
                 self.apply_changes_after_save(path, cx);
                 // The file on disk is ours again: not a change made by someone else.
                 if let Some(file) = self.open_files.iter_mut().find(|file| file.path == path) {
-                    file.disk = disk;
+                    (file.disk, file.differs) = (disk, None);
                     // Saving puts a deleted file back.
-                    for view in file.views.clone() {
-                        if let Some(pane) = self.pane_of(view, cx) {
-                            pane.update(cx, |pane, cx| {
-                                pane.set_deleted(view, false);
-                                cx.notify();
-                            });
-                        }
-                    }
+                    let views = file.views.clone();
+                    self.mark_deleted(&views, false, cx);
                 }
-                Some(disk)
+                Task::ready(Some(disk))
             }
-            Err(error) => {
+            Written::Changed(Some(now)) if by == SavedBy::User => {
+                self.changed_under_save(path, document, now, window, cx)
+            }
+            Written::Changed(Some(now)) => {
+                self.check_open_file(path, now, window, cx);
+                Task::ready(None)
+            }
+            Written::Changed(None) => {
+                self.file_is_gone(path, cx);
+                // Nothing else says it there. It is tried again after the next edit.
+                if !self.files.is_local() && self.auto_save_missed(document.entity_id()) {
+                    let why = "The file is not there, or it could not be looked at.";
+                    self.say_not_saved(path, why, window, cx);
+                }
+                Task::ready(None)
+            }
+            Written::Failed(error, now) => {
+                if by == SavedBy::Itself {
+                    self.auto_save_failed(document.entity_id());
+                }
+                // What is there now is of this write, and not of another program.
+                let file = self.open_files.iter_mut().find(|file| file.path == path);
+                if let Some(file) = file.filter(|_| now.is_some()) {
+                    file.disk = now;
+                    file.differs.take_if(|it| *it == Differs::Undecided);
+                }
                 self.say_not_saved(path, &error.to_string(), window, cx);
-                None
+                Task::ready(None)
             }
         }
     }
