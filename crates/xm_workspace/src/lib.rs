@@ -207,6 +207,8 @@ mod ssh_question;
 mod start_screen;
 mod status_bar;
 mod status_popup;
+mod suggestion_fit;
+mod suggestions;
 mod tab_across;
 mod tabs;
 mod terminal_keys;
@@ -352,6 +354,11 @@ pub use source_control_actions::{
 pub use source_control_commands::{provider_commands, register_provider_commands};
 pub use source_control_panel::SourceControlPanel;
 pub use ssh_question::{ProcessQuestion, ask_for_process, withdraw_process_question};
+pub use suggestion_fit::GivenSuggestion;
+pub use suggestions::{
+    SuggestionAsk, SuggestionNews, give_suggestion, register_suggestion_settings,
+    register_suggestions, unregister_suggestions,
+};
 pub use terminal_panel::TerminalPanel;
 pub use terminal_settings::register_terminal_settings;
 pub use test_explorer::{
@@ -454,6 +461,8 @@ actions!(
         CompareWithSaved,
         /// Shows the two texts that a tab compares in one column, or side by side.
         ToggleDiffColumns,
+        /// Turns the suggestions of plugins while typing off, or on.
+        ToggleSuggestions,
         /// The next block of lines that differs, in a tab that compares two texts or in a
         /// file that is not as in its last version.
         NextChange,
@@ -725,6 +734,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.toggle_diff_columns",
         "Toggle One Column in a Comparison",
         ToggleDiffColumns,
+    )?;
+    registry.register(
+        "workspace.toggle_suggestions",
+        "Toggle Suggestions While Typing",
+        ToggleSuggestions,
     )?;
     registry.register("workspace.next_change", "Next Change", NextChange)?;
     registry.register(
@@ -1163,6 +1177,8 @@ pub struct Workspace {
     keyboard_stays: bool,
     /// The open text files decorators were told of. See `decorators.rs`.
     decorated: Vec<decorators::DecoratedFile>,
+    /// The wait before asking for a suggestion. See `suggestions.rs`.
+    suggesting: suggestions::Suggesting,
     /// The files opened in this window, most recent first, for Go to File. Bounded by
     /// `MAX_RECENT_FILES`; see `palette_host.rs`.
     recent_files: Vec<PathBuf>,
@@ -1484,6 +1500,7 @@ impl Workspace {
             wanted_in_editor: HashMap::new(),
             keyboard_stays: false,
             decorated: Vec::new(),
+            suggesting: None,
             recent_files: Vec::new(),
             session: Session::default(),
             breakpoints: Breakpoints::default(),
@@ -1587,6 +1604,7 @@ impl Workspace {
             this.look_for_inlay_hints(cx);
             this.look_for_semantic_tokens(cx);
             this.look_for_code_lenses(cx);
+            this.check_asked_suggestion(&editor, cx);
         })
         .detach();
         // The pane draws the tab but cannot ask its view anything, so the editor's state
@@ -1613,8 +1631,12 @@ impl Workspace {
                     this.sync_documents(cx);
                     this.sync_decorators(cx);
                     this.auto_save_after_edit(editor, window, cx);
+                    this.suggest_after_pause(editor, cx);
                 }
-                EditorEvent::FocusLost => this.auto_save_on_focus_change(editor, window, cx),
+                EditorEvent::FocusLost => {
+                    this.auto_save_on_focus_change(editor, window, cx);
+                    this.stop_suggesting(editor, cx);
+                }
                 EditorEvent::HoverRequested(place) => this.request_hover(editor, *place, cx),
                 EditorEvent::CompletionsRequested(place) => {
                     this.request_completions(editor, *place, cx);
@@ -1677,8 +1699,7 @@ impl Workspace {
                 }
                 EditorEvent::GutterClicked(place) => this.marker_clicked(editor, place, cx),
                 EditorEvent::GutterMenuRequested(_) | EditorEvent::GutterHovered(_) => {}
-                // Nobody gives suggestions yet.
-                EditorEvent::Suggestion { .. } => {}
+                EditorEvent::Suggestion { id, fate } => this.suggestion_became(*id, *fate, cx),
             },
         )
         .detach();

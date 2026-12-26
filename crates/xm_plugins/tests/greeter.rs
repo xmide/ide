@@ -274,7 +274,7 @@ fn a_plugin_that_runs_programs_is_installed_only_if_the_user_allows_it(cx: &mut 
     wait_for("the second install", cx, |cx| notifications(cx).len() == 3);
     assert!(!cx.has_pending_prompt());
     wait_for("the new plugin", cx, |cx| active(cx) == 1);
-    write("\"process\", \"network\"");
+    write("\"process\", \"network\", \"text\"");
     install(cx);
     wait_for("the question", cx, |cx| cx.has_pending_prompt());
     let (message, detail) = cx.pending_prompt().unwrap();
@@ -283,10 +283,52 @@ fn a_plugin_that_runs_programs_is_installed_only_if_the_user_allows_it(cx: &mut 
         detail.contains("Use the network") && !detail.contains("Run programs"),
         "{detail}"
     );
+    // The text of what they write is something the user is told of, and where it can go.
+    let given = "Be given the text of the files you write in";
+    assert!(detail.contains(given), "{detail}");
+    let sends = "It also runs programs and uses the network, so it can send that text elsewhere";
+    assert!(detail.contains(sends), "{detail}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    // Also when that is all that is new, and running programs was allowed before.
+    write("\"process\", \"text\"");
+    install(cx);
+    wait_for("the question", cx, |cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(detail.matches('•').count(), 1, "{detail}");
+    let sends = "It also runs programs, so it can send that text elsewhere";
+    assert!(detail.contains(sends), "{detail}");
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     let kept = fs::read_to_string(&installed).unwrap();
     assert!(!kept.contains("network") && active(cx) == 1);
+
+    // One that has the text already asks for what can send it: both are said.
+    write("\"text\"");
+    install(cx);
+    wait_for("the question", cx, |cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        detail.contains(given) && !detail.contains("send"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Update");
+    wait_for("the plugin with the text", cx, |cx| {
+        cx.update(|cx| {
+            let active = cx.global::<Plugins>().active().first();
+            active.is_some_and(|it| it.manifest.capabilities == [xm_plugin_api::Capability::Text])
+        })
+    });
+    write("\"text\", \"network\"");
+    install(cx);
+    wait_for("the question", cx, |cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(detail.matches('•').count(), 2, "{detail}");
+    let sends = "It also uses the network, so it can send that text elsewhere";
+    assert!(detail.contains("Use the network"), "{detail}");
+    assert!(detail.contains(given) && detail.contains(sends), "{detail}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
 }
 
 #[gpui::test]

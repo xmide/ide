@@ -82,6 +82,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `open_editor`, `close_editor`, `handle_editor_event`, `handle_editor_text`, `handle_editor_request`, `handle_editor_moved` | `contributes.editors` |
 | `restore_tab`, and the two of events and closing above | view tabs the plugin opened |
 | `handle_document_opened`, `_text`, `_visible`, `_action`, `_closed` | `contributes.decorations` |
+| `suggest`, `cancel_suggestion`, `handle_suggestion_outcome`, `_file_closed` | `contributes.suggestions` |
 | `discover_tests`, `run_tests`, `debug_test`, `cancel_test_run` | `contributes.tests` |
 | `discover_run_configurations` | `contributes.run` |
 | `start_profile`, `stop_profile` | `contributes.profilers` |
@@ -111,7 +112,7 @@ title = "Hello: Say Hello"
 
 A command is all this manifest contributes. What else there can be, each with its section
 below: views, custom editors, kinds of project, languages, language servers, debuggers, coding
-agents, run configurations, tests and decorations. A key the IDE does not know is refused, with its
+agents, run configurations, tests, decorations and suggestions while typing. A key the IDE does not know is refused, with its
 name, so a typo is found when the plugin is loaded.
 
 An icon is optional: `icon = "icon.svg"`, and `icon_dark` for another one in dark themes
@@ -952,8 +953,8 @@ grammar = "toml.wasm"
 highlights = "highlights.scm"
 ```
 
-Commands, views, custom editors, decorations, tests and run configurations need the plugin's
-code: a manifest that has any of them and no `entry` is refused.
+Commands, views, custom editors, decorations, suggestions, tests and run configurations need the
+plugin's code: a manifest that has any of them and no `entry` is refused.
 
 ## Language servers
 
@@ -1959,6 +1960,72 @@ A set has one text for a line: what is to stand beside another is in a set of it
 `decorations::clear(document, name)` takes a set
 away.
 
+## Suggestions while typing
+
+What to write next, shown dimmed at the cursor while the user writes: Tab accepts it, Cmd-Right its
+next word, Escape sends it away (`guest::suggestions`, from
+[`wit/suggestions.wit`](wit/suggestions.wit), decision-126).
+
+```toml
+capabilities = ["text"]      # needed: the plugin is given the text of what the user writes
+
+[contributes.suggestions]
+languages = ["rust"]         # optional: only in these, of this plugin or of any other;
+                             # without it, in every file
+```
+
+The capability is one the user is asked about when the plugin is installed. They read that the
+plugin is given that text and, if it has `process` or `network` too, that it can send it elsewhere.
+
+When the user stops typing for a moment the IDE calls `suggest(request)`, with the whole text, its
+version, the cursor and the language. The plugin answers with `give`, then or later. A source that
+finds its answer at once is only this:
+
+```rust,ignore
+fn suggest(request: SuggestionRequest) {
+    let line = request.text[..request.cursor as usize].rsplit('\n').next().unwrap_or_default();
+    let suggestion = (line.trim() == "fn main").then(|| Suggestion {
+        start: request.cursor,       // bytes of `request.text`, as UTF-8
+        end: request.cursor,
+        text: "() {\n    \n}".into(),
+    });
+    suggestions::give(request.id, suggestion.as_ref());
+}
+```
+
+- **One request at a time.** `cancel_suggestion(id)` says that an answer is no longer wanted, as
+  when the cursor went elsewhere, and work on it can stop. A new request ends the one before too.
+  Nothing has to be answered: an answer nobody waits for is dropped.
+- **Late answers.** The user writes on meanwhile. The offsets are always those of the text of the
+  request: the IDE takes off what was typed since, and drops the suggestion if it does not begin
+  that way.
+- **Ranges.** `start..end` is what `text` replaces. Only what is written at the cursor can be shown,
+  so the rest of it must be as it is there: `text` begins with what the range has before the
+  cursor and ends with what it has after it. A whole line again with something new at the cursor
+  is right; one that changes other text is dropped.
+- **What became of it.** `handle_suggestion_outcome(id, outcome)` says that it was `Shown`, that a
+  part of it was accepted (`AcceptedPart`, with how many bytes of `text` are written, from its
+  start), and once how it ended: `Accepted`, `Rejected` or `Gone`, which is nobody's opinion. One
+  given while the IDE took the request back is `Gone` too.
+- **Files.** The first request in a file is the first the plugin hears of it: a file that is only
+  read is not given. `file` is the same number in every window until
+  `handle_suggestion_file_closed(file)`, which comes after the end of what was suggested in it, and
+  another `version` is another text. The file can be outside the project, and on another machine if
+  the window works there: `path` and `root` are then paths of that machine.
+- **Several plugins.** All those for the language are asked, and the first suggestion that can be
+  shown is. The others are cancelled.
+
+The plugin is not asked while the user has them off (`suggestions.enabled`, for all or for a
+language, or `suggestions.paused`, which the command Toggle Suggestions While Typing changes), for
+files that usually hold secrets, as `.env`, or that `suggestions.exclude` names, nor for texts over
+a megabyte. It does not see the difference.
+
+A plugin that has a language server as its source runs it as a [process](#processes) and keeps it
+told from this alone: `didOpen` with the first request of a `file`, `didChange` with the whole
+text when `version` is another, `didClose` with `handle_suggestion_file_closed`. A cancel is a
+`$/cancelRequest`. The protocol counts lines and UTF-16 units, and this API bytes: the plugin
+converts them, with the `text` of the request.
+
 ## What a plugin can call
 
 `xm_plugin_api::guest` re-exports the host functions of the WIT package. In API 0.1:
@@ -1992,6 +2059,7 @@ away.
 | `tab::set_state(instance, state)` | Gives it the text it is restored from the next time the IDE starts, with `restore_tab` |
 | `decorations::set(document, version, name, set)` | Replaces one of the plugin's sets of decorations on an open document |
 | `decorations::clear(document, name)` | Takes one away |
+| `suggestions::give(request, suggestion)` | Answers what the plugin was asked with `suggest` |
 | `tests::set_items(root, items)` | Says what the tests of a project are |
 | `tests::report(run, test, result)` | Says how a test of a run is going or went |
 | `tests::output(run, text)` | Passes on what a run prints |

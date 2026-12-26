@@ -24904,7 +24904,11 @@ impl xm_project::Files for SlowFiles {
 }
 
 /// Makes the window work on files that are slow, whose writes take as long as `writes` say.
-fn use_slow_files(workspace: &Entity<Workspace>, writes: &[u64], cx: &mut gpui::VisualTestContext) {
+pub(crate) fn use_slow_files(
+    workspace: &Entity<Workspace>,
+    writes: &[u64],
+    cx: &mut gpui::VisualTestContext,
+) {
     let writes = writes.iter().copied().map(std::time::Duration::from_millis);
     let files = SlowFiles {
         executor: cx.executor(),
@@ -24919,8 +24923,22 @@ fn use_slow_files(workspace: &Entity<Workspace>, writes: &[u64], cx: &mut gpui::
     });
 }
 
+/// Makes the window work on files as those of another machine. Returns what loses the
+/// connection to it.
+pub(crate) fn use_files_elsewhere(
+    workspace: &Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let files = SlowFiles::elsewhere(cx.executor());
+    let lost = files.lost.clone();
+    workspace.update(cx, |workspace, _| {
+        workspace.set_files(std::sync::Arc::new(files))
+    });
+    lost
+}
+
 /// Lets `ms` milliseconds go by, in steps short enough for one request to follow another.
-fn pass_time(ms: u64, cx: &mut gpui::VisualTestContext) {
+pub(crate) fn pass_time(ms: u64, cx: &mut gpui::VisualTestContext) {
     for _ in 0..ms / 50 {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(50));

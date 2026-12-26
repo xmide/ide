@@ -234,6 +234,8 @@ pub struct Editor {
     /// What is proposed at the cursor, and how many rows of its own that had when the rows
     /// were last made. See `suggestion.rs`.
     pub(crate) suggestion: Option<crate::suggestion::Suggested>,
+    /// The version of the text that writing in this editor made last.
+    pub(crate) written_version: Option<u64>,
     pub(crate) suggested_rows: usize,
     /// What is selected: usually one selection, several with multiple cursors. A cursor is
     /// drawn at the head of each; one with nothing selected is just a cursor. The view
@@ -445,6 +447,7 @@ impl Editor {
             signature: crate::signature::SignatureHelp::default(),
             completion_triggers: Vec::new(),
             suggestion: None,
+            written_version: None,
             suggested_rows: 0,
             single_line: false,
             in_box: false,
@@ -1639,6 +1642,7 @@ impl Editor {
             .follow(&fitted, version, self.document_version);
         self.fill_with(&fitted, version);
         self.suggestion_after_edits(&before, &fitted, cx);
+        self.written_version = Some(self.document_version);
         if let Some(after) = after {
             self.selections = after;
         }

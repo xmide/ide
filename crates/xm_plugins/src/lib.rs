@@ -74,6 +74,7 @@ use xm_workspace::{
 mod agents;
 mod convert;
 mod manage;
+mod suggestions;
 mod view_panel;
 
 pub use manage::{InstallFromFolder, ReloadPlugins, install_from_folder, register_actions, reload};
@@ -1058,6 +1059,7 @@ impl Plugins {
                 register_projects(&manifest, cx);
                 register_languages(&manifest, &folder, cx);
                 register_decorator(&manifest, cx);
+                suggestions::register(&manifest, cx);
                 register_tests(&manifest, cx);
                 register_run(&manifest, cx);
                 register_profilers(&manifest, cx);
@@ -1336,6 +1338,15 @@ impl Plugins {
                 document,
                 error,
             } => eprintln!("xmide: [{plugin_id}] document {document} failed: {error}"),
+            PluginEvent::SuggestionGiven {
+                plugin_id,
+                request,
+                suggestion,
+            } => suggestions::given(plugin_id, request, suggestion, cx),
+            // As above: without suggestions the user only types it all.
+            PluginEvent::SuggestionCallFailed { plugin_id, error } => {
+                eprintln!("xmide: [{plugin_id}] suggestions failed: {error}");
+            }
             // What came of a profile is for the tab it was asked for (decision-92).
             PluginEvent::ProfileFinished {
                 plugin_id,
@@ -2590,6 +2601,9 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     agents::unregister(manifest, cx);
     if manifest.decorations.is_some() {
         xm_workspace::unregister_decorator(&manifest.id, cx);
+    }
+    if manifest.suggestions.is_some() {
+        xm_workspace::unregister_suggestions(&manifest.id, cx);
     }
     if manifest.tests.is_some() {
         cx.default_global::<Tests>().unregister_owner(&manifest.id);

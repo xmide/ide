@@ -125,6 +125,15 @@ pub mod decorations {
 }
 use decorations::{DecorationSet, DocumentId};
 
+/// What a plugin suggests to write next, while the user types (decision-126): the types of the
+/// `suggestions` interface.
+pub mod suggestions {
+    pub use super::bindings::xmide::plugin::suggestions::{
+        FileId, RequestId, Suggestion, SuggestionOutcome, SuggestionRequest,
+    };
+}
+use suggestions::Suggestion;
+
 /// What a canvas node of a view shows (decision-43): the types of the `drawing` interface.
 pub mod drawing {
     pub use super::bindings::xmide::plugin::drawing::{
@@ -334,6 +343,16 @@ pub trait HostHandler: Send + 'static {
     /// The plugin takes its set called `name` away from one of those documents. By default
     /// it is dropped.
     fn clear_decorations(&mut self, _plugin_id: &str, _document: DocumentId, _name: &str) {}
+
+    /// The plugin answers what it was asked with [`Plugin::suggest`]: once for each request,
+    /// and not after [`Plugin::cancel_suggestion`]. By default it is dropped.
+    fn give_suggestion(
+        &mut self,
+        _plugin_id: &str,
+        _request: suggestions::RequestId,
+        _suggestion: Option<Suggestion>,
+    ) {
+    }
 
     /// The plugin says what the tests of the project at `root` are, one it was asked about
     /// with [`Plugin::discover_tests`]: all of them, replacing what it said before. By
@@ -608,6 +627,8 @@ pub enum PluginError {
     },
     /// A document was opened for a plugin whose manifest decorates nothing.
     NoDecorations { plugin_id: String },
+    /// The plugin was asked for a suggestion in a file its manifest suggests nothing in.
+    NoSuggestions { plugin_id: String },
     /// The plugin was asked for the tests of a kind of project its manifest does not name
     /// in `contributes.tests`, or to run tests of a root it was not asked about: `place`
     /// is that kind, or that root.
@@ -671,6 +692,9 @@ impl fmt::Display for PluginError {
             Self::NoDecorations { plugin_id } => {
                 write!(f, "plugin {plugin_id} declares no decorations")
             }
+            Self::NoSuggestions { plugin_id } => {
+                write!(f, "plugin {plugin_id} declares no suggestions there")
+            }
             Self::NoTests { plugin_id, place } => {
                 write!(f, "plugin {plugin_id} finds no tests in {place}")
             }
@@ -717,6 +741,10 @@ struct State {
     tabs_opened: u64,
     /// The documents the plugin was told are open: those it may decorate.
     documents: HashSet<DocumentId>,
+    /// The suggestions the plugin was asked for and that are not over: whether it gave each.
+    suggestions: HashMap<suggestions::RequestId, bool>,
+    /// The files it was asked for them in.
+    suggestion_files: HashSet<suggestions::FileId>,
     /// The project roots the plugin was asked the tests of: those it may say them of.
     test_roots: HashSet<String>,
     /// The project roots the plugin was asked what can be run in.
@@ -1496,6 +1524,21 @@ impl bindings::xmide::plugin::tests::Host for State {
     }
 }
 
+/// An answer to what the plugin was not asked, or that is no longer wanted, is dropped here.
+impl bindings::xmide::plugin::suggestions::Host for State {
+    fn give(&mut self, request: suggestions::RequestId, suggestion: Option<Suggestion>) {
+        if self.suggestions.get(&request) != Some(&false) {
+            return;
+        }
+        match suggestion {
+            Some(_) => self.suggestions.insert(request, true),
+            None => self.suggestions.remove(&request),
+        };
+        self.handler
+            .give_suggestion(&self.plugin_id, request, suggestion);
+    }
+}
+
 /// Decorations for a document the plugin was not told is open, or was told is closed, are
 /// dropped here.
 impl bindings::xmide::plugin::decorations::Host for State {
@@ -1774,6 +1817,8 @@ impl PluginHost {
             editor_files: HashMap::new(),
             tabs_opened: 0,
             documents: HashSet::new(),
+            suggestions: HashMap::new(),
+            suggestion_files: HashSet::new(),
             open_folders: Vec::new(),
             lent_folders: Vec::new(),
             test_roots: HashSet::new(),
@@ -2789,6 +2834,83 @@ impl Plugin {
     ) -> Result<(), PluginError> {
         match self.store.data().documents.contains(&document) {
             true => self.call(call),
+            false => Ok(()),
+        }
+    }
+
+    /// Asks the plugin what to write next where the user is writing. It answers, now or later,
+    /// with [`HostHandler::give_suggestion`].
+    ///
+    /// # Errors
+    /// [`PluginError::NoSuggestions`] for a file its manifest suggests nothing in (the plugin is
+    /// not called); otherwise as [`Plugin::editor_event`].
+    pub fn suggest(&mut self, request: &suggestions::SuggestionRequest) -> Result<(), PluginError> {
+        let declared = self.manifest.suggestions.as_ref();
+        if !declared.is_some_and(|it| it.suggests_in(request.language.as_deref())) {
+            let plugin_id = self.manifest.id.clone();
+            return Err(PluginError::NoSuggestions { plugin_id });
+        }
+        let state = self.store.data_mut();
+        // One at a time: what it still says of the one before is dropped.
+        state.suggestions.retain(|_, given| *given);
+        state.suggestions.insert(request.id, false);
+        state.suggestion_files.insert(request.file);
+        self.call(|exports, store| exports.call_suggest(store, request))
+    }
+
+    /// Tells the plugin that the answer to a request is no longer wanted. If it gave a
+    /// suggestion already, which is still on its way, it is told that this is gone. Does
+    /// nothing for a request that is over, or was not made.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn cancel_suggestion(
+        &mut self,
+        request: suggestions::RequestId,
+    ) -> Result<(), PluginError> {
+        let gone = suggestions::SuggestionOutcome::Gone;
+        match self.store.data_mut().suggestions.remove(&request) {
+            Some(false) => {
+                self.call(|exports, store| exports.call_cancel_suggestion(store, request))
+            }
+            Some(true) => self.call(|exports, store| {
+                exports.call_handle_suggestion_outcome(store, request, gone)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Tells the plugin what became of the suggestion it gave for `request`. Does nothing for
+    /// one that is over.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn suggestion_outcome(
+        &mut self,
+        request: suggestions::RequestId,
+        outcome: suggestions::SuggestionOutcome,
+    ) -> Result<(), PluginError> {
+        use suggestions::SuggestionOutcome::{AcceptedPart, Shown};
+        let state = self.store.data_mut();
+        if state.suggestions.get(&request) != Some(&true) {
+            return Ok(());
+        }
+        if !matches!(outcome, Shown | AcceptedPart(_)) {
+            state.suggestions.remove(&request);
+        }
+        self.call(|exports, store| exports.call_handle_suggestion_outcome(store, request, outcome))
+    }
+
+    /// Tells the plugin that it is asked no more about a file. Does nothing for one it was not
+    /// asked about.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub fn suggestion_file_closed(&mut self, file: suggestions::FileId) -> Result<(), PluginError> {
+        match self.store.data_mut().suggestion_files.remove(&file) {
+            true => {
+                self.call(|exports, store| exports.call_handle_suggestion_file_closed(store, file))
+            }
             false => Ok(()),
         }
     }

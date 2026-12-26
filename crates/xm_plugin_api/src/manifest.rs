@@ -11,7 +11,7 @@
 //!                              # kinds of project, languages, language servers, debuggers
 //!                              # and agents (decision-57)
 //! capabilities = ["process"]   # optional: what it may do beyond the API ("fs", "process",
-//!                              # "network")
+//!                              # "network"), or be given ("text": what the user writes)
 //! icon = "icon.svg"            # optional: a square .svg or .png inside the plugin's folder
 //!                              # (decision-40)
 //! icon_dark = "icon-dark.svg"  # optional, only with an icon: the one for dark themes
@@ -184,6 +184,11 @@
 //! languages = ["rust"]         # ids of languages, of this plugin or of any other
 //! patterns = ["*.lock"]        # file names, as for an editor
 //!
+//! [contributes.suggestions]    # optional, once: the plugin suggests what to write next, while
+//!                              # the user writes (decision-126); needs the capability "text"
+//! languages = ["rust"]         # optional: only in these, of this plugin or of any other;
+//!                              # without it, in every file
+//!
 //! [contributes.tests]          # optional, once: the plugin finds and runs the tests of
 //!                              # some projects (decision-35)
 //! projects = ["cargo"]         # the project kinds, declared above, in whose roots it does
@@ -283,8 +288,10 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 mod agents;
+mod suggestions;
 
 pub use agents::{AgentAdapterContribution, AgentContribution};
+pub use suggestions::SuggestionsContribution;
 
 /// The name of the manifest file in a plugin's folder.
 pub const MANIFEST_FILE: &str = "xmide-plugin.toml";
@@ -302,6 +309,8 @@ pub enum Capability {
     Process,
     /// Make network requests through the host.
     Network,
+    /// Be given the text of the files the user writes in, while they write.
+    Text,
 }
 
 impl Capability {
@@ -310,6 +319,7 @@ impl Capability {
             "fs" => Some(Self::Fs),
             "process" => Some(Self::Process),
             "network" => Some(Self::Network),
+            "text" => Some(Self::Text),
             _ => None,
         }
     }
@@ -1297,6 +1307,7 @@ pub struct Manifest {
     pub debuggers: Vec<DebuggerContribution>,
     pub agents: Vec<AgentContribution>,
     pub decorations: Option<DecorationsContribution>,
+    pub suggestions: Option<SuggestionsContribution>,
     pub tests: Option<TestsContribution>,
     pub run: Option<RunContribution>,
     pub profilers: Vec<ProfilerContribution>,
@@ -1364,6 +1375,7 @@ struct RawContributions {
     #[serde(default)]
     agents: Vec<agents::RawAgent>,
     decorations: Option<RawDecorations>,
+    suggestions: Option<suggestions::RawSuggestions>,
     tests: Option<RawTests>,
     run: Option<RawRun>,
     #[serde(default)]
@@ -2234,7 +2246,7 @@ impl Manifest {
         for (index, name) in raw.capabilities.iter().enumerate() {
             let field = format!("capabilities[{index}]");
             let Some(capability) = Capability::parse(name) else {
-                let message = format!("'{name}' is not a capability: fs, process or network");
+                let message = format!("'{name}' is not a capability: fs, process, network or text");
                 return Err(invalid(field, message));
             };
             if capabilities.contains(&capability) {
@@ -2594,6 +2606,11 @@ impl Manifest {
             None => None,
         };
 
+        let suggestions = raw.contributes.suggestions;
+        let suggestions = suggestions
+            .map(|raw| suggestions::check_suggestions(raw, &capabilities))
+            .transpose()?;
+
         let tests = match raw.contributes.tests {
             Some(raw) => {
                 let declared = projects.iter().map(|kind| &kind.id);
@@ -2732,6 +2749,7 @@ impl Manifest {
                 ("views", !views.is_empty()),
                 ("editors", !editors.is_empty()),
                 ("decorations", decorations.is_some()),
+                ("suggestions", suggestions.is_some()),
                 ("tests", tests.is_some()),
                 ("run", run.is_some()),
                 ("scm", scm.is_some()),
@@ -2761,6 +2779,7 @@ impl Manifest {
             debuggers,
             agents,
             decorations,
+            suggestions,
             tests,
             run,
             profilers,
@@ -3986,7 +4005,7 @@ entry = "tiny.wasm"
         let error = Manifest::parse(&changed("\"network\"]", "\"gpu\"]")).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "xmide-plugin.toml: capabilities[1]: 'gpu' is not a capability: fs, process or network"
+            "xmide-plugin.toml: capabilities[1]: 'gpu' is not a capability: fs, process, network or text"
         );
     }
 

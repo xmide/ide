@@ -41,6 +41,7 @@ use scm::{
     ActionRun, ActionTarget, HistoryQuery, HistoryRequest, HistoryTarget, NamesRequest,
     RepositoryChanges, RepositoryId, SetEvent, VersionRequest,
 };
+use suggestions::{FileId, SuggestionOutcome, SuggestionRequest};
 use tests::RunId;
 use view::{Event, Node, NodeKind, Tree};
 
@@ -144,6 +145,21 @@ pub trait Plugin {
 
     /// A file the plugin decorates is not open any more.
     fn handle_document_closed(document: DocumentId) {}
+
+    /// What to write next at the cursor of a text the user is writing. It is said with
+    /// [`give`](suggestions::give), now or later. By default there is nothing to suggest.
+    fn suggest(request: SuggestionRequest) {
+        suggestions::give(request.id, None);
+    }
+
+    /// The answer to such a request is no longer wanted.
+    fn cancel_suggestion(request: suggestions::RequestId) {}
+
+    /// What became of the suggestion given for a request.
+    fn handle_suggestion_outcome(request: suggestions::RequestId, outcome: SuggestionOutcome) {}
+
+    /// The plugin is asked no more about a file: its text can be forgotten.
+    fn handle_suggestion_file_closed(file: FileId) {}
 
     /// Asks for the tests of the project at `root`, of the kind `project`. They are given with
     /// [`set_items`](tests::set_items), now or later.
@@ -362,6 +378,22 @@ impl<P: Plugin> bindings::Guest for P {
         <P as Plugin>::handle_document_closed(document)
     }
 
+    fn suggest(request: SuggestionRequest) {
+        <P as Plugin>::suggest(request)
+    }
+
+    fn cancel_suggestion(request: suggestions::RequestId) {
+        <P as Plugin>::cancel_suggestion(request)
+    }
+
+    fn handle_suggestion_outcome(request: suggestions::RequestId, outcome: SuggestionOutcome) {
+        <P as Plugin>::handle_suggestion_outcome(request, outcome)
+    }
+
+    fn handle_suggestion_file_closed(file: FileId) {
+        <P as Plugin>::handle_suggestion_file_closed(file)
+    }
+
     fn discover_tests(root: String, project: String) {
         <P as Plugin>::discover_tests(root, project)
     }
@@ -530,6 +562,13 @@ pub mod decorations {
     pub use super::bindings::xmide::plugin::decorations::{
         Color, DecorationSet, DocumentId, GutterMarker, InlineText, LineText, MarkerIcon,
         RangeDecoration, RangeStyle, ThemeColor, clear, set,
+    };
+}
+
+/// What to write next, suggested while the user types: the `suggestions` interface.
+pub mod suggestions {
+    pub use super::bindings::xmide::plugin::suggestions::{
+        FileId, RequestId, Suggestion, SuggestionOutcome, SuggestionRequest, give,
     };
 }
 

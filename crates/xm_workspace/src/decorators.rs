@@ -353,6 +353,8 @@ impl Workspace {
     /// screen of those where they changed. Called after every edit, when a file is opened,
     /// and every moment with the project's upkeep, which is what notices scrolling.
     pub(crate) fn sync_decorators(&mut self, cx: &mut Context<Self>) {
+        // The files of the sources of suggestions are closed at the same moments.
+        self.sync_suggestion_files(cx);
         let registry = cx.default_global::<DecoratorRegistry>();
         let decorators = registry.decorators.iter();
         let decorators: Vec<(Arc<str>, Decorates, Tell)> = decorators
@@ -496,6 +498,7 @@ impl Workspace {
 
     /// The window is closing: its documents are closed for their decorators.
     pub(crate) fn close_decorated(&mut self, cx: &mut Context<Self>) {
+        self.close_suggestion_files(cx);
         for open in std::mem::take(&mut self.decorated) {
             close_document(&open.owner, open.id, cx);
             let registry = cx.default_global::<DecoratorRegistry>();

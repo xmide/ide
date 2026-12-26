@@ -30,6 +30,7 @@ use crate::{
         HistoryRequest, HistoryTarget, ItemList, NamesRequest, Repository, RepositoryChanges,
         RepositoryId, SetEvent, VersionRequest,
     },
+    suggestions::{FileId, RequestId, Suggestion, SuggestionOutcome, SuggestionRequest},
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
 };
@@ -216,6 +217,16 @@ pub enum PluginEvent {
         document: DocumentId,
         error: String,
     },
+    /// What a plugin suggests to write for a request made with [`PluginRuntime::suggest`], or
+    /// that it suggests nothing.
+    SuggestionGiven {
+        plugin_id: String,
+        request: RequestId,
+        suggestion: Option<Suggestion>,
+    },
+    /// A plugin failed when it was asked for a suggestion, or told something of one. Said once:
+    /// what follows is not delivered to it.
+    SuggestionCallFailed { plugin_id: String, error: String },
     /// A plugin said what the tests of the project at `root` are, one it was asked about
     /// with [`PluginRuntime::discover_tests`]: all of them, replacing what it said before.
     TestItemsSet {
@@ -658,6 +669,19 @@ impl HostHandler for Forward {
         });
     }
 
+    fn give_suggestion(
+        &mut self,
+        plugin_id: &str,
+        request: RequestId,
+        suggestion: Option<Suggestion>,
+    ) {
+        (self.emit)(PluginEvent::SuggestionGiven {
+            plugin_id: plugin_id.into(),
+            request,
+            suggestion,
+        });
+    }
+
     fn set_test_items(&mut self, plugin_id: &str, root: &str, items: Vec<TestItem>) {
         (self.emit)(PluginEvent::TestItemsSet {
             plugin_id: plugin_id.into(),
@@ -1008,6 +1032,14 @@ enum DocumentCall {
     Closed,
 }
 
+/// What a plugin is asked and told of what it suggests to write.
+enum SuggestionCall {
+    Ask(Box<SuggestionRequest>),
+    Cancel(RequestId),
+    Outcome(RequestId, SuggestionOutcome),
+    FileClosed(FileId),
+}
+
 enum Request {
     Load {
         folder: PathBuf,
@@ -1060,6 +1092,10 @@ enum Request {
         plugin_id: String,
         document: DocumentId,
         call: DocumentCall,
+    },
+    Suggestion {
+        plugin_id: String,
+        call: SuggestionCall,
     },
     Tests {
         plugin_id: String,
@@ -1239,7 +1275,8 @@ impl Request {
     /// about the tests of a root while a later one for that root waits (decision-35), or
     /// about what can be run in it (decision-36). And for a move of the pointer followed by
     /// another one on the same canvas, with nothing else the pointer did between them
-    /// (decision-44).
+    /// (decision-44). A request for a suggestion is outdated by any later one to the plugin, or
+    /// by its own cancel (decision-126).
     fn is_outdated_by(&self, waiting: &VecDeque<Request>) -> bool {
         if let Some((canvas, action)) = self.pointer() {
             let mut later = waiting.iter().filter_map(Request::pointer);
@@ -1270,6 +1307,23 @@ impl Request {
                     plugin_id: its,
                     call: TestsCall::Discover { root: of, .. },
                 } => its == plugin_id && of == root,
+                _ => false,
+            });
+        }
+        if let Request::Suggestion {
+            plugin_id,
+            call: SuggestionCall::Ask(asked),
+        } = self
+        {
+            return waiting.iter().any(|later| match later {
+                Request::Suggestion {
+                    plugin_id: its,
+                    call,
+                } if its == plugin_id => match call {
+                    SuggestionCall::Ask(_) => true,
+                    SuggestionCall::Cancel(request) => *request == asked.id,
+                    _ => false,
+                },
                 _ => false,
             });
         }
@@ -1598,6 +1652,42 @@ impl PluginRuntime {
         let _ = self.requests.send(Request::Document {
             plugin_id: plugin_id.into(),
             document,
+            call,
+        });
+    }
+
+    /// Asks the plugin what to write next, in a file of those its manifest's
+    /// `contributes.suggestions` names. The answer arrives as [`PluginEvent::SuggestionGiven`];
+    /// a failure of this call or of the three below as [`PluginEvent::SuggestionCallFailed`].
+    /// A request still waiting when a later one is made, or it is cancelled, is never delivered.
+    pub fn suggest(&self, plugin_id: &str, request: SuggestionRequest) {
+        self.suggestion(plugin_id, SuggestionCall::Ask(Box::new(request)));
+    }
+
+    /// Tells the plugin that the answer to a request is no longer wanted: see
+    /// [`Plugin::cancel_suggestion`](crate::Plugin::cancel_suggestion).
+    pub fn cancel_suggestion(&self, plugin_id: &str, request: RequestId) {
+        self.suggestion(plugin_id, SuggestionCall::Cancel(request));
+    }
+
+    /// Tells the plugin what became of the suggestion it gave for a request.
+    pub fn suggestion_outcome(
+        &self,
+        plugin_id: &str,
+        request: RequestId,
+        outcome: SuggestionOutcome,
+    ) {
+        self.suggestion(plugin_id, SuggestionCall::Outcome(request, outcome));
+    }
+
+    /// Tells the plugin that it is asked no more about a file.
+    pub fn close_suggestion_file(&self, plugin_id: &str, file: FileId) {
+        self.suggestion(plugin_id, SuggestionCall::FileClosed(file));
+    }
+
+    fn suggestion(&self, plugin_id: &str, call: SuggestionCall) {
+        let _ = self.requests.send(Request::Suggestion {
+            plugin_id: plugin_id.into(),
             call,
         });
     }
@@ -2207,6 +2297,26 @@ impl Plugins {
                         document,
                         error,
                     });
+                }
+            }
+            Request::Suggestion { plugin_id, call } => {
+                // One that failed, or is gone, is asked at every pause: that is no news.
+                let running = self.running.get_mut(&plugin_id);
+                let Some(running) = running.filter(|it| !it.plugin.is_failed()) else {
+                    return;
+                };
+                let plugin = &mut running.plugin;
+                let result = match call {
+                    SuggestionCall::Ask(request) => plugin.suggest(&request),
+                    SuggestionCall::Cancel(request) => plugin.cancel_suggestion(request),
+                    SuggestionCall::Outcome(request, outcome) => {
+                        plugin.suggestion_outcome(request, outcome)
+                    }
+                    SuggestionCall::FileClosed(file) => plugin.suggestion_file_closed(file),
+                };
+                if let Err(error) = result {
+                    let error = error.to_string();
+                    (self.emit)(PluginEvent::SuggestionCallFailed { plugin_id, error });
                 }
             }
             Request::Tests { plugin_id, call } => {

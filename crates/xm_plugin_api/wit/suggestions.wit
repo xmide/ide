@@ -1,0 +1,75 @@
+/// Suggestions: text the plugin proposes to write at the cursor while the user types, shown
+/// dimmed there until the user accepts it.
+///
+/// The manifest's `contributes.suggestions` says in which languages, and needs the capability
+/// `text`: the plugin is given what the user writes. The IDE decides when to ask, after a pause
+/// in typing, with `suggest` of the `plugin` world, and the plugin answers with `give` here,
+/// then or later. The user goes on writing meanwhile. An answer for a text that has changed
+/// since is brought up to date by the IDE: it is shown if what was typed is how it begins, and
+/// dropped if not.
+interface suggestions {
+    /// Names one question to the plugin, and the suggestion given for it. Chosen by the IDE
+    /// and never reused while the plugin runs. A later question has a greater one.
+    type request-id = u64;
+
+    /// Identifies a file the plugin was asked about: its text, whatever windows show it, until
+    /// `handle-suggestion-file-closed`. Never reused while the plugin runs.
+    type file-id = u64;
+
+    /// What the plugin is asked: what to write at a place of a text.
+    record suggestion-request {
+        id: request-id,
+        file: file-id,
+        /// On the machine the window works on, which can be another one than the plugin runs on.
+        /// The file need not be in a folder of the project.
+        path: string,
+        /// The id of its language, if a plugin declares one for it.
+        language: option<string>,
+        /// The folder of the project it is in, if it is in one.
+        root: option<string>,
+        /// Greater for each text of the file that the plugin is given. The same number is the
+        /// same text.
+        version: u64,
+        /// The whole text, as it is in the editor.
+        text: string,
+        /// Where the cursor is: a byte offset into `text`, as UTF-8.
+        cursor: u32,
+        /// How many columns a tab takes, or a level of indentation where it is of spaces.
+        tab-size: u32,
+        /// Whether that is how the file is indented.
+        insert-spaces: bool,
+    }
+
+    /// Bytes `start..end` of the text of the request, as UTF-8, replaced by `text`, of one or
+    /// several lines with any line breaks: those of the file are written.
+    ///
+    /// Only what is written at the cursor is shown. So the cursor must be in the range, or at
+    /// an end of it, and `text` must begin with what the range has before the cursor and end
+    /// with what it has after it. Any other is dropped.
+    record suggestion {
+        start: u32,
+        end: u32,
+        text: string,
+    }
+
+    /// What became of a suggestion.
+    variant suggestion-outcome {
+        /// The user has it before their eyes. Told once at most.
+        shown,
+        /// The user accepted a part of it, and the rest is still shown. With how many bytes of
+        /// its `text` are written by now, counted from its beginning, with what was there or
+        /// typed.
+        accepted-part(u32),
+        /// The user accepted it, or the last part of it.
+        accepted,
+        /// The user sent it away, or wrote something else.
+        rejected,
+        /// It ended without the user saying what they think of it, or was never shown: it did
+        /// not fit the text any more, the cursor went elsewhere, or the user typed all of it.
+        gone,
+    }
+
+    /// Answers a request, once: with a suggestion or with none. Dropped if the request was
+    /// taken back with `cancel-suggestion` or is answered already.
+    give: func(request: request-id, suggestion: option<suggestion>);
+}

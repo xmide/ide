@@ -59,6 +59,17 @@ pub fn fixture_folder_of(name: &str, wasm: &str) -> PathBuf {
     folder
 }
 
+/// A plugin folder called `name` with the fixture as one that gives suggestions in greeting
+/// cards.
+pub fn suggesting_folder(name: &str) -> PathBuf {
+    let manifest = fs::read_to_string(fixture_folder().join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replacen("entry =", "capabilities = [\"text\"]\nentry =", 1);
+    let suggestions = "\n[contributes.suggestions]\nlanguages = [\"greeting\"]\n";
+    let folder = folder_with_manifest(name, &(manifest + suggestions));
+    fs::copy(fixture_folder().join(WASM), folder.join(WASM)).unwrap();
+    folder
+}
+
 /// A plugin folder holding the example plugin (`examples/counter-plugin`) as its guide says
 /// to build it: its manifest, and its release component where the manifest expects it.
 pub fn example_folder() -> PathBuf {

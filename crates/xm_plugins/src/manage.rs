@@ -1,6 +1,7 @@
 //! Installing a plugin from a folder and reloading the plugins, while the IDE runs.
 
 use std::{
+    borrow::Cow,
     fs,
     path::{Path, PathBuf},
 };
@@ -200,13 +201,25 @@ fn check_plugin(
     })
 }
 
-/// What a capability lets a plugin do, for the user.
-fn in_words(capability: Capability) -> &'static str {
-    match capability {
+/// What a capability lets the plugin of `manifest` do, for the user.
+fn in_words(capability: Capability, manifest: &Manifest) -> Cow<'static, str> {
+    let words = match capability {
         Capability::Fs => "Read and change files outside the folders you open",
         Capability::Process => "Run programs, which can do all that you can on this computer",
         Capability::Network => "Use the network",
-    }
+        Capability::Text => {
+            let given = "Be given the text of the files you write in, to suggest what comes next";
+            let has = |capability| manifest.capabilities.contains(&capability);
+            let also = match (has(Capability::Process), has(Capability::Network)) {
+                (true, true) => "runs programs and uses the network",
+                (true, false) => "runs programs",
+                (false, true) => "uses the network",
+                (false, false) => return given.into(),
+            };
+            return format!("{given}. It also {also}, so it can send that text elsewhere").into();
+        }
+    };
+    words.into()
 }
 
 /// The name of a plugin as it is put in the question: on one line and not long, so that a name
@@ -234,7 +247,17 @@ async fn allowed(plugin: &CheckedPlugin, cx: &mut AsyncApp) -> Result<bool, Stri
         true => (format!("Update '{name}'?"), "now also asks to", "Update"),
         false => (format!("Install '{name}'?"), "asks to", "Install"),
     };
-    let asked: Vec<_> = plugin.asks_for.iter().map(|it| in_words(*it)).collect();
+    let mut asks_for = plugin.asks_for.clone();
+    // Allowed before, but what is new can send it.
+    let can_send = |it: &Capability| matches!(it, Capability::Process | Capability::Network);
+    let has_text = plugin.manifest.capabilities.contains(&Capability::Text);
+    if has_text && asks_for.iter().any(can_send) && !asks_for.contains(&Capability::Text) {
+        asks_for.push(Capability::Text);
+    }
+    let asked: Vec<_> = asks_for
+        .iter()
+        .map(|it| in_words(*it, &plugin.manifest))
+        .collect();
     let detail = format!("The plugin {id} {what}:\n\n• {}", asked.join("\n• "));
     let answer = cx
         .update(|cx| {
@@ -377,6 +400,30 @@ highlights = "queries/highlights.scm"
         assert_eq!(in_question("Tools'?\n\nIt is  safe"), "Tools'? It is safe");
         let long = in_question(&"é".repeat(61));
         assert_eq!(long, format!("{}…", "é".repeat(60)));
+    }
+
+    #[test]
+    fn who_is_given_text_is_said_with_what_can_send_it() {
+        let words = |capabilities: &str| {
+            let manifest = format!(
+                "id = \"acme.tools\"\nname = \"Tools\"\nversion = \"0.1.0\"\n\
+                 api_version = \"0.1\"\ncapabilities = [\"text\"{capabilities}]\n"
+            );
+            in_words(Capability::Text, &Manifest::parse(&manifest).unwrap()).into_owned()
+        };
+        assert!(words("").ends_with("to suggest what comes next"));
+        assert!(words(", \"fs\"").ends_with("to suggest what comes next"));
+        for (capabilities, also) in [
+            (", \"process\"", "runs programs"),
+            (", \"network\"", "uses the network"),
+            (
+                ", \"process\", \"network\"",
+                "runs programs and uses the network",
+            ),
+        ] {
+            let end = format!(". It also {also}, so it can send that text elsewhere");
+            assert!(words(capabilities).ends_with(&end), "{capabilities}");
+        }
     }
 
     #[test]

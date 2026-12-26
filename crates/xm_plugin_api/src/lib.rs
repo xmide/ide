@@ -23,5 +23,6 @@ pub use manifest::{
     LanguageServerContribution, LaunchFields, MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest,
     ManifestError, PROBLEM_PARTS, ProblemSeverity, ProblemsContribution, ProfileMeasure,
     ProfilerContribution, ProjectContribution, ScmAction, ScmActionOn, ScmContribution, ScmName,
-    SettingContribution, SettingKind, SettingValue, ViewButton, ViewContribution, ViewLocation,
+    SettingContribution, SettingKind, SettingValue, SuggestionsContribution, ViewButton,
+    ViewContribution, ViewLocation,
 };

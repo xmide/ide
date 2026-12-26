@@ -5,7 +5,7 @@
 //! Three commands open such a card in a tab of its own, go to it and close it.
 //! The same editor declared with `text = true` shows the card's text and signs it by editing.
 //! One command asks the user a question in a notification with buttons; two more show work
-//! in progress, which the user can cancel.
+//! in progress, which the user can cancel. While a greeting is written it suggests its end.
 
 use std::sync::Mutex;
 
@@ -32,6 +32,7 @@ use xm_plugin_api::guest::{
         HistoryRequest, HistoryTarget, LineCounts, NameKind, NamesRequest, Repository, RepositoryChanges,
         RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch, VersionRequest,
     },
+    suggestions::{self, FileId, Suggestion, SuggestionOutcome, SuggestionRequest},
     tab,
     tests::{self, TestItem, TestResult, TestState},
     view::{
@@ -1295,6 +1296,44 @@ echo "${#name} and ${#word}""#;
     fn handle_document_closed(document: DocumentId) {
         decorations::clear(document, "card");
         guest::log(LogLevel::Debug, &format!("document {document} closed"));
+    }
+
+    /// Suggests the end of the line for one that begins as "Dear", with the line in place of
+    /// what it has, as many sources do; nothing for any other. For "Later" it does not answer. The
+    /// manifest of most tests does not contribute this.
+    fn suggest(request: SuggestionRequest) {
+        let SuggestionRequest { id, file, version, language, .. } = &request;
+        let cursor = request.cursor as usize;
+        let start = request.text[..cursor].rfind('\n').map_or(0, |at| at + 1);
+        let line = &request.text[start..cursor];
+        let message = format!("suggest {id} in {file} v{version} ({language:?}) after {line:?}");
+        guest::log(LogLevel::Debug, &message);
+        let text = match line {
+            _ if line.starts_with("Later") => return,
+            _ if line.len() < 2 => None,
+            _ => ["Dear friend,\nhow are you?"].iter().find(|it| it.starts_with(line)),
+        };
+        let suggestion = text.map(|text| Suggestion {
+            start: start as u32,
+            end: request.cursor,
+            text: text.to_string(),
+        });
+        suggestions::give(request.id, suggestion.as_ref());
+        // Said already: this one is dropped.
+        suggestions::give(request.id, None);
+    }
+
+    fn cancel_suggestion(request: suggestions::RequestId) {
+        guest::log(LogLevel::Debug, &format!("suggestion {request} is not wanted"));
+        suggestions::give(request, None);
+    }
+
+    fn handle_suggestion_outcome(request: suggestions::RequestId, outcome: SuggestionOutcome) {
+        guest::log(LogLevel::Debug, &format!("suggestion {request}: {outcome:?}"));
+    }
+
+    fn handle_suggestion_file_closed(file: FileId) {
+        guest::log(LogLevel::Debug, &format!("no more suggestions in {file}"));
     }
 
     /// A project of cards has a deck with two tests, written in its `cards.toml`.

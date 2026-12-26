@@ -3,6 +3,7 @@ name = "Quiet"
 version = "0.1.0"
 api_version = "0.1"
 entry = "quiet_plugin.wasm"
+capabilities = ["text"]
 
 [[contributes.commands]]
 id = "do"
@@ -28,6 +29,8 @@ patterns = ["*.quiet"]
 
 [contributes.decorations]
 languages = ["quiet"]
+
+[contributes.suggestions]
 
 [contributes.tests]
 projects = ["quiet"]

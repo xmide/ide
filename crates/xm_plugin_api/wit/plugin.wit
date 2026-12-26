@@ -164,6 +164,7 @@ world plugin {
     use scm.{action-run, action-target, history-query, history-request, names-request, history-target, repository-changes, repository-id, version-request, set-event};
     use language-servers.{command-outcome};
     use profiling.{profile-id, profile-request};
+    use suggestions.{request-id, file-id, suggestion-request, suggestion-outcome};
 
     import host;
     import process;
@@ -177,6 +178,7 @@ world plugin {
     import files;
     import scm;
     import questions;
+    import suggestions;
 
     /// Called once, after the component is loaded and before anything else.
     export activate: func();
@@ -275,6 +277,30 @@ world plugin {
     /// Tells the plugin that a document it decorates is closed: the last call for it. Its
     /// decorations are gone.
     export handle-document-closed: func(document: document-id);
+
+    /// Asks the plugin what to write next where the user is writing: in a file of one of the
+    /// languages the manifest's `contributes.suggestions` names, after a pause in typing. It
+    /// answers with `give` of the `suggestions` interface, now or later. There is one request
+    /// at a time: a new one takes the place of the one before, also without a
+    /// `cancel-suggestion`, if the plugin was busy and had not been given that.
+    ///
+    /// No other call has the text: a file is new to the plugin with its first request, and a
+    /// text with another `version` is what changed since the last one.
+    export suggest: func(request: suggestion-request);
+
+    /// The answer to a request is no longer wanted, and one that comes is dropped: work on it
+    /// can stop. Never called for a request that is answered.
+    export cancel-suggestion: func(request: request-id);
+
+    /// Tells the plugin what became of the suggestion it gave for `request`. Every one ends
+    /// once, with `accepted`, `rejected` or `gone`: also one that was given while the IDE took
+    /// the request back, and before `handle-suggestion-file-closed` for its file.
+    export handle-suggestion-outcome: func(request: request-id, outcome: suggestion-outcome);
+
+    /// The plugin is asked no more about a file, and can forget its text: it was closed or
+    /// renamed, or the user turned suggestions off for it. If it is asked again later, that is
+    /// another `file-id`.
+    export handle-suggestion-file-closed: func(file: file-id);
 
         /// Asks the plugin what the tests of a project are: `root` is the folder of a project
     /// root in the open folder, of the kind `project`, one of those the manifest's

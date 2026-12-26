@@ -77,6 +77,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-document-visible",
             "handle-document-action",
             "handle-document-closed",
+            "suggest",
+            "cancel-suggestion",
+            "handle-suggestion-outcome",
+            "handle-suggestion-file-closed",
             "discover-tests",
             "run-tests",
             "debug-test",
@@ -138,6 +142,10 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "move-to-bin"
         ]
     );
+
+    let suggestions = &resolve.interfaces[package.interfaces["suggestions"]];
+    let functions: Vec<&str> = suggestions.functions.keys().map(String::as_str).collect();
+    assert_eq!(functions, ["give"]);
 
     let questions = &resolve.interfaces[package.interfaces["questions"]];
     let functions: Vec<&str> = questions.functions.keys().map(String::as_str).collect();

@@ -113,6 +113,9 @@ impl Workspace {
         };
         let compares = differs.is_some() || self.active_changes_page(cx).is_some();
         let root = on::<ToggleDiffColumns>(root, compares, columns, cx);
+        let suggests = self.has_suggestion_sources(cx);
+        let toggle: Act = |it, _, cx| it.toggle_suggestions(cx);
+        let root = on::<ToggleSuggestions>(root, suggests, toggle, cx);
         let changed = self.active_editor(cx);
         let changed = changed.is_some_and(|editor| {
             let document = editor.read(cx).document().read(cx);

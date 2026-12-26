@@ -23,6 +23,7 @@ use xm_plugin_host::{
     scm::{
         FileState, HistoryQuery, NameKind, RepositoryChanges, RepositoryKind, SetEvent, SetSwitch,
     },
+    suggestions::{SuggestionOutcome, SuggestionRequest},
     tests::TestState,
     view,
 };
@@ -1168,6 +1169,76 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
             ..
         }
     ));
+}
+
+#[test]
+fn of_the_requests_for_suggestions_that_wait_only_the_last_is_delivered() {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-suggestions");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    fs::create_dir_all(&plugins_dir).unwrap();
+    let from = common::suggesting_folder("runtime-suggesting");
+    fs::rename(from, plugins_dir.join("hello")).unwrap();
+    let (sender, events) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let runtime = PluginRuntime::start(plugins_dir, move |event| {
+        // Kept busy by the first request.
+        let busy = matches!(&event, PluginEvent::SuggestionGiven { request: 1, .. });
+        sender.send((event, String::from("xm-plugins"))).unwrap();
+        if busy {
+            held.lock().unwrap().recv().unwrap();
+        }
+    })
+    .unwrap();
+    while !matches!(next(&events), PluginEvent::Ready) {}
+    let ask = |id, text: &str| {
+        let request = SuggestionRequest {
+            id,
+            file: 7,
+            path: "/cards/wishes.greeting".into(),
+            language: Some("greeting".into()),
+            root: None,
+            version: id,
+            text: text.into(),
+            cursor: text.len() as u32,
+            tab_size: 4,
+            insert_spaces: true,
+        };
+        runtime.suggest("xmide.hello", request);
+    };
+    ask(1, "Dea");
+    loop {
+        if let PluginEvent::SuggestionGiven {
+            request,
+            suggestion,
+            ..
+        } = next(&events)
+        {
+            assert_eq!((request, suggestion.unwrap().end), (1, 3));
+            break;
+        }
+    }
+    ask(2, "Dear");
+    ask(3, "Dear ");
+    ask(4, "Dear f");
+    runtime.cancel_suggestion("xmide.hello", 4);
+    runtime.suggestion_outcome("xmide.hello", 1, SuggestionOutcome::Rejected);
+    runtime.close_suggestion_file("xmide.hello", 7);
+    // One that is not there is not an error: it was unloaded meanwhile.
+    runtime.cancel_suggestion("xmide.twin", 1);
+    release.send(()).unwrap();
+    ask(5, "Later");
+    for expected in [
+        "suggestion 1: SuggestionOutcome::Rejected",
+        "no more suggestions in 7",
+        "suggest 5 in 7 v5 (Some(\"greeting\")) after \"Later\"",
+    ] {
+        let event = next(&events);
+        let PluginEvent::Log { message, .. } = event else {
+            panic!("{event:?}, not {expected}");
+        };
+        assert_eq!(message, expected);
+    }
 }
 
 #[test]

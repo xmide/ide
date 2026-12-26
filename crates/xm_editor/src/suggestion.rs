@@ -139,13 +139,21 @@ impl Editor {
             was_shown: false,
             drawn: None,
         };
-        let is_code = !self.single_line && !self.in_box;
-        if !is_code || suggested.text.is_empty() || !self.suits(&suggested) {
+        if suggested.text.is_empty() || !self.suits(&suggested) {
             return false;
         }
         self.clear_suggestion(cx);
         self.set_suggestion(suggested, cx);
         true
+    }
+
+    /// Where a suggestion can be asked for: the place of the cursor, if the text is as the user
+    /// left it writing in this editor, there is no suggestion yet and there can be one.
+    pub fn suggestion_place(&self) -> Option<usize> {
+        let cursor = self.selection();
+        let is_written = self.written_version == Some(self.document_version);
+        let is_free = self.suggestion.is_none() && self.marked.is_none() && cursor.is_empty();
+        (is_written && is_free && self.can_have_suggestion()).then(|| cursor.head())
     }
 
     /// Takes the suggestion away, for whoever gave it.
@@ -167,10 +175,15 @@ impl Editor {
             (0, Some(_)) => false,
             (composing, marked) => *marked == Some(end..end + composing),
         };
+        at_cursor && suggested.version == self.document_version && self.can_have_suggestion()
+    }
+
+    /// Whether this is an editor, and one in a state, in which there can be a suggestion.
+    fn can_have_suggestion(&self) -> bool {
+        let is_code = !self.single_line && !self.in_box;
         // Beside another text, more rows would part the two.
         let is_alone = self.compared.is_none() && self.folds.cuts().is_empty();
-        at_cursor
-            && suggested.version == self.document_version
+        is_code
             && self.selections.len() == 1
             && self.filling.is_none()
             && is_alone

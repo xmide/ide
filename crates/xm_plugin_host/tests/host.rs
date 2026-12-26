@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{WASM, fixture_folder, fixture_folder_of, folder_with_manifest};
+use common::{WASM, fixture_folder, fixture_folder_of, folder_with_manifest, suggesting_folder};
 
 use xm_plugin_api::{MANIFEST_FILE, SettingValue};
 use xm_plugin_host::{
@@ -26,6 +26,7 @@ use xm_plugin_host::{
     run::RunConfiguration,
     run::RunDebug,
     scm::{self, ChangeGroup, Repository},
+    suggestions::{Suggestion, SuggestionOutcome, SuggestionRequest},
     tests::{TestItem, TestResult},
     view,
 };
@@ -208,6 +209,12 @@ impl HostHandler for Recorder {
 
     fn clear_decorations(&mut self, plugin_id: &str, document: u64, name: &str) {
         let line = format!("{plugin_id} clear {name} on {document}");
+        self.0.lock().unwrap().push(line);
+    }
+
+    fn give_suggestion(&mut self, plugin_id: &str, request: u64, suggestion: Option<Suggestion>) {
+        let said = suggestion.map(|it| (it.start, it.end, it.text));
+        let line = format!("{plugin_id} suggests for {request}: {said:?}");
         self.0.lock().unwrap().push(line);
     }
 
@@ -515,12 +522,19 @@ fn a_plugin_that_implements_nothing_answers_everything() {
     plugin.cancel_test_run(7).unwrap();
     assert!(recorder.calls().is_empty(), "{:?}", recorder.calls());
 
-    // Except that a test run is finished, or it would never end.
+    // Except that a test run is finished, or it would never end, and a request for a
+    // suggestion answered.
     plugin.run_tests(7, root, &["a".into()]).unwrap();
     plugin.debug_test(8, root, "a").unwrap();
+    plugin.suggest(&suggestion_request(1, "x", None)).unwrap();
+    plugin.suggestion_file_closed(2).unwrap();
     assert_eq!(
         recorder.calls(),
-        ["xmide.quiet run 7 finished", "xmide.quiet run 8 finished"]
+        [
+            "xmide.quiet run 7 finished",
+            "xmide.quiet run 8 finished",
+            "xmide.quiet suggests for 1: None"
+        ]
     );
 }
 
@@ -1232,6 +1246,103 @@ fn a_plugin_is_told_about_the_documents_it_decorates_and_decorates_them_while_op
     );
     plain.document_text(1, 1, "Hello").unwrap();
     assert!(recorder.calls().is_empty() && !plain.is_failed());
+}
+
+/// A request at the end of `text`, in the file 2.
+fn suggestion_request(id: u64, text: &str, language: Option<&str>) -> SuggestionRequest {
+    SuggestionRequest {
+        id,
+        file: 2,
+        path: "/cards/wishes.greeting".into(),
+        language: language.map(Into::into),
+        root: Some("/cards".into()),
+        version: id + 10,
+        text: text.into(),
+        cursor: text.len() as u32,
+        tab_size: 4,
+        insert_spaces: true,
+    }
+}
+
+#[test]
+fn a_plugin_suggests_what_to_write_and_is_told_what_became_of_it() {
+    let folder = suggesting_folder("suggesting");
+    let recorder = Recorder::default();
+    let host = PluginHost::new();
+    let mut plugin = host.load(&folder, Box::new(recorder.clone())).unwrap();
+    plugin.activate().unwrap();
+    let start = recorder.calls().len();
+    let mut heard = start;
+    let mut since = || {
+        let calls = recorder.calls();
+        let new = calls[heard..].iter();
+        let new: Vec<String> = new.map(|it| it.replace("xmide.hello ", "")).collect();
+        heard = calls.len();
+        new
+    };
+    let log = |text: &str| format!("log LogLevel::Debug: {text}");
+
+    // It gets the text, the version, the cursor and the language, and answers once.
+    let card = Some("greeting");
+    let request = |id, text| suggestion_request(id, text, card);
+    plugin.suggest(&request(1, "Hi\nDear")).unwrap();
+    let asked = log("suggest 1 in 2 v11 (Some(\"greeting\")) after \"Dear\"");
+    let said = "suggests for 1: Some((3, 7, \"Dear friend,\\nhow are you?\"))";
+    assert_eq!(since(), [asked, said.into()]);
+    plugin.suggest(&request(2, "x")).unwrap();
+    assert_eq!(since()[1..], ["suggests for 2: None"]);
+
+    // What became of the one it gave, until it ends; there was none for the other.
+    let parts = [
+        SuggestionOutcome::Shown,
+        SuggestionOutcome::AcceptedPart(9),
+        SuggestionOutcome::Accepted,
+        SuggestionOutcome::Gone,
+    ];
+    for outcome in parts {
+        plugin.suggestion_outcome(1, outcome).unwrap();
+        plugin.suggestion_outcome(2, outcome).unwrap();
+    }
+    let outcomes = ["Shown", "AcceptedPart(9)", "Accepted"];
+    let outcomes = outcomes.map(|it| log(&format!("suggestion 1: SuggestionOutcome::{it}")));
+    assert_eq!(since(), outcomes);
+
+    // One it has not answered is taken back once, and what it says then is dropped; so is
+    // what it says of one that another took the place of.
+    plugin.cancel_suggestion(1).unwrap();
+    plugin.suggest(&request(3, "Later")).unwrap();
+    plugin.cancel_suggestion(3).unwrap();
+    plugin.cancel_suggestion(3).unwrap();
+    assert_eq!(since()[1..], [log("suggestion 3 is not wanted")]);
+    plugin.suggest(&request(4, "Later")).unwrap();
+    plugin.suggest(&request(5, "Later")).unwrap();
+    since();
+    plugin.cancel_suggestion(4).unwrap();
+    assert_eq!(since(), Vec::<String>::new());
+
+    // Taken back when it had given one, which was on its way: that one ends too, once.
+    plugin.suggest(&request(6, "Dear")).unwrap();
+    since();
+    plugin.cancel_suggestion(6).unwrap();
+    plugin.cancel_suggestion(6).unwrap();
+    plugin
+        .suggestion_outcome(6, SuggestionOutcome::Gone)
+        .unwrap();
+    assert_eq!(since(), [log("suggestion 6: SuggestionOutcome::Gone")]);
+
+    // The file is closed once, for a plugin that was asked about it.
+    plugin.suggestion_file_closed(1).unwrap();
+    plugin.suggestion_file_closed(2).unwrap();
+    plugin.suggestion_file_closed(2).unwrap();
+    assert_eq!(since(), [log("no more suggestions in 2")]);
+
+    // It is given no text of another language, nor is a plugin that does not say it suggests.
+    let other = suggestion_request(7, "Dear", Some("rust"));
+    let refused = plugin.suggest(&other).unwrap_err().to_string();
+    assert_eq!(refused, "plugin xmide.hello declares no suggestions there");
+    let (mut plain, heard) = load_fixture();
+    plain.suggest(&request(1, "Dear")).unwrap_err();
+    assert!(since().is_empty() && heard.calls().is_empty() && !plain.is_failed());
 }
 
 #[test]
