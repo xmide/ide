@@ -19,8 +19,8 @@
 //! those that were told to end too: so it keeps a [`Sessions`] until [`AgentEvent::Exited`].
 //!
 //! What an agent asks of the user is held until it is answered ([`Session::permissions`]). The
-//! model answers by itself only what is cancelled; whoever owns it answers the rest, with
-//! [`Sessions::answer`] or with [`Sessions::refuse`] while it has no way to ask (TASK-169).
+//! model answers by itself only what is cancelled, and what leaves nothing to choose; whoever owns
+//! it answers the rest, with [`Sessions::answer`] or, without asking, with [`Sessions::refuse`].
 //!
 //! What an agent asks of the tools it was lent ([`Sessions::create_with_tools`]) is answered here
 //! too, but for using one: whoever owns the model does that. It takes what is asked after each
@@ -37,6 +37,7 @@ use xm_process::{Exit, LocalPrograms, Programs, StartError};
 
 use crate::agent::{Agent, AgentEvent, AgentSpec, REQUEST_PERMISSION};
 use crate::content::{Content, take, take_list, take_text};
+use crate::conversation::EntryKind;
 use crate::early::EarlyUpdates;
 use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
@@ -261,7 +262,8 @@ impl Sessions {
         if let Some(turn) = &mut session.turn {
             turn.cancelled = true;
         }
-        for permission in session.permissions.drain(..) {
+        for permission in std::mem::take(&mut session.permissions) {
+            session.conversation.release(permission.held);
             self.agent.respond(&permission.request, Ok(cancelled()));
         }
         let entries = session.conversation.cancel_tool_calls(false);
@@ -308,10 +310,9 @@ impl Sessions {
         let Some(session) = self.sessions.get_mut(&key) else {
             return;
         };
-        let Some(at) = session.permissions.iter().position(|it| it.id == id) else {
+        let Some(permission) = session.take_permission(id) else {
             return;
         };
-        let permission = session.permissions.remove(at);
         let option = option.filter(|id| permission.options.iter().any(|it| it.id == *id));
         let outcome = option.map_or_else(
             cancelled,
@@ -467,6 +468,12 @@ impl Sessions {
         });
         if let Some((key, session)) = session {
             self.changes.extend(session.apply(key, update));
+            // What was said of them since cannot be shown.
+            let asked = session.permissions.iter();
+            let lost: Vec<_> = asked.filter(|it| it.held == 0).map(|it| it.id).collect();
+            for id in lost {
+                self.answer(key, id, None);
+            }
         } else if self.is_making_one() {
             self.early.keep(id, update);
         }
@@ -498,15 +505,25 @@ impl Sessions {
             !session.is_cancelling()
                 && !session.conversation.is_full()
                 && session.permissions.len() < MAX_PERMISSIONS
-                && options.len() <= MAX_OPTIONS
+                && (1..=MAX_OPTIONS).contains(&options.len())
                 && size <= MAX_OPTIONS_SIZE
         });
-        match to_ask {
-            Some(entry) => {
+        // It keeps what it is about, as another may come for the same tool call.
+        let call = to_ask.and_then(|entry| match session.conversation.entries()[entry].kind() {
+            EntryKind::ToolCall(call) => Some((entry, call.clone())),
+            _ => None,
+        });
+        let call = call.filter(|(_, call)| session.conversation.hold(call.whole_size()));
+        match call {
+            Some((entry, call)) => {
                 self.last_number += 1;
                 session.permissions.push(Permission {
                     id: PermissionId(self.last_number),
                     entry,
+                    held: call.whole_size(),
+                    call,
+                    since: ToolCallUpdate::default(),
+                    revision: 0,
                     options,
                     request: request.clone(),
                 });

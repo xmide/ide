@@ -10,8 +10,8 @@ use gpui::{
 use crate::rail::render_badge;
 use crate::tabs::{DOCK_TABS_HEIGHT, EDITOR_TABS_HEIGHT, TabState, tab, tab_row, tab_strip};
 use crate::{
-    BottomPanelRegistry, ProblemsPanel, SecondarySidePanelRegistry, SidePanel, SidePanelRegistry,
-    SourceControlPanel, Workspace,
+    AgentsPanel, BottomPanelRegistry, ProblemsPanel, SecondarySidePanelRegistry, SidePanel,
+    SidePanelRegistry, SourceControlPanel, Workspace,
 };
 
 /// The docks that show registered panels.
@@ -267,6 +267,7 @@ impl Workspace {
                 errors + warnings
             }
             SourceControlPanel::ID => self.change_count(cx),
+            AgentsPanel::ID => self.agent_questions(cx),
             _ => return of_all,
         };
         Some(count).filter(|count| *count > 0)

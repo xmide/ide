@@ -483,7 +483,8 @@ fn a_question_with_too_many_answers_is_not_asked() {
             "toolCall": {"toolCallId": "1"}, "options": options.collect::<Vec<_>>()}})
     };
     let long = "x".repeat(65 * 1024);
-    for question in [ask(51, "a"), ask(1, &long)] {
+    // Nor one with none.
+    for question in [ask(51, "a"), ask(1, &long), ask(0, "")] {
         owner.ask("_ask", question);
         owner.run(key, "say here");
         assert_eq!(owner.sessions.get(key).unwrap().permissions(), []);
@@ -577,6 +578,84 @@ fn cancelling_answers_what_the_agent_asks() {
     // Nor is one asked about a session that is not there.
     owner.ask("_ask", ask("fake-9"));
     assert_eq!(answered(&mut owner)["error"]["message"], "unknown session");
+}
+
+#[test]
+fn several_requests_at_once_are_each_answered_once() {
+    let (mut owner, key) = connect(&[]);
+    let ask = |word: &str, id: &str| {
+        let call = json!({"toolCallId": id, "rawInput": {"command": id}});
+        format!("{word} {call}\n")
+    };
+    let waiting = |owner: &Owner| {
+        let session = owner.sessions.get(key).unwrap();
+        let asked = session.permissions().iter();
+        let entries = session.conversation().entries();
+        let commands = asked.map(|it| match entries[it.entry].kind() {
+            EntryKind::ToolCall(call) => (it.id, call.input[0].text.clone()),
+            other => panic!("{other:?}"),
+        });
+        commands.collect::<Vec<_>>()
+    };
+    let script = [ask("also", "a"), ask("also", "b"), ask("also", "c")].concat();
+    owner.prompt(key, &format!("{script}withdraw\nsay all\nhold"));
+    // The last is withdrawn, and the others wait.
+    while !owner.lines(key).iter().any(|it| it.contains("cancelled")) {
+        owner.receive();
+    }
+    let asked = waiting(&owner);
+    assert_eq!(asked.len(), 2);
+    assert_eq!((&*asked[0].1, &*asked[1].1), ("a", "b"));
+    // Not in the order they came.
+    owner.sessions.answer(key, asked[1].0, Some("allow-always"));
+    assert_eq!(waiting(&owner), asked[..1]);
+    assert_eq!(owner.state(key), SessionState::WaitingForUser);
+    // The user stops it before the first is answered, and answers it too late.
+    owner.sessions.cancel(key);
+    owner.sessions.answer(key, asked[0].0, Some("allow-once"));
+    owner.until(key, SessionState::Idle);
+    let outcome = |it: Value| json!({"outcome": it});
+    let cancelled = || outcome(json!({"outcome": "cancelled"}));
+    let selected = json!({"outcome": "selected", "optionId": "allow-always"});
+    let expected = json!([cancelled(), outcome(selected), cancelled()]);
+    assert_eq!(owner.ask("_outcomes", Value::Null), expected);
+}
+
+#[test]
+fn a_request_keeps_what_it_is_about_whatever_another_says_of_the_same_call() {
+    let (mut owner, key) = connect(&[]);
+    let call = |command: &str| json!({"toolCallId": "a", "kind": "execute", "rawInput": {"command": command}});
+    let mut update = call("rm -rf ~/x");
+    update["sessionUpdate"] = "tool_call_update".into();
+    let (first, second) = (call("rm -rf ~"), call("ls"));
+    let script = format!("also {first}\nalso {second}\nsay both\nhold");
+    owner.prompt(key, &script);
+    let commands = |owner: &Owner| {
+        let asked = owner.sessions.get(key).unwrap().permissions().iter();
+        asked
+            .map(|it| {
+                let since = it.since.input.as_ref().map(|it| it[0].text.clone());
+                let asked = it.call.input[0].text.clone();
+                (it.entry, it.revision, asked, since.unwrap_or_default())
+            })
+            .collect::<Vec<_>>()
+    };
+    while commands(&owner).len() < 2 {
+        owner.receive();
+    }
+    let is = |revision, asked: &str, since: &str| (1, revision, asked.into(), since.into());
+    assert_eq!(commands(&owner), [is(0, "rm -rf ~", ""), is(0, "ls", "")]);
+    owner.sessions.cancel(key);
+    owner.until(key, SessionState::Idle);
+
+    // What the agent reports of the call is beside what it asks, whatever comes after.
+    let script = format!("also {first}\nupdate {update}\nalso {second}\nhold");
+    owner.prompt(key, &script);
+    while commands(&owner).len() < 2 {
+        owner.receive();
+    }
+    let expected = [is(1, "rm -rf ~", "rm -rf ~/x"), is(0, "ls", "")];
+    assert_eq!(commands(&owner), expected);
 }
 
 #[test]

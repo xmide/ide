@@ -90,6 +90,7 @@ impl Workspace {
         let repository = self.render_repository_status(cx);
         // First of all, the machine the window works on, if it is another.
         let remote = self.render_remote_status(cx);
+        let agent = self.render_agent_status(cx);
         let colors = xm_theme::colors(cx);
         let side = |alignment| {
             let items: Vec<SharedString> = cx
@@ -146,7 +147,8 @@ impl Workspace {
                     .children(remote)
                     .children(repository)
                     .children(problems)
-                    .children(debugging),
+                    .children(debugging)
+                    .children(agent),
             )
             .child(
                 div()

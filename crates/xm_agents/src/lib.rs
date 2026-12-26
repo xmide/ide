@@ -54,7 +54,9 @@ pub use session::{
     StopReason,
 };
 pub use sessions::{Change, News, SessionKey, Sessions};
-pub use tool_call::{ToolCall, ToolContent, ToolKind, ToolLocation, ToolStatus};
+pub use tool_call::{
+    ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation, ToolStatus,
+};
 pub use tools::{Tool, ToolRequest, ToolRequestId, ToolSet};
 pub use xm_process::rpc::{RequestError, RequestId, ResponseError};
 pub use xm_process::{Exit, STOP_TIMEOUT, SearchPath, StartError, UserShell};

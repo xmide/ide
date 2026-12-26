@@ -345,7 +345,8 @@ impl Conversation {
         );
         if !has_room {
             // How it ends is still said.
-            (update.title, update.content, update.locations) = (None, None, None);
+            (update.title, update.name, update.input) = (None, None, None);
+            (update.content, update.locations) = (None, None);
         }
         let index = match known {
             Some(index) => index,
@@ -363,6 +364,18 @@ impl Conversation {
             self.size += call.size();
         }
         Some(self.changed(index))
+    }
+
+    /// Counts something that is held beside the conversation, until it is let go. Whether there is
+    /// room for it.
+    pub(crate) fn hold(&mut self, size: usize) -> bool {
+        let has_room = has_room(self.size, size, self.max_size, &mut self.full);
+        self.size += if has_room { size } else { 0 };
+        has_room
+    }
+
+    pub(crate) fn release(&mut self, size: usize) {
+        self.size -= size;
     }
 
     fn plan(&mut self, items: Vec<Value>) -> Option<usize> {
@@ -475,7 +488,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::tool_call::{ToolContent, ToolKind, ToolLocation};
+    use crate::tool_call::{ToolContent, ToolInput, ToolKind, ToolLocation};
 
     fn piece(kind: &str, id: Option<&str>, text: &str) -> Value {
         json!({"sessionUpdate": format!("{kind}_chunk"), "messageId": id,
@@ -640,8 +653,10 @@ mod tests {
         let mut expected = ToolCall {
             id: "1".into(),
             title: "Edit".into(),
+            name: None,
             kind: ToolKind::Edit,
             status: ToolStatus::InProgress,
+            input: Vec::new(),
             content: vec![
                 diff("/a.rs", Some("a"), "b"),
                 diff("/b.rs", None, "new"),
@@ -663,6 +678,20 @@ mod tests {
         conversation.apply(update);
         expected.status = ToolStatus::Failed;
         expected.content.clear();
+        assert_eq!(tool_call(&conversation, 0), &expected);
+
+        let update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "1",
+            "name": "edit_file", "rawInput": {"path": "/a.rs"}});
+        conversation.apply(update);
+        let nothing = json!({"sessionUpdate": "tool_call_update", "toolCallId": "1",
+            "name": null, "rawInput": null});
+        conversation.apply(nothing);
+        expected.name = Some("edit_file".into());
+        expected.input = vec![ToolInput {
+            name: "path".into(),
+            text: "/a.rs".into(),
+            is_whole: true,
+        }];
         assert_eq!(tool_call(&conversation, 0), &expected);
     }
 
@@ -749,6 +778,19 @@ mod tests {
             call.content[0],
             ToolContent::Content(Content::Text("x".repeat(4000)))
         );
+
+        // What a tool is given counts, and makes room when it is given something else.
+        let mut conversation = Conversation::with_room_for(10_000);
+        let given = |id: &str, length| {
+            let input = json!({"command": "x".repeat(length)});
+            json!({"sessionUpdate": "tool_call", "toolCallId": id, "rawInput": input})
+        };
+        for _ in 0..100 {
+            conversation.apply(given("1", 6000));
+        }
+        assert!(!conversation.is_full());
+        assert_eq!(conversation.apply(given("2", 6000)), None);
+        assert!(conversation.is_full());
 
         // Many that hold nothing are something too.
         let mut conversation = Conversation::with_room_for(10_000);

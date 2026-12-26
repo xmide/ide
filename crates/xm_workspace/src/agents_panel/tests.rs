@@ -16,6 +16,8 @@ use crate::agents::tests::{agents_of, machine, times_asked};
 use crate::tests::{TestFolder, fake_agent, open_workspace, wait_until};
 use crate::{OutlinePanel, SecondarySidePanelRegistry, SessionStore, ShowAgents};
 
+mod questions;
+
 /// A window with a folder and the Agents panel, whose agents are the fake one and one that is
 /// not on this machine.
 struct Room<'a> {
@@ -263,7 +265,7 @@ fn a_chat_is_started_once_the_folder_is_trusted_and_answers(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn tools_are_shown_by_their_state_and_permissions_are_refused(cx: &mut TestAppContext) {
+fn tools_are_shown_by_their_state(cx: &mut TestAppContext) {
     let mut room = open_chat("tools", &[], cx);
     let call = |id: &str, status: &str| {
         format!(
@@ -296,14 +298,7 @@ fn tools_are_shown_by_their_state_and_permissions_are_refused(cx: &mut TestAppCo
     assert!(room.cx.debug_bounds("agent-problem").is_some());
     assert!(room.cx.debug_bounds("agent-message-1-0").is_some());
 
-    room.run("ask {\"toolCallId\": \"c\", \"title\": \"Write\"}\nsay after");
-    assert_eq!(room.chat(|it| it.refused.contains(&4)), Some(true));
-    let said = room.copy_all();
-    assert!(
-        said.contains("reject-once") && said.ends_with("after"),
-        "{said}"
-    );
-    assert_eq!(states(&mut room), ["Done", "Not finished", "Waiting"]);
+    room.run("say after");
     assert_eq!(room.problem(), "");
 }
 

@@ -28,8 +28,9 @@ use crate::window_frame::frame_background;
 use crate::{
     AttachToProcess, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel,
     Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer, RefreshTests, RenameEntry,
-    ReplaceInFiles, RunTestsWithCoverage, ShowBottomPanel, StartDebugging, StartDebuggingWith,
-    StopWatchingTests, ToggleCommandPalette, ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
+    ReplaceInFiles, RunTestsWithCoverage, ShowAgents, ShowBottomPanel, StartDebugging,
+    StartDebuggingWith, StopWatchingTests, ToggleCommandPalette, ToggleExcludedFiles,
+    WatchAllTests, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -194,7 +195,9 @@ impl Render for DockWindow {
                     cx.notify();
                 })
             }
-            PanelDock::Secondary => root,
+            PanelDock::Secondary => {
+                on::<ShowAgents>(root, &workspace, |it, w, cx| it.show_agents(w, cx))
+            }
         };
         root.relative()
             .size_full()
@@ -363,15 +366,26 @@ impl Workspace {
         }
     }
 
-    /// If the bottom dock is in another window than `window`: brings that window to the
-    /// front, and there does `then`, when this window is done. Returns whether it is.
+    /// [`Self::in_dock_window`] of the bottom dock.
     pub(crate) fn in_bottom_dock_window(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> bool {
-        let its = self.dock_window(PanelDock::Bottom);
+        self.in_dock_window(PanelDock::Bottom, window, cx, then)
+    }
+
+    /// If `dock` is in another window than `window`: brings that window to the front, and
+    /// there does `then`, when this window is done. Returns whether it is.
+    pub(crate) fn in_dock_window(
+        &self,
+        dock: PanelDock,
+        window: &Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let its = self.dock_window(dock);
         let Some(its) = its.filter(|its| *its != window.window_handle()) else {
             return false;
         };

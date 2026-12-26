@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, CursorStyle, FocusHandle, Hsla, ListAlignment,
-    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Window, div,
-    prelude::*, px,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString,
+    Window, div, prelude::*, px,
 };
 use xm_agents::{Content, Conversation, EntryKind, Message, MessageKind, ToolCall, ToolStatus};
 use xm_icons::{Icon, icon};
@@ -101,7 +101,7 @@ pub(crate) struct Messages {
 }
 
 /// A few words of the agent's in one line, as much of them as is `most` wide.
-fn words(text: &str, most: usize) -> String {
+pub(crate) fn words(text: &str, most: usize) -> String {
     let start: String = text.trim().chars().take(2 * most).collect();
     shortened(&seen(&start), most)
 }
@@ -402,6 +402,13 @@ impl Messages {
         self.entries[entry].revision = 0;
     }
 
+    /// The row of an entry says something else that the entry does not know.
+    pub fn measure_entry(&mut self, entry: usize) {
+        if let Some(known) = self.entries.get_mut(entry) {
+            known.revision = 0;
+        }
+    }
+
     /// The text of a row, read if it was not. `None` for one that has none.
     fn text(&mut self, row: Row, conversation: &Conversation, cx: &mut App) -> Option<Markdown> {
         let EntryKind::Message(message) = conversation.entries().get(row.0)?.kind() else {
@@ -557,11 +564,16 @@ impl AgentsPanel {
                             "" => "A tool",
                             title => title,
                         };
+                        let is_asked = chat.asked().iter().any(|it| it.entry == row.0);
                         Drawn::Tool {
                             title: words(title, TITLE_LENGTH),
-                            state: state_of(call, chat.is_given_up(row.0)),
+                            state: match is_asked {
+                                true => ("Waiting for you", Icon::TriangleAlert),
+                                false => state_of(call, chat.is_given_up(row.0)),
+                            },
                             is_failed: call.status == ToolStatus::Failed,
-                            is_refused: chat.refused.contains(&row.0),
+                            is_asked,
+                            answer: chat.answers.get(&row.0).map(|it| it.name.clone()),
                         }
                     }
                     EntryKind::Plan(_) => return None,
@@ -595,18 +607,22 @@ impl AgentsPanel {
                 title,
                 state,
                 is_failed,
-                is_refused,
+                is_asked,
+                answer,
             } => {
                 let colors = xm_theme::colors(cx);
                 let color = match (is_failed, state.0) {
                     (true, _) => colors.notification_error,
                     (false, "Done") => colors.test_passed,
+                    _ if is_asked => colors.notification_warning,
                     _ => colors.text_muted,
                 };
-                let refused = is_refused.then(|| {
-                    let text = "It asked for your permission. xmide cannot ask you yet, so the \
-                                answer was no.";
-                    div().text_color(colors.notification_warning).child(text)
+                // The answer has the words of the agent.
+                let answer = answer.map(|answer| {
+                    let line = div().debug_selector(|| format!("agent-answered-{}", row.0));
+                    let line = line.pl(px(21.0)).text_color(colors.text_muted);
+                    let answer = div().font_family(self.code_font.clone()).child(answer);
+                    line.child("You answered:").child(answer)
                 });
                 outer.child(
                     div()
@@ -625,7 +641,7 @@ impl AgentsPanel {
                                 .child(div().flex_1().min_w_0().child(title))
                                 .child(div().flex_none().text_color(color).child(state.0)),
                         )
-                        .children(refused),
+                        .children(answer),
                 )
             }
         }
@@ -778,6 +794,8 @@ enum Drawn {
         title: String,
         state: (&'static str, Icon),
         is_failed: bool,
-        is_refused: bool,
+        is_asked: bool,
+        /// What the user answered when the agent asked.
+        answer: Option<SharedString>,
     },
 }

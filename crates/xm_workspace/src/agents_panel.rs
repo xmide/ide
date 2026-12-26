@@ -6,7 +6,8 @@
 //!
 //! Without a chat it lists the agents there are, those that this machine has to be chosen;
 //! the others say how to get them. With one it has the conversation
-//! (`agent_messages.rs`), what went wrong if something did, and the box the user writes in:
+//! (`agent_messages.rs`), what went wrong if something did, what the agent asks
+//! (`agent_question.rs`), and the box the user writes in:
 //! Enter sends what is there, Shift-Enter makes a line. The chat itself is that of the window
 //! (`agent_chat.rs`) and goes on while the panel is not in view.
 
@@ -26,6 +27,7 @@ use xm_theme::{OneLine, ThemeColors};
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, ChatState};
 use crate::agent_messages::Messages;
+use crate::agent_question::Question;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
@@ -48,8 +50,12 @@ pub struct AgentsPanel {
     workspace: WeakEntity<Workspace>,
     pub(crate) chat: Entity<AgentChat>,
     pub(crate) messages: Messages,
-    prompt: Entity<Editor>,
+    pub(crate) prompt: Entity<Editor>,
     focus_handle: FocusHandle,
+    /// What the agent asks, as it is drawn, and how many were so far.
+    pub(crate) question: Option<Question>,
+    pub(crate) questions: usize,
+    pub(crate) question_focus: FocusHandle,
     /// The font of code, as of this draw.
     pub(crate) code_font: SharedString,
     _changed: [Subscription; 4],
@@ -68,7 +74,8 @@ impl AgentsPanel {
         |workspace, window, cx| {
             let its = workspace.clone();
             let chat = cx.new(|cx| AgentChat::new(its, cx));
-            // The window ends the agents when it closes. It is being updated now.
+            // The window ends the agents when it closes, and says when one waits for an answer. It
+            // is being updated now.
             let (its, of_window) = (workspace.clone(), chat.clone());
             cx.defer(move |cx| {
                 let _ = its.update(cx, |it, _| it.agent_chat = Some(of_window));
@@ -101,6 +108,9 @@ impl AgentsPanel {
             workspace,
             messages: Messages::new(cx),
             focus_handle: cx.focus_handle(),
+            question: None,
+            questions: 0,
+            question_focus: cx.focus_handle(),
             code_font: SharedString::default(),
             _changed: [
                 cx.observe(&chat, |_, _, cx| cx.notify()),
@@ -373,6 +383,7 @@ impl AgentsPanel {
             .child(header)
             .child(messages)
             .children(self.render_problem(colors, cx))
+            .children(self.render_question(&name, colors, window, cx))
             .child(self.render_prompt(&name, state, colors, window, cx))
     }
 
@@ -461,6 +472,7 @@ impl AgentsPanel {
         let said = match state {
             ChatState::Asking => "Waiting for your answer".into(),
             ChatState::Starting => format!("Starting {name}\u{2026}"),
+            ChatState::Working if self.question.is_some() => "Waiting for your answer".into(),
             ChatState::Working => "Working\u{2026}".into(),
             ChatState::Stopping => "Stopping\u{2026}".into(),
             ChatState::Ready | ChatState::Over => String::new(),
@@ -531,6 +543,7 @@ fn last_lines(printed: &str) -> String {
 impl Focusable for AgentsPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.chat.read(cx).chat() {
+            Some(chat) if !chat.asked().is_empty() => self.question_focus.clone(),
             Some(_) => self.prompt.focus_handle(cx),
             None => self.focus_handle.clone(),
         }
@@ -542,6 +555,7 @@ impl Render for AgentsPanel {
         let colors = xm_theme::colors(cx);
         let window_id = window.window_handle().window_id();
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
+        self.follow_question(window, cx);
         let content: AnyElement = match self.chat.read(cx).chat().is_some() {
             true => self.render_chat(&colors, window, cx).into_any_element(),
             false => self.render_agents(&colors, cx),
@@ -566,8 +580,11 @@ impl Workspace {
             return;
         };
         self.select_secondary_panel(&id, cx);
-        // In a window of its own it takes the keyboard when it is clicked.
-        if self.front_dock_window(PanelDock::Secondary, cx) {
+        // In the window it is in, if that is another.
+        let show = |it: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            it.show_agents(window, cx);
+        };
+        if self.in_dock_window(PanelDock::Secondary, window, cx, show) {
             return;
         }
         let view = self.dock_panel_view(PanelDock::Secondary, window, cx);

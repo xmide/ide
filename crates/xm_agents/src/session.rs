@@ -11,6 +11,7 @@ use crate::content::take_text;
 use crate::conversation::Conversation;
 use crate::served::Served;
 use crate::sessions::{Change, SessionKey};
+use crate::tool_call::{ToolCall, ToolCallUpdate};
 
 /// A session of an agent.
 pub struct Session {
@@ -112,11 +113,22 @@ impl StopReason {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Permission {
     pub id: PermissionId,
-    /// The entry of the tool call it is about, in the conversation.
+    /// The entry of the tool call it is about, in the conversation. Another request may be of
+    /// the same one, and say something else of it: what this one asks is [`Self::call`].
     pub entry: usize,
+    /// The tool call as it was when this was asked. Nothing changes it: the answer is to this.
+    pub call: ToolCall,
+    /// What the agent reported of the tool call since, the last of each thing, where it is not
+    /// what [`Self::call`] says. How far the tool is is not here, nor what another request says.
+    pub since: ToolCallUpdate,
+    /// Another one each time [`Self::since`] changes.
+    pub revision: u64,
     /// The answers there are, in the agent's words.
     pub options: Vec<PermissionOption>,
     pub(crate) request: RequestId,
+    /// What this takes of the size of the conversation, or 0 if there is no room for what was
+    /// said since: the user cannot be asked any more.
+    pub(crate) held: usize,
 }
 
 /// Unique among the sessions of an agent.
@@ -221,12 +233,51 @@ impl Session {
     /// is `key`.
     pub(crate) fn apply(&mut self, key: SessionKey, update: Value) -> Vec<Change> {
         let was_full = self.conversation.is_full();
+        let of_asked = self.said_of_asked(&update);
         let entry = self.conversation.apply(update);
+        let is_other = of_asked.is_some_and(|update| self.add_to_asked(&update));
         let mut changes: Vec<_> = entry.map(|it| Change::Entry(key, it)).into_iter().collect();
-        if self.conversation.is_full() != was_full {
+        if is_other || self.conversation.is_full() != was_full {
             changes.push(Change::Session(key));
         }
         changes
+    }
+
+    /// What an update says of a tool call that the agent asks about now. It is looked at before the
+    /// conversation takes it, and copied only then.
+    fn said_of_asked(&self, update: &Value) -> Option<ToolCallUpdate> {
+        let kind = update["sessionUpdate"].as_str()?;
+        let id = update["toolCallId"].as_str()?;
+        let is_asked = self.permissions.iter().any(|it| it.call.id == id);
+        let is_it = is_asked && ["tool_call", "tool_call_update"].contains(&kind);
+        is_it.then(|| ToolCallUpdate::read(update.clone()))?
+    }
+
+    /// The requests about a tool call have what the agent reported of it, beside what they ask.
+    /// Whether that is another thing for any.
+    fn add_to_asked(&mut self, update: &ToolCallUpdate) -> bool {
+        let its = self.permissions.iter_mut();
+        let mut is_other = false;
+        for permission in its.filter(|it| it.call.id == update.id) {
+            if !permission.since.add(update.clone(), &permission.call) {
+                continue;
+            }
+            is_other = true;
+            permission.revision += 1;
+            self.conversation.release(permission.held);
+            let size = permission.call.whole_size() + permission.since.size();
+            let has_room = self.conversation.hold(size);
+            permission.held = if has_room { size } else { 0 };
+        }
+        is_other
+    }
+
+    /// Takes a request out, to be answered.
+    pub(crate) fn take_permission(&mut self, id: PermissionId) -> Option<Permission> {
+        let at = self.permissions.iter().position(|it| it.id == id)?;
+        let permission = self.permissions.remove(at);
+        self.conversation.release(permission.held);
+        Some(permission)
     }
 
     /// Whether the agent is gone, and how it ended is not known yet.
@@ -249,6 +300,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::conversation::EntryKind;
 
     #[test]
     fn the_session_changes_when_its_conversation_gets_full() {
@@ -265,5 +317,63 @@ mod tests {
         assert_eq!(say(1000), [Change::Session(key)]);
         assert_eq!(say(1), []);
         assert!(session.conversation().is_full());
+    }
+
+    #[test]
+    fn what_a_request_is_about_counts_until_it_is_answered() {
+        let mut session = Session::new(Path::new("/project"));
+        session.conversation = Conversation::with_room_for(10_000);
+        let update = |length| {
+            json!({"sessionUpdate": "tool_call", "toolCallId": "a",
+                "rawInput": {"command": "x".repeat(length)}})
+        };
+        let key = SessionKey::default();
+        session.apply(key, update(3000));
+        let EntryKind::ToolCall(call) = session.conversation.entries()[0].kind() else {
+            panic!("not a tool call");
+        };
+        let (call, held) = (call.clone(), call.whole_size());
+        assert!(session.conversation.hold(held));
+        let id = PermissionId(1);
+        session.permissions.push(Permission {
+            id,
+            entry: 0,
+            call: call.clone(),
+            since: ToolCallUpdate::default(),
+            revision: 0,
+            options: Vec::new(),
+            request: RequestId::from_value(json!(1)).unwrap(),
+            held,
+        });
+        // Many times: what was said before makes room for what is said now, and what is asked
+        // stays.
+        for more in 0..10 {
+            assert_eq!(session.apply(key, update(100 + more)).len(), 2);
+        }
+        let asked = &session.permissions[0];
+        let size = held + asked.since.size();
+        assert_eq!((asked.revision, asked.held), (10, size));
+        assert_eq!(asked.call, call);
+        assert_eq!(asked.since.input.as_ref().unwrap()[0].text.len(), 109);
+        // The same again is nothing else, nor is how far it is.
+        let mut same = update(109);
+        same["status"] = "in_progress".into();
+        assert_eq!(session.apply(key, same), [Change::Entry(key, 0)]);
+        // What it said at first again leaves nothing to add.
+        session.apply(key, update(3000));
+        let asked = &session.permissions[0];
+        assert_eq!((asked.revision, asked.held), (11, held));
+        assert_eq!(asked.since, ToolCallUpdate::default());
+        // There is no room for this one too.
+        session.apply(key, update(6000));
+        assert!(session.conversation.is_full());
+        assert_eq!(session.permissions[0].held, 0);
+
+        session.conversation = Conversation::with_room_for(10_000);
+        assert!(session.conversation.hold(9000));
+        session.permissions[0].held = 9000;
+        assert!(session.take_permission(id).is_some());
+        assert!(session.take_permission(id).is_none());
+        assert!(session.conversation.hold(9000));
     }
 }

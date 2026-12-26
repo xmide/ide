@@ -1,10 +1,17 @@
 //! A tool an agent uses: what it is doing with it, how far it is, and what came out.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use serde_json::Value;
 
 use crate::content::{Content, HELD, take, take_list, take_text};
+
+/// How many things a tool may be given to be told apart; with more, they are one text of JSON.
+const MAX_INPUTS: usize = 100;
+/// How much JSON is written of one of them, in bytes: with its spaces it can take a hundred times
+/// what the agent sent.
+const MAX_JSON: usize = 256 * 1024;
 
 /// Something an agent does with a tool, as it last said it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,11 +20,26 @@ pub struct ToolCall {
     pub id: String,
     /// What it is doing, in the words of the agent. Empty if it did not say.
     pub title: String,
+    /// The name of the tool, if the agent gave it.
+    pub name: Option<String>,
     pub kind: ToolKind,
     pub status: ToolStatus,
+    /// What the tool is given (`rawInput`): the command to run, say.
+    pub input: Vec<ToolInput>,
     pub content: Vec<ToolContent>,
     /// The files it reads or changes.
     pub locations: Vec<ToolLocation>,
+}
+
+/// One of the things a tool is given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolInput {
+    /// What the tool calls it. Empty if it is all that the tool is given.
+    pub name: String,
+    /// A text as it is, or the JSON of anything else.
+    pub text: String,
+    /// Whether that is all of it: JSON is cut when it is very long.
+    pub is_whole: bool,
 }
 
 /// What a tool does, to choose an icon by.
@@ -79,11 +101,14 @@ pub struct ToolLocation {
 }
 
 /// What an agent said of a tool call: only what it named changes.
-pub(crate) struct ToolCallUpdate {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolCallUpdate {
     pub id: String,
     pub title: Option<String>,
+    pub name: Option<String>,
     pub kind: Option<ToolKind>,
     pub status: Option<ToolStatus>,
+    pub input: Option<Vec<ToolInput>>,
     pub content: Option<Vec<ToolContent>>,
     pub locations: Option<Vec<ToolLocation>>,
 }
@@ -94,8 +119,10 @@ impl ToolCall {
         Self {
             id,
             title: String::new(),
+            name: None,
             kind: ToolKind::default(),
             status: ToolStatus::default(),
+            input: Vec::new(),
             content: Vec::new(),
             locations: Vec::new(),
         }
@@ -108,6 +135,8 @@ impl ToolCall {
             }
         }
         set(&mut self.title, update.title);
+        set(&mut self.name, update.name.map(Some));
+        set(&mut self.input, update.input);
         set(&mut self.kind, update.kind);
         set(&mut self.status, update.status);
         set(&mut self.content, update.content);
@@ -117,29 +146,65 @@ impl ToolCall {
     /// How much of what it takes goes when `update` is applied.
     pub(crate) fn size_replaced(&self, update: &ToolCallUpdate) -> usize {
         let title = update.title.as_ref().map_or("", |_| &self.title);
+        let name = update.name.as_ref().and(self.name.as_deref());
+        let input = update.input.as_ref().map_or(&[][..], |_| &self.input);
         let content = update.content.as_ref().map_or(&[][..], |_| &self.content);
         let locations = update
             .locations
             .as_ref()
             .map_or(&[][..], |_| &self.locations);
-        size(title, content, locations)
+        size([title, name.unwrap_or("")], input, content, locations)
+    }
+
+    /// What a copy of it takes.
+    pub(crate) fn whole_size(&self) -> usize {
+        HELD + self.id.len() + self.size()
     }
 
     /// What it takes, without its id and itself.
     pub(crate) fn size(&self) -> usize {
-        size(&self.title, &self.content, &self.locations)
+        let words = [&*self.title, self.name.as_deref().unwrap_or_default()];
+        size(words, &self.input, &self.content, &self.locations)
     }
 }
 
 impl ToolCallUpdate {
+    /// Has what was said `later` too, but for what `call` says already, and how far it is.
+    /// Returns whether that makes it another.
+    pub(crate) fn add(&mut self, later: Self, call: &ToolCall) -> bool {
+        fn set<T: PartialEq>(field: &mut Option<T>, later: Option<T>, call: Option<&T>) -> bool {
+            let before = field.take();
+            let is_said = later.is_some();
+            let later = later.filter(|it| Some(it) != call);
+            let is_other = is_said && later != before;
+            *field = if is_said { later } else { before };
+            is_other
+        }
+        // All of them, whatever the first says.
+        [
+            set(&mut self.title, later.title, Some(&call.title)),
+            set(&mut self.name, later.name, call.name.as_ref()),
+            set(&mut self.kind, later.kind, Some(&call.kind)),
+            set(&mut self.input, later.input, Some(&call.input)),
+            set(&mut self.content, later.content, Some(&call.content)),
+            set(&mut self.locations, later.locations, Some(&call.locations)),
+        ]
+        .contains(&true)
+    }
+
     /// Reads a `tool_call`, a `tool_call_update` or the tool call of a permission request, which
     /// have the same fields. `None` without an id: it is about nothing.
-    pub fn read(mut said: Value) -> Option<Self> {
+    pub(crate) fn read(mut said: Value) -> Option<Self> {
         let content = take_list(&mut said, "content");
         let locations = take_list(&mut said, "locations");
         Some(Self {
             id: take_text(&mut said, "toolCallId")?,
             title: take_text(&mut said, "title"),
+            name: take_text(&mut said, "name"),
+            // None and null are the same: it is what it was.
+            input: take(&mut said, "rawInput")
+                .filter(|it| !it.is_null())
+                .map(ToolInput::read_all),
             kind: said["kind"].as_str().map(ToolKind::read),
             status: said["status"].as_str().and_then(ToolStatus::read),
             content: content.map(|it| it.into_iter().filter_map(ToolContent::read).collect()),
@@ -148,21 +213,74 @@ impl ToolCallUpdate {
     }
 
     /// What it would add, at most.
-    pub fn size(&self) -> usize {
-        let title = self.title.as_deref().unwrap_or_default();
-        let content = self.content.as_deref().unwrap_or_default();
+    pub(crate) fn size(&self) -> usize {
+        let words = [&self.title, &self.name].map(|it| it.as_deref().unwrap_or_default());
         size(
-            title,
-            content,
+            words,
+            self.input.as_deref().unwrap_or_default(),
+            self.content.as_deref().unwrap_or_default(),
             self.locations.as_deref().unwrap_or_default(),
         )
     }
 }
 
-fn size(title: &str, content: &[ToolContent], locations: &[ToolLocation]) -> usize {
+fn size(
+    words: [&str; 2],
+    input: &[ToolInput],
+    content: &[ToolContent],
+    locations: &[ToolLocation],
+) -> usize {
+    let words = words.map(str::len).iter().sum::<usize>();
+    let input = input.iter().map(|it| HELD + it.name.len() + it.text.len());
     let content: usize = content.iter().map(ToolContent::size).sum();
     let paths = locations.iter().map(|it| HELD + it.path.as_os_str().len());
-    title.len() + content + paths.sum::<usize>()
+    words + input.sum::<usize>() + content + paths.sum::<usize>()
+}
+
+impl ToolInput {
+    fn read_all(said: Value) -> Vec<Self> {
+        match said {
+            Value::Object(fields) if fields.len() <= MAX_INPUTS => {
+                let all = fields.into_iter();
+                all.map(|(name, it)| Self::read(name, it)).collect()
+            }
+            it => vec![Self::read(String::new(), it)],
+        }
+    }
+
+    fn read(name: String, said: Value) -> Self {
+        if let Value::String(text) = said {
+            return Self {
+                name,
+                text,
+                is_whole: true,
+            };
+        }
+        let mut written = Written(Vec::new());
+        let is_whole = serde_json::to_writer_pretty(&mut written, &said).is_ok();
+        Self {
+            name,
+            text: String::from_utf8_lossy(&written.0).into_owned(),
+            is_whole,
+        }
+    }
+}
+
+/// The start of some JSON: writing more than there is room for is an error, which ends it.
+struct Written(Vec<u8>);
+
+impl Write for Written {
+    fn write(&mut self, more: &[u8]) -> io::Result<usize> {
+        if self.0.len() + more.len() > MAX_JSON {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.0.extend_from_slice(more);
+        Ok(more.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl ToolKind {
@@ -235,5 +353,48 @@ impl ToolLocation {
         let line = said["line"].as_u64().and_then(|it| it.try_into().ok());
         let path = take_text(&mut said, "path")?.into();
         Some(Self { path, line })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn input(said: Value) -> Vec<(String, String, bool)> {
+        let call = json!({"toolCallId": "1", "rawInput": said});
+        let read = ToolCallUpdate::read(call).unwrap().input.unwrap();
+        read.into_iter()
+            .map(|it| (it.name, it.text, it.is_whole))
+            .collect()
+    }
+
+    #[test]
+    fn what_a_tool_is_given_is_read_whatever_it_is() {
+        let is = |name: &str, text: &str| (name.to_owned(), text.to_owned(), true);
+        // In the order of the agent or by name, as serde_json was built: here they are the same.
+        let given = json!({"command": "a\n\u{202e}b", "env": {"A": ["1"]}, "timeout": 5});
+        let expected = [
+            is("command", "a\n\u{202e}b"),
+            is("env", "{\n  \"A\": [\n    \"1\"\n  ]\n}"),
+            is("timeout", "5"),
+        ];
+        assert_eq!(input(given), expected);
+        assert_eq!(input(json!("ls")), [is("", "ls")]);
+        assert_eq!(input(json!(false)), [is("", "false")]);
+        assert_eq!(input(json!({})), []);
+        // Nothing was said of it.
+        let said = json!({"toolCallId": "1", "rawInput": null, "name": null});
+        let read = ToolCallUpdate::read(said).unwrap();
+        assert!(read.input.is_none() && read.name.is_none());
+
+        // A great many things are one, and what would take much more than was sent is cut.
+        let many = (0..200).map(|it| (it.to_string(), it.into()));
+        let many = input(Value::Object(many.collect()));
+        assert_eq!((many.len(), &*many[0].0, many[0].2), (1, "", true));
+        let deep = (0..100).fold(json!(vec![1; 10_000]), |it, _| json!([it]));
+        let deep = &input(json!({"deep": deep}))[0];
+        assert!(!deep.2 && deep.1.len() <= MAX_JSON);
     }
 }

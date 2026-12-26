@@ -5,7 +5,10 @@
 //! - `pieces <n> <text>`: says the text so many times.
 //! - `update <json>`: sends this `session/update`, whatever it is: tool calls, plans, messages
 //!   with an id, and what no client knows.
-//! - `ask <json>`: asks for permission for this tool call, and says the outcome.
+//! - `ask <json>`: asks for permission for this tool call, and says the outcome. The answers to
+//!   choose from are its `options`, if it has them.
+//! - `also <json>`: the same, and goes on with what follows without the outcome.
+//! - `withdraw`: does not want to know any more what it asked last.
 //! - `use <name>`: uses this tool of the first server the session was lent, and says the answer.
 //! - `folder`: says the folder of the session.
 //! - `answer`: answers the prompt, and goes on with the lines that follow.
@@ -43,8 +46,11 @@ struct Session {
     lines: VecDeque<String>,
     /// The id of the prompt that was not answered.
     prompt: Option<Value>,
-    /// The id of what it asked the client.
-    asked: Option<String>,
+    /// The ids of what it asked the client, and the one whose answer it waits for.
+    asked: Vec<String>,
+    waits: Option<String>,
+    /// How many times it asked for a permission.
+    count: usize,
     holds: bool,
     stubborn: bool,
     cancelled: bool,
@@ -62,7 +68,9 @@ impl Sessions {
             is_open: true,
             lines: VecDeque::new(),
             prompt: None,
-            asked: None,
+            asked: Vec::new(),
+            waits: None,
+            count: 0,
             holds: false,
             stubborn: false,
             cancelled: false,
@@ -127,13 +135,14 @@ impl Sessions {
 
     /// The client answered something. Returns whether a session asked it.
     pub fn answered(&mut self, answer: &Value) -> bool {
+        let is_it = |id: &String| answer["id"] == **id;
         let mut sessions = self.made.iter();
-        let asked = sessions.position(|it| it.asked.as_deref() == answer["id"].as_str());
-        let Some(at) = asked.filter(|_| answer["id"].is_string()) else {
+        let Some(at) = sessions.position(|it| it.asked.iter().any(is_it)) else {
             return false;
         };
         let session = &mut self.made[at];
-        session.asked = None;
+        session.asked.retain(|id| !is_it(id));
+        session.waits.take_if(|id| is_it(id));
         let answer = answer.get("result").unwrap_or(&answer["error"]);
         session.say("agent_message_chunk", &answer.to_string());
         self.outcomes.push(answer.clone());
@@ -150,7 +159,7 @@ impl Sessions {
     fn run(&mut self, at: usize) {
         loop {
             let session = &mut self.made[at];
-            if session.holds || session.asked.is_some() {
+            if session.holds || session.waits.is_some() {
                 return;
             }
             let Some(line) = session.lines.pop_front() else {
@@ -167,7 +176,15 @@ impl Sessions {
                     }
                 }
                 "update" => session.update(&json(rest)),
-                "ask" => session.ask(&json(rest)),
+                "ask" => {
+                    session.ask(json(rest));
+                    session.waits = session.asked.last().cloned();
+                }
+                "also" => session.ask(json(rest)),
+                "withdraw" => {
+                    let last = session.asked.last().expect("it asked something");
+                    notify("$/cancel_request", json!({"requestId": last}));
+                }
                 "use" => session.use_tool(rest),
                 "folder" => session.say("agent_message_chunk", &session.folder.to_string()),
                 "answer" => session.answer(None),
@@ -208,20 +225,23 @@ impl Session {
         self.update(&json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
     }
 
-    fn ask(&mut self, call: &Value) {
-        let id = format!("{}-{}", self.id, self.lines.len());
+    fn ask(&mut self, mut call: Value) {
+        self.count += 1;
+        let id = format!("{}-asks-{}", self.id, self.count);
         let option = |kind: &str, name| json!({"optionId": kind.replace('_', "-"), "kind": kind, "name": name});
-        let options = [
+        let usual = json!([
             option("allow_once", "Allow once"),
             option("allow_always", "Always allow"),
             option("reject_once", "Reject"),
-        ];
+        ]);
+        let its = call.get_mut("options").map(Value::take);
+        let options = its.unwrap_or(usual);
         let params = json!({"sessionId": self.id, "toolCall": call, "options": options});
         send(
             &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
             "params": params}),
         );
-        self.asked = Some(id);
+        self.asked.push(id);
     }
 
     fn use_tool(&mut self, name: &str) {
@@ -232,7 +252,8 @@ impl Session {
         let params = json!({"serverId": server, "requestId": id, "method": "tools/call",
             "params": {"name": name, "arguments": {}, "_meta": meta}});
         send(&json!({"jsonrpc": "2.0", "id": id, "method": "mcp/message", "params": params}));
-        self.asked = Some(id);
+        self.asked.push(id.clone());
+        self.waits = Some(id);
     }
 
     fn answer(&mut self, reason: Option<&str>) {

@@ -10,23 +10,26 @@
 //!   changes: an agent at work is then ended.
 //! - Each chat has an agent process of its own. Decision-121 has one for all the sessions of an
 //!   agent: that comes with more than one chat (TASK-180, TASK-181).
-//! - What the agent asks permission for is refused, as there is no way to ask the user yet
-//!   (TASK-169).
+//! - What the agent asks permission for waits for the user (`agent_question.rs`). Stopping it and
+//!   leaving the chat answer that as cancelled.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force: none outlives them.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::mem::discriminant;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AgentEvent, Content, Exit, Failure, News, Session, SessionKey, SessionState, Sessions,
-    StopReason,
+    AgentEvent, Change, Content, EntryKind, Exit, Failure, News, Permission, PermissionId, Session,
+    SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent,
 };
 use xm_markdown::harmless;
 
+use crate::agent_messages::words;
 use crate::agent_trust::AgentsAsked;
 use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, AgentTrust, Agents, Workspace};
@@ -42,6 +45,9 @@ const LATE: Duration = Duration::from_secs(10);
 
 /// How much is shown of what an agent says of what went wrong, in letters.
 const SAID: usize = 600;
+
+/// How much of an answer is kept to be shown with the tool call, in letters.
+const ANSWER: usize = 200;
 
 /// The code an agent refuses a session with when the user has to sign in to it first.
 const SIGN_IN_FIRST: i64 = -32000;
@@ -117,11 +123,38 @@ pub(crate) struct Chat {
     problem: Option<String>,
     /// The end of what the agent printed.
     printed: String,
-    /// The tool calls, by their entry, that were refused a permission.
-    pub refused: HashSet<usize>,
+    /// What the user answered last to what the agent asked of a tool call, by its entry. One is
+    /// forgotten when the entry says something else than what was answered.
+    pub answers: HashMap<usize, Answer>,
     /// The entries before this one are of a prompt that failed: what is unfinished in them
     /// stays so.
     failed_before: usize,
+}
+
+/// What the user answered to a request.
+#[derive(Clone)]
+pub(crate) struct Answer {
+    /// In the words of the agent.
+    pub name: SharedString,
+    /// What it was the answer to ([`about`]).
+    about: (u64, Option<u64>),
+}
+
+/// What a tool call says that it is about: its title, its kind and what the tool is given; and
+/// the changes to files, if it has any, as what comes out of the tool takes their place.
+fn about(call: &ToolCall, hash: &RandomState) -> (u64, Option<u64>) {
+    let mut all = hash.build_hasher();
+    (&call.title, discriminant(&call.kind)).hash(&mut all);
+    for it in &call.input {
+        (&it.name, &it.text, it.is_whole).hash(&mut all);
+    }
+    let changes = call.content.iter().filter_map(|it| match it {
+        ToolContent::Diff { path, old, new } => Some((path, old, new)),
+        ToolContent::Content(_) => None,
+    });
+    let changes: Vec<_> = changes.collect();
+    let of_changes = (!changes.is_empty()).then(|| hash.hash_one(changes));
+    (all.finish(), of_changes)
 }
 
 /// The chat of a window, if it has one.
@@ -157,6 +190,14 @@ impl Chat {
             _ if session.is_cancelling() => ChatState::Stopping,
             SessionState::Working | SessionState::WaitingForUser => ChatState::Working,
             SessionState::Idle => ChatState::Ready,
+        }
+    }
+
+    /// What the agent asks and waits for the answer of, in order.
+    pub fn asked(&self) -> &[Permission] {
+        match self.state() {
+            ChatState::Working => self.session().map_or(&[], Session::permissions),
+            _ => &[],
         }
     }
 
@@ -265,6 +306,30 @@ impl Chat {
         }
     }
 
+    /// What the entry of a tool call is about now.
+    fn about(&self, entry: usize) -> Option<(u64, Option<u64>)> {
+        let entry = self.session()?.conversation().entries().get(entry)?;
+        let EntryKind::ToolCall(call) = entry.kind() else {
+            return None;
+        };
+        Some(about(call, self.answers.hasher()))
+    }
+
+    /// Forgets the answer that is shown with an entry if the entry is about something else now:
+    /// it would seem to be the answer to that.
+    fn check_answer(&mut self, entry: usize) {
+        let Some(answer) = self.answers.get(&entry) else {
+            return;
+        };
+        let (all, changes) = answer.about;
+        let is_same = self.about(entry).is_some_and(|(now, its_changes)| {
+            now == all && (its_changes.is_none() || its_changes == changes)
+        });
+        if !is_same {
+            self.answers.remove(&entry);
+        }
+    }
+
     /// What is done as soon as the agent said something.
     fn react(&mut self) {
         let Some(running) = &mut self.running else {
@@ -277,14 +342,7 @@ impl Chat {
         let Some(key) = running.key else {
             return;
         };
-        let sessions = &mut running.sessions;
-        let asked = sessions.get(key).into_iter().flat_map(Session::permissions);
-        let asked: Vec<_> = asked.map(|it| (it.id, it.entry)).collect();
-        for (id, entry) in asked {
-            sessions.refuse(key, id);
-            self.refused.insert(entry);
-        }
-        if let Some(session) = sessions.get(key)
+        if let Some(session) = running.sessions.get(key)
             && matches!(session.last_answer(), Some(Err(_)))
         {
             self.failed_before = session.conversation().entries().len();
@@ -360,7 +418,7 @@ impl AgentChat {
             is_sending: false,
             problem: None,
             printed: String::new(),
-            refused: HashSet::new(),
+            answers: HashMap::new(),
             failed_before: 0,
         });
         cx.spawn(async move |this, cx| {
@@ -493,7 +551,13 @@ impl AgentChat {
                         .update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
                 }
                 let changes = chat.running.as_mut().map(|it| it.sessions.take_changes());
-                if changes.is_some_and(|it| !it.is_empty()) || !printed.is_empty() {
+                let changes = changes.unwrap_or_default();
+                for change in &changes {
+                    if let Change::Entry(_, entry) = change {
+                        chat.check_answer(*entry);
+                    }
+                }
+                if !changes.is_empty() || !printed.is_empty() {
                     cx.notify();
                 }
                 if is_ready {
@@ -567,6 +631,30 @@ impl AgentChat {
         })
     }
 
+    /// Answers what the agent of the chat asks with one of the options it gave, by its place
+    /// among them. Nothing if it does not ask that any more.
+    pub fn answer(&mut self, id: PermissionId, option: usize, cx: &mut Context<Self>) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let asked = chat.asked().iter().find(|it| it.id == id);
+        let answer = asked.and_then(|it| {
+            let about = about(&it.call, chat.answers.hasher());
+            Some((it.entry, about, it.options.get(option)?.clone()))
+        });
+        if let Some((entry, about, option)) = answer
+            && let Some(running) = &mut chat.running
+            && let Some(key) = running.key
+        {
+            running.sessions.answer(key, id, Some(&option.id));
+            let name = words(&option.name, ANSWER).into();
+            chat.answers.insert(entry, Answer { name, about });
+            // The entry has what the agent said last, also with another request.
+            chat.check_answer(entry);
+            cx.notify();
+        }
+    }
+
     /// Tells the agent to stop what it does.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = self.chat.as_mut().and_then(|it| it.running.as_mut())
@@ -617,7 +705,12 @@ impl AgentChat {
     }
 
     /// Ends the agent of the chat with this number, unless it may work where it does.
-    fn keep_if_trusted(&mut self, number: u64, trust: &AgentTrust, cx: &mut Context<Self>) {
+    pub(crate) fn keep_if_trusted(
+        &mut self,
+        number: u64,
+        trust: &AgentTrust,
+        cx: &mut Context<Self>,
+    ) {
         let Some(chat) = self.chat_mut(number) else {
             return;
         };
