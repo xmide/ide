@@ -24,10 +24,11 @@ use xm_process::rpc::{Connection, Incoming, RequestError, RequestId, ResponseErr
 use xm_process::{Exit, Framing, LocalPrograms, Program, Programs, StartError};
 
 use crate::greeting::{self, AgentDetails};
+use crate::mcp_over_acp;
 
 /// The requests of an agent that whoever owns it answers. Any other is answered here, as a
 /// method that is not known.
-const ANSWERED: [&str; 1] = [REQUEST_PERMISSION];
+const ANSWERED: [&str; 2] = [REQUEST_PERMISSION, mcp_over_acp::MESSAGE];
 
 /// Asks the user whether a tool may be used.
 pub(crate) const REQUEST_PERMISSION: &str = "session/request_permission";
@@ -283,7 +284,12 @@ impl Inner {
     fn incoming(&self, incoming: Incoming) {
         match incoming {
             Incoming::Request { id, method, params } => {
-                if ANSWERED.contains(&method.as_str()) {
+                // Here and not where it is answered, which is no place to let go of megabytes.
+                if method == mcp_over_acp::MESSAGE
+                    && let Err(error) = mcp_over_acp::check_size(&id, &params)
+                {
+                    self.connection().respond(&id, Err(error));
+                } else if ANSWERED.contains(&method.as_str()) {
                     self.emit(AgentEvent::Request { id, method, params });
                 } else {
                     let unknown = ResponseError::method_not_found(&method);

@@ -21,6 +21,11 @@
 //! What an agent asks of the user is held until it is answered ([`Session::permissions`]). The
 //! model answers by itself only what is cancelled; whoever owns it answers the rest, with
 //! [`Sessions::answer`] or with [`Sessions::refuse`] while it has no way to ask (TASK-169).
+//!
+//! What an agent asks of the tools it was lent ([`Sessions::create_with_tools`]) is answered here
+//! too, but for using one: whoever owns the model does that. It takes what is asked after each
+//! [`Sessions::receive`], or after several ([`Sessions::take_tool_requests`]), and answers now or
+//! later ([`Sessions::answer_tool`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -33,11 +38,15 @@ use xm_process::{Exit, LocalPrograms, Programs, StartError};
 use crate::agent::{Agent, AgentEvent, AgentSpec, REQUEST_PERMISSION};
 use crate::content::{Content, take, take_list, take_text};
 use crate::early::EarlyUpdates;
+use crate::mcp;
+use crate::mcp_over_acp::{self, Envelope};
+use crate::served::Served;
 use crate::session::{
     Failure, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
     SessionState, StopReason, Turn,
 };
 use crate::tool_call::ToolCallUpdate;
+use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
 
 /// The code of an answer to a request that makes no sense.
 const INVALID_PARAMS: i64 = -32602;
@@ -68,6 +77,12 @@ enum Kind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionKey(u64);
 
+impl SessionKey {
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// Something to be drawn again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Change {
@@ -85,7 +100,7 @@ pub struct Sessions {
     ready: bool,
     exit: Option<Exit>,
     sessions: BTreeMap<SessionKey, Session>,
-    /// The number of the last session or question.
+    /// The number of the last session, question or request for a tool.
     last_number: u64,
     /// The updates of sessions that are not known, while one is being made: they may be of that
     /// one.
@@ -158,25 +173,44 @@ impl Sessions {
     /// Asks the agent for a session that works in `folder`, now or as soon as it is ready. The
     /// user has accepted that the agent works there (decision-121).
     pub fn create(&mut self, folder: &Path) -> SessionKey {
+        self.create_with_tools(folder, Vec::new())
+    }
+
+    /// The same, for a session that is lent `sets`, if the agent says that it takes them on this
+    /// connection. One that does not is not told of them (TASK-294).
+    pub fn create_with_tools(&mut self, folder: &Path, sets: Vec<ToolSet>) -> SessionKey {
         self.last_number += 1;
         let key = SessionKey(self.last_number);
         let mut session = Session::new(folder);
+        session.served = Served::new(key, sets);
+        let mut is_asked_for = false;
         if let Some(exit) = &self.exit {
             session.over = Some(over(exit));
         } else if !folder.is_absolute() || folder.to_str().is_none() {
             let reason = format!("an agent cannot be told to work in {}", folder.display());
             session.over = Some(Over::Failed(Failure::Broken(reason)));
-        } else if self.ready {
-            self.ask_for(key, folder);
+        } else {
+            is_asked_for = self.ready;
         }
         self.sessions.insert(key, session);
+        if is_asked_for {
+            self.ask_for(key);
+        }
         self.changes.insert(Change::Session(key));
         key
     }
 
-    fn ask_for(&self, key: SessionKey, folder: &Path) {
-        let (send, folder) = (self.send.clone(), folder.to_str());
-        let params = json!({"cwd": folder, "mcpServers": []});
+    fn ask_for(&mut self, key: SessionKey) {
+        let details = self.agent.details();
+        let takes_tools = details.is_some_and(|it| it.supports(mcp_over_acp::CAPABILITY));
+        let Some(session) = self.sessions.get_mut(&key) else {
+            return;
+        };
+        if !takes_tools {
+            session.served.stop();
+        }
+        let (send, folder) = (self.send.clone(), session.folder.to_str());
+        let params = json!({"cwd": folder, "mcpServers": session.served.declarations()});
         self.agent.request("session/new", params, move |answer| {
             send(News(Kind::Created(key, answer)));
         });
@@ -239,6 +273,7 @@ impl Sessions {
     pub fn close(&mut self, key: SessionKey) -> Option<Session> {
         let mut session = self.sessions.remove(&key)?;
         if session.over.is_none() {
+            self.stop_serving(&mut session.served);
             for permission in &session.permissions {
                 self.agent.respond(&permission.request, Ok(cancelled()));
             }
@@ -296,6 +331,26 @@ impl Sessions {
         self.answer(key, id, no.as_deref());
     }
 
+    /// What the agent asked of the tools it was lent since this was last asked, in the order it
+    /// did for each session. Each is owed an answer.
+    pub fn take_tool_requests(&mut self) -> Vec<ToolRequest> {
+        let sessions = self.sessions.values_mut();
+        sessions.flat_map(|it| it.served.take_asked()).collect()
+    }
+
+    /// Answers a request for a tool: with what came out, of the kinds that a prompt can have too,
+    /// or with why nothing did, for the model to read. Returns whether that was still wanted: not
+    /// if the agent cancelled it, or if the session is over.
+    pub fn answer_tool(&mut self, id: ToolRequestId, answer: Result<Vec<Content>, String>) -> bool {
+        let mut sessions = self.sessions.values_mut();
+        let Some(message) = sessions.find_map(|it| it.served.take(id)) else {
+            return false;
+        };
+        let answer = mcp_over_acp::carry(Ok(mcp::used(answer)));
+        self.agent.respond(&message, Ok(answer));
+        true
+    }
+
     /// Takes in what arrived from the agent. Gives back what is not about a session, for
     /// whoever shows the agent: when it is ready, what it printed, how it ended. The sessions
     /// know that already.
@@ -315,15 +370,23 @@ impl Sessions {
                     self.agent.respond(&id, Err(error));
                 }
             }
+            Kind::Agent(AgentEvent::Request { id, method, params })
+                if method == mcp_over_acp::MESSAGE =>
+            {
+                if let Some(answer) = self.asked_of_tools(&id, params) {
+                    self.agent.respond(&id, answer);
+                }
+            }
             Kind::Agent(AgentEvent::Cancelled(id)) => self.withdrawn(&id),
             Kind::Agent(event) => {
                 match &event {
                     AgentEvent::Ready => {
                         self.ready = true;
-                        for (key, session) in &self.sessions {
-                            if session.over.is_none() {
-                                self.ask_for(*key, &session.folder);
-                            }
+                        let sessions = self.sessions.iter();
+                        let wanted = sessions.filter(|(_, session)| session.over.is_none());
+                        let wanted: Vec<_> = wanted.map(|(key, _)| *key).collect();
+                        for key in wanted {
+                            self.ask_for(key);
                         }
                     }
                     AgentEvent::Exited(exit) => self.ended(exit),
@@ -360,7 +423,11 @@ impl Sessions {
                     self.changes.extend(session.apply(key, update));
                 }
             }
-            Err(failure) => session.over = Some(Over::Failed(failure)),
+            Err(failure) => {
+                session.over = Some(Over::Failed(failure));
+                let mut served = std::mem::take(&mut session.served);
+                self.stop_serving(&mut served);
+            }
         }
         self.forget_early();
         self.changes.insert(Change::Session(key));
@@ -450,8 +517,49 @@ impl Sessions {
         Ok(())
     }
 
+    /// The agent asks something of a server that it was told of, in the message `id`. The answer,
+    /// if it is known already.
+    fn asked_of_tools(
+        &mut self,
+        id: &RequestId,
+        params: Value,
+    ) -> Option<Result<Value, ResponseError>> {
+        let envelope = match Envelope::read(params) {
+            Ok(envelope) => envelope,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut sessions = self.sessions.iter_mut();
+        let is_its = |it: &Session| it.over.is_none() && it.served.has(&envelope.server);
+        let Some((key, session)) = sessions.find(|(_, it)| is_its(it)) else {
+            return Some(Err(mcp_over_acp::unknown_server()));
+        };
+        // An agent that names another session is not to be answered for this one. The sessions of
+        // subagents are to be let in here when xmide follows them.
+        if envelope.session.is_some() && envelope.session != session.id {
+            return Some(Err(mcp_over_acp::wrong(
+                "the server is not of that session",
+            )));
+        }
+        self.last_number += 1;
+        let request = ToolRequestId(self.last_number);
+        session.served.ask(*key, request, id, envelope)
+    }
+
+    /// Answers what waits for a tool as cancelled, and nothing is served from then on.
+    fn stop_serving(&self, served: &mut Served) {
+        for message in served.stop() {
+            let cancelled = mcp_over_acp::cancelled();
+            self.agent.respond(&message, Err(cancelled));
+        }
+    }
+
     /// The agent no longer wants the answer to what it asked, and is still owed one.
     fn withdrawn(&mut self, request: &RequestId) {
+        let mut sessions = self.sessions.values_mut();
+        if let Some(message) = sessions.find_map(|it| it.served.take_message(request)) {
+            let cancelled = mcp_over_acp::cancelled();
+            return self.agent.respond(&message, Err(cancelled));
+        }
         let asked = self.sessions.iter().find_map(|(key, session)| {
             let mut asked = session.permissions.iter();
             Some((*key, asked.find(|it| it.request == *request)?.id))

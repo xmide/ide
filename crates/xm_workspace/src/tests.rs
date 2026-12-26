@@ -8180,7 +8180,7 @@ fn the_owner_of_a_project_is_told_once_when_no_window_has_it(cx: &mut TestAppCon
 
 /// A program another crate has for its tests, built into the target folder this test was
 /// built in, where most of it is built already.
-fn fake_program(package: &str, name: &str) -> std::path::PathBuf {
+pub(crate) fn fake_program(package: &str, name: &str) -> std::path::PathBuf {
     // This test is `<target>/debug/deps/xm_workspace-<hash>`.
     let test = std::env::current_exe().unwrap();
     let debug = test.parent().and_then(|deps| deps.parent()).unwrap();

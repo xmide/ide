@@ -9,6 +9,7 @@ use xm_process::rpc::{RequestId, ResponseError};
 
 use crate::content::take_text;
 use crate::conversation::Conversation;
+use crate::served::Served;
 use crate::sessions::{Change, SessionKey};
 
 /// A session of an agent.
@@ -21,6 +22,8 @@ pub struct Session {
     pub(crate) turn: Option<Turn>,
     pub(crate) last_answer: Option<Result<StopReason, ResponseError>>,
     pub(crate) permissions: Vec<Permission>,
+    /// What xmide lends to it.
+    pub(crate) served: Served,
     pub(crate) over: Option<Over>,
 }
 
@@ -165,6 +168,7 @@ impl Session {
             turn: None,
             last_answer: None,
             permissions: Vec::new(),
+            served: Served::default(),
             over: None,
         }
     }
@@ -235,6 +239,7 @@ impl Session {
         self.over = Some(over);
         self.turn = None;
         self.permissions.clear();
+        self.served.stop();
         self.conversation.cancel_tool_calls(true)
     }
 }

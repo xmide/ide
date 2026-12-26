@@ -31,6 +31,7 @@
 
 mod activity_bar;
 mod agent_launch;
+mod agent_tools;
 mod agent_trust;
 mod agents;
 mod agents_tab;

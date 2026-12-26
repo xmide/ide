@@ -11,6 +11,9 @@
 //! - `--noise`: prints such lines without end instead of answering it.
 //! - `--long-line`: sends a line that is longer than one may be instead of answering it.
 //! - `--early`: says something of a new session before it answers that it is made.
+//! - `--tools`: says that it takes tools over this connection, and as Claude's adapter asks each
+//!   server of a new session for its tools before it answers that the session is made.
+//! - `--eager`: with `--tools`, also uses the tool that has the name of the server before that.
 //! - `--signed-out`: answers `session/new` with the error of one who has to sign in.
 //! - `--same-id`: gives each session the same id.
 //! - `--no-close`: does not know `session/close`.
@@ -24,9 +27,9 @@
 //! - `_echo`: with its parameters.
 //! - `_start`: with the folder it runs in, its variable `FAKE` and how it was greeted.
 //! - `_wait`: only when it is cancelled, with the error for that.
-//! - `_ask`: sends the client the request `method` with `params` of the parameters, and with
-//!   `cancel` cancels it at once. The whole answer to it is given back in a notification
-//!   `_answer`.
+//! - `_ask`: sends the client the request `method` with `params` of the parameters, as `id` if
+//!   that is there, and with `cancel` cancels it at once. The whole answer to it is given back
+//!   in a notification `_answer`.
 //! - `_sessions`: with what each session that is open was asked for with.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
@@ -112,12 +115,28 @@ impl Agent {
                     refuse(cancelled, -32800, "Request cancelled");
                 }
             }
-            Some("session/new") if self.told("--signed-out") => {
-                refuse(id, -32000, "Authentication required");
-            }
             Some("session/new") => {
+                let params = params.clone();
+                let takes_tools = self.told("--tools");
+                let servers = params["mcpServers"].as_array().into_iter().flatten();
+                for server in servers.filter(|_| takes_tools) {
+                    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {}});
+                    let asked = json!({"serverId": server["serverId"], "requestId": "first",
+                        "method": "tools/list", "params": {"_meta": meta}});
+                    self.ask(&"mcp/message".into(), &asked);
+                    if self.told("--eager") {
+                        let used = json!({"serverId": server["serverId"], "requestId": "eager",
+                            "method": "tools/call",
+                            "params": {"name": server["name"], "_meta": meta}});
+                        self.ask(&"mcp/message".into(), &used);
+                    }
+                }
+                if self.told("--signed-out") {
+                    return refuse(id, -32000, "Authentication required");
+                }
                 let (early, same_id) = (self.told("--early"), self.told("--same-id"));
-                self.sessions.create(id, params.clone(), early, same_id);
+                self.sessions.create(id, params, early, same_id);
             }
             Some("session/prompt") => self.sessions.prompt(id, params),
             Some("session/cancel") => self.sessions.cancel(params),
@@ -133,7 +152,15 @@ impl Agent {
             }
             Some("_wait") => self.waiting.push(id.clone()),
             Some("_ask") => {
-                let asked = self.ask(&params["method"], &params["params"]);
+                let method = &params["method"];
+                let asked = match params["id"].as_str() {
+                    Some(id) => {
+                        send(&json!({"jsonrpc": "2.0", "id": id, "method": method,
+                            "params": params["params"]}));
+                        id.to_owned()
+                    }
+                    None => self.ask(method, &params["params"]),
+                };
                 if params["cancel"] == true {
                     notify("$/cancel_request", json!({"requestId": asked}));
                 }
@@ -164,10 +191,12 @@ impl Agent {
         if self.told("--no-close") {
             can["close"] = Value::Null;
         }
+        let mcp = json!({"http": true, "acp": self.told("--tools")});
         let version = self.value("--version=").unwrap_or("1");
         let answer = json!({
             "protocolVersion": version.parse::<u64>().expect("a number"),
-            "agentCapabilities": {"loadSession": true, "sessionCapabilities": can},
+            "agentCapabilities": {"loadSession": true, "mcpCapabilities": mcp,
+                "sessionCapabilities": can},
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "0.1"},
             "authMethods": [
                 {"id": "browser", "name": "In the browser"},

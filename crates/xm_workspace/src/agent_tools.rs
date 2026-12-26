@@ -1,0 +1,269 @@
+//! The tools that xmide lends to the agents that work in a window's folder (decision-127): what
+//! there is, and what each one does. How an agent asks for them is of `xm_agents`.
+//!
+//! Whoever starts a session gives it [`Workspace::agent_tool_sets`], and calls
+//! [`Workspace::answer_agent_tools`] after it took in what the agent said.
+//!
+//! There is one: which files are open. An agent is told of those of its session's folder, by
+//! where they really are, which is what the user trusted (decision-123). Of others it is told
+//! nothing, not even that there are any. Their names are given, and not what is in them: the agent
+//! can list the folder and read them itself, so one that is called `.env` is no exception.
+
+use std::path::{Component, Path, PathBuf};
+
+use gpui::{App, EntityId};
+use serde_json::json;
+use xm_agents::{Content, Sessions, Tool, ToolSet};
+
+use crate::Workspace;
+use crate::file_tab::OpenFile;
+
+/// The set of what the editor knows.
+const EDITOR: &str = "xmide-editor";
+const OPEN_FILES: &str = "open_files";
+
+/// How many files are told at most: a model reads all of them.
+const MOST_FILES: usize = 200;
+
+impl Workspace {
+    /// What an agent that works in the folder of a window is lent.
+    pub fn agent_tool_sets() -> Vec<ToolSet> {
+        let open_files = Tool {
+            name: OPEN_FILES.into(),
+            title: "Open files".into(),
+            description: "Lists the files of the folder you work in that the user has open in \
+                the editor, as JSON: {\"files\": [{\"path\", \"active\", \"unsaved\"}], \
+                \"left_out\"}. `active` is the one the user is looking at, which is the first. \
+                Of a file that is `unsaved` the user sees changes that the file on disk does not \
+                have: do not write to it without asking them. `left_out` is how many more are \
+                open and were not listed."
+                .into(),
+            input: json!({"type": "object", "additionalProperties": false}),
+            only_reads: true,
+        };
+        vec![ToolSet {
+            name: EDITOR.into(),
+            tools: vec![open_files],
+        }]
+    }
+
+    /// Answers what the agent of `sessions` asked of those tools. It only looks at what is in
+    /// memory.
+    pub fn answer_agent_tools(&mut self, sessions: &mut Sessions, cx: &App) {
+        for asked in sessions.take_tool_requests() {
+            let folder = sessions.get(asked.session).map(|it| it.folder().to_owned());
+            let answer = match (&*asked.set, &*asked.tool, folder) {
+                (EDITOR, OPEN_FILES, Some(folder)) => Ok(self.open_files_in(&folder, cx)),
+                _ => Err("xmide does not have this tool any more.".to_owned()),
+            };
+            let answer = answer.map(|text| vec![Content::Text(text)]);
+            sessions.answer_tool(asked.id, answer);
+        }
+    }
+
+    /// The open files that are in `folder`, a real path, as the tool gives them.
+    fn open_files_in(&mut self, folder: &Path, cx: &App) -> String {
+        self.forget_closed_tabs(cx);
+        let active = self.area.pane.read(cx).active_id();
+        let is_unsaved = |view: &EntityId| {
+            let document = self.view_document(*view, cx);
+            let data = self.editor_data.get(view);
+            document.is_some_and(|it| it.read(cx).is_modified())
+                || data.is_some_and(|it| it.read(cx).is_modified())
+        };
+        // The paths of another machine are not of this one, where the agent is.
+        let files = self.open_files.iter().filter(|_| self.machine().is_none());
+        let files = files.filter_map(|file| {
+            let is_active = active.is_some_and(|it| file.views.contains(&it));
+            Some((file, self.place_in(folder, file)?, is_active))
+        });
+        let mut files: Vec<_> = files.collect();
+        // It is the one to know of, if not all are told.
+        files.sort_by_key(|(.., is_active)| !is_active);
+        let mut listed = Vec::new();
+        let mut left_out = 0;
+        for (file, path, is_active) in files {
+            // One whose name is no text cannot be named to the agent.
+            match path.to_str().filter(|_| listed.len() < MOST_FILES) {
+                Some(path) => listed.push(json!({
+                    "path": path,
+                    "active": is_active,
+                    "unsaved": file.views.iter().any(is_unsaved),
+                })),
+                None => left_out += 1,
+            }
+        }
+        json!({"files": listed, "left_out": left_out}).to_string()
+    }
+
+    /// Where `file` really is, if that is in `folder`: a link in the folder can lead out of it.
+    fn place_in(&self, folder: &Path, file: &OpenFile) -> Option<PathBuf> {
+        let path = self.real_path(&file.path).unwrap_or(&file.path);
+        // One that is not there any more is only what it is called.
+        let is_plain = path.components().all(|it| it != Component::ParentDir);
+        (is_plain && path.starts_with(folder)).then(|| path.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use serde_json::Value;
+    use xm_agents::{AgentEvent, AgentSpec};
+    use xm_project::LocalFiles;
+
+    use super::*;
+    use crate::tests::{TestFolder, fake_program, open_workspace};
+
+    fn open(workspace: &Entity<Workspace>, path: &Path, cx: &mut VisualTestContext) {
+        workspace.update_in(cx, |it, window, cx| it.open_file(path, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn listed(workspace: &Entity<Workspace>, folder: &Path, cx: &mut VisualTestContext) -> Value {
+        let text = workspace.update(cx, |it, cx| it.open_files_in(folder, cx));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn file(path: &Path, active: bool, unsaved: bool) -> Value {
+        json!({"path": path, "active": active, "unsaved": unsaved})
+    }
+
+    #[gpui::test]
+    fn the_open_files_of_the_folder_are_told_and_no_others(cx: &mut TestAppContext) {
+        let files = [
+            "app/a.txt",
+            "app/.env",
+            "app/closed.txt",
+            "apple/b.txt",
+            "lib/c.txt",
+        ];
+        let root = TestFolder::new("agent-tools", &files);
+        let root = root.0.canonicalize().unwrap();
+        let [app, apple, lib] = ["app", "apple", "lib"].map(|it| root.join(it));
+        std::os::unix::fs::symlink(lib.join("c.txt"), app.join("out.txt")).unwrap();
+        std::os::unix::fs::symlink(app.join("a.txt"), lib.join("in.txt")).unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        workspace.update_in(cx, |it, window, cx| {
+            it.open_folder(&app, window, cx).unwrap();
+            it.add_folder(lib.clone(), window, cx).unwrap();
+        });
+        // An untitled tab is of no file.
+        let nothing = json!({"files": [], "left_out": 0});
+        assert_eq!(listed(&workspace, &app, cx), nothing);
+
+        open(&workspace, &app.join("closed.txt"), cx);
+        cx.simulate_keystrokes("cmd-w");
+        assert_eq!(listed(&workspace, &app, cx), nothing);
+        // One that is not there has a tab too, and is where its path leads.
+        open(&workspace, &app.join("../lib/gone.txt"), cx);
+        assert_eq!(listed(&workspace, &app, cx), nothing);
+        // Under another name it is where it really is.
+        open(&workspace, &lib.join("in.txt"), cx);
+        cx.simulate_input("typed");
+        open(&workspace, &app.join(".env"), cx);
+        let a = file(&app.join("a.txt"), false, true);
+        let env = |active| file(&app.join(".env"), active, false);
+        // The one that is looked at comes first.
+        let expected = json!({"files": [env(true), a], "left_out": 0});
+        assert_eq!(listed(&workspace, &app, cx), expected);
+        for path in [app.join("out.txt"), apple.join("b.txt")] {
+            open(&workspace, &path, cx);
+            let expected = json!({"files": [a, env(false)], "left_out": 0});
+            assert_eq!(listed(&workspace, &app, cx), expected);
+        }
+        let its = json!({"files": [file(&lib.join("c.txt"), false, false)], "left_out": 0});
+        assert_eq!(listed(&workspace, &lib, cx), its);
+    }
+
+    #[gpui::test]
+    fn a_great_many_files_are_not_all_told(cx: &mut TestAppContext) {
+        let names: Vec<_> = (0..MOST_FILES + 3).map(|it| format!("{it}.txt")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let folder = TestFolder::new("agent-tools-many", &names);
+        let folder = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        for name in names {
+            let path = folder.join(name);
+            workspace.update_in(cx, |it, window, cx| it.open_file(&path, window, cx));
+        }
+        let listed = listed(&workspace, &folder, cx);
+        assert_eq!(listed["files"].as_array().unwrap().len(), MOST_FILES);
+        assert_eq!(listed["left_out"], 3);
+        let last = folder.join(format!("{}.txt", MOST_FILES + 2));
+        assert_eq!(listed["files"][0], file(&last, true, false));
+    }
+
+    /// The paths of the other machine can be there on this one.
+    #[gpui::test]
+    fn the_files_of_another_machine_are_not_told(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("agent-tools-there", &["a.txt"]);
+        let folder = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        let opened = workspace.update_in(cx, |it, window, cx| {
+            it.open_remote_folder(Arc::new(LocalFiles), "ana@build", &folder, window, cx)
+        });
+        cx.run_until_parked();
+        cx.executor().block_test(opened).unwrap().unwrap();
+        open(&workspace, &folder.join("a.txt"), cx);
+        workspace.read_with(cx, |it, _| assert_eq!(it.open_files.len(), 1));
+        let nothing = json!({"files": [], "left_out": 0});
+        assert_eq!(listed(&workspace, &folder, cx), nothing);
+    }
+
+    /// From the agent to the window and back.
+    #[gpui::test]
+    fn an_agent_asks_which_files_are_open(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("agent-tools-asked", &["a.txt"]);
+        let folder = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        open(&workspace, &folder.join("a.txt"), cx);
+        let program = fake_program("xm_agents", "xm-agents-fake-agent");
+        let spec = AgentSpec {
+            program: program.to_str().unwrap().into(),
+            args: vec!["--tools".into()],
+            cwd: folder.clone(),
+            ..AgentSpec::default()
+        };
+        let (sender, news) = channel();
+        let mut sessions = Sessions::start(&spec, move |news| drop(sender.send(news))).unwrap();
+        sessions.create_with_tools(&folder, Workspace::agent_tool_sets());
+        // What the agent is answered to its request with this number.
+        let mut answer = |sessions: &mut Sessions, id: &str| loop {
+            let news = news.recv_timeout(Duration::from_secs(20)).unwrap();
+            let event = sessions.receive(news);
+            workspace.update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
+            if let Some(AgentEvent::Notification { params, .. }) = event
+                && params["id"] == id
+            {
+                return params["result"]["result"].clone();
+            }
+        };
+        // It asks for the tools of each server when the session is made.
+        let list = answer(&mut sessions, "ask-1");
+        assert_eq!(list["tools"][0]["name"], OPEN_FILES);
+        let server = format!("{EDITOR}:1");
+        for (tool, id) in [(OPEN_FILES, "ask-2"), ("no_such_tool", "ask-3")] {
+            let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}});
+            let used = json!({"serverId": server, "requestId": id, "method": "tools/call",
+                "params": {"name": tool, "arguments": {}, "_meta": meta}});
+            let asked = json!({"method": "mcp/message", "params": used});
+            sessions.agent().request("_ask", asked, |_| {});
+            let result = answer(&mut sessions, id);
+            if tool == OPEN_FILES {
+                let text = result["content"][0]["text"].as_str().unwrap();
+                let expected = json!({"files": [file(&folder.join("a.txt"), true, false)],
+                    "left_out": 0});
+                assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
+            } else {
+                assert!(result.is_null(), "it is refused: {result}");
+            }
+        }
+        sessions.agent().end();
+    }
+}

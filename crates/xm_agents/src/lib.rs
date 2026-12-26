@@ -13,6 +13,10 @@
 //! - `conversation`: what was said and done in one, in order.
 //! - `tool_call`: what an agent does with a tool, one of the entries of a conversation.
 //! - `content`: what messages and tool calls hold.
+//! - `tools`: what xmide lends to an agent (decision-127), in sets.
+//! - `served`: the sets of a session, and what the agent asked of them.
+//! - `mcp`: what a server of the Model Context Protocol answers for a set.
+//! - `mcp_over_acp`: how that travels on the connection with the agent, which is a draft.
 //! - `installed`: which agents this machine has, and in what version.
 //!
 //! A message is JSON-RPC on a line of its own. The conversation, and how an agent's process is
@@ -24,9 +28,13 @@ mod conversation;
 mod early;
 mod greeting;
 mod installed;
+mod mcp;
+mod mcp_over_acp;
+mod served;
 mod session;
 mod sessions;
 mod tool_call;
+mod tools;
 
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
 pub use content::Content;
@@ -44,5 +52,6 @@ pub use session::{
 };
 pub use sessions::{Change, News, SessionKey, Sessions};
 pub use tool_call::{ToolCall, ToolContent, ToolKind, ToolLocation, ToolStatus};
+pub use tools::{Tool, ToolRequest, ToolRequestId, ToolSet};
 pub use xm_process::rpc::{RequestError, RequestId, ResponseError};
 pub use xm_process::{Exit, STOP_TIMEOUT, SearchPath, StartError, UserShell};
