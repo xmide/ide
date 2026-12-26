@@ -94,24 +94,42 @@ pub fn interrupt_tree(child: &Child) {
 ///
 /// Returns when they have ended, which takes some milliseconds, or after [`KILL_TIMEOUT`];
 /// on Linux, at once.
+///
+/// None goes on because another ended before it. One that is just being started may still do
+/// something before it is found, on macOS: nothing tells of it before it is there.
 #[cfg(unix)]
 pub fn kill_tree(child: &mut Child) {
     use rustix::process::{Pid, Signal, kill_process_group};
     let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-    let kill = || group.is_some_and(|group| kill_process_group(group, Signal::KILL).is_ok());
-    if !kill() {
+    let send = |signal| group.is_some_and(|group| kill_process_group(group, signal).is_ok());
+    // The signal reaches one after the other, on macOS the last to be started first. A shell
+    // could see the program it waits for end, or the pipe it reads, and take the next step of
+    // its script before it is killed itself. So they are all stopped first, and one that is
+    // stopped does nothing more. One that leaves the group between the two stays stopped: a
+    // moment of a microsecond.
+    send(Signal::STOP);
+    if !send(Signal::KILL) {
         // Fails only if it has just ended by itself.
         let _ = child.kill();
         return;
     }
     // Linux does not start a process for one that is being killed. macOS may: the new one
-    // is not reached by the signal and goes on by itself. It is in the group by the time
-    // the one that started it has ended, so the group is killed until nobody in it runs,
-    // which is when macOS refuses. Linux never does, for a process not yet waited for.
+    // is not reached by the signal and goes on by itself. So the group is killed until nobody
+    // in it runs, which is when macOS refuses. Linux never does, for a process not yet waited
+    // for.
     if cfg!(not(target_os = "linux")) {
-        let deadline = Instant::now() + KILL_TIMEOUT;
-        while kill() && Instant::now() < deadline {
-            std::thread::sleep(KILL_POLL);
+        let killed = Instant::now();
+        while killed.elapsed() < KILL_TIMEOUT {
+            // Without a pause at first, which is when a new one comes up: in a millisecond it
+            // would do much. But it may also not be in the group yet when the one that started
+            // it has ended, so only what is said after a pause is the end.
+            let pause = killed.elapsed() > KILL_POLL;
+            if pause {
+                std::thread::sleep(KILL_POLL);
+            }
+            if !send(Signal::KILL) && pause {
+                break;
+            }
         }
     }
 }
@@ -286,6 +304,35 @@ mod tests {
         let output = command.output().unwrap();
         let printed = String::from_utf8_lossy(&output.stdout);
         assert!(printed.contains("2 passed"), "{printed}");
+    }
+
+    #[test]
+    fn nothing_is_done_because_another_of_them_ended_first() {
+        // Forty shells, and then what each waits for: macOS kills all of those before it comes
+        // to the shells. A shell that sees its own end says so, and goes on with its script.
+        let script = "exec 2>&1; i=0; while [ $i -lt 40 ]; do \
+                      (sleep 0.2; sleep 30; echo late) & i=$((i+1)); done; \
+                      sleep 0.4; echo started; wait";
+        let stop_some = || {
+            for _ in 0..4 {
+                let mut command = Command::new("sh");
+                command.args(["-c", script]);
+                own_group(&mut command);
+                let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+                let mut output = BufReader::new(child.stdout.take().unwrap());
+                let mut line = String::new();
+                output.read_line(&mut line).unwrap();
+                kill_tree(&mut child);
+                output.read_to_string(&mut line).unwrap();
+                assert_eq!(line, "started\n");
+                child.wait().unwrap();
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(stop_some);
+            }
+        });
     }
 
     #[test]
