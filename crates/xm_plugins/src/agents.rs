@@ -62,6 +62,11 @@ pub(crate) fn set_icons(plugin_id: &str, icons: Vec<(String, PluginIcon)>, cx: &
     });
 }
 
+/// Says whether plugins are being loaded, which may have agents.
+pub(crate) fn set_loading(are_loading: bool, cx: &mut App) {
+    Agents::global(cx).update(cx, |it, cx| it.set_plugins_loading(are_loading, cx));
+}
+
 /// Takes out the agents of a plugin that is unloaded.
 pub(crate) fn unregister(manifest: &Manifest, cx: &mut App) {
     if !manifest.agents.is_empty() {
@@ -71,10 +76,13 @@ pub(crate) fn unregister(manifest: &Manifest, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     use gpui::{BorrowAppContext, TestAppContext};
     use xm_actions::{ActionRegistry, Keymap};
+    use xm_plugin_api::MANIFEST_FILE;
     use xm_plugin_host::{IconImage, PluginEvent};
 
     use super::*;
@@ -182,5 +190,60 @@ mod tests {
             assert_eq!(owners.collect::<Vec<_>>(), ["other.agents"; 2]);
             assert!(agents.icon(&key("other.agents", "claude")).is_some());
         });
+    }
+
+    #[gpui::test]
+    fn it_is_known_when_no_more_agents_come(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("xm-plugins-come-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        for (name, manifest) in [
+            (
+                "acme.agents",
+                "id = \"acme.agents\"\nname = \"Agents\"\nversion = \"1.0.0\"\n\
+                 api_version = \"0.1\"\ncapabilities = [\"process\"]\n\
+                 [[contributes.agents]]\nid = \"one\"\nname = \"One\"\nprogram = \"one\"\n",
+            ),
+            ("wrong", "?"),
+        ] {
+            fs::create_dir_all(folder.join(name)).unwrap();
+            fs::write(folder.join(name).join(MANIFEST_FILE), manifest).unwrap();
+        }
+        cx.update(|cx| {
+            xm_theme::init(cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            // Without a folder of plugins there is nothing to wait for.
+            crate::init_in(None, cx);
+            assert!(!Agents::global(cx).read(cx).is_looking());
+        });
+        cx.run_until_parked();
+        cx.update(|cx| crate::init_in(Some(folder.clone()), cx));
+        let agents = cx.update(Agents::global);
+        let is_waiting = |cx: &mut TestAppContext| agents.read_with(cx, |it, _| it.is_looking());
+        let until_known = |cx: &mut TestAppContext| {
+            let start = Instant::now();
+            while is_waiting(cx) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(60),
+                    "it waits for ever"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            // One is there, and the other has a problem.
+            assert_eq!(agents.read_with(cx, |it, _| it.agents().count()), 1);
+            assert_eq!(cx.read(|cx| cx.global::<Plugins>().problems().len()), 1);
+        };
+        assert!(is_waiting(cx));
+        until_known(cx);
+        // Loaded again, one after the other.
+        cx.update(crate::manage::reload);
+        assert!(is_waiting(cx));
+        until_known(cx);
+        // The thread of the plugins ends before it answers.
+        cx.update(crate::manage::reload);
+        cx.update(|cx| cx.update_global::<Plugins, _>(Plugins::stopped));
+        assert!(!is_waiting(cx));
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -4,14 +4,12 @@
 //! panel (decision-39) would take the place of the files the agent works on. As the Outline, it
 //! is shown when it is asked for (Show Agents), and nothing is looked for or started before.
 //!
-//! Without a chat it lists the agents there are, those that this machine has to be chosen;
-//! the others say how to get them. With one it has the conversation
-//! (`agent_messages.rs`), what went wrong if something did, what the agent asks
-//! (`agent_question.rs`), and the box the user writes in:
+//! Without a chat it lists the agents to choose one, those that can be started first
+//! (`agents_panel/offered.rs`), and has the way to the Agents screen for the others. With one it
+//! has the conversation (`agent_messages.rs`), what went wrong if something did, what the agent
+//! asks (`agent_question.rs`), and the box the user writes in:
 //! Enter sends what is there, Shift-Enter makes a line. The chat itself is that of the window
 //! (`agent_chat.rs`) and goes on while the panel is not in view.
-
-use std::path::Path;
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
@@ -34,6 +32,8 @@ use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, OwnerIcon, SendPrompt, Workspace};
 
+mod offered;
+
 /// How many lines of a prompt are shown; with more it scrolls.
 const MOST_LINES: usize = 10;
 /// How many of the last lines an agent printed are shown when it fails.
@@ -53,6 +53,7 @@ pub struct AgentsPanel {
     pub(crate) messages: Messages,
     pub(crate) prompt: Entity<Editor>,
     pub(crate) unsaved: BeforePrompt,
+    offered: offered::Offered,
     focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
     pub(crate) question: Option<Question>,
@@ -127,6 +128,7 @@ impl AgentsPanel {
             chat,
             prompt,
             unsaved: BeforePrompt::default(),
+            offered: offered::Offered::default(),
         }
     }
 
@@ -163,6 +165,20 @@ impl AgentsPanel {
         window.focus(&self.prompt.focus_handle(cx));
     }
 
+    /// Opens the Agents screen, which is in the main window: the panel can be out of it.
+    fn open_screen(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let main = workspace.read(cx).main_window;
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                window.activate_window();
+                workspace.update(cx, |it, cx| it.open_agents(window, cx));
+            });
+        });
+    }
+
     /// Why no agent can be chosen in this window, if so.
     fn not_offered(&self, cx: &App) -> Option<String> {
         let workspace = self.workspace.upgrade()?;
@@ -175,7 +191,7 @@ impl AgentsPanel {
     }
 
     /// The agents there are, to choose one.
-    fn render_agents(&self, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_agents(&mut self, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
         let root = div().flex_1().min_h_0().p_3().flex().flex_col().gap_2();
         if let Some(why) = self.not_offered(cx) {
             return root
@@ -188,23 +204,42 @@ impl AgentsPanel {
         let looking = agents.clone();
         cx.defer(move |cx| looking.update(cx, |it, cx| it.look(cx)));
         let agents = agents.read(cx);
-        let rows = agents.agents().map(|agent| {
+        self.offered.update(agents, cx);
+        let rows = self.offered.rows.iter().filter_map(|(key, missing)| {
+            let (agent, missing) = (agents.agent(key)?, missing.clone());
             let installed = agents.installed(&agent.key);
             let version = installed.and_then(|it| it.command.version());
-            // What it would say in any folder.
-            let missing = agents.launch(&agent.key, Path::new("")).err();
             let icon = agents.icon(&agent.key);
-            self.render_agent(agent, version, missing, icon, colors, cx)
+            Some(self.render_agent(agent, version, missing, icon, colors, cx))
         });
         let rows: Vec<_> = rows.collect();
         let problem = agents.path().and_then(|it| it.problem.clone());
-        let is_looking = agents.is_looking();
-        if rows.is_empty() {
-            let none = "There are no agents: they come with plugins, and none of those you have \
-                        brings one.";
+        // It is asked for as this is drawn, and is on its way then.
+        let is_looking = agents.is_looking() || !agents.is_all_known();
+        let others = self.offered.others_in_words();
+        // Beside agents to choose it is quiet, and without them it is what there is to do.
+        let color = match rows.is_empty() {
+            true => colors.accent,
+            false => colors.text_muted,
+        };
+        let to_screen = |text: String| {
+            div()
+                .id("agents-others")
+                .debug_selector(|| "agents-others".into())
+                .text_color(color)
+                .cursor_pointer()
+                .hover(|it| it.underline())
+                .on_click(cx.listener(|this, _, _, cx| this.open_screen(cx)))
+                .child(text)
+        };
+        if self.offered.is_nothing(agents) {
+            let none = "There are no agents. They come with plugins, or you add your own in the \
+                        Agents screen.";
+            let none = div().debug_selector(|| "agents-none".into()).child(none);
             return root
                 .text_color(colors.text_muted)
                 .child(none)
+                .child(to_screen("Open the Agents screen".into()))
                 .into_any_element();
         }
         let workspace = self.workspace.upgrade();
@@ -231,12 +266,16 @@ impl AgentsPanel {
             });
         root.id("agents-list")
             .overflow_y_scroll()
+            // Before what is under it hears of the button.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.offered.is_new(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .children(notice.map(warning))
-            .child(match folder {
-                Some(folder) => format!("Choose an agent to work with in {folder}"),
-                None => "Choose an agent".into(),
-            })
+            .children(self.offered.heading(folder, is_looking))
             .children(rows)
+            .children(others.map(to_screen))
             .children(problem.map(|it| warning(format!("Some may be missing. {it}"))))
             .child(look)
             .into_any_element()

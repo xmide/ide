@@ -245,4 +245,30 @@ mod tests {
         assert_eq!(kept.all(), []);
         fs::remove_dir_all(&folder).unwrap();
     }
+
+    #[gpui::test]
+    fn an_agent_that_became_another_kind_is_left_at_the_first_click(cx: &mut TestAppContext) {
+        let folder = machine("tab-own-kind");
+        let (tab, cx) = open(&folder, vec![agent("acme", "one")], cx);
+        let agents = tab.read_with(cx, |tab, _| tab.agents.clone());
+        click("agents-add", cx);
+        wait_for_the_look(&agents, cx);
+        let kept = KeptOwnAgents::new(&folder.join("sessions"));
+        let (id, mut mine) = kept.all().remove(0);
+        // By hand, or by another copy of the IDE.
+        let from = xm_project::MadeFrom {
+            plugin: "acme".into(),
+            agent: "one".into(),
+        };
+        mine.as_mut().unwrap().made_from = Some(from);
+        kept.write(&id, mine.as_ref().unwrap()).unwrap();
+        write("agent-field-Name", "Work", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(kept.read(&id), mine);
+        assert!(cx.debug_bounds("agent-unusable").is_some());
+        click("agents-row-acme-one", cx);
+        assert_eq!(chosen(&tab, cx), "one");
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

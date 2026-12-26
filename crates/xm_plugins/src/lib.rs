@@ -129,6 +129,8 @@ pub struct Plugins {
     active: Vec<ActivePlugin>,
     problems: Vec<PluginProblem>,
     ready: bool,
+    /// The folders that are being loaded again. For each comes an answer, also if it fails.
+    reloading: Vec<PathBuf>,
     /// The panels built so far for views and editors, in every window.
     panels: Vec<BuiltPanel>,
     /// How many editor instances have been opened so far, in all plugins: the next one's
@@ -1037,6 +1039,26 @@ impl Plugins {
         }
     }
 
+    /// What was asked of the plugin in `folder` when it was loaded again is answered.
+    fn reloaded(&mut self, folder: &Path, cx: &mut App) {
+        if let Some(at) = self.reloading.iter().position(|it| it == folder) {
+            self.reloading.swap_remove(at);
+            self.tell_loading(cx);
+        }
+    }
+
+    /// The plugin thread is over: nothing more comes from it.
+    fn stopped(&mut self, cx: &mut App) {
+        self.runtime = None;
+        self.reloading.clear();
+        self.ready = true;
+        self.tell_loading(cx);
+    }
+
+    fn tell_loading(&self, cx: &mut App) {
+        agents::set_loading(!self.ready || !self.reloading.is_empty(), cx);
+    }
+
     /// Applies one message from the plugin thread.
     fn apply(&mut self, event: PluginEvent, cx: &mut App) {
         match event {
@@ -1045,6 +1067,7 @@ impl Plugins {
                 folder,
                 icon,
             } => {
+                self.reloaded(&folder, cx);
                 if let Some(icon) = icon {
                     let icon = OwnerIcon {
                         light: render_image(icon.light),
@@ -1108,6 +1131,7 @@ impl Plugins {
                 agents::set_icons(&plugin_id, icons, cx);
             }
             PluginEvent::Problem { folder, error } => {
+                self.reloaded(&folder, cx);
                 eprintln!("xmide: plugin in {} not started: {error}", folder.display());
                 let text = format!(
                     "The plugin in {} was not started: {error}",
@@ -1122,7 +1146,10 @@ impl Plugins {
                 self.settings_to_write
                     .retain(|(id, _), _| active.iter().any(|it| it.manifest.id == *id));
             }
-            PluginEvent::Ready => self.ready = true,
+            PluginEvent::Ready => {
+                self.ready = true;
+                self.tell_loading(cx);
+            }
             PluginEvent::Unloaded { plugin_id } => {
                 let running = |plugin: &ActivePlugin| plugin.manifest.id == plugin_id;
                 if let Some(index) = self.active.iter().position(running) {
@@ -2657,6 +2684,7 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
         plugins_dir,
         ..Plugins::default()
     });
+    cx.update_global::<Plugins, _>(|plugins, cx| plugins.tell_loading(cx));
 
     // Quitting does not drop globals: without this the sidecars would outlive the IDE.
     // Dropping the runtime waits for a plugin call in progress, so it is done off this
@@ -2673,9 +2701,10 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
                 cx.update_global::<Plugins, _>(|plugins, cx| plugins.apply(event, cx));
             });
             if applied.is_err() {
-                break;
+                return;
             }
         }
+        let _ = cx.update(|cx| cx.update_global::<Plugins, _>(Plugins::stopped));
     })
     .detach();
 }

@@ -21,6 +21,10 @@ const CUSTOM: &str = "custom";
 /// How long the name of one can be.
 const NAME_LENGTH: usize = 60;
 
+/// Why one that is of another kind than when it was read cannot be used.
+const OTHER_KIND: &str = "its file says now that it is made from another agent, or from none: \
+                          look again to read it";
+
 impl AgentKey {
     /// Whether it is one of the user's own.
     pub(crate) fn is_own(&self) -> bool {
@@ -188,6 +192,7 @@ impl Agents {
             let key = &entry.agent.key;
             !key.is_own() || declared.iter().any(|(agent, _)| agent.key == *key)
         });
+        let is_looking = self.has_look();
         for (agent, options) in declared {
             let options = Ok(options);
             let mut entries = self.entries.iter_mut();
@@ -214,7 +219,7 @@ impl Agents {
                 entry.installed = None;
             }
             // What a look that is going on finds is of what it was.
-            entry.to_look |= self.looking.is_some() || entry.installed.is_none();
+            entry.to_look |= is_looking || entry.installed.is_none();
         }
     }
 
@@ -275,11 +280,7 @@ impl Agents {
                         seen(&from)
                     )
                 });
-                let why = from.unwrap_or_else(|| {
-                    "its file says now that it is made from another agent, or from none: look \
-                     again to read it"
-                        .into()
-                });
+                let why = from.unwrap_or_else(|| OTHER_KIND.into());
                 let name = shown_name(&agent.name);
                 (&own.key, name, why)
             }
@@ -395,14 +396,19 @@ impl Agents {
     ) -> Result<(), String> {
         let kept = kept(cx)?;
         let mut agent = kept.read(&key.id)?;
-        change(&mut agent)?;
-        kept.write(&key.id, &agent).map_err(not_written)?;
+        // Another kind since it was read: what is asked is of what it was, and one of this kind
+        // may not have it. It is not written, and the agent cannot be used from now on.
+        let is_same_kind = agent.made_from.is_none() == key.is_custom();
+        if is_same_kind {
+            change(&mut agent)?;
+            kept.write(&key.id, &agent).map_err(not_written)?;
+        }
         let mut all = self.own.all.iter_mut().flatten();
         if let Some(own) = all.find(|it| it.key == *key) {
             own.agent = Ok(agent);
         }
         self.own_changed(cx);
-        Ok(())
+        is_same_kind.then_some(()).ok_or(OTHER_KIND.into())
     }
 
     fn own_changed(&mut self, cx: &mut Context<Self>) {
@@ -700,7 +706,10 @@ mod tests {
             (of(MADE, &copy), custom.clone()),
         ] {
             kept.write(&key.id, &now).unwrap();
-            agents.update(cx, |it, cx| it.rename(&key, &key.owner, cx).unwrap());
+            let told = agents.update(cx, |it, cx| it.rename(&key, &key.owner, cx).unwrap_err());
+            assert_eq!(told, OTHER_KIND);
+            // It is as the user left it.
+            assert_eq!(kept.read(&key.id), Ok(now));
             wait_for_the_look(&agents, cx);
             let told = unusable(cx);
             let told = told.iter().find(|(id, _)| **id == *key.id).unwrap();

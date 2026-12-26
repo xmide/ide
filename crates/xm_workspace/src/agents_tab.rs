@@ -23,6 +23,7 @@ use xm_text::Selection;
 use xm_theme::OneLine;
 
 use crate::agent_launch::Part;
+use crate::agents::Standing;
 use crate::custom_editors::CustomEditorView;
 use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
@@ -142,32 +143,28 @@ impl AgentsTab {
         self.is_held = false;
     }
 
-    /// The agents with every word of what is searched, by name: those found, those that are
-    /// not, and those that were not looked for yet.
+    /// The agents with every word of what is searched, in the order of [`Agents::listed`], and
+    /// the user's own that cannot be used.
     pub(crate) fn rows(&self, cx: &App) -> Vec<Row> {
         let query = self.query.read(cx).buffer().text().to_lowercase();
         let agents = self.agents.read(cx);
-        let is_searched = |agent: &&DeclaredAgent| {
+        let is_searched = |agent: &DeclaredAgent| {
             let (id, program) = (&agent.key.id, &agent.program);
             let text = format!("{} {id} {program} {}", agent.name, agent.owner_name);
             let text = text.to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
         };
-        let mut found: Vec<_> = agents.agents().filter(is_searched).collect();
-        found.sort_by_cached_key(|agent| agent.name.to_lowercase());
-        let group = |agent: &DeclaredAgent| match agents.installed(&agent.key) {
-            Some(it) if it.command.path().is_some() => "Installed",
-            Some(_) => "Available",
-            None => "Being looked for",
+        let mut found = agents.listed();
+        found.retain(|(_, agent)| is_searched(agent));
+        let title = |standing| match standing {
+            Standing::Ready | Standing::Incomplete => "Installed",
+            Standing::Absent => "Available",
+            Standing::Unknown => "Being looked for",
         };
         let mut rows = Vec::new();
-        for title in ["Installed", "Available", "Being looked for"] {
-            let its = found.iter().filter(|agent| group(agent) == title);
-            let its: Vec<_> = its.map(|agent| Row::Agent(agent.key.clone())).collect();
-            if !its.is_empty() {
-                rows.push(Row::Heading(title, its.len()));
-                rows.extend(its);
-            }
+        for its in found.chunk_by(|(one, _), (next, _)| title(*one) == title(*next)) {
+            rows.push(Row::Heading(title(its[0].0), its.len()));
+            rows.extend(its.iter().map(|(_, agent)| Row::Agent(agent.key.clone())));
         }
         let is_searched = |name: &str| {
             let name = name.to_lowercase();
@@ -259,6 +256,8 @@ impl AgentsTab {
         });
         match changed {
             Ok(()) => self.give_back(part),
+            // It cannot be used any more, which the page says now, without fields.
+            Err(_) if self.agents.read(cx).agent(&key).is_none() => self.drop_fields(),
             Err(why) => {
                 let before = self.refused.insert(part, why);
                 self.is_held &= before.as_ref() == self.refused.get(&part);

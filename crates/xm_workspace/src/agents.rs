@@ -18,10 +18,12 @@
 //! The user has agents of their own too: declared as the others, by nobody's plugin
 //! (`agents/own.rs`).
 //!
-//! It is all done on other threads, and one look at a time. What is learnt arrives piece by
-//! piece: whoever shows it observes the entity.
+//! It is all done on other threads, and one look at a time, but that one for agents that nothing
+//! is known of does not wait for the versions of others: these can take seconds. What is learnt
+//! arrives piece by piece: whoever shows it observes the entity.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
@@ -61,6 +63,19 @@ pub struct DeclaredAgent {
     /// Whether the command without arguments is something to work with in a terminal.
     pub has_own_interface: bool,
     pub adapter: Option<DeclaredAdapter>,
+}
+
+/// How far an agent is from being started, the nearest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Standing {
+    /// It can be started.
+    Ready,
+    /// Its command is on this machine, and something else is missing or wrong.
+    Incomplete,
+    /// Its command is not on this machine.
+    Absent,
+    /// It was not looked for yet.
+    Unknown,
 }
 
 /// The program that speaks the protocol for an agent whose own command does not.
@@ -158,6 +173,10 @@ pub struct Agents {
     needed: bool,
     /// The look that is going on: it brings what is learnt to this thread.
     looking: Option<Task<()>>,
+    /// Those that found all of theirs and wait for versions, each by its number.
+    asking: HashMap<u64, Task<()>>,
+    /// Whether plugins are being loaded, which may bring agents.
+    are_plugins_loading: bool,
     own: own::OwnAgents,
 }
 
@@ -186,7 +205,16 @@ impl Agents {
             to_look: true,
         });
         self.settle_own();
-        self.look_if_needed(cx);
+        // Once for all those that a plugin brings.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| drop(this.update(cx, Self::look_if_needed)));
+        cx.notify();
+    }
+
+    /// Says whether plugins are being loaded. Until they are, it is not known which agents
+    /// there are.
+    pub fn set_plugins_loading(&mut self, are_loading: bool, cx: &mut Context<Self>) {
+        self.are_plugins_loading = are_loading;
         cx.notify();
     }
 
@@ -208,6 +236,35 @@ impl Agents {
     /// The agents there are, in the order they were declared.
     pub fn agents(&self) -> impl Iterator<Item = &DeclaredAgent> {
         self.entries.iter().map(|it| &it.agent)
+    }
+
+    /// The agents there are, in the order of every list of them: those that can be started go
+    /// first, and those of the same [`Standing`] are by name.
+    pub(crate) fn listed(&self) -> Vec<(Standing, &DeclaredAgent)> {
+        let standing = |agent: &DeclaredAgent| match self.installed(&agent.key) {
+            None => Standing::Unknown,
+            Some(it) if it.command.path().is_none() => Standing::Absent,
+            // As in any folder.
+            Some(_) => match self.launch(&agent.key, Path::new("")) {
+                Ok(_) => Standing::Ready,
+                Err(_) => Standing::Incomplete,
+            },
+        };
+        let mut all: Vec<_> = self.agents().map(|it| (standing(it), it)).collect();
+        all.sort_by_cached_key(|(standing, it)| (*standing, it.name.to_lowercase()));
+        all
+    }
+
+    /// Whether it was read which agents the user has, and all there are were looked for. Their
+    /// versions may still be asked.
+    pub(crate) fn is_all_known(&self) -> bool {
+        self.own.is_known() && self.entries.iter().all(|it| it.installed.is_some())
+    }
+
+    /// Whether the user made it, or changed something of it.
+    pub(crate) fn is_of_the_user(&self, agent: &DeclaredAgent) -> bool {
+        let is_changed = |options: &Result<_, _>| *options != Ok(AgentOptions::default());
+        agent.key.is_own() || self.options(&agent.key).is_some_and(is_changed)
     }
 
     pub fn agent(&self, key: &AgentKey) -> Option<&DeclaredAgent> {
@@ -267,7 +324,7 @@ impl Agents {
         options: AgentOptions,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let is_looking = self.looking.is_some();
+        let is_looking = self.has_look();
         let mut entries = self.entries.iter_mut();
         let entry = entries.find(|it| it.agent.key == *key).ok_or(GONE)?;
         kept_options(cx)?
@@ -289,9 +346,14 @@ impl Agents {
         self.path.as_ref()
     }
 
-    /// Whether they are being looked for, or asked for their versions.
+    /// Whether there may be more to know: they are being looked for or asked for their
+    /// versions, or the plugins that bring them are being loaded.
     pub fn is_looking(&self) -> bool {
-        self.looking.is_some() || self.own.is_being_read()
+        self.has_look() || self.own.is_being_read() || self.are_plugins_loading
+    }
+
+    fn has_look(&self) -> bool {
+        self.looking.is_some() || !self.asking.is_empty()
     }
 
     /// Has an agent as if it was looked for in `folders`, and this was found: nothing is run.
@@ -347,14 +409,17 @@ impl Agents {
     }
 
     /// Starts a look for the agents that are to be looked for, if it matters to somebody, and
-    /// no other is going on.
+    /// no other is going on. While one only waits for versions, it is for those that nothing is
+    /// known of.
     fn look_if_needed(&mut self, cx: &mut Context<Self>) {
         if !self.needed || self.looking.is_some() || !self.own.is_known() {
             return;
         }
         let mut numbers = Vec::new();
         let mut agents = Vec::new();
-        for entry in self.entries.iter_mut().filter(|it| it.to_look) {
+        let is_asking = !self.asking.is_empty();
+        let is_next = |it: &&mut Entry| it.to_look && !(is_asking && it.installed.is_some());
+        for entry in self.entries.iter_mut().filter(is_next) {
             entry.to_look = false;
             numbers.push(entry.number);
             // Of the user's own they are read with the agent.
@@ -389,13 +454,26 @@ impl Agents {
                 drop(tell.send_blocking(News::Found(it)));
             });
         });
+        self.last_number += 1;
+        let look = self.last_number;
         self.looking = Some(cx.spawn(async move |this, cx| {
+            let last = numbers.len() - 1;
+            let mut is_all_found = false;
             while let Ok(first) = news.recv().await {
                 let told = this.update(cx, |this, cx| {
-                    this.learn(first, &numbers);
+                    let mut next = Some(first);
                     // Many come at the same moment: shown at once.
-                    while let Ok(next) = news.try_recv() {
-                        this.learn(next, &numbers);
+                    while let Some(it) = next {
+                        // They are found in their order, and versions come after that.
+                        let is_last =
+                            matches!(&it, News::Found(LookNews::Agent(at, _)) if *at == last);
+                        this.learn(it, &numbers);
+                        if is_last && !is_all_found {
+                            is_all_found = true;
+                            this.asking.extend(this.looking.take().map(|it| (look, it)));
+                            this.look_if_needed(cx);
+                        }
+                        next = news.try_recv().ok();
                     }
                     cx.notify();
                 });
@@ -404,7 +482,10 @@ impl Agents {
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                this.looking = None;
+                // One that found them all is not the one that is looking now.
+                if this.asking.remove(&look).is_none() {
+                    this.looking = None;
+                }
                 this.look_if_needed(cx);
                 cx.notify();
             });

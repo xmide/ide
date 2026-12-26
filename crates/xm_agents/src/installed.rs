@@ -3,8 +3,8 @@
 //! [`look_for`] looks for the command of each agent, and for its adapter if it has one, where
 //! the user's shell would find them (`xm_process::UserShell`). Those it finds are asked for
 //! their version, if they are to be, by running them with `--version`: the protocol only tells
-//! that of what is connected. Nothing is run but the user's shell and the programs of the agents given, so
-//! who calls this decides when, and for which.
+//! that of what is connected. Nothing is run but the user's shell and the programs of the agents
+//! given, so who calls this decides when, and for which.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -17,8 +17,8 @@ use std::time::Duration;
 use regex::bytes::Regex;
 use xm_process::{Ended, SearchPath, UserShell, find_program, run_briefly};
 
-/// How long a program has to say its version ([`Search::version_time`]). One that has just been installed may take
-/// seconds, as macOS looks at it first.
+/// How long a program has to say its version ([`Search::version_time`]). One that has just been
+/// installed may take seconds, as macOS looks at it first.
 const VERSION_TIME: Duration = Duration::from_secs(10);
 
 /// How much of what it prints is read.
@@ -134,7 +134,8 @@ impl InstalledAgent {
 }
 
 /// Looks for `agents` in the `PATH` that the user's shell has now, asks those found for their
-/// version unless they are not to be ([`AgentPrograms::ask_versions`]), and gives `tell` what it learns, one news at a time, on several threads.
+/// version unless they are not to be ([`AgentPrograms::ask_versions`]), and gives `tell` what it
+/// learns, one news at a time, on several threads.
 ///
 /// Returns when all is known. That takes as long as the shell and the slowest programs do,
 /// each of which is ended when it takes too long: never call it on the UI thread.

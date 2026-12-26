@@ -1,7 +1,7 @@
 //! The panel, with the fake agent of `xm_agents`: a prompt says what the agent does.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
@@ -16,6 +16,7 @@ use crate::agents::tests::{agents_of, machine, times_asked};
 use crate::tests::{TestFolder, fake_agent, open_workspace, wait_until};
 use crate::{OutlinePanel, SecondarySidePanelRegistry, SessionStore, ShowAgents};
 
+mod offered;
 mod questions;
 mod unsaved;
 
@@ -46,7 +47,42 @@ fn agent(id: &str, args: &[&str]) -> DeclaredAgent {
     }
 }
 
+/// What was found of an agent whose command is the fake one.
+fn found() -> InstalledAgent {
+    InstalledAgent {
+        command: Installed::Found {
+            path: fake_agent().into(),
+            version: Version::Known("0.1.0".into()),
+        },
+        adapter: None,
+    }
+}
+
+fn not_found() -> InstalledAgent {
+    InstalledAgent {
+        command: Installed::NotFound,
+        adapter: None,
+    }
+}
+
 fn open<'a>(name: &str, args: &[&str], cx: &'a mut TestAppContext) -> Room<'a> {
+    let path = std::env::var("PATH").unwrap();
+    let room = open_with_agents(name, cx, |it, cx| {
+        it.pretend(agent("fake", args), found(), &path, cx);
+        it.pretend(agent("absent", &[]), not_found(), &path, cx);
+    });
+    // The list just came.
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    room
+}
+
+/// The same with what `declare` gives in place of the two agents, and just when the panel is
+/// shown.
+fn open_with_agents<'a>(
+    name: &str,
+    cx: &'a mut TestAppContext,
+    declare: impl FnOnce(&mut Agents, &mut Context<Agents>),
+) -> Room<'a> {
     let folder = TestFolder::new(&format!("agents-{name}"), &["work/a.txt"]);
     let sessions = TestFolder::new(&format!("agents-{name}-sessions"), &[]);
     let (workspace, cx) = open_workspace(cx);
@@ -68,19 +104,7 @@ fn open<'a>(name: &str, args: &[&str], cx: &'a mut TestAppContext) -> Room<'a> {
             .register(id, "Agents", Icon::Terminal, AgentsPanel::build())
             .unwrap();
         panels.set_focus(id, AgentsPanel::focus());
-        let path = std::env::var("PATH").unwrap();
-        Agents::global(cx).update(cx, |it, cx| {
-            let command = Installed::Found {
-                path: fake_agent().into(),
-                version: Version::Known("0.1.0".into()),
-            };
-            let found = |command| InstalledAgent {
-                command,
-                adapter: None,
-            };
-            it.pretend(agent("fake", args), found(command), &path, cx);
-            it.pretend(agent("absent", &[]), found(Installed::NotFound), &path, cx);
-        });
+        Agents::global(cx).update(cx, declare);
     });
     cx.simulate_resize(gpui::size(px(1200.0), px(900.0)));
     workspace.update_in(cx, |it, window, cx| {
@@ -213,10 +237,6 @@ fn is_there(process: u32) -> bool {
 #[gpui::test]
 fn a_chat_is_started_once_the_folder_is_trusted_and_answers(cx: &mut TestAppContext) {
     let mut room = open("chat", &[], cx);
-    // One that is not here cannot be chosen.
-    room.click("agent-acme-absent");
-    assert_eq!(room.state(), None);
-
     room.click("agent-acme-fake");
     assert_eq!(room.state(), Some(ChatState::Asking));
     assert_eq!(room.chat(|it| it.session().is_none()), Some(true));
@@ -1127,7 +1147,7 @@ fn an_agent_that_the_user_chose_and_is_not_there_is_said_with_no_way_to_get_it(
         install: Some("get absent".into()),
     };
     assert_eq!(missing("absent", &mut room), Some(declared));
-    let its = room.cx.debug_bounds("agent-acme-absent").unwrap();
+    assert!(room.cx.debug_bounds("agent-acme-absent").is_none());
 
     change_options("absent", &mut room, |options| {
         options.command = Some("/nowhere/absent".into());
@@ -1142,11 +1162,9 @@ fn an_agent_that_the_user_chose_and_is_not_there_is_said_with_no_way_to_get_it(
     };
     assert_eq!(missing("absent", &mut room), Some(chosen));
     assert_eq!(times_asked(&machine), 1);
-    // Without the two lines that say how to get it.
+    // The user has to do with it, so it is listed now. It cannot be started.
     room.cx.run_until_parked();
-    let now = room.cx.debug_bounds("agent-acme-absent").unwrap();
-    assert!(now.size.height < its.size.height, "{now:?} {its:?}");
-    // It cannot be started.
+    room.cx.executor().advance_clock(Duration::from_millis(500));
     room.click("agent-acme-absent");
     assert_eq!(room.state(), None);
     let _ = std::fs::remove_dir_all(machine);

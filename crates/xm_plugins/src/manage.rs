@@ -6,7 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{App, AppContext, AsyncApp, PathPromptOptions, PromptLevel, Task, Window, actions};
+use gpui::{
+    App, AppContext, AsyncApp, BorrowAppContext, PathPromptOptions, PromptLevel, Task, Window,
+    actions,
+};
 use xm_actions::{ActionRegistry, DuplicateActionId};
 use xm_plugin_api::{Capability, MANIFEST_FILE, Manifest};
 use xm_workspace::{InstalledPlugin, Notification, NotificationLevel};
@@ -335,8 +338,10 @@ pub fn reload(cx: &mut App) {
     }
     let count = folders.len();
     for folder in folders {
-        runtime.load(folder);
+        runtime.load(folder.clone());
+        plugins.reloading.push(folder);
     }
+    cx.update_global::<Plugins, _>(|plugins, cx| plugins.tell_loading(cx));
     let text = match count {
         0 => "There are no plugins to reload.".to_owned(),
         1 => "Reloading 1 plugin.".to_owned(),
