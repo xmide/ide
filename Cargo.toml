@@ -121,6 +121,8 @@ tree-sitter = { version = "0.27", features = ["wasm"] }
 unicode-segmentation = "1.13"
 # MIT OR Apache-2.0. Already built for GPUI; how many cells a character takes (xm_editor).
 unicode-width = "0.2"
+# MIT OR Apache-2.0. Already built for GPUI; reads an address as a browser does (xm_workspace).
+url = "2"
 # Apache-2.0 WITH LLVM-exception. Runs plugin components (xm_plugin_host).
 wasmtime = { version = "51", default-features = false, features = [
     "component-model",

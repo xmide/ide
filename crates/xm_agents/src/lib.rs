@@ -10,6 +10,7 @@
 //!   cancelled and closed. How a view follows it is said there.
 //! - `early`: what is said of a session before it is known to be there.
 //! - `session`: one of them: its state, how its last prompt ended, what it asks the user.
+//! - `elicitation`: what an agent asks the user beside that: to open a page.
 //! - `conversation`: what was said and done in one, in order.
 //! - `tool_call`: what an agent does with a tool, one of the entries of a conversation.
 //! - `content`: what messages and tool calls hold.
@@ -28,6 +29,7 @@ mod agent;
 mod content;
 mod conversation;
 mod early;
+mod elicitation;
 mod greeting;
 mod installed;
 mod mcp;
@@ -46,6 +48,7 @@ pub use conversation::{
     Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,
     PlanStatus,
 };
+pub use elicitation::{Elicitation, ElicitationAnswer, ElicitationId};
 pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_VERSION};
 pub use installed::{
     AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,
@@ -55,8 +58,8 @@ pub use role::{
     RoleList, RoleRules, RoleUse, RoleValue,
 };
 pub use session::{
-    Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session, SessionState,
-    StopReason,
+    Asked, Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session,
+    SessionState, StopReason,
 };
 pub use sessions::{Change, News, SessionKey, Sessions};
 pub use tool_call::{

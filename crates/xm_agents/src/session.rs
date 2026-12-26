@@ -9,6 +9,7 @@ use xm_process::rpc::{RequestId, ResponseError};
 
 use crate::content::take_text;
 use crate::conversation::Conversation;
+use crate::elicitation::{Elicitation, ElicitationId};
 use crate::served::Served;
 use crate::sessions::{Change, SessionKey};
 use crate::tool_call::{ToolCall, ToolCallUpdate};
@@ -23,6 +24,7 @@ pub struct Session {
     pub(crate) turn: Option<Turn>,
     pub(crate) last_answer: Option<Result<StopReason, ResponseError>>,
     pub(crate) permissions: Vec<Permission>,
+    pub(crate) elicitations: Vec<Elicitation>,
     /// What xmide lends to it.
     pub(crate) served: Served,
     pub(crate) over: Option<Over>,
@@ -48,7 +50,7 @@ pub enum SessionState {
     Idle,
     /// It works on a prompt.
     Working,
-    /// It waits for the answer to a [`Permission`] request.
+    /// It waits for the answer to something it [`Asked`].
     WaitingForUser,
     /// It is over, for the reason [`Session::failure`] gives.
     Failed,
@@ -131,6 +133,13 @@ pub struct Permission {
     pub(crate) held: usize,
 }
 
+/// Something the agent waits for the answer of.
+#[derive(Clone, Copy, Debug)]
+pub enum Asked<'a> {
+    Permission(&'a Permission),
+    Elicitation(&'a Elicitation),
+}
+
 /// Unique among the sessions of an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PermissionId(pub(crate) u64);
@@ -180,6 +189,7 @@ impl Session {
             turn: None,
             last_answer: None,
             permissions: Vec::new(),
+            elicitations: Vec::new(),
             served: Served::default(),
             over: None,
         }
@@ -199,7 +209,7 @@ impl Session {
             Some(Over::Ended) => SessionState::Ended,
             Some(Over::Failed(_)) => SessionState::Failed,
             None if self.id.is_none() => SessionState::Starting,
-            None if !self.permissions.is_empty() => SessionState::WaitingForUser,
+            None if self.waiting() > 0 => SessionState::WaitingForUser,
             None if self.turn.is_some() => SessionState::Working,
             None => SessionState::Idle,
         }
@@ -227,6 +237,27 @@ impl Session {
     /// What the agent asks and was not answered, in order.
     pub fn permissions(&self) -> &[Permission] {
         &self.permissions
+    }
+
+    /// What else it asks and was not answered, in order.
+    pub fn elicitations(&self) -> &[Elicitation] {
+        &self.elicitations
+    }
+
+    /// How many answers it waits for.
+    pub fn waiting(&self) -> usize {
+        self.permissions.len() + self.elicitations.len()
+    }
+
+    /// What it asked first of all that was not answered.
+    pub fn asked_first(&self) -> Option<Asked<'_>> {
+        match (self.permissions.first(), self.elicitations.first()) {
+            (Some(first), Some(other)) if other.id.0 < first.id.0 => {
+                Some(Asked::Elicitation(other))
+            }
+            (Some(first), _) => Some(Asked::Permission(first)),
+            (None, other) => other.map(Asked::Elicitation),
+        }
     }
 
     /// Applies an update of the agent's. Returns what is to be drawn again, of the session that
@@ -280,6 +311,14 @@ impl Session {
         Some(permission)
     }
 
+    /// Takes something else it asked out, to be answered.
+    pub(crate) fn take_elicitation(&mut self, id: ElicitationId) -> Option<Elicitation> {
+        let at = self.elicitations.iter().position(|it| it.id == id)?;
+        let elicitation = self.elicitations.remove(at);
+        self.conversation.release(elicitation.size());
+        Some(elicitation)
+    }
+
     /// Whether the agent is gone, and how it ended is not known yet.
     pub(crate) fn is_disconnected(&self) -> bool {
         self.failure() == Some(&Failure::Disconnected)
@@ -290,6 +329,7 @@ impl Session {
         self.over = Some(over);
         self.turn = None;
         self.permissions.clear();
+        self.elicitations.clear();
         self.served.stop();
         self.conversation.cancel_tool_calls(true)
     }

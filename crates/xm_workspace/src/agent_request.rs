@@ -22,7 +22,7 @@ use crate::agent_messages::words;
 use crate::shown_folder::seen;
 
 /// How much of a quote is shown, in letters, and of all of them.
-const LONGEST: usize = 6000;
+pub(crate) const LONGEST: usize = 6000;
 const LONGEST_OF_ALL: usize = 24_000;
 /// How much of one there always is, however long those before it are.
 const LEAST: usize = 100;
@@ -43,6 +43,11 @@ pub(crate) struct Request {
     pub is_cut: bool,
     /// Whether it has letters that are written from right to left ([`is_turned`]).
     pub is_turned: bool,
+    /// What else is to be known of it, a line for each, in the words of xmide.
+    pub warnings: Vec<String>,
+    /// How something long in it ends, if that says the most of it. Two lines at most in a narrow
+    /// panel, as a low window has room for no more.
+    pub end: Option<String>,
 }
 
 /// What the agent said of the tool call since it asked.
@@ -135,16 +140,8 @@ impl Request {
         // what that is done to: all of the project.
         let is_command = |kind| kind == ToolKind::Execute;
         let is_known = is_command(call.kind) && since.kind.is_none_or(is_command);
-        let mut quoting = Quoting {
-            folder,
-            parts: Vec::new(),
-            count: 0,
-            room: LONGEST_OF_ALL,
-            said: Vec::new(),
-            known: is_known.then(|| folder.to_owned()).into_iter().collect(),
-            is_cut: false,
-            is_turned: false,
-        };
+        let mut quoting = Quoting::new(folder);
+        quoting.known.extend(is_known.then(|| folder.to_owned()));
         let title = Some(&*call.title).filter(|it| !it.trim().is_empty());
         let input = Some(&*call.input).filter(|it| !it.is_empty());
         let content = Some(&*call.content).filter(|it| !it.is_empty());
@@ -173,6 +170,27 @@ impl Request {
             since: is_some.then_some(since),
             is_cut: quoting.is_cut,
             is_turned: quoting.is_turned,
+            warnings: Vec::new(),
+            end: None,
+        }
+    }
+
+    /// What is asked that is not about a tool: `asks`, in the words of xmide, and what the agent
+    /// said, each under what it is.
+    pub fn quoting(asks: String, said: &[(&'static str, &str)], warnings: Vec<String>) -> Self {
+        let mut quoting = Quoting::new(Path::new(""));
+        for (label, text) in said {
+            quoting.quote(label, text);
+        }
+        Self {
+            asks,
+            tool: None,
+            parts: quoting.parts,
+            since: None,
+            is_cut: quoting.is_cut,
+            is_turned: quoting.is_turned,
+            warnings,
+            end: None,
         }
     }
 
@@ -203,6 +221,19 @@ struct Quoting<'a> {
 }
 
 impl<'a> Quoting<'a> {
+    fn new(folder: &'a Path) -> Self {
+        Self {
+            folder,
+            parts: Vec::new(),
+            count: 0,
+            room: LONGEST_OF_ALL,
+            said: Vec::new(),
+            known: HashSet::new(),
+            is_cut: false,
+            is_turned: false,
+        }
+    }
+
     /// Quotes what was said of a tool call: what is `None` was not said, and what is empty was
     /// said to be nothing.
     fn quote_all(

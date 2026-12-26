@@ -8,6 +8,10 @@
 //! - `ask <json>`: asks for permission for this tool call, and says the outcome. The answers to
 //!   choose from are its `options`, if it has them.
 //! - `also <json>`: the same, and goes on with what follows without the outcome.
+//! - `elicit <json>`: asks the user for this (`elicitation/create`), of its session unless it
+//!   says of what, and says the answer.
+//! - `also-elicit <json>`: the same, and goes on with what follows without the answer.
+//! - `complete <id>`: says that what it asked the user with this name is finished.
 //! - `withdraw`: does not want to know any more what it asked last.
 //! - `use <name>`: uses this tool of the first server the session was lent, and says the answer.
 //! - `folder`: says the folder of the session.
@@ -53,7 +57,7 @@ struct Session {
     /// The ids of what it asked the client, and the one whose answer it waits for.
     asked: Vec<String>,
     waits: Option<String>,
-    /// How many times it asked for a permission.
+    /// How many times it asked the user something.
     count: usize,
     holds: bool,
     stubborn: bool,
@@ -185,6 +189,12 @@ impl Sessions {
                     session.waits = session.asked.last().cloned();
                 }
                 "also" => session.ask(json(rest)),
+                "elicit" => {
+                    session.elicit(json(rest));
+                    session.waits = session.asked.last().cloned();
+                }
+                "also-elicit" => session.elicit(json(rest)),
+                "complete" => notify("elicitation/complete", json!({"elicitationId": rest})),
                 "withdraw" => {
                     let last = session.asked.last().expect("it asked something");
                     notify("$/cancel_request", json!({"requestId": last}));
@@ -244,6 +254,19 @@ impl Session {
         let params = json!({"sessionId": self.id, "toolCall": call, "options": options});
         send(
             &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": params}),
+        );
+        self.asked.push(id);
+    }
+
+    fn elicit(&mut self, mut params: Value) {
+        self.count += 1;
+        let id = format!("{}-asks-{}", self.id, self.count);
+        if params["sessionId"].is_null() && params["requestId"].is_null() {
+            params["sessionId"] = self.id.clone().into();
+        }
+        send(
+            &json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create",
             "params": params}),
         );
         self.asked.push(id);

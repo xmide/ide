@@ -3,6 +3,10 @@
 //! which says that it waits: there it would move under the pointer as the agent goes on, or be
 //! out of view. One is shown at a time, in the order they came.
 //!
+//! A page that the agent asks to open (`agent_link.rs`) is a question as those are, in the same
+//! line and with the same guards. The answer that opens it is the last, away from where the keys
+//! start.
+//!
 //! It stands between the agent and the machine of the user:
 //! - What will be done is what the agent said of it (`agent_request.rs`), quoted apart from what
 //!   xmide says. It is said when some of it is left out, and when there is more to scroll to.
@@ -27,12 +31,15 @@ use gpui::{
     canvas, div, point, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
-use xm_agents::{Permission, PermissionId, PermissionKind, PermissionOption};
+use xm_agents::{
+    Asked, ElicitationAnswer, ElicitationId, PermissionId, PermissionKind, PermissionOption,
+};
 use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::Workspace;
 use crate::agent_chat::{AgentChat, Chat};
+use crate::agent_link::{self, Page};
 use crate::agent_request::{Part, Quote, Request, is_turned, one_line};
 use crate::agents_panel::AgentsPanel;
 
@@ -55,14 +62,12 @@ const NAME_LENGTH: usize = 80;
 
 /// What is asked now, as it is drawn.
 pub(crate) struct Question {
-    /// The chat, the request in it, the entry of its tool call, and the revision of what it is
-    /// about that is shown.
+    /// The chat, what is asked in it, and the revision of what that is about that is shown.
     chat: u64,
-    id: PermissionId,
-    entry: usize,
+    id: AskedId,
     revision: u64,
     request: Request,
-    options: Vec<PermissionOption>,
+    answers_to: AnswersTo,
     rows: Vec<Row>,
     /// Its own among those that were shown: a button pressed on one and released on the next is
     /// of neither.
@@ -79,6 +84,20 @@ pub(crate) struct Question {
     answers: ScrollHandle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AskedId {
+    Permission(PermissionId),
+    Page(ElicitationId),
+}
+
+/// What the answers are to, with what giving one needs.
+enum AnswersTo {
+    /// The entry of the tool call, and the answers there are.
+    Permission(usize, Vec<PermissionOption>),
+    /// The answers are those of [`agent_link::ANSWERS`].
+    Page(Page),
+}
+
 /// A row of the answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
@@ -86,7 +105,7 @@ enum Row {
     Remembered,
     /// Over those that nobody knows.
     Unknown,
-    /// An option, by its place.
+    /// An answer, by its place.
     Answer(usize),
 }
 
@@ -123,10 +142,13 @@ fn meaning(kind: PermissionKind) -> (&'static str, Icon) {
     }
 }
 
-/// What the agent of a chat asks first, with the number of the chat.
-fn asked_first(chat: Option<&Chat>) -> Option<(u64, &Permission)> {
-    let chat = chat?;
-    Some((chat.number, chat.asked().first()?))
+/// Which question `asked` is, and its revision.
+fn id_of(asked: Asked<'_>) -> (AskedId, u64) {
+    match asked {
+        Asked::Permission(it) => (AskedId::Permission(it.id), it.revision),
+        // Nothing changes it.
+        Asked::Elicitation(it) => (AskedId::Page(it.id), 0),
+    }
 }
 
 /// Whether what `scroll` has does not fit, and whether some of it is under what is in view.
@@ -154,15 +176,16 @@ impl AgentsPanel {
         let has_keyboard = self.question_focus.is_focused(window);
         let id = window.window_handle().window_id();
         let chat = self.chat.read(cx).chat();
-        let Some((chat, asked)) = chat.zip(chat.and_then(|it| it.asked().first())) else {
+        let Some((chat, asked)) = chat.zip(chat.and_then(Chat::asked_first)) else {
             // The keyboard goes back to where the user writes.
             if self.question.take().is_some() && has_keyboard {
                 window.focus(&self.prompt.focus_handle(cx));
             }
             return;
         };
+        let (asked_id, revision) = id_of(asked);
         let known = self.question.as_mut();
-        let known = known.filter(|it| (it.chat, it.id) == (chat.number, asked.id));
+        let known = known.filter(|it| (it.chat, it.id) == (chat.number, asked_id));
         if let Some(known) = known {
             // What was chosen a while ago is not what Enter is for now.
             if !has_keyboard {
@@ -171,19 +194,32 @@ impl AgentsPanel {
             if known.window.0 != id {
                 known.window = (id, Self::forget_when_behind(window, cx));
             }
-            if known.revision == asked.revision {
+            if known.revision == revision {
                 return;
             }
         }
+        let (request, rows, answers_to) = match asked {
+            Asked::Permission(it) => (
+                Request::of(chat, it),
+                rows(&it.options),
+                AnswersTo::Permission(it.entry, it.options.clone()),
+            ),
+            Asked::Elicitation(it) => {
+                let (page, request) = Page::of(&chat.name, it);
+                // Without what opens it if it cannot be.
+                let count = agent_link::ANSWERS.len() - usize::from(page.address.is_none());
+                let rows = (0..count).map(Row::Answer);
+                (request, rows.collect(), AnswersTo::Page(page))
+            }
+        };
         self.questions += 1;
         self.question = Some(Question {
             chat: chat.number,
-            id: asked.id,
-            entry: asked.entry,
-            revision: asked.revision,
-            request: Request::of(chat, asked),
-            rows: rows(&asked.options),
-            options: asked.options.clone(),
+            id: asked_id,
+            revision,
+            request,
+            rows,
+            answers_to,
             number: self.questions,
             since: cx.background_executor().now(),
             is_pressed: false,
@@ -209,24 +245,41 @@ impl AgentsPanel {
     /// Whether the question that is drawn can be answered now: it has been there for long enough,
     /// and it is still what the agent asks.
     pub(crate) fn can_answer(&self, cx: &App) -> bool {
-        let asked = asked_first(self.chat.read(cx).chat());
-        let asked = asked.map(|(chat, it)| (chat, it.id, it.revision));
+        let chat = self.chat.read(cx).chat();
+        let asked = chat.and_then(|it| Some((it.number, id_of(it.asked_first()?))));
         self.question.as_ref().is_some_and(|it| {
             let now = cx.background_executor().now();
-            now.duration_since(it.since) >= NOT_YET && asked == Some((it.chat, it.id, it.revision))
+            now.duration_since(it.since) >= NOT_YET
+                && asked == Some((it.chat, (it.id, it.revision)))
         })
     }
 
-    /// Gives the option at this place as the answer to the question with this number: nothing if
-    /// another is drawn now.
+    /// Gives the answer at this place to the question with this number: nothing if another is
+    /// drawn now.
     pub(crate) fn answer_question(&mut self, number: usize, option: usize, cx: &mut Context<Self>) {
         let question = self.question.as_ref().filter(|it| it.number == number);
-        let Some((id, entry)) = question.map(|it| (it.id, it.entry)) else {
+        let Some(question) = question.filter(|_| self.can_answer(cx)) else {
             return;
         };
-        if self.can_answer(cx) {
-            self.messages.measure_entry(entry);
-            self.chat.update(cx, |it, cx| it.answer(id, option, cx));
+        match (question.id, &question.answers_to) {
+            (AskedId::Permission(id), AnswersTo::Permission(entry, _)) => {
+                self.messages.measure_entry(*entry);
+                self.chat.update(cx, |it, cx| it.answer(id, option, cx));
+            }
+            (AskedId::Page(id), AnswersTo::Page(page)) => {
+                let answer = agent_link::ANSWERS[option].0;
+                let is_open = answer == ElicitationAnswer::Accept;
+                let address = page.address.clone().filter(|_| is_open);
+                if is_open && address.is_none() {
+                    return;
+                }
+                let chat = self.chat.clone();
+                let was_asked = chat.update(cx, |it, cx| it.answer_page(id, answer, cx));
+                if let Some(address) = address.filter(|_| was_asked) {
+                    cx.open_url(&address);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -293,7 +346,7 @@ impl AgentsPanel {
         let request = &question.request;
         let warning =
             |text: SharedString| div().text_color(colors.notification_warning).child(text);
-        let waiting = self.chat.read(cx).chat().map_or(0, |it| it.asked().len());
+        let waiting = self.chat.read(cx).waiting();
         let title = div()
             .flex_none()
             .flex()
@@ -336,19 +389,26 @@ impl AgentsPanel {
                 .children(its)
         });
         // Letters from right to left are drawn as they are read, which is how a system draws them.
-        let mut options = question.options.iter();
+        let (is_page, options) = match &question.answers_to {
+            AnswersTo::Permission(_, options) => (false, &options[..]),
+            AnswersTo::Page(_) => (true, &[][..]),
+        };
+        let mut options = options.iter();
         let is_turned = request.is_turned || options.any(|it| is_turned(&it.name));
+        let (cut, more) = match is_page {
+            true => (
+                "Not all of what it says is shown",
+                "There is more: scroll down",
+            ),
+            false => ("Not all of what it will do is shown", WHAT.1),
+        };
         let notes = [
             (
                 request.since.is_some(),
                 "agent-question-has-since",
                 "It has said more since: see the end",
             ),
-            (
-                request.is_cut,
-                "agent-question-cut",
-                "Not all of what it will do is shown",
-            ),
+            (request.is_cut, "agent-question-cut", cut),
             (
                 is_turned,
                 "agent-question-turned",
@@ -361,7 +421,23 @@ impl AgentsPanel {
             let line = line.text_color(colors.notification_warning);
             line.one_line(text).into_any_element()
         });
-        let notes: Vec<_> = notes.collect();
+        let warnings = request.warnings.iter().enumerate();
+        let warnings = warnings.map(|(at, it)| {
+            let line = div()
+                .flex_none()
+                .debug_selector(|| format!("agent-question-warning-{at}"));
+            let line = line.text_color(colors.notification_warning);
+            line.one_line(it.clone()).into_any_element()
+        });
+        // First, and not cut: that much is in view without scrolling in a low window too.
+        let end = request.end.iter().map(|it| {
+            let line = div()
+                .flex_none()
+                .debug_selector(|| "agent-question-end".into());
+            let line = line.text_color(colors.notification_warning);
+            line.child(it.clone()).into_any_element()
+        });
+        let notes: Vec<_> = end.chain(warnings).chain(notes).collect();
         // Beside the answers, or first of all where they would push those out of view.
         let is_low = window.viewport_size().height < LOW;
         let (first, beside) = match is_low {
@@ -439,7 +515,7 @@ impl AgentsPanel {
                 })
                 .child(title)
                 .child(what)
-                .children(self.render_more(WHAT, &question.what, colors, cx))
+                .children(self.render_more((WHAT.0, more), &question.what, colors, cx))
                 .children(beside)
                 .child(answers)
                 .children(self.render_more(ANSWERS, &question.answers, colors, cx))
@@ -537,17 +613,30 @@ impl AgentsPanel {
         colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let PermissionOption { name, kind, .. } = &question.options[option];
-        let (does, sign) = meaning(*kind);
+        let (name, kind, (does, sign)) = match &question.answers_to {
+            AnswersTo::Permission(_, options) => {
+                let PermissionOption { name, kind, .. } = &options[option];
+                (&**name, Some(*kind), meaning(*kind))
+            }
+            AnswersTo::Page(page) => {
+                let (answer, does, sign) = agent_link::ANSWERS[option];
+                let is_open = answer == ElicitationAnswer::Accept;
+                (if is_open { &page.host } else { "" }, None, (does, sign))
+            }
+        };
         let color = match kind {
-            PermissionKind::Other => colors.notification_warning,
+            Some(PermissionKind::Other) => colors.notification_warning,
             _ => colors.text_muted,
         };
         let is_remembered = matches!(
             kind,
-            PermissionKind::AllowAlways | PermissionKind::RejectAlways
+            Some(PermissionKind::AllowAlways | PermissionKind::RejectAlways)
         );
-        let (name, is_cut) = one_line(name, NAME_LENGTH);
+        // The name of a server is whole: its end says whose it is.
+        let (name, is_cut) = match kind {
+            Some(_) => one_line(name, NAME_LENGTH),
+            None => (name.to_owned(), false),
+        };
         let is_cut = is_cut.then(|| {
             let line = div().text_color(colors.notification_warning);
             let line = line.debug_selector(|| format!("agent-answer-cut-{option}"));
@@ -590,7 +679,10 @@ impl AgentsPanel {
                             .text_color(color)
                             .child(does),
                     )
-                    .child(div().font_family(self.code_font.clone()).child(name))
+                    .when(!name.is_empty() || kind.is_some(), |it| {
+                        let its = div().debug_selector(|| format!("agent-answer-name-{name}"));
+                        it.child(its.font_family(self.code_font.clone()).child(name))
+                    })
                     .children(is_cut),
             )
             .on_mouse_down(
@@ -615,7 +707,7 @@ impl AgentsPanel {
 impl AgentChat {
     /// How many answers the agent waits for.
     fn waiting(&self) -> usize {
-        self.chat().map_or(0, |it| it.asked().len())
+        self.chat().map_or(0, Chat::waiting)
     }
 }
 

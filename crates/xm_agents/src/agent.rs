@@ -28,10 +28,13 @@ use crate::mcp_over_acp;
 
 /// The requests of an agent that whoever owns it answers. Any other is answered here, as a
 /// method that is not known.
-const ANSWERED: [&str; 2] = [REQUEST_PERMISSION, mcp_over_acp::MESSAGE];
+const ANSWERED: [&str; 3] = [REQUEST_PERMISSION, ELICIT, mcp_over_acp::MESSAGE];
 
 /// Asks the user whether a tool may be used.
 pub(crate) const REQUEST_PERMISSION: &str = "session/request_permission";
+
+/// Asks the user for something else.
+pub(crate) const ELICIT: &str = "elicitation/create";
 
 /// Says, in both directions, that the answer to a request is no longer wanted.
 const CANCEL: &str = "$/cancel_request";

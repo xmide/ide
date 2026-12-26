@@ -597,7 +597,7 @@ fn last_lines(printed: &str) -> String {
 impl Focusable for AgentsPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.chat.read(cx).chat() {
-            Some(chat) if !chat.asked().is_empty() => self.question_focus.clone(),
+            Some(chat) if chat.waiting() > 0 => self.question_focus.clone(),
             Some(_) => self.prompt.focus_handle(cx),
             None => self.focus_handle.clone(),
         }

@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use xm_agents::{
-    AgentEvent, AgentSpec, Change, Content, EntryKind, Exit, Failure, MessageKind, News,
-    PermissionKind, ResponseError, SessionKey, SessionState, Sessions, StopReason, ToolContent,
-    ToolStatus,
+    AgentEvent, AgentSpec, Asked, Change, Content, ElicitationAnswer, EntryKind, Exit, Failure,
+    MessageKind, News, PermissionKind, ResponseError, SessionKey, SessionState, Sessions,
+    StopReason, ToolContent, ToolStatus,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -656,6 +656,133 @@ fn a_request_keeps_what_it_is_about_whatever_another_says_of_the_same_call() {
     }
     let expected = [is(1, "rm -rf ~", "rm -rf ~/x"), is(0, "ls", "")];
     assert_eq!(commands(&owner), expected);
+}
+
+fn page(name: &str) -> Value {
+    json!({"mode": "url", "message": "Sign in", "elicitationId": name,
+        "url": format!("https://example.com/{name}")})
+}
+
+#[test]
+fn a_page_is_asked_for_and_answered_once_as_the_user_says() {
+    let (mut owner, key) = connect(&[]);
+    use ElicitationAnswer::{Accept, Cancel, Decline};
+    for (answer, action) in [(Accept, "accept"), (Decline, "decline"), (Cancel, "cancel")] {
+        owner.prompt(key, &format!("elicit {}\nsay on", page("one")));
+        owner.until(key, SessionState::WaitingForUser);
+        let session = owner.sessions.get(key).unwrap();
+        let [asked] = session.elicitations() else {
+            panic!("not one");
+        };
+        assert_eq!(
+            (&*asked.message, &*asked.url),
+            ("Sign in", "https://example.com/one")
+        );
+        // Its address may let whoever has it in.
+        assert!(!format!("{asked:?}").contains("example"));
+        let id = asked.id;
+        assert!(owner.sessions.answer_elicitation(key, id, answer));
+        assert!(!owner.sessions.answer_elicitation(key, id, Accept));
+        assert_eq!(owner.state(key), SessionState::Working);
+        owner.until(key, SessionState::Idle);
+        let said = format!("{}on", json!({"action": action}));
+        assert_eq!(owner.lines(key).last(), Some(&said));
+    }
+}
+
+#[test]
+fn what_is_asked_waits_in_one_line_and_is_put_away_by_who_asked_or_the_user() {
+    let (mut owner, key) = connect(&[]);
+    let permission = |id: &str| format!("also {}", json!({"toolCallId": id}));
+    let elicit = |name: &str| format!("also-elicit {}", page(name));
+    let script = [
+        elicit("a"),
+        permission("p"),
+        elicit("b"),
+        elicit("c"),
+        "withdraw".into(),
+        // One that is not known, and one that nobody answered.
+        "complete z".into(),
+        "complete b".into(),
+        "hold".into(),
+    ];
+    owner.prompt(key, &script.join("\n"));
+    let cancel = json!({"action": "cancel"});
+    while owner.lines(key).concat().matches("cancel").count() < 2 {
+        owner.receive();
+    }
+    let session = owner.sessions.get(key).unwrap();
+    assert_eq!(session.waiting(), 2);
+    let Some(Asked::Elicitation(first)) = session.asked_first() else {
+        panic!("not in the order they came");
+    };
+    assert_eq!(first.url, "https://example.com/a");
+    let id = first.id;
+    owner
+        .sessions
+        .answer_elicitation(key, id, ElicitationAnswer::Accept);
+    let first = owner.sessions.get(key).unwrap().asked_first();
+    assert!(matches!(first, Some(Asked::Permission(_))));
+    // What is finished after it was opened changes nothing.
+    owner.ask(
+        "_ask",
+        json!({"method": "elicitation/complete", "params": {"elicitationId": "a"}}),
+    );
+    assert_eq!(owner.sessions.get(key).unwrap().waiting(), 1);
+    owner.sessions.cancel(key);
+    owner.until(key, SessionState::Idle);
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    let expected = json!([cancel, cancel, {"action": "accept"}, cancelled]);
+    assert_eq!(owner.ask("_outcomes", Value::Null), expected);
+
+    // Stopped, asked after that, and closed.
+    owner.prompt(key, &format!("stubborn\nelicit {0}\nelicit {0}", page("d")));
+    owner.until(key, SessionState::WaitingForUser);
+    owner.sessions.cancel(key);
+    assert_eq!(owner.sessions.get(key).unwrap().waiting(), 0);
+    owner.until(key, SessionState::Idle);
+    owner.prompt(key, &format!("elicit {}", page("e")));
+    owner.until(key, SessionState::WaitingForUser);
+    let closed = owner.sessions.close(key).unwrap();
+    assert_eq!(closed.waiting(), 0);
+    let outcomes = owner.ask("_outcomes", Value::Null);
+    assert_eq!(
+        outcomes.as_array().unwrap()[4..],
+        [cancel.clone(), cancel.clone(), cancel]
+    );
+}
+
+#[test]
+fn what_cannot_be_asked_is_answered_as_the_protocol_says() {
+    let (mut owner, key) = connect(&[]);
+    let mut form = page("a");
+    form["mode"] = "form".into();
+    let mut nowhere = page("a");
+    nowhere["sessionId"] = "fake-9".into();
+    let mut nameless = page("a");
+    nameless["elicitationId"] = Value::Null;
+    let mut of_request = page("a");
+    of_request["requestId"] = 1.into();
+    for (params, answer) in [
+        (form, "-32602"),
+        (nowhere, "-32602"),
+        (nameless, "-32602"),
+        // While signing in there is no session.
+        (of_request, r#"{"action":"cancel"}"#),
+    ] {
+        owner.run(key, &format!("elicit {params}"));
+        let said = owner.lines(key).pop().unwrap();
+        assert!(said.contains(answer), "{params}: {said}");
+    }
+    // No more than may wait: the last one is answered.
+    let before = owner.lines(key).concat().matches("cancel").count();
+    let many = format!("also-elicit {}\n", page("a")).repeat(101);
+    owner.prompt(key, &format!("{many}hold"));
+    while owner.lines(key).concat().matches("cancel").count() == before {
+        assert!(owner.sessions.get(key).unwrap().waiting() <= 100);
+        owner.receive();
+    }
+    assert_eq!(owner.sessions.get(key).unwrap().waiting(), 100);
 }
 
 #[test]

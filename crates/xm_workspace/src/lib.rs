@@ -33,6 +33,7 @@ mod activity_bar;
 mod agent_changes;
 mod agent_chat;
 mod agent_launch;
+mod agent_link;
 mod agent_messages;
 mod agent_question;
 mod agent_request;

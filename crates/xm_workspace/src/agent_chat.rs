@@ -10,8 +10,8 @@
 //!   changes: an agent at work is then ended.
 //! - Each chat has an agent process of its own. Decision-121 has one for all the sessions of an
 //!   agent: that comes with more than one chat (TASK-180, TASK-181).
-//! - What the agent asks permission for waits for the user (`agent_question.rs`). Stopping it and
-//!   leaving the chat answer that as cancelled.
+//! - What the agent asks, permission for something or to open a page, waits for the user
+//!   (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force: none outlives them.
 
@@ -24,8 +24,9 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AgentEvent, Change, Content, EntryKind, Exit, Failure, News, Permission, PermissionId, Session,
-    SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent,
+    AgentEvent, Asked, Change, Content, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure,
+    News, Permission, PermissionId, Session, SessionKey, SessionState, Sessions, StopReason,
+    ToolCall, ToolContent,
 };
 use xm_markdown::harmless;
 
@@ -194,12 +195,25 @@ impl Chat {
         }
     }
 
-    /// What the agent asks and waits for the answer of, in order.
+    /// The session, if what the agent asks in it can be answered.
+    fn asking(&self) -> Option<&Session> {
+        let is_working = self.state() == ChatState::Working;
+        self.session().filter(|_| is_working)
+    }
+
+    /// What the agent asks permission for and waits for the answer of, in order.
     pub fn asked(&self) -> &[Permission] {
-        match self.state() {
-            ChatState::Working => self.session().map_or(&[], Session::permissions),
-            _ => &[],
-        }
+        self.asking().map_or(&[], Session::permissions)
+    }
+
+    /// What it asks first, of any kind.
+    pub fn asked_first(&self) -> Option<Asked<'_>> {
+        self.asking()?.asked_first()
+    }
+
+    /// How many answers it waits for.
+    pub fn waiting(&self) -> usize {
+        self.asking().map_or(0, Session::waiting)
     }
 
     /// Why it is over, how the last prompt ended if not as it should, or that the agent does not
@@ -647,6 +661,24 @@ impl AgentChat {
             chat.check_answer(entry);
             cx.notify();
         }
+    }
+
+    /// Answers a page that the agent of the chat asks to open. Whether it still waited for that:
+    /// only then is the page to be opened.
+    pub fn answer_page(
+        &mut self,
+        id: ElicitationId,
+        answer: ElicitationAnswer,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let chat = self.chat.as_mut().filter(|it| it.waiting() > 0);
+        let Some(running) = chat.and_then(|it| it.running.as_mut()) else {
+            return false;
+        };
+        cx.notify();
+        running
+            .key
+            .is_some_and(|key| running.sessions.answer_elicitation(key, id, answer))
     }
 
     /// Tells the agent to stop what it does.

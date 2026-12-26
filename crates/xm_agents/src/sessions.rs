@@ -18,9 +18,10 @@
 //! When the application quits, the owner calls [`Agent::end`] for each agent that has not exited,
 //! those that were told to end too: so it keeps a [`Sessions`] until [`AgentEvent::Exited`].
 //!
-//! What an agent asks of the user is held until it is answered ([`Session::permissions`]). The
-//! model answers by itself only what is cancelled, and what leaves nothing to choose; whoever owns
-//! it answers the rest, with [`Sessions::answer`] or, without asking, with [`Sessions::refuse`].
+//! What an agent asks of the user is held until it is answered ([`Session::permissions`] and
+//! [`Session::elicitations`]). The model answers by itself only what is cancelled, and what leaves
+//! nothing to choose; whoever owns it answers the rest, with [`Sessions::answer`] and
+//! [`Sessions::answer_elicitation`] or, without asking, with [`Sessions::refuse`].
 //!
 //! What an agent asks of the tools it was lent ([`Sessions::create_with_tools`]) is answered here
 //! too, but for using one: whoever owns the model does that. It takes what is asked after each
@@ -35,10 +36,11 @@ use serde_json::{Value, json};
 use xm_process::rpc::{RequestError, RequestId, ResponseError};
 use xm_process::{Exit, LocalPrograms, Programs, StartError};
 
-use crate::agent::{Agent, AgentEvent, AgentSpec, REQUEST_PERMISSION};
+use crate::agent::{Agent, AgentEvent, AgentSpec, ELICIT, REQUEST_PERMISSION};
 use crate::content::{Content, take, take_list, take_text};
 use crate::conversation::EntryKind;
 use crate::early::EarlyUpdates;
+use crate::elicitation::{Elicitation, ElicitationAnswer, ElicitationId};
 use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
 use crate::served::Served;
@@ -52,8 +54,8 @@ use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
 /// The code of an answer to a request that makes no sense.
 const INVALID_PARAMS: i64 = -32602;
 
-/// How many questions of a session may wait for the user. The rest are answered as cancelled.
-const MAX_PERMISSIONS: usize = 100;
+/// How many things a session asks may wait for the user. The rest are answered as cancelled.
+const MAX_ASKED: usize = 100;
 
 /// How many answers a question may have, and how much they may take in bytes. One with more is
 /// answered as cancelled: with some of them left out, the one the user wants may be missing.
@@ -266,6 +268,11 @@ impl Sessions {
             session.conversation.release(permission.held);
             self.agent.respond(&permission.request, Ok(cancelled()));
         }
+        for asked in std::mem::take(&mut session.elicitations) {
+            session.conversation.release(asked.size());
+            let answer = ElicitationAnswer::Cancel.write();
+            self.agent.respond(&asked.request, Ok(answer));
+        }
         let entries = session.conversation.cancel_tool_calls(false);
         self.changed(key, entries);
     }
@@ -278,6 +285,10 @@ impl Sessions {
             self.stop_serving(&mut session.served);
             for permission in &session.permissions {
                 self.agent.respond(&permission.request, Ok(cancelled()));
+            }
+            for asked in &session.elicitations {
+                let answer = ElicitationAnswer::Cancel.write();
+                self.agent.respond(&asked.request, Ok(answer));
             }
             if let Some(id) = &session.id {
                 self.leave(id);
@@ -332,6 +343,23 @@ impl Sessions {
         self.answer(key, id, no.as_deref());
     }
 
+    /// Answers what else the agent asked. Returns whether it still waited for that: only then is
+    /// the page to be opened.
+    pub fn answer_elicitation(
+        &mut self,
+        key: SessionKey,
+        id: ElicitationId,
+        answer: ElicitationAnswer,
+    ) -> bool {
+        let session = self.sessions.get_mut(&key);
+        let Some(asked) = session.and_then(|it| it.take_elicitation(id)) else {
+            return false;
+        };
+        self.agent.respond(&asked.request, Ok(answer.write()));
+        self.changes.insert(Change::Session(key));
+        true
+    }
+
     /// What the agent asked of the tools it was lent since this was last asked, in the order it
     /// did for each session. Each is owed an answer.
     pub fn take_tool_requests(&mut self) -> Vec<ToolRequest> {
@@ -364,11 +392,21 @@ impl Sessions {
             {
                 self.update(params);
             }
+            Kind::Agent(AgentEvent::Notification { method, params })
+                if method == "elicitation/complete" =>
+            {
+                self.completed(&params);
+            }
             Kind::Agent(AgentEvent::Request { id, method, params })
                 if method == REQUEST_PERMISSION =>
             {
                 if let Err(error) = self.asked(&id, params) {
                     self.agent.respond(&id, Err(error));
+                }
+            }
+            Kind::Agent(AgentEvent::Request { id, method, params }) if method == ELICIT => {
+                if let Some(answer) = self.elicited(&id, params) {
+                    self.agent.respond(&id, answer);
                 }
             }
             Kind::Agent(AgentEvent::Request { id, method, params })
@@ -481,11 +519,6 @@ impl Sessions {
 
     /// A permission request. The error is for the agent: it asked about nothing.
     fn asked(&mut self, request: &RequestId, mut params: Value) -> Result<(), ResponseError> {
-        let wrong = |message: &str| ResponseError {
-            code: INVALID_PARAMS,
-            message: message.into(),
-            data: None,
-        };
         let key = take_text(&mut params, "sessionId").and_then(|id| self.key_of(&id));
         let key = key.ok_or_else(|| wrong("unknown session"))?;
         let call = take(&mut params, "toolCall").and_then(ToolCallUpdate::read);
@@ -504,7 +537,7 @@ impl Sessions {
         let to_ask = entry.filter(|_| {
             !session.is_cancelling()
                 && !session.conversation.is_full()
-                && session.permissions.len() < MAX_PERMISSIONS
+                && session.waiting() < MAX_ASKED
                 && (1..=MAX_OPTIONS).contains(&options.len())
                 && size <= MAX_OPTIONS_SIZE
         });
@@ -532,6 +565,61 @@ impl Sessions {
         }
         self.changed(key, entry);
         Ok(())
+    }
+
+    /// The agent asks the user for something else. The answer, if the user is not asked.
+    fn elicited(
+        &mut self,
+        request: &RequestId,
+        mut params: Value,
+    ) -> Option<Result<Value, ResponseError>> {
+        let id = take_text(&mut params, "sessionId");
+        let is_of_request = id.is_none() && !params["requestId"].is_null();
+        self.last_number += 1;
+        let number = ElicitationId(self.last_number);
+        let asked = match Elicitation::read(number, request, params) {
+            Ok(asked) => asked,
+            Err(message) => return Some(Err(wrong(message))),
+        };
+        let cancel = Some(Ok(ElicitationAnswer::Cancel.write()));
+        // Of no session, as while signing in: there is no place to ask that yet (TASK-174).
+        if is_of_request {
+            return cancel;
+        }
+        let key = id.and_then(|id| self.key_of(&id));
+        let Some((key, session)) = key.and_then(|it| Some((it, self.sessions.get_mut(&it)?)))
+        else {
+            return Some(Err(wrong("unknown session")));
+        };
+        // As a permission request.
+        let is_shown = !session.is_cancelling()
+            && !session.conversation.is_full()
+            && session.waiting() < MAX_ASKED
+            && session.conversation.hold(asked.size());
+        self.changes.insert(Change::Session(key));
+        if !is_shown {
+            return cancel;
+        }
+        session.elicitations.push(asked);
+        None
+    }
+
+    /// What is done in a page that the agent asked to open is finished. If the user has not
+    /// answered whether to open it, there is nothing to ask any more; if they have, the agent
+    /// goes on by itself.
+    fn completed(&mut self, params: &Value) {
+        self.put_away(|it| params["elicitationId"] == it.name);
+    }
+
+    /// Answers as cancelled what else was asked, where it is what `is_it` says.
+    fn put_away(&mut self, is_it: impl Fn(&Elicitation) -> bool) {
+        let sessions = self.sessions.iter();
+        let asked = sessions.flat_map(|(key, it)| it.elicitations.iter().map(|it| (*key, it)));
+        let asked = asked.filter(|(_, it)| is_it(it));
+        let asked: Vec<_> = asked.map(|(key, it)| (key, it.id)).collect();
+        for (key, id) in asked {
+            self.answer_elicitation(key, id, ElicitationAnswer::Cancel);
+        }
     }
 
     /// The agent asks something of a server that it was told of, in the message `id`. The answer,
@@ -584,6 +672,7 @@ impl Sessions {
         if let Some((key, id)) = asked {
             self.answer(key, id, None);
         }
+        self.put_away(|it| it.request == *request);
     }
 
     /// A request was not answered because nobody listens at the other side: nothing works any
@@ -646,6 +735,15 @@ fn over(exit: &Exit) -> Over {
     match exit.requested {
         true => Over::Ended,
         false => Over::Failed(Failure::AgentEnded(exit.clone())),
+    }
+}
+
+/// What an agent is told of a request that makes no sense.
+fn wrong(message: &str) -> ResponseError {
+    ResponseError {
+        code: INVALID_PARAMS,
+        message: message.into(),
+        data: None,
     }
 }
 
