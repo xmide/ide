@@ -90,6 +90,7 @@ fn the_fixture_plugin_builds_into_a_component_of_the_plugin_world() {
             "handle-notification-closed",
             "handle-question-text",
             "handle-question-answered",
+            "handle-wake",
             "handle-process-output",
             "handle-process-exit"
         ]

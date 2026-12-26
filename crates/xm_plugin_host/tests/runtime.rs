@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use common::{WASM, fixture_folder};
@@ -984,6 +984,60 @@ fn a_plugin_is_loaded_unloaded_and_loaded_again_while_the_others_run() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn a_plugin_is_woken_once_after_the_time_it_asked_for_and_not_after_it_is_unloaded() {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-wake");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    install(&plugins_dir, "hello", None, true);
+    let (sender, events) = mpsc::channel();
+    let runtime = PluginRuntime::start(plugins_dir, move |event| {
+        let _ = sender.send(event);
+    })
+    .unwrap();
+    // The messages until nothing has come for `quiet`.
+    let messages = |quiet| {
+        let mut messages = Vec::new();
+        while let Ok(event) = events.recv_timeout(quiet) {
+            match event {
+                PluginEvent::Message { message, .. } => messages.push(message),
+                PluginEvent::CommandFinished { result, .. } => result.unwrap(),
+                PluginEvent::WakeFailed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+        messages
+    };
+    while !matches!(
+        events.recv_timeout(Duration::from_secs(120)).unwrap(),
+        PluginEvent::Ready
+    ) {}
+
+    let asked = Instant::now();
+    runtime.run_command("xmide.hello", "nap");
+    let refused = events.recv_timeout(Duration::from_secs(120)).unwrap();
+    assert!(
+        matches!(&refused, PluginEvent::Message { message, .. } if message.contains("1 second")),
+        "{refused:?}"
+    );
+    loop {
+        match events.recv_timeout(Duration::from_secs(120)).unwrap() {
+            PluginEvent::Message { message, .. } => {
+                assert_eq!(message, "Woken");
+                break;
+            }
+            PluginEvent::CommandFinished { result, .. } => result.unwrap(),
+            _ => {}
+        }
+    }
+    assert!(asked.elapsed() >= Duration::from_secs(1));
+    assert!(messages(Duration::from_millis(1500)).is_empty());
+
+    runtime.run_command("xmide.hello", "nap");
+    runtime.unload("xmide.hello");
+    let after = messages(Duration::from_millis(1500));
+    assert_eq!(after.len(), 1, "{after:?}");
 }
 
 #[test]

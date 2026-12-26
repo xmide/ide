@@ -37,6 +37,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
     assert_eq!(
         functions,
         [
+            "cancel-wake",
             "close-progress",
             "get-setting",
             "log",
@@ -48,6 +49,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "show-progress",
             "update-progress",
             "update-view",
+            "wake-after",
             "write-output"
         ]
     );
@@ -94,6 +96,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "handle-notification-closed",
             "handle-question-text",
             "handle-question-answered",
+            "handle-wake",
             "handle-process-output",
             "handle-process-exit"
         ]

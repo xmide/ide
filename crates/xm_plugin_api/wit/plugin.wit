@@ -105,6 +105,22 @@ interface host {
     /// it. If the file cannot be read or written the user is told, and the setting stays.
     set-setting: func(key: string, value: setting-value) -> result<_, string>;
 
+    /// Identifies one wake a plugin asked for.
+    type wake-id = u64;
+
+    /// Asks the IDE to call `handle-wake` once, when `seconds` have passed (decision-116): a
+    /// plugin runs only when it is called, and cannot wait. To be called again and again, ask
+    /// for the next one there. It may come late: after what the plugins are doing, and none
+    /// comes while the computer sleeps. One whose time passed in that sleep comes once, some
+    /// seconds after it. If the clock of the computer is set forward it may come early.
+    ///
+    /// Returns an error for 0 seconds, and if 16 of the plugin are waiting. They are gone when
+    /// the plugin is unloaded.
+    wake-after: func(seconds: u32) -> result<wake-id, string>;
+
+    /// Takes a wake back: `handle-wake` is not called for it. Ignored if it is over.
+    cancel-wake: func(wake: wake-id);
+
     /// Where `open-folder` opens a folder.
     enum folder-window {
         /// In place of the folder that is open in the window, whose tabs stay.
@@ -135,7 +151,7 @@ world plugin {
     use view.{tree, event};
     use process.{process-id, output-stream};
     use editor.{instance-id, request};
-    use host.{notification-id};
+    use host.{notification-id, wake-id};
     use questions.{answer, question-id};
         use decorations.{document-id};
     use tests.{run-id};
@@ -391,6 +407,9 @@ world plugin {
     /// Tells the plugin how a question it asked ended. Called once for each, unless the
     /// plugin took it away itself or is unloaded.
     export handle-question-answered: func(question: question-id, answer: answer);
+
+    /// The time the plugin asked for with `wake-after` has passed. Called once for each.
+    export handle-wake: func(wake: wake-id);
 
     /// Gives the plugin what one of the processes it started printed. The bytes of one output
     /// arrive in order, split wherever they happened to be read: a line or a message may come

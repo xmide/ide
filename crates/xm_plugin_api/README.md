@@ -92,6 +92,7 @@ calls a method only for something the manifest declares or the plugin started:
 | `run_history_action` | what can be done with a commit or a name of the history, if the manifest has actions on those |
 | `handle_change_set` | sets of changes shown with `scm::show_changes` |
 | `handle_question_answered`, `handle_question_text` | questions to the user, asked with `questions::ask_choice` and `questions::ask_text` |
+| `handle_wake` | wakes asked for with `wake_after` |
 | `handle_process_output`, `handle_process_exit` | processes the plugin started |
 
 `xmide-plugin.toml`, next to `Cargo.toml` (format: decision-6):
@@ -756,6 +757,25 @@ guest::set_setting("commit-all", &SettingValue::Text("always".into()))?;
 It is an error if the manifest has no such setting, or does not allow that value (64 KB at most). The file is
 written just after, so `get_setting` has the new value once `handle_settings_changed` says so; if
 it cannot be written the user is told. A project that gives the setting a value keeps its own.
+
+## Doing something later
+
+A plugin runs only when it is called, and must not wait in a call. For what is done from time to
+time, as asking a server for news, it has itself called again (decision-116):
+
+```rust,ignore
+guest::wake_after(300)?;
+
+fn handle_wake(_: WakeId) {
+    look_for_news();
+    // Once for each `wake_after`.
+    let _ = guest::wake_after(300);
+}
+```
+
+At least 1 second, and at most 16 wakes waiting at once, or it is an error; `cancel_wake(id)`
+takes one back. A wake can come late. None comes while the computer sleeps, and one
+whose time passed then comes once, within some seconds after it.
 
 ## Excludes
 
@@ -1801,6 +1821,7 @@ away.
 | `write_output(text)` | Adds text to the plugin's channel in the Output panel, for the user to read when they want |
 | `show_message(level, message)` | A notification shown to the user |
 | `set_setting(key, value)` | Writes one of the plugin's own settings in the user's settings file |
+| `wake_after(seconds)`, `cancel_wake(id)` | Has `handle_wake(id)` called once after that time; takes it back |
 | `open_folder(folder, root, window)` | Opens a folder in this window or in a new one, or goes to the window that has it |
 | `show_notification(level, message, actions)` | A notification with buttons (at most three; the first is the main one, in the accent colour); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |
 | `questions::ask_choice(question)`, `questions::ask_text(question)` | Asks the user to choose from a list, or for a text; see "Questions to the user" |

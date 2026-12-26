@@ -1360,6 +1360,12 @@ impl Plugins {
             PluginEvent::SettingsChangeFailed { plugin_id, error } => {
                 eprintln!("xmide: [{plugin_id}] failed when its settings changed: {error}");
             }
+            PluginEvent::WakeFailed { plugin_id, error } => {
+                eprintln!("xmide: [{plugin_id}] failed when it was woken: {error}");
+                let source = self.display_name(&plugin_id);
+                let notification = Notification::new(NotificationLevel::Error, source, error);
+                xm_workspace::notify(notification, cx);
+            }
             // What a provider says of its repositories is kept for as long as they are open
             // (decision-82).
             PluginEvent::RepositorySet {

@@ -5,8 +5,12 @@ use std::{
     collections::{HashMap, VecDeque},
     env, fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
+    time::Duration,
 };
 
 use xm_plugin_api::{MANIFEST_FILE, Manifest};
@@ -291,6 +295,8 @@ pub enum PluginEvent {
     /// A plugin failed when it was told with [`PluginRuntime::set_settings`] that some of its
     /// settings changed.
     SettingsChangeFailed { plugin_id: String, error: String },
+    /// A plugin failed when it was called after the time it asked for.
+    WakeFailed { plugin_id: String, error: String },
     /// A plugin failed when it was told with [`PluginRuntime::close_project`] that the
     /// project at `root` is closed.
     ProjectCloseFailed {
@@ -1311,14 +1317,20 @@ impl PluginRuntime {
                 let mut waiting = VecDeque::new();
                 loop {
                     if waiting.is_empty() {
-                        match incoming.recv() {
+                        let next = match plugins.time_to_wake() {
+                            Some(time) => incoming.recv_timeout(time),
+                            None => incoming.recv().map_err(Into::into),
+                        };
+                        match next {
                             Ok(request) => waiting.push_back(request),
-                            Err(_) => break,
+                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => break,
                         }
                     }
                     // Everything asked while the last call ran, to see what is out of date.
                     waiting.extend(incoming.try_iter());
                     let Some(request) = waiting.pop_front() else {
+                        plugins.wake();
                         continue;
                     };
                     if matches!(request, Request::Stop) {
@@ -1327,6 +1339,7 @@ impl PluginRuntime {
                     if !request.is_outdated_by(&waiting) {
                         plugins.serve(request);
                     }
+                    plugins.wake();
                 }
                 // The plugins are dropped here, and their sidecars killed.
             })?;
@@ -1904,6 +1917,30 @@ struct Plugins {
 }
 
 impl Plugins {
+    /// How long to wait for a request before calling [`Self::wake`]; `None` for as long as it
+    /// takes.
+    fn time_to_wake(&self) -> Option<Duration> {
+        let running = self.running.values();
+        running.filter_map(|it| it.plugin.time_to_wake()).min()
+    }
+
+    /// Calls one of the plugins that asked for it and whose time has passed. Only one: after the
+    /// computer slept there may be many, and what the user asks goes before the rest.
+    fn wake(&mut self) {
+        for (plugin_id, running) in &mut self.running {
+            match running.plugin.wake() {
+                Ok(false) => {}
+                Ok(true) => return,
+                Err(error) => {
+                    return (self.emit)(PluginEvent::WakeFailed {
+                        plugin_id: plugin_id.clone(),
+                        error: error.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
     /// Reads the plugin of a folder and compiles it, without running it.
     fn load(&mut self, folder: &Path) -> Result<(Plugin, u64), PluginError> {
         self.loaded += 1;

@@ -635,6 +635,15 @@ impl Plugin for Hello {
                 }
                 Ok(())
             }
+            // Not in the manifest: it is woken after a second, and not for the one it takes back.
+            "nap" => {
+                let refused = guest::wake_after(0);
+                guest::show_message(MessageLevel::Info, &format!("{refused:?}"));
+                let taken_back = guest::wake_after(1)?;
+                guest::wake_after(1)?;
+                guest::cancel_wake(taken_back);
+                Ok(())
+            }
             // Not in the manifest: the second is loud from now on, and the others are refused.
             "shout" => {
                 let text = |it: &str| SettingValue::Text(it.into());
@@ -1674,6 +1683,10 @@ echo "${#name} and ${#word}""#;
     fn handle_question_answered(_: questions::QuestionId, answer: questions::Answer) {
         let message = format!("Answered: {answer:?}");
         guest::show_message(MessageLevel::Info, &message);
+    }
+
+    fn handle_wake(_: guest::WakeId) {
+        guest::show_message(MessageLevel::Info, "Woken");
     }
 
     /// Says what the user answered to `ask`.

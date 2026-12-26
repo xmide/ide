@@ -53,6 +53,7 @@ mod icon;
 mod platform;
 mod runtime;
 mod sidecar;
+mod wakes;
 
 pub use icon::{IconImage, PluginIcon};
 pub use runtime::{PLUGINS_DIR_VARIABLE, PluginEvent, PluginRuntime, discover, plugins_dir};
@@ -60,6 +61,7 @@ pub use sidecar::{
     OutputStream, SidecarAsks, SidecarError, SidecarEvent, SidecarId, SidecarQuestion, SidecarSpec,
     Sidecars,
 };
+pub use wakes::{MAX_WAKES, WakeId};
 
 // Generated code: not ours to lint.
 #[allow(clippy::all)]
@@ -713,6 +715,8 @@ struct State {
     names_requests: HashMap<NamesRequest, RepositoryId>,
     /// The questions of the plugin that are open, and whether each is for a text.
     questions: HashMap<QuestionId, bool>,
+    /// When it wants to be called again.
+    wakes: Wakes,
     /// The machine of those roots and folders: how it is reached, or `None` for this one
     /// (decision-73). See [`State::there`].
     machines: HashMap<String, Option<Arc<dyn FolderElsewhere>>>,
@@ -894,6 +898,14 @@ impl bindings::xmide::plugin::host::Host for State {
         self.handler.set_setting(&self.plugin_id, &key, value);
         Ok(())
     }
+
+    fn wake_after(&mut self, seconds: u32) -> Result<WakeId, String> {
+        self.wakes.add(seconds, Now::read())
+    }
+
+    fn cancel_wake(&mut self, wake: WakeId) {
+        self.wakes.remove(wake);
+    }
 }
 
 impl State {
@@ -930,6 +942,7 @@ impl bindings::xmide::plugin::questions::Host for State {
 }
 
 use bindings::xmide::plugin::host::SettingValue as WitSettingValue;
+use wakes::{Now, Wakes};
 
 /// The value of `key` among `settings` for `path`: in the project with the longest folder that
 /// has it, else the user's.
@@ -1695,6 +1708,7 @@ impl PluginHost {
             history_requests: HashMap::new(),
             names_requests: HashMap::new(),
             questions: HashMap::new(),
+            wakes: Wakes::default(),
             machines: HashMap::new(),
             settable_servers: {
                 let servers = manifest.language_servers.iter();
@@ -2706,6 +2720,26 @@ impl Plugin {
         }
     }
 
+    /// How long to wait before calling [`Plugin::wake`]; `None` if it asked for no wake.
+    pub(crate) fn time_to_wake(&self) -> Option<Duration> {
+        self.store.data().wakes.wait(Now::read())
+    }
+
+    /// Calls the plugin for one of the wakes it asked for whose time has passed: whether there
+    /// was one. The others come after what was asked meanwhile.
+    ///
+    /// # Errors
+    /// As [`Plugin::editor_event`].
+    pub(crate) fn wake(&mut self) -> Result<bool, PluginError> {
+        let due = self.store.data().wakes.due(Now::read());
+        let Some(id) = due.into_iter().next() else {
+            return Ok(false);
+        };
+        self.store.data_mut().wakes.remove(id);
+        self.call(|exports, store| exports.call_handle_wake(store, id))?;
+        Ok(true)
+    }
+
     /// Gives the plugin what one of its sidecars printed
     /// ([`SidecarEvent::Output`](crate::SidecarEvent::Output)).
     ///
@@ -2796,6 +2830,7 @@ impl Plugin {
             self.store.data_mut().fail_profiles(&error.to_string());
             self.store.data_mut().fail_actions(&error.to_string());
             let state = self.store.data_mut();
+            state.wakes.clear();
             state.fail_reads(None, &error.to_string());
             error
         })

@@ -46,9 +46,9 @@ use view::{Event, Node, NodeKind, Tree};
 
 /// The functions the IDE gives to every plugin: the `host` interface.
 pub use bindings::xmide::plugin::host::{
-    FolderWindow, LogLevel, MessageLevel, NotificationId, SettingValue, close_progress,
-    get_setting, log, open_folder, set_setting, set_view_badge, show_message, show_notification,
-    show_progress, update_progress, update_view, write_output,
+    FolderWindow, LogLevel, MessageLevel, NotificationId, SettingValue, WakeId, cancel_wake,
+    close_progress, get_setting, log, open_folder, set_setting, set_view_badge, show_message,
+    show_notification, show_progress, update_progress, update_view, wake_after, write_output,
 };
 
 /// What a plugin implements: the exports of the `plugin` world (decision-62).
@@ -273,6 +273,9 @@ pub trait Plugin {
     /// A question of the plugin was answered, or closed without an answer.
     fn handle_question_answered(question: QuestionId, answer: Answer) {}
 
+    /// The time asked for with [`wake_after`] has passed. For the next one, ask again.
+    fn handle_wake(wake: WakeId) {}
+
     /// What a process the plugin started printed.
     fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {}
 
@@ -460,6 +463,10 @@ impl<P: Plugin> bindings::Guest for P {
 
     fn handle_question_answered(question: QuestionId, answer: Answer) {
         <P as Plugin>::handle_question_answered(question, answer)
+    }
+
+    fn handle_wake(wake: WakeId) {
+        <P as Plugin>::handle_wake(wake)
     }
 
     fn handle_process_output(process: ProcessId, output: OutputStream, bytes: Vec<u8>) {
