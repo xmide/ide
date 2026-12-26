@@ -102,6 +102,16 @@ icons! {
     CircleX "circle-x",
     TriangleAlert "triangle-alert",
     Info "info",
+    // What is done with source control.
+    Undo2 "undo-2",
+    Check "check",
+    GitMerge "git-merge",
+    GitCommitHorizontal "git-commit-horizontal",
+    Tag "tag",
+    CloudUpload "cloud-upload",
+    CloudDownload "cloud-download",
+    Archive "archive",
+    Trash2 "trash-2",
 }
 
 /// An icon in a square of `size`, in `color`: one of the theme's.

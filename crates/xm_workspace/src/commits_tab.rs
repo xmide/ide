@@ -1097,6 +1097,7 @@ mod tests {
             watched: Vec::new(),
             offers: Vec::new(),
             base: None,
+            versions: Vec::new(),
             history: history.map(Into::into),
         };
         cx.update(|_, cx| {

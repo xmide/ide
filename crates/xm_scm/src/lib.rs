@@ -63,6 +63,9 @@ pub struct RepositoryInfo {
     pub offers: Vec<String>,
     /// What a file on disk is compared with, for the marks beside its text.
     pub base: Option<FileVersion>,
+    /// Those that a changed file can be opened in as it was, in the order of the menu, each
+    /// with another id.
+    pub versions: Vec<FileVersion>,
     /// What its history holds now, if it has one to show: read again when this is another.
     pub history: Option<String>,
 }
@@ -194,6 +197,8 @@ impl ChangeSet {
 
 /// How many folders a provider can have watched for one repository.
 const MOST_WATCHED: usize = 16;
+/// How many versions a changed file can be opened in.
+const MOST_VERSIONS: usize = 8;
 
 /// How many ignored files and folders of a repository are kept.
 const MOST_IGNORED: usize = 100_000;
@@ -299,6 +304,9 @@ impl Repositories {
         info.watched
             .retain(|it| it.is_absolute() && !root.starts_with(it));
         info.watched.truncate(MOST_WATCHED);
+        let mut ids = HashSet::new();
+        info.versions.retain(|it| ids.insert(it.id.clone()));
+        info.versions.truncate(MOST_VERSIONS);
         repository.info = Some(info);
         repository.revision += 1;
         true
@@ -443,6 +451,14 @@ mod tests {
                 .into(),
             offers: Vec::new(),
             base: None,
+            versions: (["head", "head"].into_iter())
+                .chain(["1", "2", "3", "4", "5", "6", "7", "8"])
+                .map(|id| FileVersion {
+                    id: id.into(),
+                    title: id.into(),
+                    stamp: None,
+                })
+                .collect(),
             history: None,
         };
         let parent = |all: &Repositories| all.get(id).unwrap().info.clone().unwrap().parent;
@@ -454,6 +470,10 @@ mod tests {
             watched[..],
             ["/main/kept", "/w/.git/more"].map(PathBuf::from)
         );
+        // Each version once, and not very many.
+        let versions = &all.get(id).unwrap().info.as_ref().unwrap().versions;
+        let ids: Vec<&str> = versions.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(ids, ["head", "1", "2", "3", "4", "5", "6", "7"]);
         assert!(all.set_info("git", id, info(RepositoryKind::Worktree, "/w")));
         assert_eq!(parent(&all), None);
         assert!(all.set_info("git", id, info(RepositoryKind::Main, "/main")));

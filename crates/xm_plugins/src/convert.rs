@@ -85,6 +85,7 @@ pub(crate) fn repository(said: scm::Repository) -> RepositoryInfo {
         watched: said.watch.into_iter().map(Into::into).collect(),
         offers: said.offers,
         base: said.base.map(file_version),
+        versions: said.versions.into_iter().map(file_version).collect(),
         history: said.history,
     }
 }
@@ -887,8 +888,11 @@ mod convert_tests {
             watch: Vec::new(),
             offers: Vec::new(),
             base: Some(version("index", None)),
+            versions: vec![version("head", Some("1"))],
             history: Some("8f3a".into()),
         };
-        assert_eq!(repository(said).base, Some(expected("index", None)));
+        let info = repository(said);
+        assert_eq!(info.base, Some(expected("index", None)));
+        assert_eq!(info.versions, [expected("head", Some("1"))]);
     }
 }

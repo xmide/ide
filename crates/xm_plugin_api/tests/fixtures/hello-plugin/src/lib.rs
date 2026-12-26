@@ -86,6 +86,7 @@ fn report_deck(repository: RepositoryId, root: &str, marker: &str) {
         watch: pile.then(|| format!("{above}/box")).into_iter().collect(),
         offers: pile.then(|| "stop-shuffling".into()).into_iter().collect(),
         base: Some(version("dealt", "As Dealt")),
+        versions: vec![version("printed", "As Printed")],
         history: (!pile).then(|| "5 games".into()),
     };
     scm::set_repository(repository, &info);

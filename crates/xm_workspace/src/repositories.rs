@@ -320,13 +320,13 @@ impl SourceControl {
 
     fn message_of(&self, repository: RepositoryId) -> Option<MessageOf> {
         let its = self.repositories.get(repository)?;
-        let machine = self.opened_for.get(&repository);
-        let machine = machine.and_then(Holder::machine_name);
-        Some((
-            its.owner.clone(),
-            machine.map(ToOwned::to_owned),
-            its.root.clone(),
-        ))
+        let machine = self.machine_of(repository).map(ToOwned::to_owned);
+        Some((its.owner.clone(), machine, its.root.clone()))
+    }
+
+    /// The other machine that a repository is on, if it is.
+    pub(crate) fn machine_of(&self, repository: RepositoryId) -> Option<&str> {
+        self.opened_for.get(&repository)?.machine_name()
     }
 
     /// The user writes `text` in the message box of a repository that is open.

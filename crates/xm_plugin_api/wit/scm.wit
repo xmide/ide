@@ -71,6 +71,12 @@ interface scm {
         /// beside its text. Without one there are none. A file that a group compares with that
         /// same version is asked for as for the group: if it was renamed, by the path it had.
         base: option<file-version>,
+        /// The versions that a changed file can be opened in as it was, as the last one that was
+        /// committed: the menu of the file has an item for each, in this order, with its
+        /// `title`. A second one with an id is left out, as are those after the 8th. The file
+        /// is asked for with `read-file-version` by the path it had there, as far as the groups
+        /// say it. May be none.
+        versions: list<file-version>,
         /// Names what the history of the repository holds now: the names that point at commits
         /// and where they do, where the head is and what it follows. When it is another, the
         /// IDE reads what it shows of the history again, from the first commit. Without one the

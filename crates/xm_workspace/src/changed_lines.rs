@@ -289,6 +289,7 @@ mod tests {
             watched: Vec::new(),
             offers: Vec::new(),
             base: base.map(version),
+            versions: Vec::new(),
             history: None,
         };
         let renamed = ChangeGroup {

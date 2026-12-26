@@ -310,6 +310,7 @@ mod tests {
             watched: Vec::new(),
             offers: Vec::new(),
             base: None,
+            versions: Vec::new(),
             history: Some(history.into()),
         }
     }

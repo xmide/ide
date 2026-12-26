@@ -586,6 +586,7 @@ pub(crate) mod tests {
             watched: Vec::new(),
             offers: Vec::new(),
             base: None,
+            versions: Vec::new(),
             history: None,
         };
         cx.update(|_, cx| {

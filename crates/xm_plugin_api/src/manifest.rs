@@ -302,15 +302,19 @@ pub enum ViewLocation {
 /// (<https://lucide.dev/icons>). Part of the plugin API: none is ever taken out
 /// (decision-47).
 pub const ICONS: &[&str] = &[
+    "archive",
     "arrow-down-to-dot",
     "arrow-left",
     "arrow-right",
     "arrow-up-from-dot",
     "bug",
+    "check",
     "chevron-down",
     "chevron-right",
     "chevrons-down-up",
     "circle-x",
+    "cloud-download",
+    "cloud-upload",
     "ellipsis",
     "file-diff",
     "file-plus",
@@ -318,6 +322,8 @@ pub const ICONS: &[&str] = &[
     "flask-conical",
     "folder-open",
     "git-branch",
+    "git-commit-horizontal",
+    "git-merge",
     "history",
     "info",
     "logs",
@@ -337,8 +343,11 @@ pub const ICONS: &[&str] = &[
     "square",
     "step-forward",
     "sun",
+    "tag",
     "terminal",
+    "trash-2",
     "triangle-alert",
+    "undo-2",
     "x",
 ];
 
@@ -3274,7 +3283,7 @@ description = "Where the checker is."
             (
                 changed("icon = \"rotate-cw\"", "icon = \"images/refresh.svg\""),
                 format!("{first}[1].icon"),
-                "'images/refresh.svg' is not an icon: arrow-down-to-dot, ",
+                "'images/refresh.svg' is not an icon: archive, arrow-down-to-dot, ",
             ),
             (
                 changed("title = \"Leave\"", "title = \" \""),

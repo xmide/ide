@@ -221,6 +221,7 @@ mod user_keys;
 mod user_keys_write;
 mod user_run_configurations;
 mod user_snippets;
+mod version_tab;
 mod window_frame;
 mod window_place;
 mod workspace_edit;
@@ -1086,6 +1087,8 @@ pub struct Workspace {
     viewed_files: group_page::ViewedFiles,
     /// The tabs with the versions of a file. See `history_tab.rs`.
     history_tabs: Vec<gpui::WeakEntity<history_tab::HistoryTab>>,
+    /// The tabs with a file as it was in a version: see `version_tab.rs`.
+    version_tabs: Vec<gpui::WeakEntity<version_tab::VersionTab>>,
     /// The tab with the history of a repository, while it is open. See `commits_tab.rs`.
     commits_tab: Option<gpui::WeakEntity<commits_tab::CommitsTab>>,
     /// The Settings tab, while it is open. See `settings_tab.rs`.
@@ -1358,6 +1361,7 @@ impl Workspace {
             chosen_run: None,
             source_control_layout: Default::default(),
             change_tabs: Vec::new(),
+            version_tabs: Vec::new(),
             opening_change: None,
             run_controls,
             runs: Vec::new(),

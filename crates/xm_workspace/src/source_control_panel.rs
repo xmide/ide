@@ -24,7 +24,7 @@ use crate::commits_tab::has_history;
 use crate::group_page::GroupOf;
 use crate::icon_button::row_button;
 use crate::rail::render_badge;
-use crate::source_control_actions::RunRepositoryAction;
+use crate::source_control_actions::{OpenOfRow, RunRepositoryAction};
 use crate::source_control_chosen::Chosen;
 use crate::source_control_message::{MessageBoxes, RunMessageAction};
 use crate::source_control_rows::{
@@ -417,6 +417,7 @@ impl SourceControlPanel {
         }
         self.focus_handle.focus(window);
         let mut items = self.action_items(index, &rows, cx);
+        items.extend(self.open_items(index, &rows, cx));
         if row.kind == RowKind::Repository {
             items.push(ContextMenuItem::new("Hide Repository", HideRepository));
             let hidden =
@@ -872,6 +873,9 @@ impl Render for SourceControlPanel {
             .on_action(cx.listener(Self::hide_repository))
             .on_action(cx.listener(|this, action: &RunRepositoryAction, _, cx| {
                 this.run_action(action, cx);
+            }))
+            .on_action(cx.listener(|this, action: &OpenOfRow, window, cx| {
+                this.open_of_row(action, window, cx);
             }))
             .on_action(cx.listener(|this, action: &RunMessageAction, window, cx| {
                 this.run_message_action(RepositoryId(action.repository), &action.id, window, cx);

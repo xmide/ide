@@ -31936,6 +31936,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
             watched: Vec::new(),
             offers: Vec::new(),
             base: None,
+            versions: Vec::new(),
             history: None,
         };
         cx.update(|_, cx| {
@@ -32054,7 +32055,7 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
     assert_eq!(shown, expected);
     let at = row(5, cx);
     right_click(at, cx);
-    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("escape down down");
     assert_eq!(rows(cx)[7], "    > U z");
 
     // What is of one folder is not of the next.
@@ -32147,6 +32148,7 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
             watched: vec![home.join("box")],
             offers: Vec::new(),
             base: None,
+            versions: Vec::new(),
             history: None,
         };
         assert!(all.set_info("acme", xm_scm::RepositoryId(1), info));
@@ -32484,6 +32486,7 @@ fn what_a_provider_can_do_is_on_the_rows_and_is_told_for_all_that_are_chosen(
             watched: Vec::new(),
             offers: offers.iter().map(ToString::to_string).collect(),
             base: None,
+            versions: Vec::new(),
             history: None,
         };
         cx.update(|_, cx| {

@@ -498,6 +498,7 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
                     && info.kind == kind && info.parent.as_deref() == parent
                     && info.head.as_ref().is_some_and(|head| !head.detached)
                     && info.base.as_ref().is_some_and(|base| base.id == "dealt")
+                    && info.versions.len() == 1 && info.versions[0].id == "printed"
                     && info.history.is_some() == (id == 1)
         ));
         assert!(matches!(

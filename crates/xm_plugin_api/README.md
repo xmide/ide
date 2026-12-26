@@ -1246,6 +1246,7 @@ fn open_repository(repository: scm::RepositoryId, root: String, _marker: String)
         watch: Vec::new(),               // other folders where the tool keeps something of it
         offers: Vec::new(),              // what can be done now and not always: see below
         base: None,                      // what files on disk are compared with: see below
+        versions: Vec::new(),            // those a changed file can be opened in: see below
         history: None,                   // what the history holds now, if it has one: see below
     });
     scm::set_changes(repository, &[scm::ChangeGroup {
@@ -1301,6 +1302,8 @@ compare: Some(scm::Comparison {
 compare: Some(scm::Comparison { old: version("index", "Index"), new: None }),
 // In `set_repository`, what the marks beside the text of a file on disk go by.
 base: Some(version("index", "Index")),
+// There too, those that the menu of a changed file opens it in: "Open File in HEAD".
+versions: vec![version("head", "HEAD")],
 
 fn read_file_version(
     request: scm::VersionRequest,

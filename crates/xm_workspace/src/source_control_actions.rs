@@ -6,15 +6,17 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui::{Action, AnyElement, App, Context, MouseButton, SharedString, prelude::*};
+use gpui::{Action, AnyElement, App, Context, MouseButton, SharedString, Window, prelude::*};
 use xm_icons::Icon;
-use xm_scm::{ChangeGroup, CommitName, Comparison, NameKind, Repository, RepositoryId};
+use xm_scm::{ChangeGroup, CommitName, Comparison, FileState, NameKind, Repository, RepositoryId};
 
+use crate::change_tabs::ShowChange;
 use crate::icon_button::row_button;
 use crate::line_actions::LineAction;
 use crate::source_control_chosen::{RowKey, row_key};
 use crate::source_control_panel::SourceControlPanel;
 use crate::source_control_rows::{Row, RowKind};
+use crate::version_tab::VersionOfFile;
 use crate::{
     ContextMenuItem, Notification, NotificationLevel, SourceControl, SourceControlRequest, notify,
 };
@@ -266,6 +268,22 @@ pub(crate) struct RunRepositoryAction {
     pub(crate) row: RowKey,
 }
 
+/// Opens the file of a row, or something of it: what the IDE has in its menu for any provider.
+#[derive(Clone, Debug, PartialEq, Eq, Action)]
+#[action(namespace = source_control, no_json)]
+pub(crate) struct OpenOfRow {
+    pub(crate) what: OpenWhat,
+    pub(crate) row: RowKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpenWhat {
+    File,
+    Changes,
+    /// As it was in the version that the provider calls so.
+    Version(String),
+}
+
 /// Whether an action is there now: always, or while the provider says so of the repository.
 fn is_offered(action: &ProviderAction, repository: &Repository) -> bool {
     let info = repository.info.as_ref();
@@ -380,6 +398,77 @@ impl SourceControlPanel {
             ContextMenuItem::new(action.title.clone(), RunRepositoryAction { id, row })
         });
         items.collect()
+    }
+
+    /// Those that open the file of a row, or what changed in it, or a version of it. None if
+    /// several are chosen, nor for a repository inside another, whose changes are its own.
+    pub(crate) fn open_items(&self, index: usize, rows: &[Row], cx: &App) -> Vec<ContextMenuItem> {
+        let RowKind::File(group, file) = rows[index].kind else {
+            return Vec::new();
+        };
+        if self.chosen.with(index).len() > 1 {
+            return Vec::new();
+        }
+        let item = |title: String, what| {
+            let row = row_key(&rows[index]);
+            ContextMenuItem::new(title, OpenOfRow { what, row })
+        };
+        let items = self.with_repositories(cx, |all, _| {
+            let repository = all.get(rows[index].repository)?;
+            let group = repository.groups.get(group)?;
+            let file = group.files.get(file)?;
+            let path = repository.root.join(&file.path);
+            if all.iter().any(|it| it.root == path) {
+                return None;
+            }
+            let is_there = file.state != FileState::Deleted;
+            let open = is_there.then(|| item("Open File".into(), OpenWhat::File));
+            let compares = group.compare.is_some();
+            let changes = compares.then(|| item("Open Changes".into(), OpenWhat::Changes));
+            let versions = repository.info.iter().flat_map(|it| &it.versions);
+            let versions = versions.map(|it| {
+                let title = format!("Open File in {}", it.title);
+                item(title, OpenWhat::Version(it.id.clone()))
+            });
+            Some(open.into_iter().chain(changes).chain(versions).collect())
+        });
+        items.flatten().unwrap_or_default()
+    }
+
+    /// Does what one of those says, if its row is still there.
+    pub(crate) fn open_of_row(
+        &mut self,
+        asked: &OpenOfRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.rows(cx);
+        let Some(index) = rows.iter().position(|row| row_key(row) == asked.row) else {
+            return;
+        };
+        let OpenWhat::Version(version) = &asked.what else {
+            let how = ShowChange {
+                focus: true,
+                keep: true,
+            };
+            return self.activate(index, how, asked.what == OpenWhat::File, window, cx);
+        };
+        let RowKind::File(group, file) = rows[index].kind else {
+            return;
+        };
+        let of = self.with_repositories(cx, |all, _| {
+            let repository = *all.get(rows[index].repository)?;
+            let group = repository.groups.get(group)?;
+            let file = group.files.get(file)?;
+            let machine = cx.try_global::<SourceControl>();
+            let machine = machine.and_then(|it| it.machine_of(repository.id));
+            let of = (repository, machine);
+            Some(VersionOfFile::new(of, group, file, version))
+        });
+        if let Some(of) = of.flatten() {
+            let workspace = self.workspace.clone();
+            let _ = workspace.update(cx, |it, cx| it.show_version(of, window, cx));
+        }
     }
 
     /// The buttons of the row under the pointer.
@@ -639,6 +728,7 @@ mod tests {
                 watched: Vec::new(),
                 offers: vec!["go-on".into()],
                 base: None,
+                versions: Vec::new(),
                 history: None,
             };
             assert!(all.repositories_mut().set_info("acme", one, info));
