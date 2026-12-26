@@ -3,7 +3,10 @@
 //! typed is taken when its field is left, as in the Settings tab.
 //!
 //! The agents are looked for when the tab is opened: that runs the user's shell and asks the
-//! programs found for their versions ([`Agents::look`]). No agent is started here.
+//! programs found for their versions, but not those of the agents the user wrote
+//! ([`Agents::look`]). No agent is started here.
+//!
+//! What is only of the user's own agents is in `agents_tab/own.rs`.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,6 +19,7 @@ use gpui::{
 use xm_agents::{Installed, Version};
 use xm_editor::{Editor, EditorEvent};
 use xm_project::AgentOptions;
+use xm_text::Selection;
 use xm_theme::OneLine;
 
 use crate::agent_launch::Part;
@@ -23,6 +27,8 @@ use crate::custom_editors::CustomEditorView;
 use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
 use crate::{AgentKey, Agents, DeclaredAgent, Workspace};
+
+mod own;
 
 /// A tab narrower than this has the list over what is shown of an agent, and not beside it.
 const NARROW: Pixels = px(480.0);
@@ -53,7 +59,13 @@ pub(crate) struct AgentsTab {
     refused: HashMap<Part, String>,
     /// The user tried to leave the agent with something refused, and is still there to see it.
     is_held: bool,
+    /// Why what was asked of an agent as a whole was not done.
+    problem: Option<String>,
     scroll: UniformListScrollHandle,
+    /// The chosen agent was just made: the list goes to where it is once it was looked for.
+    is_new: bool,
+    /// It has no name of the user's yet: its field gets the keyboard when it is drawn.
+    to_name: bool,
     /// See [`NARROW`].
     is_narrow: bool,
     _subscriptions: Vec<Subscription>,
@@ -88,7 +100,10 @@ impl AgentsTab {
             fields: HashMap::new(),
             refused: HashMap::new(),
             is_held: false,
+            problem: None,
             scroll: UniformListScrollHandle::new(),
+            is_new: false,
+            to_name: false,
             is_narrow: false,
             _subscriptions: vec![edited, learnt],
         };
@@ -100,7 +115,9 @@ impl AgentsTab {
     /// that is, as those found go before the others.
     fn learn(&mut self, cx: &mut Context<Self>) {
         let agents = self.agents.read(cx);
-        let is_there = |key: &AgentKey| agents.agent(key).is_some();
+        let is_there = |key: &AgentKey| {
+            agents.agent(key).is_some() || agents.unusable().any(|(it, ..)| it == key)
+        };
         if !self.chosen.as_ref().is_some_and(is_there) {
             self.chosen = None;
             self.drop_fields();
@@ -111,6 +128,10 @@ impl AgentsTab {
                 });
                 self.chosen = first;
             }
+        }
+        if self.is_new && !self.agents.read(cx).is_looking() {
+            self.is_new = false;
+            self.scroll_to_chosen(cx);
         }
         cx.notify();
     }
@@ -148,25 +169,45 @@ impl AgentsTab {
                 rows.extend(its);
             }
         }
+        let is_searched = |name: &str| {
+            let name = name.to_lowercase();
+            query.split_whitespace().all(|word| name.contains(word))
+        };
+        let unusable = agents.unusable().filter(|(_, name, _)| is_searched(name));
+        let unusable: Vec<_> = unusable.map(|(key, ..)| Row::Agent(key.clone())).collect();
+        if !unusable.is_empty() {
+            rows.push(Row::Heading("Cannot be used", unusable.len()));
+            rows.extend(unusable);
+        }
         rows
     }
 
     /// Shows another agent. What was typed is taken first. If something is refused the first try
     /// goes nowhere, for the user to see why before it is lost.
     pub(crate) fn choose(&mut self, key: AgentKey, cx: &mut Context<Self>) {
-        if self.chosen.as_ref() == Some(&key) {
-            return;
+        self.problem = None;
+        if self.chosen.as_ref() != Some(&key) && self.may_leave(cx) {
+            self.show(key);
         }
+        cx.notify();
+    }
+
+    fn show(&mut self, key: AgentKey) {
+        self.chosen = Some(key);
+        (self.is_new, self.to_name) = (false, false);
+        self.problem = None;
+        self.drop_fields();
+    }
+
+    /// Takes what was typed. Whether the chosen agent may be left: see [`Self::choose`].
+    fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
         for part in Part::ALL {
             self.take_typed(part, cx);
         }
-        if self.refused.is_empty() || self.is_held {
-            self.chosen = Some(key);
-            self.drop_fields();
-        } else {
-            self.is_held = true;
-        }
+        let may = self.refused.is_empty() || self.is_held;
+        self.is_held = !may;
         cx.notify();
+        may
     }
 
     /// Chooses the agent after the chosen one in the list, or the one before.
@@ -185,6 +226,10 @@ impl AgentsTab {
         if let Some(key) = next.and_then(|at| keys.get(at)) {
             self.choose(key.clone(), cx);
         }
+        self.scroll_to_chosen(cx);
+    }
+
+    fn scroll_to_chosen(&self, cx: &App) {
         // Where it is with the headings.
         let is_chosen =
             |row: &Row| matches!(row, Row::Agent(key) if Some(key) == self.chosen.as_ref());
@@ -206,6 +251,9 @@ impl AgentsTab {
             return;
         };
         let changed = self.agents.update(cx, |agents, cx| {
+            if let (Part::Name, Some(name)) = (part, text) {
+                return agents.rename(&key, name, cx);
+            }
             let change = |agent: &DeclaredAgent, options: &mut _| part.change(text, agent, options);
             agents.change_options(&key, change, cx)
         });
@@ -262,11 +310,21 @@ impl AgentsTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let parts = Part::ALL.into_iter();
-        for part in parts.filter(|part| *part != Part::Adapter || agent.adapter.is_some()) {
+        let is_custom = agent.key.is_custom();
+        let parts = Part::ALL.into_iter().filter(|part| match part {
+            Part::Name => agent.key.is_own(),
+            Part::Adapter => agent.adapter.is_some(),
+            _ => true,
+        });
+        for part in parts {
             let field = self.fields.entry(part).or_insert_with(|| {
                 let editor = cx.new(|cx| {
                     let (mut editor, placeholder) = match part {
+                        Part::Name => (Editor::single_line(window, cx), "What you call it"),
+                        Part::Command if is_custom => (
+                            Editor::single_line(window, cx),
+                            "The whole path of a program, or its name",
+                        ),
                         Part::Command | Part::Adapter => (
                             Editor::single_line(window, cx),
                             "The whole path of another program",
@@ -294,6 +352,17 @@ impl AgentsTab {
                 // What it was about is not there.
                 self.refused.remove(&part);
             }
+            if part == Part::Name && std::mem::take(&mut self.to_name) {
+                // Later: the editor hears then that it was given its text.
+                let editor = field.editor.clone();
+                window.defer(cx, move |window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let all = Selection::new(0, editor.buffer().len());
+                        editor.set_selections(all.into(), cx);
+                    });
+                    editor.focus_handle(cx).focus(window);
+                });
+            }
         }
     }
 
@@ -309,11 +378,11 @@ impl AgentsTab {
         let Some(field) = self.fields.get(&part) else {
             return div();
         };
-        let is_program = matches!(part, Part::Command | Part::Adapter);
+        let is_line = matches!(part, Part::Name | Part::Command | Part::Adapter);
         let typed =
             move |this: &mut Self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>| {
                 match event.keystroke.key.as_str() {
-                    "enter" if is_program => this.take_typed(part, cx),
+                    "enter" if is_line => this.take_typed(part, cx),
                     // Back to what is kept.
                     "escape" => {
                         this.give_back(part);
@@ -327,7 +396,7 @@ impl AgentsTab {
             .w_full()
             .on_key_down(cx.listener(typed))
             .child(field.editor.clone());
-        let shown = match is_program {
+        let shown = match is_line {
             true => shown,
             false => {
                 let height = field.editor.update(cx, |editor, _| {
@@ -345,7 +414,9 @@ impl AgentsTab {
                 .text_color(colors.notification_error)
                 .child(format!("Not changed: {why}."))
         });
-        let put_back = part.is_changed(options).then(|| {
+        // Of a custom one all is the user's: there is nothing to go back to.
+        let is_custom = self.chosen.as_ref().is_some_and(AgentKey::is_custom);
+        let put_back = (part.is_changed(options) && !is_custom).then(|| {
             let click = cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
                 this.change(part, None, cx);
             });
@@ -397,6 +468,9 @@ impl AgentsTab {
             Some(Installed::Found { path, version }) => {
                 let version = match version {
                     Version::Asking => "Asking for its version...".into(),
+                    Version::NotAsked => {
+                        "Its version is not asked: it runs only when you start the agent".into()
+                    }
                     Version::Known(version) => format!("Version {version}"),
                     Version::Unknown => "It does not say its version".into(),
                 };
@@ -404,9 +478,12 @@ impl AgentsTab {
                     .child(recent_folder_label(path))
                     .child(small(cx).child(version))
             }
+            Some(Installed::NotFound) if declared.is_empty() => state
+                .text_color(colors.notification_warning)
+                .child("It has no program yet: say which one below."),
             Some(Installed::NotFound) => {
                 let warning = colors.notification_warning;
-                let is_chosen = part.is_changed(options);
+                let is_chosen = part.is_changed(options) && !agent.key.is_custom();
                 let install = install.as_ref().filter(|_| !is_chosen).map(|line| {
                     let line = div()
                         .px(px(8.0))
@@ -434,11 +511,14 @@ impl AgentsTab {
 
     fn render_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = xm_theme::colors(cx);
+        if let Some(unusable) = self.render_unusable(cx) {
+            return unusable;
+        }
         let Some((agent, options)) = self.shown(cx) else {
             let is_looking = self.agents.read(cx).is_looking();
             let text = match is_looking {
                 true => "Looking for the agents of this machine...",
-                false => "No agents. A plugin brings them.",
+                false => "No agents. A plugin brings them, or you add your own.",
             };
             let nothing = div().text_color(colors.text_muted).child(text);
             return nothing.into_any_element();
@@ -464,7 +544,7 @@ impl AgentsTab {
                             .font_weight(FontWeight::BOLD)
                             .child(agent.name.clone()),
                     )
-                    .child(small(cx).child(format!("From the plugin {}", agent.owner_name))),
+                    .child(small(cx).child(self.whose(&agent, cx))),
             );
         let all = column(20.0).child(title);
         let (options, other) = match options {
@@ -494,6 +574,9 @@ impl AgentsTab {
             }
         };
         self.update_fields(&agent, &options, window, cx);
+        let name = agent.key.is_own().then(|| {
+            section("Name", "", cx).child(self.render_field(Part::Name, &options, window, cx))
+        });
         let other = other.map(|other| {
             let speaker = agent.speaker();
             let text = format!(
@@ -518,7 +601,9 @@ impl AgentsTab {
             "Added to the environment of {to}, as NAME=value, one on each line. Not for keys: \
              those go to the system's keychain, which xmide cannot use yet."
         );
-        all.child(self.render_program(Part::Command, &agent, &options, window, cx))
+        all.child(self.render_whole_actions(&agent, cx))
+            .children(name)
+            .child(self.render_program(Part::Command, &agent, &options, window, cx))
             .children(adapter)
             .child(
                 section("Sign-in", "", cx)
@@ -576,9 +661,15 @@ impl AgentsTab {
             } else {
                 "Look Again"
             });
+        let problem = problem.into_iter().chain(self.problem.as_ref().map(|why| {
+            div()
+                .debug_selector(|| "agents-not-done".into())
+                .text_color(colors.notification_error)
+                .child(format!("Not done: {why}."))
+        }));
         let search = xm_theme::field(cx)
             .flex_1()
-            .min_w_0()
+            .min_w(px(140.0))
             .on_key_down(cx.listener(keys))
             .child(self.query.clone());
         column(10.0)
@@ -586,7 +677,15 @@ impl AgentsTab {
             .px(px(24.0))
             .pt(px(16.0))
             .pb(px(10.0))
-            .child(div().flex().gap_2().child(search).child(look))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(search)
+                    .child(self.render_add(cx))
+                    .child(look),
+            )
             .children(problem)
     }
 
@@ -612,7 +711,13 @@ impl AgentsTab {
         let agents = self.agents.read(cx);
         let line = line(self.chosen.as_ref() == Some(&key), cx);
         let Some(agent) = agents.agent(&key) else {
-            return line;
+            let its = agents.unusable().find(|(it, ..)| **it == key);
+            let name = its.map(|(_, name, _)| name).unwrap_or_default();
+            return line
+                .debug_selector(|| format!("agents-row-{}-{}", key.owner, key.id))
+                .text_color(colors.text_muted)
+                .child(div().flex_1().min_w_0().one_line(name))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose(key.clone(), cx)));
         };
         let found = agents.installed(&key);
         let version = found.and_then(|it| it.command.version());
@@ -785,7 +890,7 @@ mod tests {
     use crate::{OpenAgents, SessionStore};
 
     /// Opens the tab, in a window with `agents` and what the machine in `folder` has of them.
-    fn open<'a>(
+    pub(super) fn open<'a>(
         folder: &Path,
         declared: Vec<DeclaredAgent>,
         cx: &'a mut TestAppContext,
@@ -817,14 +922,14 @@ mod tests {
         (tab.unwrap().upgrade().unwrap(), cx)
     }
 
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
         let bounds = cx.debug_bounds(selector).expect(selector);
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.run_until_parked();
     }
 
     /// Types in a field in place of what it has.
-    fn write(field: &'static str, text: &str, cx: &mut VisualTestContext) {
+    pub(super) fn write(field: &'static str, text: &str, cx: &mut VisualTestContext) {
         click(field, cx);
         cx.simulate_keystrokes("cmd-a backspace");
         for (at, line) in text.split('\n').enumerate() {
@@ -844,12 +949,16 @@ mod tests {
         })
     }
 
-    fn refused(tab: &Entity<AgentsTab>, part: Part, cx: &mut VisualTestContext) -> String {
+    pub(super) fn refused(
+        tab: &Entity<AgentsTab>,
+        part: Part,
+        cx: &mut VisualTestContext,
+    ) -> String {
         tab.read_with(cx, |tab, _| tab.refused.get(&part).cloned())
             .unwrap_or_default()
     }
 
-    fn chosen(tab: &Entity<AgentsTab>, cx: &mut VisualTestContext) -> String {
+    pub(super) fn chosen(tab: &Entity<AgentsTab>, cx: &mut VisualTestContext) -> String {
         tab.read_with(cx, |tab, _| tab.chosen.as_ref().unwrap().id.to_string())
     }
 

@@ -15,6 +15,9 @@
 //! ([`AgentOptions`]): what is written of that is read before each look. A program they chose
 //! is that one or none. What is started in the end is in `agent_launch.rs`.
 //!
+//! The user has agents of their own too: declared as the others, by nobody's plugin
+//! (`agents/own.rs`).
+//!
 //! It is all done on other threads, and one look at a time. What is learnt arrives piece by
 //! piece: whoever shows it observes the entity.
 
@@ -27,11 +30,13 @@ use xm_project::{AgentOptions, KeptAgentOptions};
 
 use crate::{OwnerIcon, SessionStore};
 
+mod own;
+
 /// Which agent it is. What is kept for one is kept under both: two plugins may name an agent
 /// alike, and what the user gave one of them is not the other's.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AgentKey {
-    /// Who declared it: a plugin's id.
+    /// Who declared it: a plugin's id, or what no plugin has as its id for one of the user's own.
     pub owner: Arc<str>,
     /// Unique among the owner's agents.
     pub id: Arc<str>,
@@ -84,6 +89,9 @@ impl DeclaredAgent {
         AgentPrograms {
             command: chosen(&options.command, &self.program),
             adapter: adapter.map(|it| chosen(&options.adapter, &it.program)),
+            // One the user added may be any program, which does not know the question: it runs
+            // when they start it, and not before (decision-129).
+            ask_versions: !self.key.is_custom(),
         }
     }
 }
@@ -113,15 +121,17 @@ impl Entry {
     /// Takes `options` as what the user changed. What was found is forgotten if it is of other
     /// programs than they say: it would be started with what is for these.
     fn set_options(&mut self, options: Result<AgentOptions, String>) {
-        let programs = |options: &Result<AgentOptions, String>| {
-            let options = options.as_ref().ok();
-            options.map(|options| self.agent.programs(options))
-        };
-        let before = self.options.as_ref().and_then(programs);
-        if before.is_none() || before != programs(&options) {
+        let before = self.programs();
+        self.options = Some(options);
+        if before.is_none() || before != self.programs() {
             self.installed = None;
         }
-        self.options = Some(options);
+    }
+
+    /// What is looked for, if it is known what the user changed.
+    fn programs(&self) -> Option<AgentPrograms> {
+        let options = self.options.as_ref()?.as_ref().ok()?;
+        Some(self.agent.programs(options))
     }
 }
 
@@ -148,6 +158,7 @@ pub struct Agents {
     needed: bool,
     /// The look that is going on: it brings what is learnt to this thread.
     looking: Option<Task<()>>,
+    own: own::OwnAgents,
 }
 
 struct GlobalAgents(Entity<Agents>);
@@ -174,6 +185,7 @@ impl Agents {
             installed: None,
             to_look: true,
         });
+        self.settle_own();
         self.look_if_needed(cx);
         cx.notify();
     }
@@ -189,6 +201,7 @@ impl Agents {
     pub fn unregister_owner(&mut self, owner: &str, cx: &mut Context<Self>) {
         self.entries.retain(|it| &*it.agent.key.owner != owner);
         self.icons.retain(|key, _| &*key.owner != owner);
+        self.settle_own();
         cx.notify();
     }
 
@@ -201,9 +214,9 @@ impl Agents {
         self.entry(key).map(|it| &it.agent)
     }
 
-    /// The icon of an agent that has one.
+    /// The icon of an agent that has one, or of the one it was made from.
     pub fn icon(&self, key: &AgentKey) -> Option<&OwnerIcon> {
-        self.icons.get(key)
+        self.icons.get(self.made_from(key).as_ref().unwrap_or(key))
     }
 
     /// What was found of an agent. `None` if it was not looked for yet: see [`Self::look`].
@@ -230,12 +243,16 @@ impl Agents {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let agent = self.agent(key).ok_or(GONE)?;
+        if key.is_own() {
+            let agent = agent.clone();
+            return self.change_own(key, |own| change(&agent, &mut own.options), cx);
+        }
         let mut options = kept_options(cx)?.read(&key.owner, &key.id)?;
         change(agent, &mut options)?;
         self.keep_options(key, options, cx)
     }
 
-    /// Takes away all that the user changed of an agent, also what cannot be read.
+    /// Takes away all that the user changed of an agent of a plugin, also what cannot be read.
     ///
     /// # Errors
     /// Why not, for the user; nothing changes then.
@@ -274,7 +291,7 @@ impl Agents {
 
     /// Whether they are being looked for, or asked for their versions.
     pub fn is_looking(&self) -> bool {
-        self.looking.is_some()
+        self.looking.is_some() || self.own.is_being_read()
     }
 
     /// Has an agent as if it was looked for in `folders`, and this was found: nothing is run.
@@ -300,9 +317,13 @@ impl Agents {
     }
 
     /// Looks for the agents that were not looked for yet, now and whenever one is declared.
-    /// To be called by what needs to know: it runs the user's shell, and each program found.
+    /// To be called by what needs to know: it runs the user's shell, and each program found
+    /// but those of the agents the user wrote (decision-129).
     pub fn look(&mut self, cx: &mut Context<Self>) {
         self.needed = true;
+        if !self.own.is_known() && !self.own.is_being_read() {
+            self.read_own(cx);
+        }
         self.look_if_needed(cx);
     }
 
@@ -312,6 +333,7 @@ impl Agents {
         for entry in &mut self.entries {
             entry.to_look = true;
         }
+        self.read_own(cx);
         self.look(cx);
     }
 
@@ -327,7 +349,7 @@ impl Agents {
     /// Starts a look for the agents that are to be looked for, if it matters to somebody, and
     /// no other is going on.
     fn look_if_needed(&mut self, cx: &mut Context<Self>) {
-        if !self.needed || self.looking.is_some() {
+        if !self.needed || self.looking.is_some() || !self.own.is_known() {
             return;
         }
         let mut numbers = Vec::new();
@@ -335,7 +357,9 @@ impl Agents {
         for entry in self.entries.iter_mut().filter(|it| it.to_look) {
             entry.to_look = false;
             numbers.push(entry.number);
-            agents.push(entry.agent.clone());
+            // Of the user's own they are read with the agent.
+            let known = entry.options.clone().filter(|_| entry.agent.key.is_own());
+            agents.push((entry.agent.clone(), known));
         }
         if agents.is_empty() {
             return;
@@ -345,14 +369,16 @@ impl Agents {
         let (tell, news) = async_channel::unbounded();
         // A thread of its own: it waits for other programs, for seconds.
         std::thread::spawn(move || {
-            let read = |agent: &DeclaredAgent| match &kept {
-                Ok(kept) => kept.read(&agent.key.owner, &agent.key.id),
-                Err(_) => Ok(AgentOptions::default()),
+            type Asked = (DeclaredAgent, Option<Result<AgentOptions, String>>);
+            let read = |(agent, known): &Asked| match (known, &kept) {
+                (Some(known), _) => known.clone(),
+                (None, Ok(kept)) => kept.read(&agent.key.owner, &agent.key.id),
+                (None, Err(_)) => Ok(AgentOptions::default()),
             };
             let options: Vec<_> = agents.iter().map(read).collect();
             let programs = agents.iter().zip(&options);
             let programs: Vec<_> = programs
-                .map(|(agent, options)| match options {
+                .map(|((agent, _), options)| match options {
                     Ok(options) => agent.programs(options),
                     Err(_) => agent.programs(&AgentOptions::default()),
                 })

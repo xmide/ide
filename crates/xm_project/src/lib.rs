@@ -12,6 +12,7 @@
 //! - `session`: what was open in the folder, kept between runs of the IDE.
 //! - `trust`: which folders agents may work in.
 //! - `agent_options`: what the user changed of how an agent is started.
+//! - `own_agents`: the agents that are the user's own.
 
 mod agent_options;
 mod breakpoints;
@@ -21,6 +22,7 @@ mod files;
 mod history;
 mod index;
 mod names;
+mod own_agents;
 mod place_watch;
 mod platform;
 mod rail_order;
@@ -50,6 +52,7 @@ pub use history::{
 };
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use names::{FileNames, is_in_folder, is_of_added};
+pub use own_agents::{KeptOwnAgents, MadeFrom, OwnAgent, is_program_name};
 pub use place_watch::{PlaceWatcher, Quiet};
 pub use platform::{has_trash, move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;

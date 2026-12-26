@@ -2,8 +2,8 @@
 //!
 //! [`look_for`] looks for the command of each agent, and for its adapter if it has one, where
 //! the user's shell would find them (`xm_process::UserShell`). Those it finds are asked for
-//! their version by running them with `--version`: the protocol only tells that of what is
-//! connected. Nothing is run but the user's shell and the programs of the agents given, so
+//! their version, if they are to be, by running them with `--version`: the protocol only tells
+//! that of what is connected. Nothing is run but the user's shell and the programs of the agents given, so
 //! who calls this decides when, and for which.
 
 use std::ffi::OsStr;
@@ -55,6 +55,8 @@ pub struct AgentPrograms {
     pub command: PathBuf,
     /// The one that speaks the protocol for it, if its command does not.
     pub adapter: Option<PathBuf>,
+    /// Whether those that are there are run to ask for their version. Without it none is run.
+    pub ask_versions: bool,
 }
 
 /// Whether a program is there.
@@ -69,6 +71,8 @@ pub enum Installed {
 pub enum Version {
     /// It is being asked.
     Asking,
+    /// Nor is it to be: see [`AgentPrograms::ask_versions`].
+    NotAsked,
     Known(String),
     /// It did not say one.
     Unknown,
@@ -112,12 +116,13 @@ impl Installed {
         }
     }
 
-    fn look(program: &Path, folders: &OsStr) -> Self {
+    fn look(program: &Path, folders: &OsStr, is_asked: bool) -> Self {
+        let version = match is_asked {
+            true => Version::Asking,
+            false => Version::NotAsked,
+        };
         let found = find_program(program, folders);
-        found.map_or(Self::NotFound, |path| Self::Found {
-            path,
-            version: Version::Asking,
-        })
+        found.map_or(Self::NotFound, |path| Self::Found { path, version })
     }
 }
 
@@ -128,8 +133,8 @@ impl InstalledAgent {
     }
 }
 
-/// Looks for `agents` in the `PATH` that the user's shell has now, asks those found for their version,
-/// and gives `tell` what it learns, one news at a time, on several threads.
+/// Looks for `agents` in the `PATH` that the user's shell has now, asks those found for their
+/// version unless they are not to be ([`AgentPrograms::ask_versions`]), and gives `tell` what it learns, one news at a time, on several threads.
 ///
 /// Returns when all is known. That takes as long as the shell and the slowest programs do,
 /// each of which is ended when it takes too long: never call it on the UI thread.
@@ -141,13 +146,13 @@ pub fn look_for(search: &Search, agents: &[AgentPrograms], tell: impl Fn(LookNew
     let mut to_ask = Vec::new();
     let mut found = Vec::new();
     for (index, programs) in agents.iter().enumerate() {
-        let adapter = programs.adapter.as_ref();
+        let look = |program: &PathBuf| Installed::look(program, &folders, programs.ask_versions);
         let mut agent = InstalledAgent {
-            command: Installed::look(&programs.command, &folders),
-            adapter: adapter.map(|adapter| Installed::look(adapter, &folders)),
+            command: look(&programs.command),
+            adapter: programs.adapter.as_ref().map(look),
         };
         for (which, program) in agent.programs().enumerate() {
-            if let Some(path) = program.path() {
+            if let Some(path) = program.path().filter(|_| programs.ask_versions) {
                 to_ask.push((index, which, path.to_path_buf()));
             }
         }

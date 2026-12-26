@@ -95,6 +95,7 @@ fn agent(command: &str, adapter: Option<&str>) -> AgentPrograms {
     AgentPrograms {
         command: command.into(),
         adapter: adapter.map(PathBuf::from),
+        ask_versions: true,
     }
 }
 
@@ -160,6 +161,21 @@ fn command_and_adapter_are_each_found_with_their_version_or_not() {
     ];
     let expected = expected.map(|(command, adapter)| InstalledAgent { command, adapter });
     assert_eq!(machine.look(&agents), expected);
+}
+
+#[test]
+fn a_program_that_is_not_to_be_asked_is_found_and_not_run() {
+    let machine = Machine::new("not-asked");
+    machine.program("bin/one", "echo 1.0.0; echo run > \"${0%/*}/run\"");
+    let mut agent = agent("one", Some("one"));
+    agent.ask_versions = false;
+    let one = found(machine.at("bin/one"), Version::NotAsked);
+    let expected = InstalledAgent {
+        command: one.clone(),
+        adapter: Some(one),
+    };
+    assert_eq!(machine.look(&[agent]), [expected]);
+    assert!(!machine.at("bin/run").exists());
 }
 
 #[test]

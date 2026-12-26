@@ -12,14 +12,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use xm_agents::{AgentSpec, Installed};
-use xm_project::AgentOptions;
+use xm_project::{AgentOptions, is_program_name};
 
 use crate::{AgentKey, Agents, DeclaredAgent};
 
 /// Why an agent cannot be started now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoLaunch {
-    /// Its plugin is not there any more.
+    /// It is not there any more, or its plugin is not.
     Gone,
     /// It is not known yet where its programs are: [`Agents::look`], and then observe.
     NotLooked,
@@ -38,7 +38,7 @@ pub enum NoLaunch {
 impl fmt::Display for NoLaunch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Gone => write!(f, "its plugin is not there any more"),
+            Self::Gone => write!(f, "it is not there any more, or its plugin is not"),
             Self::NotLooked => write!(f, "it is still being looked for"),
             Self::NotFound { program, .. } => write!(f, "{program} is not found"),
             Self::Options(why) => write!(f, "{why}"),
@@ -73,7 +73,7 @@ impl DeclaredAgent {
     /// program that was.
     pub(crate) fn take_out_others(&self, options: &mut AgentOptions) -> Option<String> {
         let has_some = options.args.is_some() || options.env.is_some();
-        if !has_some || options.given_to.as_ref() == Some(&self.speaker()) {
+        if !has_some || self.key.is_custom() || options.given_to.as_ref() == Some(&self.speaker()) {
             return None;
         }
         (options.args, options.env) = (None, None);
@@ -97,6 +97,9 @@ impl Agents {
             .map_err(|why| NoLaunch::Options(why.clone()))?
             .clone();
         agent.take_out_others(&mut options);
+        if agent.program.is_empty() {
+            return Err(NoLaunch::Options("it has no program yet".into()));
+        }
         let (Some(found), Some(path)) = (self.installed(key), self.path()) else {
             return Err(NoLaunch::NotLooked);
         };
@@ -157,6 +160,8 @@ fn path_of(
 /// Something of an agent that the user can change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Part {
+    /// Only of one of the user's own. It is not among the options: see [`Agents::rename`].
+    Name,
     Command,
     Adapter,
     /// Of the program that speaks the protocol, as the next one.
@@ -165,11 +170,18 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    pub const ALL: [Self; 4] = [Self::Command, Self::Adapter, Self::Args, Self::Env];
+    pub const ALL: [Self; 5] = [
+        Self::Name,
+        Self::Command,
+        Self::Adapter,
+        Self::Args,
+        Self::Env,
+    ];
 
     /// Whether `options` change it.
     pub fn is_changed(self, options: &AgentOptions) -> bool {
         match self {
+            Self::Name => false,
             Self::Command => options.command.is_some(),
             Self::Adapter => options.adapter.is_some(),
             Self::Args => options.args.is_some(),
@@ -195,6 +207,7 @@ impl Part {
         }
         match (text, self) {
             (Some(text), _) => self.take(text, agent, options)?,
+            (None, Self::Name) => {}
             (None, Self::Command) => options.command = None,
             (None, Self::Adapter) => options.adapter = None,
             (None, Self::Args) => options.args = None,
@@ -202,6 +215,8 @@ impl Part {
         }
         if is_of_speaker {
             let has_some = options.args.is_some() || options.env.is_some();
+            // The program of a custom one is the user's too: what they wrote is for whichever it is.
+            let has_some = has_some && !agent.key.is_custom();
             options.given_to = has_some.then(|| agent.speaker());
         }
         Ok(())
@@ -215,6 +230,7 @@ impl Part {
             path.unwrap_or_default()
         };
         match self {
+            Self::Name => agent.name.to_string(),
             Self::Command => path(&options.command),
             Self::Adapter => path(&options.adapter),
             Self::Args => {
@@ -242,14 +258,15 @@ impl Part {
         let are_lines = match self {
             Self::Args => (agent.declared_args().iter()).all(|it| is_line(it) && !it.is_empty()),
             Self::Env => agent.declared_env().values().all(|it| is_line(it)),
-            Self::Command | Self::Adapter => true,
+            Self::Name | Self::Command | Self::Adapter => true,
         };
         if !are_lines {
             return Err("one that the plugin gives cannot be written in a line".into());
         }
         match self {
-            Self::Command => options.command = read_program(text)?,
-            Self::Adapter => options.adapter = read_program(text)?,
+            Self::Name => {}
+            Self::Command => options.command = read_program(text, agent.key.is_custom())?,
+            Self::Adapter => options.adapter = read_program(text, false)?,
             Self::Args => {
                 let declared = agent.declared_args();
                 let kept = options.args.as_deref().unwrap_or_default();
@@ -274,8 +291,8 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The path of a program, if there is one. A name would be looked up in `PATH`, and be another
-/// program some day.
-fn read_program(text: &str) -> Result<Option<PathBuf>, String> {
+/// program some day: it `may_be_name` where there is no name of a plugin to go before.
+fn read_program(text: &str, may_be_name: bool) -> Result<Option<PathBuf>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -284,8 +301,11 @@ fn read_program(text: &str) -> Result<Option<PathBuf>, String> {
         (Some(rest), Some(home)) => home.join(rest),
         _ => text.into(),
     };
-    match path.is_absolute() {
-        true => Ok(Some(path)),
+    let is_name = is_program_name(&path) && !text.contains(char::is_whitespace);
+    match may_be_name {
+        _ if path.is_absolute() => Ok(Some(path)),
+        true if is_name => Ok(Some(path)),
+        true => Err("write the whole path of the program, or its name without arguments".into()),
         false => Err("write the whole path of the program".into()),
     }
 }
