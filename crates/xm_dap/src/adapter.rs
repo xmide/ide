@@ -185,6 +185,11 @@ impl DebugAdapter {
         lock(&self.inner.capabilities).clone()
     }
 
+    /// Whether it was told to stop.
+    pub fn is_stopping(&self) -> bool {
+        self.inner.program.is_stopping()
+    }
+
     /// Whether the adapter said it has this capability, by its name in the protocol
     /// (`supportsConditionalBreakpoints`...). Not before it answered `initialize`.
     pub fn supports(&self, capability: &str) -> bool {

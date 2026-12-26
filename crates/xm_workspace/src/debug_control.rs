@@ -10,9 +10,10 @@ use gpui::Context;
 use serde_json::{Value, json};
 use xm_icons::Icon;
 
-use crate::Workspace;
 use crate::debug_sessions::{DebugSessionState, SessionNews};
 use crate::debug_stop::StopAnswer;
+use crate::{Notification, NotificationCenter, NotificationLevel, Workspace};
+use xm_dap::RequestError;
 use xm_project::DebugSessionId;
 
 /// A way to make the program being debugged go on, or stop.
@@ -127,9 +128,14 @@ impl Workspace {
         let arguments = json!({"threadId": thread});
         let request = control.request();
         session.adapter.request(request, arguments, move |answer| {
-            let body = answer.ok();
+            let (body, refused) = match answer {
+                Ok(body) => (Some(body), None),
+                Err(RequestError::Response(why)) => (None, Some((control, why.to_string()))),
+                // The adapter is gone, which is told by itself.
+                Err(RequestError::Closed) => (None, None),
+            };
             let answer = StopAnswer { stop, thread, body };
-            let _ = sender.send_blocking(SessionNews::Resumed(answer));
+            let _ = sender.send_blocking(SessionNews::Resumed(answer, refused));
         });
     }
 
@@ -152,16 +158,43 @@ impl Workspace {
     }
 
     /// The adapter of the session `id` answered a request to continue or step: if it
-    /// accepted, the program runs again. Refused, it is still stopped.
+    /// accepted, the program runs again. `refused`, it is still stopped, and the user is told
+    /// why; but not of a request that came too late, as the program went on by another or the
+    /// session is being stopped.
     pub(crate) fn resumed(
         &mut self,
         id: DebugSessionId,
         answer: &StopAnswer,
+        refused: Option<(DebugControl, String)>,
         cx: &mut Context<Self>,
     ) {
-        if answer.body.is_some() && self.stop_answered(id, answer).is_some() {
+        if self.stop_answered(id, answer).is_none() {
+            return;
+        }
+        if answer.body.is_some() {
             let all = json!({"allThreadsContinued": true});
             self.program_continued(id, &all, cx);
+        }
+        let session = self.debug_sessions.iter().find(|session| session.id == id);
+        let session = session.filter(|session| !session.adapter.is_stopping());
+        if let (Some(session), Some((control, why))) = (session, refused) {
+            let text = format!("{} was refused: {why}", control.label());
+            let owner = session.owner_name.clone();
+            let told = Notification::new(NotificationLevel::Error, owner, text);
+            // Refused again and again, it is there once, and always as the newest.
+            NotificationCenter::global(cx).update(cx, |center, cx| {
+                let same = |shown: &Notification| {
+                    (&shown.source, &shown.text) == (&told.source, &told.text)
+                };
+                let before = center
+                    .shown()
+                    .find(|(_, shown)| same(shown))
+                    .map(|(id, _)| id);
+                if let Some(before) = before {
+                    center.dismiss(before, cx);
+                }
+                center.post(told, cx);
+            });
         }
     }
 }

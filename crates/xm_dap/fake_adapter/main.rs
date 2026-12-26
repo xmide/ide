@@ -12,7 +12,7 @@
 //!   events), the program prints `hello` in two pieces, the adapter sends a telemetry
 //!   `output` event, and, once its question is answered, prints a line on its standard error.
 //! - `--back`: the program can go back (`stepBack`, `reverseContinue`). It says so when it is
-//!   to be started, in an event `capabilities`; without this it answers both with a failure.
+//!   to be started, in an event `capabilities`. Without this it answers both with a failure.
 //! - `--no-hovers`: says that it does not answer `evaluate` for what the pointer is on.
 //! - `--stop=<file>:<line>`: once started, the program it debugs stops there (`stopped`,
 //!   in thread 1 of two, for a breakpoint), in `inner`, called from the first line of the
@@ -45,7 +45,8 @@
 //! Asked to `continue`, the program runs, and it says no more of it. Asked to `pause` it
 //! stops where it was. A step stops it again at once, in the same thread: `next` a line
 //! further, `stepIn` two lines further, `stepOut` a line back, `stepBack` two. Asked for
-//! `reverseContinue` it stops where it stopped first, for the breakpoint again.
+//! `reverseContinue` it stops where it stopped first, for the breakpoint again. There, both
+//! are answered with a failure: nothing is before it.
 //!
 //! Asked for `hotReload` it answers how many times it was, and with `--refuse-changes` that it
 //! cannot.
@@ -241,8 +242,8 @@ fn main() {
                 let stack = json!({"stackFrames": frames});
                 sender.respond(&message, Ok(stack));
             }
-            Some("stepBack" | "reverseContinue") if !told("--back") => {
-                let failure = json!({"message": "there is no recording"});
+            Some("stepBack" | "reverseContinue") if !told("--back") || stepped == 0 => {
+                let failure = json!({"message": "there is nothing before this"});
                 sender.respond(&message, Err(failure));
             }
             Some(

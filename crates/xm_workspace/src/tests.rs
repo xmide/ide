@@ -17075,6 +17075,22 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     wait(&both, cx);
     wait(&stopped_at("breakpoint", 0), cx);
     assert_eq!(applying(cx), [true, false, true, true, true, true, true]);
+    // Refused, it stays where it is, and the user is told why: once, however often it is asked.
+    let refused = |what: &str| format!("{what} was refused: there is nothing before this");
+    click("debug-step-back", cx);
+    click("debug-step-back", cx);
+    click("debug-reverse-continue", cx);
+    wait(&|cx| told(cx).contains(&refused("Reverse Continue")), cx);
+    assert_eq!(
+        told(cx),
+        [refused("Step Back"), refused("Reverse Continue")]
+    );
+    // And again it is the newest, which is on screen however many there are.
+    click("debug-step-back", cx);
+    let newest = |cx: &mut gpui::VisualTestContext| told(cx).pop() == Some(refused("Step Back"));
+    wait(&newest, cx);
+    assert_eq!(told(cx).len(), 2);
+    assert_eq!(stopped(cx), Some(("breakpoint".into(), 0)));
     click("debug-step-into", cx);
     wait(&stopped_at("step", 2), cx);
     click("debug-step-over", cx);

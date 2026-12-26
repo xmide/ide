@@ -323,8 +323,9 @@ pub(crate) enum SessionNews {
     Stack(StopAnswer),
     /// The scopes of a frame, or what is in one of them or in a variable.
     Variables(VariablesAnswer),
-    /// The adapter answered a request to continue or step.
-    Resumed(StopAnswer),
+    /// The adapter answered a request to continue or step: what was asked and why not, if it
+    /// refused.
+    Resumed(StopAnswer, Option<(DebugControl, String)>),
     /// The threads of the running program, asked for in order to pause it. `None` if the
     /// adapter refused, or is gone.
     ThreadsToPause(Option<Value>),
@@ -762,7 +763,9 @@ impl Workspace {
                     SessionNews::Variables(answer) => {
                         workspace.variables_answered(id, &answer, cx);
                     }
-                    SessionNews::Resumed(answer) => workspace.resumed(id, &answer, cx),
+                    SessionNews::Resumed(answer, refused) => {
+                        workspace.resumed(id, &answer, refused, cx);
+                    }
                     SessionNews::ThreadsToPause(body) => {
                         workspace.threads_to_pause_answered(id, body.as_ref());
                     }
