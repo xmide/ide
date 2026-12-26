@@ -322,6 +322,12 @@ impl Program {
         }
     }
 
+    /// [`Self::wait_for_exit`] for who read both outputs to their end without
+    /// [`Self::read_stderr`], which nothing waits for then: its exit code, if it has one.
+    pub fn wait_for_code(&self) -> Option<i32> {
+        self.wait(SILENT_TIMEOUT)
+    }
+
     /// Waits for the process to end, for `patience` at most, then ends it. Returns its exit
     /// code, if it has one.
     fn wait(&self, patience: Duration) -> Option<i32> {

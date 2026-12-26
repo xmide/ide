@@ -7,7 +7,7 @@
 use std::{
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use xm_plugin_host::{OutputStream, SidecarError, SidecarEvent, SidecarId, SidecarSpec, Sidecars};
@@ -46,6 +46,29 @@ fn run_to_end(id: SidecarId, events: &Receiver<SidecarEvent>) -> (String, String
     };
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (text(out), text(err), code)
+}
+
+/// The host reads what the program says itself, so nobody else is waited for.
+#[test]
+fn the_end_of_a_program_elsewhere_is_told_at_once_after_its_output() {
+    let (mut sidecars, events) = sidecars();
+    let spec = SidecarSpec {
+        cwd: Some(std::env::temp_dir()),
+        ..shell("echo out; echo oops >&2; exit 3")
+    };
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let started = Instant::now();
+        let id = sidecars
+            .start_through(&xm_process::LocalPrograms, &spec)
+            .unwrap();
+        let said = run_to_end(id, &events);
+        assert_eq!(said, ("out\n".to_owned(), "oops\n".to_owned(), Some(3)));
+        took.push(started.elapsed());
+    }
+    // The fastest: the machine may be busy.
+    let fastest = took.iter().min().unwrap();
+    assert!(*fastest < Duration::from_millis(900), "{took:?}");
 }
 
 #[test]

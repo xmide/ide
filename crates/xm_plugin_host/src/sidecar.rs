@@ -473,7 +473,7 @@ fn wait(id: SidecarId, running: &Table) -> Option<i32> {
                 return None;
             };
             drop(table);
-            return program.wait_for_exit().code;
+            return program.wait_for_code();
         };
         match child.try_wait() {
             Ok(None) => {}
