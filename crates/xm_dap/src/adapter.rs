@@ -106,8 +106,8 @@ struct Inner {
     /// Set right after the process is started, before anything is sent.
     connection: OnceLock<Connection>,
     start: Start,
-    /// What the adapter answered to `initialize`.
-    capabilities: OnceLock<Value>,
+    /// What the adapter answered to `initialize`, with what it said since.
+    capabilities: Mutex<Option<Value>>,
     /// It was sent `disconnect`.
     disconnecting: AtomicBool,
     emit: Mutex<Box<dyn FnMut(AdapterEvent) + Send>>,
@@ -142,7 +142,7 @@ impl DebugAdapter {
             program,
             connection: OnceLock::new(),
             start: spec.start,
-            capabilities: OnceLock::new(),
+            capabilities: Mutex::new(None),
             disconnecting: AtomicBool::new(false),
             emit: Mutex::new(Box::new(on_event)),
         });
@@ -179,9 +179,10 @@ impl DebugAdapter {
         self.inner.program.id()
     }
 
-    /// What the adapter can do, as it answered `initialize`. `None` until then.
-    pub fn capabilities(&self) -> Option<&Value> {
-        self.inner.capabilities.get()
+    /// What the adapter can do, as it answered `initialize`, and as it changed it later with
+    /// an event `capabilities`. `None` until it answered.
+    pub fn capabilities(&self) -> Option<Value> {
+        lock(&self.inner.capabilities).clone()
     }
 
     /// Whether the adapter said it has this capability, by its name in the protocol
@@ -264,8 +265,9 @@ impl Inner {
     }
 
     fn supports(&self, capability: &str) -> bool {
-        let capabilities = self.capabilities.get();
-        capabilities.is_some_and(|capabilities| capabilities[capability] == true)
+        let capabilities = lock(&self.capabilities);
+        let said = capabilities.as_ref().map(|it| &it[capability]);
+        said.is_some_and(|said| said == true)
     }
 
     /// The answer to `initialize` arrived, or will never: next the adapter is told what to
@@ -273,7 +275,7 @@ impl Inner {
     fn greeted(self: Arc<Self>, answer: Result<Value, RequestError>, configuration: Value) {
         match answer {
             Ok(capabilities) => {
-                let _ = self.capabilities.set(capabilities);
+                *lock(&self.capabilities) = Some(capabilities);
                 // Told to stop meanwhile, it was sent `disconnect` already.
                 if !self.program.is_stopping() {
                     let started = self.clone();
@@ -340,6 +342,15 @@ impl Inner {
                 // The program ended, by itself or asked to: the adapter has nothing left
                 // to do.
                 let over = event == "terminated";
+                // Some know only with what they are to debug whether they can do a thing: go
+                // back, if it is a recording.
+                if event == "capabilities"
+                    && let Some(known) = lock(&self.capabilities).as_mut()
+                    && let (Some(known), Some(changed)) =
+                        (known.as_object_mut(), body["capabilities"].as_object())
+                {
+                    known.extend(changed.clone());
+                }
                 self.emit(AdapterEvent::Event { event, body });
                 if over {
                     self.clone().disconnect();

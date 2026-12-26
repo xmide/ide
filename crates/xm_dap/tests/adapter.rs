@@ -177,6 +177,17 @@ fn an_adapter_is_started_in_its_folder_greeted_configured_talked_to_and_stopped(
 }
 
 #[test]
+fn what_it_can_do_may_change_after_it_answered() {
+    let (adapter, events) = start_through(&patient(), &["--back"], Start::Launch);
+    assert!(matches!(next(&events), AdapterEvent::Initialized));
+    // Said with an event, once it knew what it is to debug. What it said before holds.
+    assert_eq!(event(&events).0, "capabilities");
+    assert!(adapter.supports("supportsStepBack"));
+    assert!(adapter.supports("supportsConfigurationDoneRequest"));
+    adapter.stop();
+}
+
+#[test]
 fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached_to() {
     // Launched by an adapter that can ask the program to end: asked first, and let go of
     // once the program has ended.

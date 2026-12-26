@@ -959,6 +959,10 @@ impl Workspace {
             AdapterEvent::Event { event, body } if event == "continued" => {
                 self.program_continued(id, &body, cx);
             }
+            // The adapter has it already: what depends on it is drawn again.
+            AdapterEvent::Event { event, .. } if event == "capabilities" => {
+                self.refresh_breakpoints(cx);
+            }
             // What the program prints, and what the adapter has to say to the user.
             AdapterEvent::Event { event, body } if event == "output" => {
                 let printer = match body["category"].as_str() {

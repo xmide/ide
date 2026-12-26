@@ -386,8 +386,8 @@ impl Workspace {
     }
 
     /// The controls of the selected session: its state in words, Continue or Pause, the
-    /// steps, Restart and Stop. Those that do not apply now are dimmed, and do nothing.
-    /// `None` while nothing is being debugged.
+    /// steps, the two that go back if its adapter can, Restart and Stop. Those that do not
+    /// apply now are dimmed, and do nothing. `None` while nothing is being debugged.
     fn render_debug_controls(&self, cx: &mut Context<Self>) -> Option<Controls> {
         let id = self.selected_session()?.id;
         let colors = xm_theme::colors(cx);
@@ -406,12 +406,14 @@ impl Workspace {
             DebugControl::StepInto,
             DebugControl::StepOut,
         ];
+        let back = [DebugControl::StepBack, DebugControl::ReverseContinue];
+        let back = back.into_iter().filter(|_| self.debug_goes_back());
         let mut controls = Vec::new();
-        for control in std::iter::once(first).chain(steps) {
+        for control in std::iter::once(first).chain(steps).chain(back) {
             let applies = self.debug_control_applies(control);
             let color = match control {
                 _ if !applies => colors.text_muted,
-                DebugControl::Continue => colors.test_passed,
+                DebugControl::Continue | DebugControl::ReverseContinue => colors.test_passed,
                 _ => colors.text,
             };
             let (name, drawing) = control.button();

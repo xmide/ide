@@ -16940,19 +16940,22 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
         let sessions = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
         sessions.first().map(|session| session.state)
     };
-    // Which of Continue, Pause, Step Over, Step Into and Step Out apply.
-    // Their commands are handled just then, and otherwise disabled in the menu.
+    // Which of Continue, Pause, Step Over, Step Into, Step Out, Step Back and Reverse
+    // Continue apply.
+    // Their commands are handled just then, and otherwise disabled where they are offered.
     let applying = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         let applying = workspace.read_with(cx, |workspace, _| {
             DebugControl::ALL.map(|control| workspace.debug_control_applies(control))
         });
-        let commands: [&dyn gpui::Action; 5] = [
+        let commands: [&dyn gpui::Action; 7] = [
             &DebugContinue,
             &DebugPause,
             &DebugStepOver,
             &DebugStepInto,
             &DebugStepOut,
+            &DebugStepBack,
+            &DebugReverseContinue,
         ];
         let handled = |window: &mut Window, cx: &mut App| {
             commands.map(|command| window.is_action_available(command, cx))
@@ -16976,12 +16979,13 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     };
 
     // Nothing debugged: nothing applies, and asking does nothing.
-    assert_eq!(applying(cx), [false; 5]);
+    assert_eq!(applying(cx), [false; 7]);
     control(DebugControl::StepOver, cx);
     assert!(cx.debug_bounds("debug-stop").is_none());
 
-    // Stopped: all but Pause apply. A step is asked of the adapter, which says where the
-    // program stopped next.
+    // Stopped: all but Pause apply, and those that go back, which its adapter cannot: they
+    // are not drawn, and asking for them does nothing. A step is asked of the adapter, which
+    // says where the program stopped next.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.start_debugging(window, cx)
     });
@@ -17002,8 +17006,12 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     workspace.update(cx, |workspace, cx| {
         workspace.select_panel(&Explorer::ID.into(), cx)
     });
-    assert_eq!(applying(cx), [true, false, true, true, true]);
+    assert_eq!(applying(cx), [true, false, true, true, true, false, false]);
     control(DebugControl::Pause, cx);
+    let back = ["debug-step-back", "debug-reverse-continue"];
+    assert_eq!(back.map(|it| cx.debug_bounds(it)), [None; 2]);
+    control(DebugControl::StepBack, cx);
+    control(DebugControl::ReverseContinue, cx);
     assert_eq!(says(cx).as_deref(), Some("Paused on breakpoint"));
     click("debug-step-over", cx);
     wait(&stopped_at("step", 1), cx);
@@ -17021,7 +17029,10 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     });
     wait(&|cx| state(cx) == Some(DebugSessionState::Running), cx);
     assert_eq!(stopped(cx), None);
-    assert_eq!(applying(cx), [false, true, false, false, false]);
+    assert_eq!(
+        applying(cx),
+        [false, true, false, false, false, false, false]
+    );
     assert_eq!(says(cx), None);
     control(DebugControl::StepOver, cx);
     click("debug-pause", cx);
@@ -17039,7 +17050,8 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
     wait(&stopped_at("breakpoint", 0), cx);
     assert!(id(cx).is_some() && id(cx) != before);
 
-    // With several sessions it says which one it is, and they act on that one.
+    // With several sessions it says which one it is, and they act on that one. The adapter
+    // of the second can go back.
     let second = DeclaredDebugConfiguration {
         name: "Another".into(),
         start: DebugStart::Launch,
@@ -17051,6 +17063,7 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
         let mut debugger = registry.debuggers()[0].clone();
         registry.unregister_owner("cards");
         debugger.configurations = vec![second];
+        debugger.args.push("--back".into());
         registry.register(debugger);
     });
     workspace.update_in(cx, |workspace, window, cx| {
@@ -17060,24 +17073,62 @@ fn the_stopped_program_continues_steps_and_is_paused_from_the_controls_by_the_ta
         says(cx).as_deref() == Some("Another: Paused on breakpoint")
     };
     wait(&both, cx);
+    wait(&stopped_at("breakpoint", 0), cx);
+    assert_eq!(applying(cx), [true, false, true, true, true, true, true]);
+    click("debug-step-into", cx);
+    wait(&stopped_at("step", 2), cx);
+    click("debug-step-over", cx);
+    wait(&stopped_at("step", 3), cx);
+    click("debug-step-back", cx);
+    wait(&stopped_at("step", 1), cx);
+    click("debug-reverse-continue", cx);
+    wait(&stopped_at("breakpoint", 0), cx);
+    click("debug-step-into", cx);
+    wait(&stopped_at("step", 2), cx);
+    // They are for the thread of the chosen frame.
+    workspace.update(cx, |workspace, cx| workspace.open_thread(2, cx));
+    let opened = |cx: &mut gpui::VisualTestContext| {
+        let frames = |stop: &crate::DebugStop| stop.stack(2).is_some_and(|it| !it.is_empty());
+        workspace.read_with(cx, |workspace, _| {
+            workspace.debug_stop().is_some_and(frames)
+        })
+    };
+    wait(&opened, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.go_to_frame(2, 0, window, cx)
+    });
+    click("debug-step-back", cx);
+    wait(&stopped_at("step", 1), cx);
+    let thread = workspace.read_with(cx, |workspace, _| workspace.debug_stop()?.thread);
+    assert_eq!(thread, Some(2));
+    // While it runs they stay in their place, and do nothing.
+    click("debug-continue", cx);
+    let name = |cx: &mut gpui::VisualTestContext| says(cx).as_deref() == Some("Another");
+    wait(&name, cx);
+    assert_eq!(
+        applying(cx),
+        [false, true, false, false, false, false, false]
+    );
+    click("debug-step-back", cx);
+    assert!(name(cx));
+    click("debug-pause", cx);
+    wait(&stopped_at("pause", 0), cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.select_debug_session(first, window, cx)
     });
+    assert_eq!(applying(cx), [true, false, true, true, true, false, false]);
     assert_eq!(
         says(cx).as_deref(),
         Some("Debug card: Paused on breakpoint")
     );
     click("debug-stop", cx);
-    wait(
-        &|cx| says(cx).as_deref() == Some("Paused on breakpoint"),
-        cx,
-    );
+    wait(&|cx| says(cx).as_deref() == Some("Paused"), cx);
     let left = workspace.read_with(cx, |workspace, _| workspace.debug_sessions());
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].configuration, "Another");
     click("debug-stop", cx);
     wait(&|cx| state(cx).is_none(), cx);
-    assert_eq!(applying(cx), [false; 5]);
+    assert_eq!(applying(cx), [false; 7]);
 }
 
 #[gpui::test]

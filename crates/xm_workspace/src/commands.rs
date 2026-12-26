@@ -270,11 +270,16 @@ impl Workspace {
         let over: Act = |it, _, _| it.debug_control(DebugControl::StepOver);
         let into: Act = |it, _, _| it.debug_control(DebugControl::StepInto);
         let out: Act = |it, _, _| it.debug_control(DebugControl::StepOut);
+        let back: Act = |it, _, _| it.debug_control(DebugControl::StepBack);
+        let reverse: Act = |it, _, _| it.debug_control(DebugControl::ReverseContinue);
+        let goes_back = self.debug_control_applies(DebugControl::StepBack);
         let root = on::<DebugContinue>(root, stopped, go, cx);
         let root = on::<DebugPause>(root, pauses, pause, cx);
         let root = on::<DebugStepOver>(root, stopped, over, cx);
         let root = on::<DebugStepInto>(root, stopped, into, cx);
         let root = on::<DebugStepOut>(root, stopped, out, cx);
+        let root = on::<DebugStepBack>(root, goes_back, back, cx);
+        let root = on::<DebugReverseContinue>(root, goes_back, reverse, cx);
         let changes = self.can_apply_code_changes();
         on::<ApplyCodeChanges>(root, changes, |it, _, _| it.apply_code_changes(), cx)
     }

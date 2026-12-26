@@ -498,6 +498,8 @@ actions!(
         DebugStepOver,
         DebugStepInto,
         DebugStepOut,
+        DebugStepBack,
+        DebugReverseContinue,
         ApplyCodeChanges,
         EditBreakpointCondition,
         EditBreakpointHitCount,
@@ -857,6 +859,16 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         DebugStepInto,
     )?;
     registry.register("workspace.debug_step_out", "Debug: Step Out", DebugStepOut)?;
+    registry.register(
+        "workspace.debug_step_back",
+        "Debug: Step Back",
+        DebugStepBack,
+    )?;
+    registry.register(
+        "workspace.debug_reverse_continue",
+        "Debug: Reverse Continue",
+        DebugReverseContinue,
+    )?;
     registry.register(
         "workspace.apply_code_changes",
         "Debug: Apply Code Changes",

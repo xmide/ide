@@ -11,6 +11,8 @@
 //! - `--chatty`: once started, the adapter warns twice without ending the line (`output`
 //!   events), the program prints `hello` in two pieces, the adapter sends a telemetry
 //!   `output` event, and, once its question is answered, prints a line on its standard error.
+//! - `--back`: the program can go back (`stepBack`, `reverseContinue`). It says so when it is
+//!   to be started, in an event `capabilities`; without this it answers both with a failure.
 //! - `--no-hovers`: says that it does not answer `evaluate` for what the pointer is on.
 //! - `--stop=<file>:<line>`: once started, the program it debugs stops there (`stopped`,
 //!   in thread 1 of two, for a breakpoint), in `inner`, called from the first line of the
@@ -42,7 +44,8 @@
 //!
 //! Asked to `continue`, the program runs, and it says no more of it. Asked to `pause` it
 //! stops where it was. A step stops it again at once, in the same thread: `next` a line
-//! further, `stepIn` two lines further, `stepOut` a line back.
+//! further, `stepIn` two lines further, `stepOut` a line back, `stepBack` two. Asked for
+//! `reverseContinue` it stops where it stopped first, for the breakpoint again.
 //!
 //! Asked for `hotReload` it answers how many times it was, and with `--refuse-changes` that it
 //! cannot.
@@ -133,6 +136,7 @@ fn main() {
                         "supportTerminateDebuggee": true,
                         "supportsEvaluateForHovers": !told("--no-hovers"),
                         "supportsTerminateRequest": told("--terminate"),
+                        "supportsStepBack": false,
                     }),
                 };
                 sender.respond(&message, Ok(capabilities));
@@ -152,6 +156,10 @@ fn main() {
                 if let Some(file) = arguments_named("--record-start=", &arguments_given) {
                     let arguments = message["arguments"].to_string();
                     std::fs::write(file, arguments).expect("the record can be written");
+                }
+                if told("--back") {
+                    let more = json!({"capabilities": {"supportsStepBack": true}});
+                    sender.event("capabilities", more);
                 }
                 start = message.clone();
             }
@@ -233,7 +241,14 @@ fn main() {
                 let stack = json!({"stackFrames": frames});
                 sender.respond(&message, Ok(stack));
             }
-            Some(command @ ("continue" | "pause" | "next" | "stepIn" | "stepOut")) => {
+            Some("stepBack" | "reverseContinue") if !told("--back") => {
+                let failure = json!({"message": "there is no recording"});
+                sender.respond(&message, Err(failure));
+            }
+            Some(
+                command @ ("continue" | "pause" | "next" | "stepIn" | "stepOut" | "stepBack"
+                | "reverseContinue"),
+            ) => {
                 let body = match command {
                     "continue" => json!({"allThreadsContinued": true}),
                     _ => Value::Null,
@@ -244,6 +259,8 @@ fn main() {
                     "pause" => (Some("pause"), 0),
                     "next" => (Some("step"), 1),
                     "stepIn" => (Some("step"), 2),
+                    "stepBack" => (Some("step"), -2),
+                    "reverseContinue" => (Some("breakpoint"), -stepped),
                     _ => (Some("step"), -1),
                 };
                 stepped += lines;

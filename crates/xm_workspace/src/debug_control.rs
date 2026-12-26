@@ -1,4 +1,5 @@
-//! Making the program being debugged go on: continue, pause, and the three steps.
+//! Making the program being debugged go on: continue, pause, and the three steps; and back,
+//! where an adapter has a recording of the run (`stepBack`, `reverseContinue`).
 //!
 //! Each is asked of the adapter of the selected session, for the thread of the frame chosen in the
 //! call stack (see `debug_stop.rs`). The program is taken to run again once the adapter
@@ -22,15 +23,20 @@ pub enum DebugControl {
     StepOver,
     StepInto,
     StepOut,
+    /// Only for an adapter that says it can, as [`Self::ReverseContinue`].
+    StepBack,
+    ReverseContinue,
 }
 
 impl DebugControl {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Continue,
         Self::Pause,
         Self::StepOver,
         Self::StepInto,
         Self::StepOut,
+        Self::StepBack,
+        Self::ReverseContinue,
     ];
 
     /// Its name for the user.
@@ -41,6 +47,8 @@ impl DebugControl {
             Self::StepOver => "Step Over",
             Self::StepInto => "Step Into",
             Self::StepOut => "Step Out",
+            Self::StepBack => "Step Back",
+            Self::ReverseContinue => "Reverse Continue",
         }
     }
 
@@ -52,6 +60,8 @@ impl DebugControl {
             Self::StepOver => "next",
             Self::StepInto => "stepIn",
             Self::StepOut => "stepOut",
+            Self::StepBack => "stepBack",
+            Self::ReverseContinue => "reverseContinue",
         }
     }
 
@@ -63,22 +73,33 @@ impl DebugControl {
             Self::StepOver => ("debug-step-over", Icon::RedoDot),
             Self::StepInto => ("debug-step-into", Icon::ArrowDownToDot),
             Self::StepOut => ("debug-step-out", Icon::ArrowUpFromDot),
+            Self::StepBack => ("debug-step-back", Icon::UndoDot),
+            Self::ReverseContinue => ("debug-reverse-continue", Icon::StepBack),
         }
     }
 }
 
 impl Workspace {
     /// Whether `control` can be asked for now: Pause while the program runs, the others
-    /// while it is stopped.
+    /// while it is stopped, and of those the ones that go back if the adapter can.
     pub fn debug_control_applies(&self, control: DebugControl) -> bool {
         let state = self.selected_session().map(|session| session.state);
         match control {
             DebugControl::Pause => state == Some(DebugSessionState::Running),
+            DebugControl::StepBack | DebugControl::ReverseContinue => {
+                state == Some(DebugSessionState::Stopped) && self.debug_goes_back()
+            }
             _ => state == Some(DebugSessionState::Stopped),
         }
     }
 
-    /// Asks the adapter for `control`, if it applies. The steps and Continue are for the
+    /// Whether the adapter of the selected session says that its program can go back.
+    pub(crate) fn debug_goes_back(&self) -> bool {
+        let session = self.selected_session();
+        session.is_some_and(|session| session.adapter.supports("supportsStepBack"))
+    }
+
+    /// Asks the adapter for `control`, if it applies. The steps, and to continue, are for the
     /// thread of the chosen frame, or the one that stopped. To pause, the adapter is first
     /// asked what threads there are.
     pub fn debug_control(&mut self, control: DebugControl) {

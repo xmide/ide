@@ -351,6 +351,7 @@ pub const ICONS: &[&str] = &[
     "search",
     "settings",
     "square",
+    "step-back",
     "step-forward",
     "sun",
     "tag",
@@ -358,6 +359,7 @@ pub const ICONS: &[&str] = &[
     "trash-2",
     "triangle-alert",
     "undo-2",
+    "undo-dot",
     "x",
 ];
 

@@ -88,6 +88,8 @@ icons! {
     RedoDot "redo-dot",
     ArrowDownToDot "arrow-down-to-dot",
     ArrowUpFromDot "arrow-up-from-dot",
+    UndoDot "undo-dot",
+    StepBack "step-back",
     RotateCw "rotate-cw",
     Square "square",
     // Buttons and marks of the docks and the tabs.
