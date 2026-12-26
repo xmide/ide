@@ -11,6 +11,9 @@
 //!
 //! `Content-Length` is the size of the body in bytes and the only header that matters; a
 //! `Content-Type` may come too and is ignored, the body being UTF-8 JSON either way.
+//!
+//! That of coding agents sends each as a line, with no newline inside. [`Framing`] is which of
+//! the two.
 
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
@@ -49,7 +52,72 @@ pub const MAX_HEADER_SIZE: usize = 4096;
 /// in the header does not ask for all the memory there is.
 pub const MAX_BODY_SIZE: usize = 256 * 1024 * 1024;
 
-/// Writes `body` as one message. Does not flush.
+/// The longest line taken as a message. What an agent sends in one can be a picture, never this
+/// much; and one that never ends its line does not fill the memory.
+pub const MAX_LINE_SIZE: usize = 64 * 1024 * 1024;
+
+/// How the messages of a conversation are told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framing {
+    /// Each with its length before it, for language servers and debug adapters. What is not a
+    /// message leaves no way to find where the next one starts.
+    Headers,
+    /// Each on a line of its own, for coding agents. After a line that is not a message the
+    /// next one may be.
+    Lines,
+}
+
+impl Framing {
+    /// Writes `body` as one message. Does not flush.
+    pub(crate) fn write(self, writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Headers => write_frame(writer, body),
+            Self::Lines => write_line(writer, body),
+        }
+    }
+
+    /// Reads one message, as [`read_frame`] does.
+    pub(crate) fn read(self, reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, Error> {
+        match self {
+            Self::Headers => read_frame(reader),
+            Self::Lines => read_line(reader),
+        }
+    }
+}
+
+/// Writes `body` as a line. It has no newline inside: JSON has none, unless it is written to
+/// be read by a person. Does not flush.
+pub fn write_line(writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
+    writer.write_all(body)?;
+    writer.write_all(b"\n")
+}
+
+/// Reads one line that is not blank, without its end, waiting for as much as it needs. `None`
+/// when the other side has closed. What it wrote last counts also if the line has no end.
+pub fn read_line(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, Error> {
+    read_line_up_to(MAX_LINE_SIZE, reader)
+}
+
+fn read_line_up_to(most: usize, reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, Error> {
+    loop {
+        let mut line = Vec::new();
+        // One byte more than allowed, for the newline.
+        let mut limited = reader.take(most as u64 + 1);
+        if limited.read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        } else if line.len() > most {
+            return Err(malformed(format!("a line of more than {most} bytes")));
+        }
+        if !line.trim_ascii().is_empty() {
+            return Ok(Some(line));
+        }
+    }
+}
+
+/// Writes `body` as one message, with its length before it. Does not flush.
 pub fn write_frame(writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
     write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
     writer.write_all(body)
@@ -160,6 +228,34 @@ mod tests {
         // Closed between two messages.
         assert!(read_frame(&mut together).unwrap().is_none());
         assert!(read_frame(&mut pieces).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_line_is_a_message_and_blank_ones_are_not() {
+        let mut wire = Vec::new();
+        write_line(&mut wire, b"{\"a\":1}").unwrap();
+        wire.extend(b"\n \r\n{\"b\":2}\r\n{\"c\":3}");
+        let mut pieces = BufReader::with_capacity(5, Trickle(&wire));
+        let mut next = || read_line(&mut pieces).unwrap();
+        assert_eq!(next().unwrap(), b"{\"a\":1}");
+        // The end of a line of Windows is a space to JSON.
+        assert_eq!(next().unwrap(), b"{\"b\":2}\r");
+        // Closed before the line ended.
+        assert_eq!(next().unwrap(), b"{\"c\":3}");
+        assert!(next().is_none());
+    }
+
+    #[test]
+    fn a_line_that_is_too_long_is_an_error() {
+        let read = |wire: &[u8]| read_line_up_to(4, &mut &*wire);
+        assert_eq!(read(b"1234\n").unwrap().unwrap(), b"1234");
+        assert_eq!(read(b"1234").unwrap().unwrap(), b"1234");
+        for long in [&b"12345\n"[..], b"12345", b"123456789"] {
+            let Err(Error::Malformed(reason)) = read(long) else {
+                panic!("read");
+            };
+            assert_eq!(reason, "a line of more than 4 bytes");
+        }
     }
 
     #[test]

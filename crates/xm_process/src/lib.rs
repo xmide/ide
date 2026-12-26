@@ -7,18 +7,25 @@
 //! ([`raise_open_files`]). A process is started after [`own_group`] or [`own_session`], asked to
 //! end with [`interrupt_tree`] and ended with [`kill_tree`].
 //!
-//! Language servers and debug adapters are talked to in different protocols, but alike:
+//! Language servers, debug adapters and coding agents are talked to in different protocols, but
+//! alike:
 //!
 //! - `program`: a program as a process with its input and output, started, watched and ended.
-//! - `frame`: one message on the wire, a `Content-Length` header and a body.
+//! - `frame`: one message on the wire: a `Content-Length` header and a body, or a line.
+//! - [`rpc`]: both directions of a conversation in JSON-RPC, for those that speak it.
 //!
 //! And [`ask`]: what a process asks its user, as ssh does for a password.
 
 pub mod ask;
 mod frame;
 mod program;
+pub mod rpc;
+mod rpc_message;
 
-pub use frame::{Error, MAX_BODY_SIZE, MAX_HEADER_SIZE, read_frame, write_frame};
+pub use frame::{
+    Error, Framing, MAX_BODY_SIZE, MAX_HEADER_SIZE, MAX_LINE_SIZE, read_frame, read_line,
+    write_frame, write_line,
+};
 pub use program::{
     End, EndThere, Exit, LocalPrograms, Pipes, Program, Programs, STOP_TIMEOUT, StartError,
 };
@@ -134,6 +141,17 @@ pub fn kill_tree(child: &mut Child) {
     }
 }
 
+/// Whether a process ended. It is not waited for, so that [`kill_tree`] still finds those it
+/// started.
+#[cfg(unix)]
+fn has_ended(child: &mut Child) -> bool {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let id = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    // What the system does not know (any more) ended too.
+    id.is_none_or(|id| !matches!(waitid(WaitId::Pid(id), options), Ok(None)))
+}
+
 /// How long [`kill_tree`] waits at most for processes that take their time to end.
 #[cfg(unix)]
 const KILL_TIMEOUT: Duration = Duration::from_millis(500);
@@ -208,6 +226,12 @@ pub fn own_session(_command: &mut Command) {}
 /// Not done on this system yet: the process goes on until it is ended with [`kill_tree`].
 #[cfg(not(unix))]
 pub fn interrupt_tree(_child: &Child) {}
+
+/// Whether a process ended. To ask does not take anything from it here.
+#[cfg(not(unix))]
+fn has_ended(child: &mut Child) -> bool {
+    !matches!(child.try_wait(), Ok(None))
+}
 
 /// Ends a process. Not done on this system yet: the processes it started go on.
 #[cfg(not(unix))]

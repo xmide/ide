@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
-use crate::{interrupt_tree, kill_tree, own_group};
+use crate::{has_ended, interrupt_tree, kill_tree, own_group};
 
 /// How long a program has to end after it was told to before it is ended by force
 /// ([`Program::kill_later`]).
@@ -304,6 +304,23 @@ impl Program {
         self.shared.stderr_read.store(true, Ordering::Release);
     }
 
+    /// Gives a program that closed its output a moment to end by itself, then ends by force what
+    /// is left: the program, and the processes it started, which may go on after it. To be
+    /// called before [`Self::wait_for_exit`], which cannot find those any more, and still says
+    /// how the program itself ended.
+    pub fn end_all(&self) {
+        let deadline = Instant::now() + SILENT_TIMEOUT;
+        while Instant::now() < deadline {
+            let mut process = lock(&self.shared.process);
+            if process.exited || has_ended(&mut process.child) {
+                break;
+            }
+            drop(process);
+            thread::sleep(EXIT_POLL);
+        }
+        self.kill();
+    }
+
     /// Waits for the end of a program that closed its output, which it does by ending: one
     /// that goes on is ended by force in a moment. Returns once [`Program::read_stderr`] has
     /// reported what the program printed last, unless a process it started holds its
@@ -394,6 +411,23 @@ mod tests {
         assert!(!start("xm-no-such-program", "/nowhere"));
         // It is there, and cannot be run.
         assert!(!start("/", "/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_leaves_ends_too_and_how_it_ended_itself_is_known() {
+        // It does something after it closed its output. What it leaves holds its standard error.
+        let script = "sleep 30 >&2 & exec >&-; sleep 0.1; echo bye >&2; exit 3";
+        let args = ["-c".to_string(), script.to_string()];
+        let (program, mut pipes) = Program::start("sh", &args, &[], Path::new("/")).unwrap();
+        assert_eq!(pipes.stdout.read(&mut [0]).unwrap(), 0);
+        let begun = Instant::now();
+        program.end_all();
+        let mut printed = String::new();
+        pipes.stderr.read_to_string(&mut printed).unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(20), "one was left");
+        assert_eq!(printed, "bye\n");
+        assert_eq!(program.wait_for_code(), Some(3));
     }
 
     #[test]

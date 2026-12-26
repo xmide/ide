@@ -23,7 +23,7 @@ use lsp_types::{
     WorkspaceFolder,
 };
 use serde_json::Value;
-use xm_process::{Exit, LocalPrograms, Program, Programs, StartError};
+use xm_process::{Exit, Framing, LocalPrograms, Program, Programs, StartError};
 
 use crate::{Connection, Incoming, RequestError, RequestId, ResponseError};
 
@@ -128,9 +128,10 @@ impl LanguageServer {
             printed.program.read_stderr(stderr, report);
         });
         let incoming = inner.clone();
-        let connection = Connection::new(pipes.stdout, pipes.stdin, move |event| {
-            incoming.incoming(event)
-        });
+        let connection =
+            Connection::new(Framing::Headers, pipes.stdout, pipes.stdin, move |event| {
+                incoming.incoming(event)
+            });
         let connection = inner.connection.get_or_init(|| connection);
 
         let greeted = inner.clone();
@@ -261,6 +262,8 @@ impl Inner {
             Incoming::Notification { method, params } => {
                 self.emit(ServerEvent::Notification { method, params });
             }
+            // Not with this framing: what is not a message ends the conversation.
+            Incoming::Broken { .. } => {}
             // It closed its output, which it does by ending. This is the one place its end
             // is reported from, so that it comes after everything it sent.
             Incoming::Closed(reason) => {

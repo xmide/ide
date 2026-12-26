@@ -11,19 +11,35 @@
 //! and the callback gets a last [`Incoming::Closed`]. Dropping the connection closes this
 //! side's writer once what was sent is written; the reading thread ends when the reader does
 //! (for a process, when it exits).
+//!
+//! Where each message is a line ([`Framing::Lines`]), one that is not a message is reported
+//! ([`Incoming::Broken`]) and skipped instead: some programs print something of their own
+//! among the messages, and the next line can be read all the same. If it was a damaged message
+//! it is lost: who waits for an answer that was in it waits until the end, and a request of the
+//! other side goes unanswered. One kind of damage is common enough to be mended, half of a
+//! character that JavaScript wrote.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use serde_json::Value;
-use xm_process::{Error, read_frame, write_frame};
 
-use crate::message::{self, Message, RequestId, ResponseError};
+use crate::rpc_message::{self as message, Message};
+use crate::{Error, Framing};
+
+pub use crate::rpc_message::{RequestId, ResponseError};
+
+/// How many lines that are no messages may come one after the other: what prints more is not
+/// speaking the protocol, and would be reported without end.
+const MAX_BROKEN_LINES: usize = 1000;
+
+/// How many characters of such a line are reported.
+const REPORTED_LINE: usize = 200;
 
 /// What arrives from the other side, besides the responses to this side's requests.
 #[derive(Debug)]
@@ -37,6 +53,12 @@ pub enum Incoming {
     Notification {
         method: String,
         params: Value,
+    },
+    /// A line that is not a message was skipped. Only with [`Framing::Lines`].
+    Broken {
+        /// The line, or how it starts if it is long.
+        line: String,
+        reason: String,
     },
     /// The conversation is over, with the reason unless the other side just closed. Nothing
     /// comes after this.
@@ -69,7 +91,8 @@ type OnResponse = Box<dyn FnOnce(Result<Value, RequestError>) + Send>;
 pub struct Connection {
     shared: Arc<Shared>,
     /// To the writing thread: the bodies of the messages to write, in order.
-    outgoing: Sender<Vec<u8>>,
+    /// `None` once nothing more is to be sent.
+    outgoing: Mutex<Option<Sender<Vec<u8>>>>,
 }
 
 /// What the connection and its threads share.
@@ -90,9 +113,10 @@ struct Waiting {
 
 impl Connection {
     /// Starts a conversation: what the other side sends is read from `reader`, and what is
-    /// sent to it is written to `writer`. `on_incoming` is called, on a thread of the
-    /// connection, with its requests and notifications and at last with the end.
+    /// sent to it is written to `writer`, both as `framing` says. `on_incoming` is called, on a
+    /// thread of the connection, with its requests and notifications and at last with the end.
     pub fn new(
+        framing: Framing,
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         mut on_incoming: impl FnMut(Incoming) + Send + 'static,
@@ -104,7 +128,9 @@ impl Connection {
         thread::spawn(move || {
             let mut writer = BufWriter::new(writer);
             for body in bodies {
-                let written = write_frame(&mut writer, &body).and_then(|()| writer.flush());
+                let written = framing
+                    .write(&mut writer, &body)
+                    .and_then(|()| writer.flush());
                 if written.is_err() {
                     // Nothing sent from now on arrives, so nothing will be answered.
                     writing.close();
@@ -116,50 +142,99 @@ impl Connection {
         let reading = shared.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(reader);
+            // How many lines that are no messages came one after the other.
+            let mut broken = 0;
             let reason = loop {
-                let body = match read_frame(&mut reader) {
+                let body = match framing.read(&mut reader) {
                     Ok(Some(body)) => body,
                     Ok(None) => break None,
                     Err(error) => break Some(error),
                 };
-                match Message::parse(&body) {
-                    Ok(Message::Response { id, result }) => reading.answer(id, result),
-                    Ok(Message::Request { id, method, params }) => {
-                        on_incoming(Incoming::Request { id, method, params });
+                let mut parsed = Message::parse(&body);
+                if parsed.is_err()
+                    && framing == Framing::Lines
+                    && let Some(mended) = message::mended(&body)
+                {
+                    parsed = Message::parse(&mended);
+                }
+                let message = match parsed {
+                    // JSON that somebody printed reads as this too.
+                    Ok(Message::Response { id: None, .. }) if framing == Framing::Lines => {
+                        Err(Error::Malformed("an answer to no request".into()))
                     }
-                    Ok(Message::Notification { method, params }) => {
-                        on_incoming(Incoming::Notification { method, params });
+                    message => message,
+                };
+                let message = match message {
+                    Ok(message) => message,
+                    Err(Error::Malformed(reason))
+                        if framing == Framing::Lines && broken < MAX_BROKEN_LINES =>
+                    {
+                        broken += 1;
+                        let line = String::from_utf8_lossy(&body);
+                        let line = line.trim_end().chars().take(REPORTED_LINE).collect();
+                        on_incoming(Incoming::Broken { line, reason });
+                        continue;
                     }
                     Err(error) => break Some(error),
+                };
+                broken = 0;
+                match message {
+                    Message::Response { id, result } => reading.answer(id, result),
+                    Message::Request { id, method, params } => {
+                        on_incoming(Incoming::Request { id, method, params });
+                    }
+                    Message::Notification { method, params } => {
+                        on_incoming(Incoming::Notification { method, params });
+                    }
                 }
             };
             reading.close();
             on_incoming(Incoming::Closed(reason));
         });
 
+        let outgoing = Mutex::new(Some(outgoing));
         Self { shared, outgoing }
     }
 
     /// Sends a request. Returns at once; `on_response` is called once, on a thread of the
     /// connection, with the result, the error the other side answered with, or the news that
     /// the conversation ended first. If it is over already, it is called here and now.
+    ///
+    /// Returns the id the request was sent with, for a protocol that can cancel one.
     pub fn request(
         &self,
         method: &str,
         params: Value,
         on_response: impl FnOnce(Result<Value, RequestError>) + Send + 'static,
-    ) {
+    ) -> u64 {
         let id = self.shared.last_id.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut waiting = self.shared.lock();
             if waiting.closed {
                 drop(waiting);
                 on_response(Err(RequestError::Closed));
-                return;
+                return id;
             }
             waiting.by_id.insert(id, Box::new(on_response));
         }
-        self.send(message::call(Some(id), method, params));
+        if !self.send(message::call(Some(id), method, params)) {
+            // It is not going to be answered.
+            if let Some(on_response) = self.shared.take(id) {
+                on_response(Err(RequestError::Closed));
+            }
+        }
+        id
+    }
+
+    /// Whether the request with this id has no answer yet.
+    pub fn is_waiting(&self, id: u64) -> bool {
+        self.shared.lock().by_id.contains_key(&id)
+    }
+
+    /// Closes this side's writer, once what was sent is written: nothing is sent from now on.
+    /// What the other side still sends is read, answers too.
+    pub fn finish(&self) {
+        *self.outgoing() = None;
     }
 
     /// Sends a notification: no answer comes. Returns at once.
@@ -177,14 +252,20 @@ impl Connection {
         self.shared.lock().closed
     }
 
-    fn send(&self, body: Vec<u8>) {
-        // Fails only when the writing thread has ended, and then nobody is listening.
-        let _ = self.outgoing.send(body);
+    /// Returns whether it is going to be written. It is not when the writing thread has ended,
+    /// and then nobody is listening, or after [`Self::finish`].
+    fn send(&self, body: Vec<u8>) -> bool {
+        let outgoing = self.outgoing();
+        outgoing.as_ref().is_some_and(|it| it.send(body).is_ok())
+    }
+
+    fn outgoing(&self) -> MutexGuard<'_, Option<Sender<Vec<u8>>>> {
+        self.outgoing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Shared {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
         // Nothing is left half done under this lock, whatever happened to its holder.
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -192,10 +273,14 @@ impl Shared {
     /// Gives a response to the request it is for. A response to nothing that waits (asked
     /// twice, or never) is dropped.
     fn answer(&self, id: Option<u64>, result: Result<Value, ResponseError>) {
-        let waiting = id.and_then(|id| self.lock().by_id.remove(&id));
+        let waiting = id.and_then(|id| self.take(id));
         if let Some(on_response) = waiting {
             on_response(result.map_err(RequestError::Response));
         }
+    }
+
+    fn take(&self, id: u64) -> Option<OnResponse> {
+        self.lock().by_id.remove(&id)
     }
 
     /// The conversation is over: every request still waiting is told.
@@ -222,6 +307,8 @@ mod tests {
     use std::time::Duration;
 
     use serde_json::json;
+
+    use crate::{read_frame, write_frame};
 
     /// One direction of a pipe in memory: what is written at one end is read at the other,
     /// which waits for it, and sees the end when the writing end is dropped.
@@ -267,10 +354,14 @@ mod tests {
     }
 
     fn connect() -> (Connection, Peer) {
+        connect_with(Framing::Headers)
+    }
+
+    fn connect_with(framing: Framing) -> (Connection, Peer) {
         let (to_connection, reader) = pipe();
         let (writer, from_connection) = pipe();
         let (sender, incoming) = channel();
-        let connection = Connection::new(reader, writer, move |incoming| {
+        let connection = Connection::new(framing, reader, writer, move |incoming| {
             let _ = sender.send(incoming);
         });
         let peer = Peer {
@@ -465,5 +556,81 @@ mod tests {
             panic!("not closed with a reason");
         };
         assert_eq!(reason, "Content-Length is \"many\"");
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_message_is_reported_and_skipped() {
+        let (connection, mut peer) = connect_with(Framing::Lines);
+        let mut print = |lines: &str| {
+            let writer = peer.to_connection.as_mut().unwrap();
+            writer.write_all(lines.as_bytes()).unwrap();
+        };
+        let answer = request(&connection, "m", Value::Null);
+        print("starting...\r\n\n{\"level\":\"info\"}\n");
+        print("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"fine\"}\n");
+        assert_eq!(answer.recv_timeout(WAIT).unwrap(), Ok(json!("fine")));
+        print(&format!("{}\n", "\u{e9}".repeat(1000)));
+        let broken = || match peer.incoming.recv_timeout(WAIT).unwrap() {
+            Incoming::Broken { line, reason } => (line, reason),
+            other => panic!("not a broken line: {other:?}"),
+        };
+        let (line, reason) = broken();
+        assert_eq!(line, "starting...");
+        assert!(reason.starts_with("not JSON: "), "{reason}");
+        let expected = (r#"{"level":"info"}"#, "an answer to no request");
+        let (line, reason) = broken();
+        assert_eq!((line.as_str(), reason.as_str()), expected);
+        assert_eq!(broken().0, "\u{e9}".repeat(REPORTED_LINE));
+        assert!(!connection.is_closed());
+
+        // One that prints and prints is not speaking the protocol.
+        let writer = peer.to_connection.as_mut().unwrap();
+        let noise = "y\n".repeat(MAX_BROKEN_LINES + 1);
+        writer.write_all(noise.as_bytes()).unwrap();
+        for _ in 0..MAX_BROKEN_LINES - 1 {
+            assert!(matches!(peer.incoming(), Incoming::Broken { .. }));
+        }
+        let Incoming::Closed(Some(reason)) = peer.incoming() else {
+            panic!("not closed with a reason");
+        };
+        assert!(reason.to_string().starts_with("malformed message: "));
+    }
+
+    #[test]
+    fn a_message_with_half_a_character_is_still_a_message() {
+        // As JavaScript writes a text that was cut inside an emoji.
+        let (connection, mut peer) = connect_with(Framing::Lines);
+        let answer = request(&connection, "m", Value::Null);
+        let writer = peer.to_connection.as_mut().unwrap();
+        let lines = "{\"id\":1,\"result\":\"cut \\ud83d\"}\n\
+                     {\"id\":7,\"method\":\"ask\",\"params\":[\"\\ude00\"]}\n";
+        writer.write_all(lines.as_bytes()).unwrap();
+        assert_eq!(
+            answer.recv_timeout(WAIT).unwrap(),
+            Ok(json!("cut \u{fffd}"))
+        );
+        let Incoming::Request { id, params, .. } = peer.incoming() else {
+            panic!("not a request");
+        };
+        assert_eq!(
+            (id.to_string().as_str(), params),
+            ("7", json!(["\u{fffd}"]))
+        );
+    }
+
+    #[test]
+    fn after_the_last_word_this_side_is_closed_and_the_other_is_still_heard() {
+        let (connection, mut peer) = connect();
+        let asked = request(&connection, "last", Value::Null);
+        connection.finish();
+        assert_eq!(peer.receive().unwrap()["method"], "last");
+        assert!(peer.receive().is_none());
+        // Asked now it would never be sent.
+        let late = request(&connection, "late", Value::Null);
+        assert_eq!(late.try_recv().unwrap(), Err(RequestError::Closed));
+        assert!(connection.is_waiting(1) && !connection.is_waiting(2));
+        peer.send(json!({"jsonrpc": "2.0", "id": 1, "result": 7}));
+        assert_eq!(asked.recv_timeout(WAIT).unwrap(), Ok(json!(7)));
+        assert!(!connection.is_waiting(1));
     }
 }

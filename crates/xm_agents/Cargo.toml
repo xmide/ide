@@ -1,0 +1,19 @@
+[package]
+name = "xm_agents"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+xm_process.workspace = true
+
+# A coding agent that does what the tests tell it to: built for them only, never shipped.
+[[bin]]
+name = "xm-agents-fake-agent"
+path = "fake_agent/main.rs"
+test = false
+doc = false
+
+[lints]
+workspace = true

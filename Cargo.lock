@@ -8923,6 +8923,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_agents"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "xm_process",
+]
+
+[[package]]
 name = "xm_container"
 version = "0.1.0"
 dependencies = [
@@ -9069,6 +9077,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rustix 1.1.6",
+ "serde_json",
 ]
 
 [[package]]

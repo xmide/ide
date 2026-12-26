@@ -101,7 +101,8 @@ resvg = { version = "0.45", default-features = false }
 ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
 # MIT OR Apache-2.0. Plugin manifests (xm_plugin_api).
 serde = { version = "1", features = ["derive"] }
-# MIT OR Apache-2.0. Already built for wasmtime; the messages of a language server (xm_lsp).
+# MIT OR Apache-2.0. Already built for wasmtime; the messages of language servers, debug
+# adapters and coding agents (xm_process).
 serde_json = "1"
 # MIT OR Apache-2.0. Already built for wasmtime; the folder a profiler writes in, which goes
 # with the profile (xm_plugin_host).
@@ -132,6 +133,7 @@ wit-bindgen = "0.64"
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Test-only: checks the plugin WIT package.
 wit-parser = "0.264"
 xm_actions = { path = "crates/xm_actions" }
+xm_agents = { path = "crates/xm_agents" }
 xm_diff = { path = "crates/xm_diff" }
 xm_editor = { path = "crates/xm_editor" }
 xm_container = { path = "crates/xm_container" }

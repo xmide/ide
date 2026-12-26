@@ -13,7 +13,14 @@ use crate::Error;
 /// The id the other side gave one of its requests: a number or a string, given back as it
 /// came.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RequestId(pub(crate) Value);
+pub struct RequestId(Value);
+
+impl RequestId {
+    /// The id that `value` is, where a message names a request. `None` if it cannot be one.
+    pub fn from_value(value: Value) -> Option<Self> {
+        matches!(value, Value::Number(_) | Value::String(_)).then_some(Self(value))
+    }
+}
 
 impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -33,6 +40,10 @@ pub struct ResponseError {
 impl ResponseError {
     /// The protocol's code for a method the answerer does not know.
     pub const METHOD_NOT_FOUND: i64 = -32601;
+
+    /// The code of a request that was not finished because it was cancelled, in the protocols
+    /// of language servers and of coding agents.
+    pub const CANCELLED: i64 = -32800;
 
     /// The answer to a request for a method that is not known.
     pub fn method_not_found(method: &str) -> Self {
@@ -93,14 +104,44 @@ impl Message {
         let params = fields.remove("params").unwrap_or(Value::Null);
         match id {
             None => Ok(Self::Notification { method, params }),
-            Some(id @ (Value::Number(_) | Value::String(_))) => Ok(Self::Request {
-                id: RequestId(id),
-                method,
-                params,
-            }),
-            Some(_) => Err(malformed("the id of a request is not a number or a string")),
+            Some(id) => match RequestId::from_value(id) {
+                Some(id) => Ok(Self::Request { id, method, params }),
+                None => Err(malformed("the id of a request is not a number or a string")),
+            },
         }
     }
+}
+
+/// The body with half characters replaced, if it has any: escapes from `\ud800` to `\udfff`
+/// that are not one of a pair. JavaScript writes them for a text that was cut inside a
+/// character, an emoji for example, and `serde_json` does not take them.
+pub(crate) fn mended(body: &[u8]) -> Option<Vec<u8>> {
+    // The number of the escape that starts there, if one does.
+    let escape = |at: usize| {
+        let digits = body.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        let digits = std::str::from_utf8(digits).ok()?;
+        u16::from_str_radix(digits, 16).ok()
+    };
+    let mut whole = Vec::with_capacity(body.len());
+    let (mut at, mut found) = (0, false);
+    while at < body.len() {
+        let taken = match escape(at) {
+            Some(0xd800..=0xdbff) if matches!(escape(at + 6), Some(0xdc00..=0xdfff)) => 12,
+            Some(0xd800..=0xdfff) => {
+                found = true;
+                whole.extend(b"\\ufffd");
+                at += 6;
+                continue;
+            }
+            // With what is escaped: a backslash that is does not start an escape.
+            _ if body[at] == b'\\' => 2,
+            _ => 1,
+        };
+        let end = body.len().min(at + taken);
+        whole.extend(&body[at..end]);
+        at = end;
+    }
+    found.then_some(whole)
 }
 
 /// The error of a response, whatever shape it came in: this is for a person to read.
@@ -211,6 +252,30 @@ mod tests {
         assert_eq!(reason(r#"{"method":1}"#), "the method is not a string");
         let odd_id = reason(r#"{"id":{},"method":"m"}"#);
         assert_eq!(odd_id, "the id of a request is not a number or a string");
+    }
+
+    #[test]
+    fn half_characters_are_replaced_and_nothing_else() {
+        let mend = |body: &str| mended(body.as_bytes()).map(|it| String::from_utf8(it).unwrap());
+        let one = |body: &str| Some(body.to_string());
+        assert_eq!(mend(r#""a\ud83d""#), one(r#""a\ufffd""#));
+        assert_eq!(mend(r#""\uDE00 b""#), one(r#""\ufffd b""#));
+        // The second half is that of the second first one.
+        assert_eq!(
+            mend(r#""\ud83d\ud83d\ude00""#),
+            one(r#""\ufffd\ud83d\ude00""#)
+        );
+        assert_eq!(mend(r#""\\\ud83d\n""#), one(r#""\\\ufffd\n""#));
+        // A whole character, a backslash before letters, another escape, one cut short.
+        for whole in [
+            r#""\ud83d\ude00""#,
+            r#""\\ud83d""#,
+            r#""\u00e9""#,
+            r#""\ud83"#,
+            "\\",
+        ] {
+            assert_eq!(mend(whole), None, "{whole}");
+        }
     }
 
     #[test]
