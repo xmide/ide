@@ -13,6 +13,8 @@
 //! a text ([`CommandPalette::ask`]): one row says what will be done with it, and the event
 //! carries the text.
 
+use std::collections::HashMap;
+
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
     SharedString, Subscription, Window, div, prelude::*, px,
@@ -41,15 +43,24 @@ pub(crate) struct Command {
     pub(crate) keystrokes: Option<SharedString>,
 }
 
-/// Every registered action, but for those with the ids in `left_out`.
-pub(crate) fn commands(left_out: &[SharedString], cx: &App) -> Vec<Command> {
+/// What a window has of the registered actions.
+#[derive(Default)]
+pub(crate) struct CommandsHere {
+    /// The ids of those it has not.
+    pub(crate) left_out: Vec<SharedString>,
+    /// What some are called here, by their ids.
+    pub(crate) titles: HashMap<SharedString, SharedString>,
+}
+
+/// Every registered action that is `here`.
+pub(crate) fn commands(here: &CommandsHere, cx: &App) -> Vec<Command> {
     let keymap = cx.try_global::<Keymap>();
     let all = cx.try_global::<ActionRegistry>();
     let all = all.into_iter().flat_map(|registry| registry.iter());
-    all.filter(|entry| !left_out.contains(entry.id()))
+    all.filter(|entry| !here.left_out.contains(entry.id()))
         .map(|entry| Command {
             id: entry.id().clone(),
-            title: entry.title().clone(),
+            title: here.titles.get(entry.id()).unwrap_or(entry.title()).clone(),
             keystrokes: keymap
                 .and_then(|keymap| keymap.keystrokes_for(entry.id()))
                 .map(|keystrokes| display_keystrokes(keystrokes).into()),
@@ -82,9 +93,9 @@ type Check = Box<dyn Fn(&str, &App) -> Result<SharedString, SharedString>>;
 impl EventEmitter<PaletteEvent> for CommandPalette {}
 
 impl CommandPalette {
-    /// Every registered action, but for those with the ids in `left_out`.
-    pub fn new(left_out: &[SharedString], window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let commands = commands(left_out, cx);
+    /// Every registered action that is `here`.
+    pub(crate) fn new(here: &CommandsHere, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let commands = commands(here, cx);
         let placeholder = "Type the name of a command";
         Self::with_rows(commands, placeholder, "No matching commands", window, cx)
     }

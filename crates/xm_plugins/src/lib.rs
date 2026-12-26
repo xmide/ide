@@ -2220,6 +2220,8 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
     }
     registry.set_actions(&manifest.id, actions);
     registry.set_quiet(&manifest.id, move |path| quiet.is_quiet(path));
+    xm_workspace::register_provider_commands(&manifest.id, cx);
+    apply_keys(cx);
 }
 
 /// Makes the languages of a plugin that was just activated known to the IDE, under the
@@ -2487,9 +2489,12 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
     if let Some(settings) = xm_settings::Settings::global(cx) {
         settings.update(cx, |settings, cx| settings.remove_plugin(&manifest.id, cx));
     }
+    let commands = manifest.commands.iter();
+    let commands = commands.map(|it| format!("{}.{}", manifest.id, it.id));
+    let of_provider = xm_workspace::provider_commands(&manifest.id, cx);
+    let commands: Vec<String> = commands.chain(of_provider).collect();
     cx.update_global::<ActionRegistry, _>(|registry, cx| {
-        for command in &manifest.commands {
-            let action_id = format!("{}.{}", manifest.id, command.id);
+        for action_id in commands {
             let unbound =
                 cx.update_global::<Keymap, _>(|keymap, cx| keymap.unbind(&action_id, registry, cx));
             if let Err(error) = unbound {
@@ -2645,6 +2650,15 @@ mod tests {
         id = "odd"
         title = "Hello: Odd"
         key = "cmd-nope-g"
+
+        [contributes.scm]
+        name = "Decks"
+        markers = [".deck"]
+
+        [[contributes.scm.actions]]
+        id = "greet"
+        title = "Shuffle"
+        on = "repository"
     "#;
 
     fn apply(event: PluginEvent, cx: &mut TestAppContext) {
@@ -3222,11 +3236,16 @@ mod tests {
             let mut keymap = Keymap::new().bind("cmd-b", "core.thing");
             keymap.install(&registry, cx).unwrap();
             let user = xm_actions::UserKeys {
-                bindings: vec![xm_actions::Binding {
-                    keystrokes: "cmd-y".into(),
-                    action_id: "acme.hello.taken".into(),
+                bindings: [
+                    ("cmd-y", "acme.hello.taken"),
+                    ("cmd-u", "acme.hello.scm.repository.greet"),
+                ]
+                .map(|(keystrokes, action_id)| xm_actions::Binding {
+                    keystrokes: keystrokes.into(),
+                    action_id: action_id.into(),
                     context: None,
-                }],
+                })
+                .into(),
                 ..Default::default()
             };
             keymap.set_user_keys(user, &registry, cx).unwrap();
@@ -3255,7 +3274,14 @@ mod tests {
                 .get("acme.hello.greet")
                 .expect("the command is an action");
             assert_eq!(entry.title().as_ref(), "Hello: Greet");
-            // The key the user gave to it before it was there works.
+            // And what it can do as a provider of source control.
+            let deck = registry.get("acme.hello.scm.repository.greet").unwrap();
+            assert_eq!(deck.title().as_ref(), "Decks: Shuffle");
+            // The keys the user gave to them before they were there work.
+            let typed = [gpui::Keystroke::parse("cmd-u").unwrap()];
+            let bound = cx.key_bindings();
+            let (bound, _) = bound.borrow().bindings_for_input(&typed, &[]);
+            assert!(bound[0].action().partial_eq(&*deck.build()));
             let typed = [gpui::Keystroke::parse("cmd-y").unwrap()];
             let bound = cx.key_bindings();
             let (bound, _) = bound.borrow().bindings_for_input(&typed, &[]);
@@ -3360,7 +3386,7 @@ mod tests {
             cx,
         );
         cx.update(|cx| {
-            assert_eq!(cx.global::<ActionRegistry>().len(), 4);
+            assert_eq!(cx.global::<ActionRegistry>().len(), 5);
             let keymap = cx.global::<Keymap>();
             assert_eq!(
                 keymap.keystrokes_for("acme.hello.greet"),

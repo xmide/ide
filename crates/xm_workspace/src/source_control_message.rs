@@ -89,6 +89,13 @@ impl MessageBoxes {
         its.map(|it| &it.editor)
     }
 
+    /// The repository of the one that has the keyboard, if one has.
+    pub(crate) fn repository_focused(&self, window: &Window, cx: &App) -> Option<RepositoryId> {
+        let mut all = self.all.iter();
+        let its = all.find(|it| it.editor.focus_handle(cx).is_focused(window));
+        its.map(|it| it.repository)
+    }
+
     /// That of the one that has the keyboard, if one has.
     pub(crate) fn focused(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
         let mut all = self.all.iter().map(|it| it.editor.focus_handle(cx));

@@ -124,6 +124,8 @@ pub(crate) struct Running {
     with_message: bool,
     /// It is done to lines of a file.
     to_lines: bool,
+    /// It is done to whole groups.
+    to_groups: bool,
     /// What of the history it is done to, if it is.
     on_history: Option<HistoryTarget>,
     /// The list and the items that it is done to, if it is.
@@ -235,6 +237,18 @@ impl SourceControl {
         running.any(|it| it.repository == repository && it.to_lines)
     }
 
+    /// Whether the action `id` runs in a repository.
+    pub(crate) fn is_running(&self, repository: RepositoryId, id: &str) -> bool {
+        let mut running = self.running.all.iter();
+        running.any(|it| it.repository == repository && it.id.as_ref() == id)
+    }
+
+    /// The same of one on groups: another on files may be called so.
+    pub(crate) fn is_running_on_groups(&self, repository: RepositoryId, id: &str) -> bool {
+        let mut running = self.running.all.iter();
+        running.any(|it| it.repository == repository && it.id.as_ref() == id && it.to_groups)
+    }
+
     /// What is said of what runs in a repository, for long enough to be: of several, of what
     /// was begun last.
     pub(crate) fn running_in(&self, repository: RepositoryId) -> Option<String> {
@@ -292,13 +306,13 @@ pub(crate) enum OpenWhat {
 }
 
 /// Whether an action is there now: always, or while the provider says so of the repository.
-fn is_offered(action: &ProviderAction, repository: &Repository) -> bool {
+pub(crate) fn is_offered(action: &ProviderAction, repository: &Repository) -> bool {
     let info = repository.info.as_ref();
     let offers = info.map_or(&[][..], |it| &it.offers);
     !action.when_offered || offers.iter().any(|it| it == action.id.as_ref())
 }
 
-fn is_for(action: &ProviderAction, group: &ChangeGroup) -> bool {
+pub(crate) fn is_for(action: &ProviderAction, group: &ChangeGroup) -> bool {
     action.groups.is_empty() || action.groups.contains(&group.id)
 }
 
@@ -610,8 +624,7 @@ pub(crate) fn run_status_action(repository: RepositoryId, on: ActionOn, cx: &mut
     let Some((what, owner)) = what.zip(its.map(|it| it.owner.to_string())) else {
         return;
     };
-    let mut running = all.running.all.iter();
-    if !running.any(|it| it.repository == repository && it.id == what.0) {
+    if !all.is_running(repository, &what.0) {
         begin(repository, owner, what, Vec::new(), None, cx);
     }
 }
@@ -693,6 +706,8 @@ fn start(
         with_message: matches!(&of, Of::Changes(_, Some(_))),
         to_lines: matches!(&of, Of::Changes(targets, _)
             if targets.iter().any(|it| it.lines.is_some())),
+        to_groups: matches!(&of, Of::Changes(targets, _)
+            if targets.iter().any(|it| it.files.is_empty() && it.items.is_empty())),
         on_history: match &of {
             Of::History(target) => Some(target.clone()),
             Of::Changes(..) => None,

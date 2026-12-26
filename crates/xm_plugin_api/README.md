@@ -1514,6 +1514,12 @@ fn run_repository_action(
 }
 ```
 
+What is on a repository, a group or a message is in the command palette too, as "Git: Fetch":
+the name in `[contributes.scm]`, then the title. The user can give it a key, by its id:
+`acme.git.scm.repository.fetch`, with the id of the plugin, the `on` and the id of the action. It
+is done to the repository the user is in, in the Changes view or with the active file, or the user
+chooses. One on a group is asked for all the groups it is for that have files, in one call.
+
 The files the user chose come together, in one call, however many; for a group, `files` is
 empty, and for a repository there are no targets. Every action must be finished, once, also one
 that did nothing: until then the IDE says that it runs. The error is shown to the user after the

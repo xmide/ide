@@ -20,7 +20,7 @@ use xm_actions::ActionRegistry;
 use xm_editor::{Editor, EditorEvent};
 use xm_project::FileNames;
 
-use crate::command_palette::{Command, commands};
+use crate::command_palette::{Command, CommandsHere, commands};
 use crate::fuzzy::fuzzy_filter;
 use crate::go_to_file::{FoundFile, best_files, render_found_path};
 use crate::lsp_definition::Definition;
@@ -87,12 +87,12 @@ pub(crate) struct SearchEverywhere {
 impl EventEmitter<EverywhereEvent> for SearchEverywhere {}
 
 impl SearchEverywhere {
-    /// `files` and `recent` as Go to File takes them, named by `names`; `left_out` the
-    /// actions that are not offered.
+    /// `files` and `recent` as Go to File takes them, named by `names`; `here` says which
+    /// actions are offered.
     pub(crate) fn new(
         workspace: Entity<Workspace>,
         (files, recent, names): ProjectFiles,
-        left_out: &[SharedString],
+        here: &CommandsHere,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -131,7 +131,7 @@ impl SearchEverywhere {
             version: version.unwrap_or(0),
             recent,
             names,
-            commands: commands(left_out, cx),
+            commands: commands(here, cx),
             query_editor,
             found_files: Vec::new(),
             found_commands: Vec::new(),
@@ -372,11 +372,10 @@ impl Workspace {
         let files = files.map(|index| (index.files(), index.version()));
         let recent = Arc::new(self.recent_project_files());
         let names = self.file_names();
-        let left_out = self.commands_left_out(cx);
+        let here = self.commands_here(cx);
         let workspace = cx.entity();
-        let popup = cx.new(|cx| {
-            SearchEverywhere::new(workspace, (files, recent, names), &left_out, window, cx)
-        });
+        let popup = cx
+            .new(|cx| SearchEverywhere::new(workspace, (files, recent, names), &here, window, cx));
         let subscription = cx.subscribe_in(&popup, window, Self::on_everywhere_event);
         self.search_everywhere = Some((popup, subscription));
         cx.notify();
@@ -405,8 +404,7 @@ impl Workspace {
             EverywhereEvent::Command(id) => {
                 let registry = cx.try_global::<ActionRegistry>();
                 if let Some(entry) = registry.and_then(|registry| registry.get(id)) {
-                    // Dispatched like a key binding would: to whatever has the focus now.
-                    window.dispatch_action(entry.build(), cx);
+                    self.run_chosen_command(entry.build(), window, cx);
                 }
             }
             EverywhereEvent::Symbol(symbol) => match symbol.position {

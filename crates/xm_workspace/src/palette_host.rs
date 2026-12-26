@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, Context, Div, Entity, MouseButton, MouseDownEvent, Pixels, Window, div,
+    Action, AnyView, App, Context, Div, Entity, MouseButton, MouseDownEvent, Pixels, Window, div,
     prelude::*, px,
 };
 use xm_actions::ActionRegistry;
 use xm_text::{Point, Selection};
 
+use crate::command_palette::CommandsHere;
 use crate::go_to_line::{GO_TO_LINE_ID, read_only_text};
+use crate::source_control_commands::RunProviderAction;
 use crate::title_bar::{search_field_top, search_field_width};
 use crate::{
     ChosenFile, CommandPalette, Direction, FileFinder, FinderEvent, PaletteEvent, Workspace,
@@ -32,7 +34,7 @@ impl Workspace {
         self.keep_focus_inside_tab(window, cx);
         self.file_finder = None;
         self.search_everywhere = None;
-        let mut left_out = self.commands_left_out(cx);
+        let mut here = self.commands_here(cx);
         // A detached window has no docks nor what goes with them, and the window of a dock
         // has that dock alone: only what something in it handles now, or the application
         // does, can be chosen there.
@@ -51,11 +53,11 @@ impl Workspace {
                 let handled =
                     window.is_action_available(&*action, cx) || cx.is_action_available(&*action);
                 if !handled {
-                    left_out.push(id);
+                    here.left_out.push(id);
                 }
             }
         }
-        let palette = cx.new(|cx| CommandPalette::new(&left_out, window, cx));
+        let palette = cx.new(|cx| CommandPalette::new(&here, window, cx));
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
         self.command_palette = Some((palette, subscription));
         cx.notify();
@@ -64,6 +66,9 @@ impl Workspace {
     /// Keeps what has the keyboard inside the active tab, for when the popup that is about to
     /// open goes. One popup in the place of another leaves what is kept.
     pub(crate) fn keep_focus_inside_tab(&mut self, window: &Window, cx: &App) {
+        if !self.has_popup() {
+            self.palette_aim = self.provider_aim(window, cx);
+        }
         let pane = self.area.pane.read(cx);
         let its = self.area.window == window.window_handle();
         if its && pane.has_focus_inside(window, cx) {
@@ -136,9 +141,32 @@ impl Workspace {
             && let Some(registry) = cx.try_global::<ActionRegistry>()
             && let Some(entry) = registry.get(action_id)
         {
-            // Dispatched like a key binding would: to whatever has the focus now.
-            window.dispatch_action(entry.build(), cx);
+            self.run_chosen_command(entry.build(), window, cx);
         }
+    }
+
+    /// The commands for a popup that is about to open.
+    pub(crate) fn commands_here(&self, cx: &App) -> CommandsHere {
+        let (mut left_out, titles) = self.provider_commands_here(cx);
+        left_out.extend(self.commands_left_out(cx));
+        CommandsHere { left_out, titles }
+    }
+
+    /// Runs a command that was chosen in a popup, which is closed.
+    pub(crate) fn run_chosen_command(
+        &mut self,
+        command: Box<dyn Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(command) = command.as_any().downcast_ref::<RunProviderAction>() {
+            // To what the popup was opened over.
+            let aim = std::mem::take(&mut self.palette_aim);
+            self.do_provider_command(command, &aim, window, cx);
+            return;
+        }
+        // Dispatched like a key binding would: to whatever has the focus now.
+        window.dispatch_action(command, cx);
     }
 
     /// Opens Go to File, or closes it if it is open.

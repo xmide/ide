@@ -214,6 +214,7 @@ impl Workspace {
         let root = on::<EditBreakpointLogMessage>(root, text, edit[2], cx);
 
         let root = self.handle_run_commands(root, cx);
+        let root = self.handle_provider_commands(root, cx);
         self.handle_undo(root, document, cx)
     }
 

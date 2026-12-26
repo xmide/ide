@@ -13701,7 +13701,7 @@ fn source_actions_are_commands_for_the_whole_file(cx: &mut TestAppContext) {
     };
     // The commands are in the palette.
     let titles: Vec<String> = cx.update(|_, cx| {
-        let commands = crate::command_palette::commands(&[], cx).into_iter();
+        let commands = crate::command_palette::commands(&Default::default(), cx).into_iter();
         commands.map(|command| command.title.to_string()).collect()
     });
     for title in ["Source Action...", "Organize Imports", "Fix All"] {

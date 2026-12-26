@@ -194,6 +194,7 @@ mod settings_tab;
 mod settings_transfer;
 mod source_control_actions;
 mod source_control_chosen;
+mod source_control_commands;
 mod source_control_message;
 mod source_control_panel;
 mod source_control_rows;
@@ -336,6 +337,7 @@ pub use source_control_actions::{
     ActionOn, ActionRun, ActionTarget, ChosenLines, HistoryTarget, ProviderAction,
     finish_repository_action, run_message_action,
 };
+pub use source_control_commands::{provider_commands, register_provider_commands};
 pub use source_control_panel::SourceControlPanel;
 pub use ssh_question::{ProcessQuestion, ask_for_process, withdraw_process_question};
 pub use terminal_panel::TerminalPanel;
@@ -1205,6 +1207,8 @@ pub struct Workspace {
     /// What had the keyboard inside the active tab, and that tab, when a popup opened over
     /// it: its find field, or a text of a plugin's view.
     palette_over: Option<(EntityId, gpui::WeakFocusHandle)>,
+    /// The repositories the commands of a provider would be done to when a popup opened.
+    palette_aim: source_control_commands::Aim,
     /// The menu of the project switcher, of the configurations to run or of the rail's More,
     /// while it is open,
     /// kept in the same way.
@@ -1425,6 +1429,7 @@ impl Workspace {
             palette_from: None,
             palette_over_text: None,
             palette_over: None,
+            palette_aim: Default::default(),
             header_menu: None,
             own_title_controls: platform::OWN_TITLE_CONTROLS,
             #[cfg(test)]

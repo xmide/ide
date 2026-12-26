@@ -202,6 +202,17 @@ impl SourceControlPanel {
         rows.unwrap_or_default()
     }
 
+    /// Whether the keyboard is in what is shown of a repository: its message box, or its row
+    /// that is selected.
+    pub(crate) fn has_keyboard_in(&self, it: &Repository, window: &Window, cx: &App) -> bool {
+        if let Some(of_box) = self.messages.repository_focused(window, cx) {
+            return of_box == it.id;
+        }
+        let selected = self.selected.as_ref().map(|it| &it.place);
+        let selected = selected.filter(|_| self.focus_handle.is_focused(window));
+        selected.is_some_and(|at| at.owner == *it.owner && at.repository == it.root)
+    }
+
     fn selected_index(&self, rows: &[Row]) -> Option<usize> {
         let selected = self.selected.as_ref()?;
         // Another row may have the same place: it is the one that was selected first.
