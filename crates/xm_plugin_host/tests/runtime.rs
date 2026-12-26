@@ -1169,3 +1169,38 @@ fn only_the_last_text_and_lines_waiting_for_a_busy_plugin_are_delivered() {
         }
     ));
 }
+
+#[test]
+fn the_icons_of_the_agents_of_a_plugin_come_before_it() {
+    let plugins_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-agents");
+    let _ = fs::remove_dir_all(&plugins_dir);
+    let folder = plugins_dir.join("agents");
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = "id = \"acme.agents\"\nname = \"Agents\"\nversion = \"0.1.0\"\n\
+                    api_version = \"0.1\"\ncapabilities = [\"process\"]\n\
+                    [[contributes.agents]]\nid = \"plain\"\nname = \"Plain\"\nprogram = \"a\"\n\
+                    [[contributes.agents]]\nid = \"drawn\"\nname = \"Drawn\"\nprogram = \"b\"\n\
+                    icon = \"icon.svg\"\n";
+    fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+    let square = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>";
+    fs::write(folder.join("icon.svg"), square).unwrap();
+    let (sender, events) = mpsc::channel();
+    let _runtime = PluginRuntime::start(plugins_dir, move |event| {
+        let thread = thread::current().name().unwrap_or_default().to_owned();
+        let _ = sender.send((event, thread));
+    })
+    .unwrap();
+
+    let PluginEvent::AgentIcons { plugin_id, icons } = next(&events) else {
+        panic!("the icons come first");
+    };
+    let ids: Vec<_> = icons.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        (plugin_id.as_str(), &ids[..]),
+        ("acme.agents", &["drawn"][..])
+    );
+    let PluginEvent::Activated { manifest, .. } = next(&events) else {
+        panic!("then the plugin");
+    };
+    assert_eq!(manifest.agents.len(), 2);
+}

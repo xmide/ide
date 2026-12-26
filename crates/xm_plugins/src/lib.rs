@@ -14,6 +14,9 @@
 //! [`PluginViewPanel`]: it asks the plugin for its tree when first shown, sends it what the
 //! user does there, and is changed by the plugin's `update-view`.
 //!
+//! A plugin's coding agents are declared to the workspace, which looks for them on this machine
+//! when something needs to know.
+//!
 //! A plugin's editors become custom editors of the workspace, named
 //! `<plugin id>.<editor id>`, for the files their patterns name. Each tab is one more
 //! [`PluginViewPanel`], showing an editor instance the plugin is asked to open and told to
@@ -68,6 +71,7 @@ use xm_workspace::{
     VersionRequest, ViewTabRestorers, Workspace, finish_profile,
 };
 
+mod agents;
 mod convert;
 mod manage;
 mod view_panel;
@@ -1061,6 +1065,7 @@ impl Plugins {
                 register_problems(&manifest, cx);
                 register_language_servers(&manifest, &folder, cx);
                 register_debuggers(&manifest, &folder, cx);
+                agents::register(&manifest, &folder, cx);
                 register_settings(&manifest, cx);
                 register_excludes(&manifest, cx);
                 // Its view tabs of an earlier run, in the folders that are open or will be.
@@ -1096,6 +1101,9 @@ impl Plugins {
                     };
                     registry.register(&plugin_id, &language, icon);
                 }
+            }
+            PluginEvent::AgentIcons { plugin_id, icons } => {
+                agents::set_icons(&plugin_id, icons, cx);
             }
             PluginEvent::Problem { folder, error } => {
                 eprintln!("xmide: plugin in {} not started: {error}", folder.display());
@@ -2440,7 +2448,7 @@ fn write_settings_soon(cx: &mut App) {
 /// longer actions, their keys are free, its views are no longer side panels, its editors
 /// no longer open files, its project kinds have no roots, its languages have no files,
 /// its language servers are no longer declared, which stops them, and its debuggers no
-/// longer allow breakpoints. A
+/// longer allow breakpoints, and its agents are not offered. A
 /// window showing one of its views goes back to its first panel, and the files open in its
 /// editors are opened again as text.
 /// The plugin's settings, in Preferences and in the settings files from now on.
@@ -2579,6 +2587,7 @@ fn unregister_contributions(manifest: &Manifest, cx: &mut App) {
         cx.default_global::<DebuggerRegistry>()
             .unregister_owner(&manifest.id);
     }
+    agents::unregister(manifest, cx);
     if manifest.decorations.is_some() {
         xm_workspace::unregister_decorator(&manifest.id, cx);
     }

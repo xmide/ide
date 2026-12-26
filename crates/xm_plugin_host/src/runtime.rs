@@ -81,6 +81,11 @@ pub enum PluginEvent {
         plugin_id: String,
         icons: Vec<(String, PluginIcon)>,
     },
+    /// The icons a plugin gives its agents, by the agent's id: as those of its languages.
+    AgentIcons {
+        plugin_id: String,
+        icons: Vec<(String, PluginIcon)>,
+    },
     /// The plugin in `folder` could not be loaded or activated, and is not running.
     Problem { folder: PathBuf, error: String },
     /// The answer to [`PluginRuntime::unload`]: the plugin is gone, with the processes it
@@ -1999,6 +2004,7 @@ impl Plugins {
                 let manifest = plugin.manifest().clone();
                 let icon = plugin.icon().cloned();
                 let language_icons = plugin.language_icons().to_vec();
+                let agent_icons = plugin.agent_icons().to_vec();
                 let running = Running {
                     plugin,
                     folder: folder.clone(),
@@ -2009,6 +2015,12 @@ impl Plugins {
                     (self.emit)(PluginEvent::LanguageIcons {
                         plugin_id: manifest.id.clone(),
                         icons: language_icons,
+                    });
+                }
+                if !agent_icons.is_empty() {
+                    (self.emit)(PluginEvent::AgentIcons {
+                        plugin_id: manifest.id.clone(),
+                        icons: agent_icons,
                     });
                 }
                 let manifest = Box::new(manifest);

@@ -13,6 +13,7 @@
 //! - `conversation`: what was said and done in one, in order.
 //! - `tool_call`: what an agent does with a tool, one of the entries of a conversation.
 //! - `content`: what messages and tool calls hold.
+//! - `installed`: which agents this machine has, and in what version.
 //!
 //! A message is JSON-RPC on a line of its own. The conversation, and how an agent's process is
 //! run, are those of `xm_process`, shared with language servers and debug adapters.
@@ -22,6 +23,7 @@ mod content;
 mod conversation;
 mod early;
 mod greeting;
+mod installed;
 mod session;
 mod sessions;
 mod tool_call;
@@ -33,6 +35,9 @@ pub use conversation::{
     PlanStatus,
 };
 pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_VERSION};
+pub use installed::{
+    AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,
+};
 pub use session::{
     Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session, SessionState,
     StopReason,
@@ -40,4 +45,4 @@ pub use session::{
 pub use sessions::{Change, News, SessionKey, Sessions};
 pub use tool_call::{ToolCall, ToolContent, ToolKind, ToolLocation, ToolStatus};
 pub use xm_process::rpc::{RequestError, RequestId, ResponseError};
-pub use xm_process::{Exit, STOP_TIMEOUT, StartError};
+pub use xm_process::{Exit, STOP_TIMEOUT, SearchPath, StartError, UserShell};

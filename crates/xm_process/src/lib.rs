@@ -15,13 +15,23 @@
 //! - [`rpc`]: both directions of a conversation in JSON-RPC, for those that speak it.
 //!
 //! And [`ask`]: what a process asks its user, as ssh does for a password.
+//!
+//! Others are only asked something and are gone:
+//!
+//! - `brief`: a program that is run for what it prints, with limits.
+//! - `search_path`: the `PATH` of the user's shell, which an app opened from the Dock does not
+//!   have, and looking for a program in it.
 
 pub mod ask;
+mod brief;
 mod frame;
+mod platform;
 mod program;
 pub mod rpc;
 mod rpc_message;
+mod search_path;
 
+pub use brief::{Ended, Printed, run_briefly};
 pub use frame::{
     Error, Framing, MAX_BODY_SIZE, MAX_HEADER_SIZE, MAX_LINE_SIZE, read_frame, read_line,
     write_frame, write_line,
@@ -29,6 +39,7 @@ pub use frame::{
 pub use program::{
     End, EndThere, Exit, LocalPrograms, Pipes, Program, Programs, STOP_TIMEOUT, StartError,
 };
+pub use search_path::{SearchPath, UserShell, find_program};
 
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};

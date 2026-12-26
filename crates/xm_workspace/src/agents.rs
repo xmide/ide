@@ -1,0 +1,457 @@
+//! The coding agents there are, and which of them this machine has.
+//!
+//! Whoever knows an agent (a plugin, from its manifest, decision-122) declares it in
+//! [`Agents`], the same for every window. An agent is known by who declared it and its id
+//! ([`AgentKey`]), and is gone when its plugin is.
+//!
+//! They are looked for in the `PATH` of the user's shell, and those found are asked for their
+//! version (`xm_agents::look_for`). That starts the user's shell, and runs the programs of
+//! the agents: so nothing is looked for until something needs to know, as when the panel or
+//! the screen of the agents is opened, and calls [`Agents::look`]. From then on the agents of
+//! plugins that come later are looked for as they come. What was found stays as it is until
+//! [`Agents::look_again`], which finds what the user installed meanwhile (decision-124).
+//!
+//! It is all done on other threads, and one look at a time. What is learnt arrives piece by
+//! piece: whoever shows it observes the entity.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
+use xm_agents::{AgentPrograms, InstalledAgent, LookNews, Search, SearchPath, look_for};
+
+use crate::OwnerIcon;
+
+/// Which agent it is. What is kept for one is kept under both: two plugins may name an agent
+/// alike, and what the user gave one of them is not the other's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AgentKey {
+    /// Who declared it: a plugin's id.
+    pub owner: Arc<str>,
+    /// Unique among the owner's agents.
+    pub id: Arc<str>,
+}
+
+/// A coding agent, as someone declared it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredAgent {
+    pub key: AgentKey,
+    /// The owner's name for the user.
+    pub owner_name: SharedString,
+    /// Its name for the user.
+    pub name: SharedString,
+    /// The agent's own command: a path, or a name looked up in `PATH`.
+    pub program: String,
+    /// What makes the command speak the protocol; nothing if an adapter does.
+    pub args: Vec<String>,
+    /// Added to the environment of the command when it speaks the protocol.
+    pub env: BTreeMap<String, String>,
+    /// The command that gets the program.
+    pub install: Option<String>,
+    /// Whether the command without arguments is something to work with in a terminal.
+    pub has_own_interface: bool,
+    pub adapter: Option<DeclaredAdapter>,
+}
+
+/// The program that speaks the protocol for an agent whose own command does not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredAdapter {
+    /// A path, or a name looked up in `PATH`.
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// The variable that tells it where the agent's own command is. It is not started without
+    /// (decision-122).
+    pub command_env: String,
+    /// The command that gets the adapter.
+    pub install: Option<String>,
+}
+
+impl DeclaredAgent {
+    /// What is looked for.
+    fn programs(&self) -> AgentPrograms {
+        AgentPrograms {
+            command: self.program.as_str().into(),
+            adapter: self.adapter.as_ref().map(|it| it.program.as_str().into()),
+        }
+    }
+}
+
+/// An agent, and what is known of it.
+struct Entry {
+    /// Its own among all there ever were: one declared again is another.
+    number: u64,
+    agent: DeclaredAgent,
+    /// What was found the last time. `None` until it was looked for.
+    installed: Option<InstalledAgent>,
+    /// Whether the next look is for it too.
+    to_look: bool,
+}
+
+/// The agents that were declared, in that order. One for the application: [`Self::global`].
+#[derive(Default)]
+pub struct Agents {
+    entries: Vec<Entry>,
+    icons: HashMap<AgentKey, OwnerIcon>,
+    /// How many were declared so far.
+    declared: u64,
+    search: Search,
+    /// The `PATH` of the user's shell, as it was at the last look.
+    path: Option<SearchPath>,
+    /// Whether something needed to know what is installed.
+    needed: bool,
+    /// The look that is going on: it brings what is learnt to this thread.
+    looking: Option<Task<()>>,
+}
+
+struct GlobalAgents(Entity<Agents>);
+
+impl Global for GlobalAgents {}
+
+impl Agents {
+    /// The agents of the application, created the first time they are asked for.
+    pub fn global(cx: &mut App) -> Entity<Self> {
+        if let Some(agents) = cx.try_global::<GlobalAgents>() {
+            return agents.0.clone();
+        }
+        let agents = cx.new(|_| Self::default());
+        cx.set_global(GlobalAgents(agents.clone()));
+        agents
+    }
+
+    pub fn register(&mut self, agent: DeclaredAgent, cx: &mut Context<Self>) {
+        self.declared += 1;
+        self.entries.push(Entry {
+            number: self.declared,
+            agent,
+            installed: None,
+            to_look: true,
+        });
+        self.look_if_needed(cx);
+        cx.notify();
+    }
+
+    /// Gives an agent its icon, which may come before the agent does.
+    pub fn set_icon(&mut self, key: AgentKey, icon: OwnerIcon, cx: &mut Context<Self>) {
+        self.icons.insert(key, icon);
+        cx.notify();
+    }
+
+    /// Removes the agents of `owner` and their icons, as when a plugin is unloaded. What runs
+    /// of them goes on.
+    pub fn unregister_owner(&mut self, owner: &str, cx: &mut Context<Self>) {
+        self.entries.retain(|it| &*it.agent.key.owner != owner);
+        self.icons.retain(|key, _| &*key.owner != owner);
+        cx.notify();
+    }
+
+    /// The agents there are, in the order they were declared.
+    pub fn agents(&self) -> impl Iterator<Item = &DeclaredAgent> {
+        self.entries.iter().map(|it| &it.agent)
+    }
+
+    pub fn agent(&self, key: &AgentKey) -> Option<&DeclaredAgent> {
+        self.entry(key).map(|it| &it.agent)
+    }
+
+    /// The icon of an agent that has one.
+    pub fn icon(&self, key: &AgentKey) -> Option<&OwnerIcon> {
+        self.icons.get(key)
+    }
+
+    /// What was found of an agent. `None` if it was not looked for yet: see [`Self::look`].
+    pub fn installed(&self, key: &AgentKey) -> Option<&InstalledAgent> {
+        self.entry(key)?.installed.as_ref()
+    }
+
+    /// The `PATH` the agents were looked for in, and what is wrong with the user's shell if
+    /// it did not say all of its own. An agent is started with it: what it runs itself may be found
+    /// nowhere else.
+    pub fn path(&self) -> Option<&SearchPath> {
+        self.path.as_ref()
+    }
+
+    /// Whether they are being looked for, or asked for their versions.
+    pub fn is_looking(&self) -> bool {
+        self.looking.is_some()
+    }
+
+    /// Looks for the agents that were not looked for yet, now and whenever one is declared.
+    /// To be called by what needs to know: it runs the user's shell, and each program found.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        self.needed = true;
+        self.look_if_needed(cx);
+    }
+
+    /// Looks for all of them again, in the `PATH` the user's shell has now. What is known
+    /// stays until there is something newer. During a look, it is done after it.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        for entry in &mut self.entries {
+            entry.to_look = true;
+        }
+        self.look(cx);
+    }
+
+    fn entry(&self, key: &AgentKey) -> Option<&Entry> {
+        self.entries.iter().find(|it| it.agent.key == *key)
+    }
+
+    /// Starts a look for the agents that are to be looked for, if it matters to somebody, and
+    /// no other is going on.
+    fn look_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.needed || self.looking.is_some() {
+            return;
+        }
+        let mut numbers = Vec::new();
+        let mut programs = Vec::new();
+        for entry in self.entries.iter_mut().filter(|it| it.to_look) {
+            entry.to_look = false;
+            numbers.push(entry.number);
+            programs.push(entry.agent.programs());
+        }
+        if programs.is_empty() {
+            return;
+        }
+        let search = self.search.clone();
+        let (tell, news) = async_channel::unbounded();
+        // A thread of its own: it waits for other programs, for seconds.
+        std::thread::spawn(move || {
+            // Nobody hears it when the IDE is quitting.
+            look_for(&search, &programs, |it| drop(tell.send_blocking(it)));
+        });
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            while let Ok(first) = news.recv().await {
+                let told = this.update(cx, |this, cx| {
+                    this.learn(first, &numbers);
+                    // Many come at the same moment: shown at once.
+                    while let Ok(next) = news.try_recv() {
+                        this.learn(next, &numbers);
+                    }
+                    cx.notify();
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.looking = None;
+                this.look_if_needed(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Keeps what a look for the agents with these `numbers` found.
+    fn learn(&mut self, news: LookNews, numbers: &[u64]) {
+        match news {
+            LookNews::Path(path) => self.path = Some(path),
+            LookNews::Agent(index, installed) => {
+                // One whose plugin went meanwhile is not there.
+                let mut entries = self.entries.iter_mut();
+                if let Some(entry) = entries.find(|it| it.number == numbers[index]) {
+                    entry.installed = Some(installed);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+    use xm_agents::UserShell;
+
+    use super::*;
+
+    /// More than anything here takes.
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn write_program(path: &Path, script: &str) {
+        fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A folder for the test called `name`, which is all there is in the `PATH` of the shell
+    /// in it. The shell leaves a line in `asked` each time.
+    fn machine(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("xm-ws-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let script = "cd \"${0%/*}\"; echo asked >> asked; PATH=$PWD; for it; do :; done; \
+                      while [ -e wait ]; do /bin/sleep 0.01; done; export PATH; eval \"$it\"";
+        write_program(&folder.join("shell"), script);
+        folder
+    }
+
+    fn agents_of(folder: &Path, cx: &mut TestAppContext) -> Entity<Agents> {
+        let agents = cx.update(Agents::global);
+        let search = Search {
+            shell: UserShell::new(folder.join("shell"), LONG),
+            version_time: LONG,
+        };
+        agents.update(cx, |agents, _| agents.search = search);
+        agents
+    }
+
+    fn key(owner: &str, id: &str) -> AgentKey {
+        AgentKey {
+            owner: owner.into(),
+            id: id.into(),
+        }
+    }
+
+    /// An agent whose command has its id as its name.
+    fn agent(owner: &str, id: &str) -> DeclaredAgent {
+        DeclaredAgent {
+            key: key(owner, id),
+            owner_name: owner.to_owned().into(),
+            name: id.to_owned().into(),
+            program: id.into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            install: None,
+            has_own_interface: true,
+            adapter: None,
+        }
+    }
+
+    /// Waits until no look is going on: they run on real threads.
+    fn wait_for_the_look(agents: &Entity<Agents>, cx: &mut TestAppContext) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if !agents.read_with(cx, |it, _| it.is_looking()) {
+                return;
+            }
+            assert!(started.elapsed() < LONG, "the look does not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The version of the command of each agent asked about, or why there is none.
+    fn versions(agents: &Entity<Agents>, ids: &[&str], cx: &mut TestAppContext) -> Vec<String> {
+        agents.read_with(cx, |agents, _| {
+            let version = |id: &&str| match agents.installed(&key("acme", id)) {
+                None => "not looked for".to_owned(),
+                Some(found) if found.command.path().is_none() => "not found".to_owned(),
+                Some(found) => found.command.version().unwrap_or("unknown").to_owned(),
+            };
+            ids.iter().map(version).collect()
+        })
+    }
+
+    fn times_asked(folder: &Path) -> usize {
+        fs::read_to_string(folder.join("asked")).map_or(0, |it| it.lines().count())
+    }
+
+    #[gpui::test]
+    fn agents_are_looked_for_when_something_needs_it_and_then_as_they_come(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = machine("needed");
+        let agents = agents_of(&folder, cx);
+        write_program(&folder.join("one"), "echo one 1.0.0");
+        let told = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = told.clone();
+        let _told = cx.update(|cx| cx.observe(&agents, move |_, _| count.set(count.get() + 1)));
+
+        agents.update(cx, |it, cx| it.register(agent("acme", "one"), cx));
+        cx.run_until_parked();
+        assert_eq!(versions(&agents, &["one"], cx), ["not looked for"]);
+        assert_eq!(times_asked(&folder), 0);
+
+        // This thread is not kept: the shell waits for the file to go.
+        fs::write(folder.join("wait"), "").unwrap();
+        agents.update(cx, |it, cx| it.look(cx));
+        assert!(agents.read_with(cx, |it, _| it.is_looking()));
+        // Another plugin comes in the middle of it.
+        agents.update(cx, |it, cx| it.register(agent("acme", "two"), cx));
+        fs::remove_file(folder.join("wait")).unwrap();
+        told.set(0);
+        wait_for_the_look(&agents, cx);
+        assert_eq!(
+            versions(&agents, &["one", "two"], cx),
+            ["1.0.0", "not found"]
+        );
+        assert_eq!(times_asked(&folder), 2);
+        assert!(told.get() > 0);
+        let path = agents.read_with(cx, |it, _| it.path().unwrap().clone());
+        assert_eq!(path.problem, None);
+        let expected = fs::canonicalize(&folder).unwrap();
+        assert_eq!(fs::canonicalize(&path.folders).unwrap(), expected);
+
+        // It is known: asked again, nothing is run.
+        agents.update(cx, |it, cx| it.look(cx));
+        assert!(!agents.read_with(cx, |it, _| it.is_looking()));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn looking_again_finds_what_was_installed_also_when_asked_during_a_look(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = machine("again");
+        let agents = agents_of(&folder, cx);
+        write_program(&folder.join("one"), "echo 1.0.0");
+        agents.update(cx, |it, cx| {
+            it.register(agent("acme", "one"), cx);
+            it.register(agent("acme", "two"), cx);
+            it.look(cx);
+        });
+        wait_for_the_look(&agents, cx);
+        assert_eq!(
+            versions(&agents, &["one", "two"], cx),
+            ["1.0.0", "not found"]
+        );
+
+        write_program(&folder.join("one"), "echo 1.1.0");
+        write_program(&folder.join("two"), "echo 2.0.0");
+        agents.update(cx, |it, cx| {
+            it.look_again(cx);
+            // Impatient: one more look follows, and not one for each.
+            it.look_again(cx);
+            it.look_again(cx);
+            // What was known is there meanwhile.
+            let one = it.installed(&key("acme", "one")).unwrap();
+            assert_eq!(one.command.version(), Some("1.0.0"));
+        });
+        wait_for_the_look(&agents, cx);
+        assert_eq!(versions(&agents, &["one", "two"], cx), ["1.1.0", "2.0.0"]);
+        assert_eq!(times_asked(&folder), 3);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn what_was_found_of_an_agent_that_went_is_not_given_to_the_one_that_came(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = machine("went");
+        let agents = agents_of(&folder, cx);
+        write_program(&folder.join("one"), "echo 1.0.0");
+        fs::write(folder.join("wait"), "").unwrap();
+        agents.update(cx, |it, cx| {
+            it.register(agent("acme", "one"), cx);
+            it.register(agent("other", "one"), cx);
+            it.look(cx);
+            // Reloaded, the plugin names another program.
+            it.unregister_owner("acme", cx);
+            let mut changed = agent("acme", "one");
+            changed.program = "none".into();
+            it.register(changed, cx);
+        });
+        fs::remove_file(folder.join("wait")).unwrap();
+        wait_for_the_look(&agents, cx);
+        assert_eq!(versions(&agents, &["one"], cx), ["not found"]);
+        agents.read_with(cx, |it, _| {
+            let other = it.installed(&key("other", "one")).unwrap();
+            assert_eq!(other.command.version(), Some("1.0.0"));
+        });
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}

@@ -30,6 +30,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity_bar;
+mod agents;
 mod asked;
 mod asked_diagnostics;
 mod asked_project;
@@ -227,6 +228,7 @@ mod window_frame;
 mod window_place;
 mod workspace_edit;
 
+pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent};
 pub use auto_save::register_auto_save_settings;
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
 pub use breadcrumbs::register_breadcrumb_settings;

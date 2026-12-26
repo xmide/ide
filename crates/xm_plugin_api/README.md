@@ -1221,10 +1221,17 @@ An agent is known by the id of its plugin and its own. Two plugins that name an 
 id have two agents, and what the user gives one of them (the program to use, a key) is not given
 to the other.
 
+The IDE looks for the command and the adapter in the `PATH` of the user's shell, each on its own.
+The ones it finds are run with `--version`, with nothing to read and for a few seconds at most, and
+the first number like `1.2.3` in what they print is their version. That is done for the agents of
+the plugins the user has, and not before something of the IDE needs to know, such as its list of
+agents. A program that does not know `--version`, or fails, has no version there and works the
+same.
+
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.
 
-This version of the IDE reads and checks agents, and does not show or start them yet.
+This version of the IDE reads, checks and finds agents, and does not show or start them yet.
 
 ## Run configurations
 
