@@ -130,6 +130,7 @@ fn the_roles_are_listed_apart_searched_and_opened_with_the_keyboard(cx: &mut Tes
         let texts = rows.into_iter().map(|row| match row {
             RoleRow::Folder(whose) => whose.split(", in").next().unwrap().to_owned(),
             RoleRow::Note(note) => note,
+            RoleRow::New(at) => format!("new {at}"),
             RoleRow::Role {
                 name,
                 what,
@@ -147,10 +148,12 @@ fn the_roles_are_listed_apart_searched_and_opened_with_the_keyboard(cx: &mut Tes
         "Yours",
         "other||may not be used",
         "reviewer|Reviews it|the project's goes first",
+        "new 0",
         "Of the project site",
         "broken.md|wrong|",
         // What is not seen is drawn.
         "reviewer|Theirs\u{fffd}|",
+        "new 1",
     ];
     assert_eq!(texts(rows(&mut room)), all);
     // Why it is not known is said once, whatever roles it is of.
@@ -159,26 +162,31 @@ fn the_roles_are_listed_apart_searched_and_opened_with_the_keyboard(cx: &mut Tes
     // The search has the keyboard. What does not fit is not there, nor its folder.
     room.cx.simulate_input("theirs");
     let found = texts(rows(&mut room));
-    assert_eq!(found, ["Of the project site", all[5]]);
+    assert_eq!(found, ["Of the project site", all[6]]);
     room.enter();
-    assert_eq!(room.titles().last().unwrap(), "reviewer.md");
+    // It is not taken for that of the user.
+    assert_eq!(room.titles().last().unwrap(), "Role: reviewer (site)");
+    // The one that is open is gone to.
+    let count = room.titles().len();
+    room.search();
+    room.enter();
+    assert_eq!(room.titles().len(), count);
+
     // One that cannot be read opens as a text.
     room.search();
     room.cx.simulate_keystrokes("cmd-a backspace");
     room.cx.simulate_input("broken");
     room.enter();
     assert_eq!(room.titles().last().unwrap(), "broken.md");
-    // Up and down go from one role to the next, over whose they are.
+    // A new one is a row too: up from the end.
     room.search();
     room.cx
-        .simulate_keystrokes("cmd-a backspace up up up up down down");
+        .simulate_keystrokes("cmd-a backspace down down down down down down up");
+    let chosen = room.titles().len();
+    room.cx.simulate_keystrokes("down");
     room.enter();
-    assert_eq!(room.titles().last().unwrap(), "broken.md");
-    room.cx.simulate_keystrokes("cmd-w");
-    room.search();
-    room.cx.simulate_keystrokes("up");
-    let chosen = tab.read_with(room.cx, |it, _| it.roles.chosen);
-    assert_eq!(texts(rows(&mut room))[chosen], all[2]);
+    assert_eq!(room.titles().len(), chosen + 1);
+    assert_eq!(room.titles().last().unwrap(), "New Role");
 
     // In a low and narrow window the page goes to the search, with some of the list under it.
     room.cx.simulate_resize(size(px(760.0), px(460.0)));

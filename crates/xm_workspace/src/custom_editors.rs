@@ -116,7 +116,8 @@ pub enum EditorRequest {
     Reload,
 }
 
-/// How a custom editor answers an [`EditorRequest`]: later, with the reason if it could not.
+/// How a custom editor answers an [`EditorRequest`]: later, with the reason if it could not. That
+/// of [`EditorRequest::Save`] is empty if the user knows it, and is not told then.
 pub type AnswerEditorRequest = Rc<dyn Fn(EditorRequest, &mut App) -> Task<Result<(), String>>>;
 
 /// The link between the workspace and a custom editor view that keeps the file's data

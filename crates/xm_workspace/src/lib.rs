@@ -194,6 +194,7 @@ mod replace;
 mod repositories;
 mod repository_changes;
 mod repository_status;
+mod role_tab;
 mod run_before;
 mod run_compounds;
 mod run_configurations;
@@ -1181,6 +1182,8 @@ pub struct Workspace {
     pub(crate) show_excluded_files: bool,
     /// The Agents tab, while it is open. See `agents_tab.rs`.
     agents_tab: Option<gpui::WeakEntity<agents_tab::AgentsTab>>,
+    /// The forms of roles that are open. See `role_tab.rs`.
+    role_tabs: Vec<gpui::WeakEntity<role_tab::RoleTab>>,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
     /// The pages with all the changes of a group, or of a set that a provider shows. See
@@ -1507,6 +1510,7 @@ impl Workspace {
             settings_project: None,
             show_excluded_files: false,
             agents_tab: None,
+            role_tabs: Vec::new(),
             keys_tab: None,
             group_pages: Vec::new(),
             viewed_files: group_page::ViewedFiles::default(),

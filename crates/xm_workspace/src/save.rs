@@ -44,11 +44,21 @@ impl Workspace {
             return self.save_editor(&editor, window, cx);
         }
         if self.editor_data.contains_key(&view) {
+            // The form of a role shows first what will be written: not where nobody sees it, as when
+            // all are saved.
+            let is_form = self.role_tabs.iter().any(|it| it.entity_id() == view);
+            if is_form && self.area.pane.read(cx).active_id() != Some(view) {
+                self.show_tab(view, window, cx);
+            }
             let saving = self.request_of_editor(view, EditorRequest::Save, cx);
             return cx.spawn_in(window, async move |workspace, cx| {
                 let Err(error) = saving.await else {
                     return true;
                 };
+                if error.is_empty() {
+                    // The view says it, or it was the user who went back.
+                    return false;
+                }
                 in_open_window(&workspace, cx, |workspace, window, cx| {
                     let pane = workspace.pane_of(view, cx);
                     let title = pane.and_then(|pane| {

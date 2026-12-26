@@ -1,7 +1,9 @@
 //! The roles of the chosen agent in the Agents tab: those of the user and those of each folder of
-//! the project apart, with a search. A role opens as a file, also one that cannot be read.
+//! the project apart, with a search. A role opens in a form (`role_tab.rs`), and one that cannot be
+//! read in its file.
 //!
-//! The list is gone through with up and down in its search field, and Enter opens.
+//! The list is gone through with up and down in its search field, and Enter opens. A new role is a
+//! row of its folder too.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -13,7 +15,9 @@ use gpui::{
     ScrollStrategy, Stateful, Subscription, UniformListScrollHandle, Window, canvas, div, point,
     prelude::*, px, uniform_list,
 };
-use xm_agents::{FolderState, Role, RoleDoubt, RoleFolder, RoleList, RoleUse, RoleValue};
+use xm_agents::{
+    FolderState, Role, RoleDoubt, RoleFolder, RoleList, RoleStart, RoleUse, RoleValue,
+};
 use xm_editor::{Editor, EditorEvent};
 use xm_theme::OneLine;
 
@@ -35,6 +39,7 @@ pub(crate) enum RoleRow {
     Folder(String),
     /// What there is to know of a folder.
     Note(String),
+    New(usize),
     Role {
         at: (usize, usize),
         name: String,
@@ -234,7 +239,7 @@ impl AgentsTab {
             let note = match &folder.state {
                 FolderState::Wrong(why) => Some(format!("Not looked in: {}", seen(why))),
                 FolderState::InPart(why) => Some(format!("There may be more: {}", seen(why))),
-                FolderState::NotThere => Some("It is not there yet".into()),
+                FolderState::NotThere => Some("It is not there yet: a new role makes it".into()),
                 FolderState::Looked => None,
             };
             let is_searched = !query.trim().is_empty();
@@ -243,9 +248,11 @@ impl AgentsTab {
             }
             part.rows.push(RoleRow::Folder(heading(folder)));
             part.rows.extend(note.map(RoleRow::Note));
-            part.rows.extend(rows);
+            let is_wrong = matches!(folder.state, FolderState::Wrong(_));
+            let new = (!is_wrong && !is_searched).then_some(RoleRow::New(at));
+            part.rows.extend(rows.into_iter().chain(new));
         }
-        let is_one = |row: &RoleRow| matches!(row, RoleRow::Role { .. });
+        let is_one = |row: &RoleRow| matches!(row, RoleRow::New(_) | RoleRow::Role { .. });
         let after = part.rows.iter().skip(part.chosen).position(is_one);
         part.chosen = match after {
             Some(after) => part.chosen + after,
@@ -255,7 +262,7 @@ impl AgentsTab {
 
     fn step_role(&mut self, forward: bool, cx: &mut Context<Self>) {
         let part = &mut self.roles;
-        let is_one = |at: &usize| matches!(part.rows[*at], RoleRow::Role { .. });
+        let is_one = |at: &usize| matches!(part.rows[*at], RoleRow::New(_) | RoleRow::Role { .. });
         let next = match forward {
             true => (part.chosen + 1..part.rows.len()).find(is_one),
             false => (0..part.chosen.min(part.rows.len())).rev().find(is_one),
@@ -269,11 +276,29 @@ impl AgentsTab {
 
     fn open_role_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let part = &self.roles;
-        if let (Some(RoleRow::Role { at, .. }), Some(Ok(list))) = (part.rows.get(at), &part.list) {
-            let path = list.folders[at.0].roles[at.1].path.clone();
-            let open = |it: &mut Workspace, cx: &mut Context<_>| it.open_file(&path, window, cx);
-            let _ = self.workspace.update(cx, open);
-        }
+        let (Some(row), Some(Ok(list)), Some(held)) = (part.rows.get(at), &part.list, &part.held)
+        else {
+            return;
+        };
+        let start = match row {
+            RoleRow::New(folder) => RoleStart::New(list.folders[*folder].clone()),
+            RoleRow::Role { at, is_wrong, .. } => {
+                let folder = &list.folders[at.0];
+                let role = folder.roles[at.1].clone();
+                if *is_wrong {
+                    let open = |it: &mut Workspace, cx: &mut Context<_>| {
+                        it.open_file(&role.path, window, cx);
+                    };
+                    let _ = self.workspace.update(cx, open);
+                    return;
+                }
+                RoleStart::Kept(folder.clone(), role)
+            }
+            RoleRow::Folder(_) | RoleRow::Note(_) => return,
+        };
+        let key = held.0.clone();
+        let open = |it: &mut Workspace, cx: &mut Context<_>| it.open_role(&key, start, window, cx);
+        let _ = self.workspace.update(cx, open);
     }
 
     fn render_role_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -301,6 +326,14 @@ impl AgentsTab {
                 .cursor_default()
                 .text_color(colors.text_muted)
                 .child(div().min_w_0().one_line(note.clone())),
+            RoleRow::New(folder) => {
+                let folder = *folder;
+                line(is_chosen)
+                    .debug_selector(move || format!("agents-role-new-{folder}"))
+                    .text_color(colors.accent)
+                    .child("New Role...")
+                    .on_click(open)
+            }
             RoleRow::Role {
                 name,
                 what,
