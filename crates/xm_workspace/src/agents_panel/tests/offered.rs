@@ -159,7 +159,9 @@ fn the_agents_are_there_before_their_versions(cx: &mut TestAppContext) {
     for id in ["fast", "later"] {
         write_program(&machine.join(id), "echo 1.0.0");
     }
-    let slow = "while [ -e \"${0%/*}/hold\" ]; do /bin/sleep 0.01; done; echo 1.0.0";
+    // Not longer than the test.
+    let slow = "while [ -e \"${0%/*}/hold\" ] && kill -0 $PPID; do /bin/sleep 0.01; done; \
+                echo 1.0.0";
     write_program(&machine.join("slow"), slow);
     fs::write(machine.join("hold"), "").unwrap();
     let mut room = open_with_agents("before-versions", cx, |_, _| {});

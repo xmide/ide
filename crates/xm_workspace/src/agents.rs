@@ -604,13 +604,15 @@ pub(crate) mod tests {
     }
 
     /// A folder for the test called `name`, which is all there is in the `PATH` of the shell
-    /// in it. The shell leaves a line in `asked` each time.
+    /// in it. The shell leaves a line in `asked` each time, and waits while there is a `wait`:
+    /// not for ever, if the test ended before it took that away.
     pub(crate) fn machine(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("xm-ws-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         let script = "cd \"${0%/*}\"; echo asked >> asked; PATH=$PWD; for it; do :; done; \
-                      while [ -e wait ]; do /bin/sleep 0.01; done; export PATH; eval \"$it\"";
+                      while [ -e wait ] && kill -0 $PPID; do /bin/sleep 0.01; done; \
+                      export PATH; eval \"$it\"";
         write_program(&folder.join("shell"), script);
         folder
     }

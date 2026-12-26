@@ -865,7 +865,7 @@ echo "${#name} and ${#word}""#;
             // A process that writes what it has when it is asked to end; and asking it.
             "run-writer" => {
                 let script = "trap 'echo written; exit 0' INT; echo ready; \
-                              while :; do sleep 0.05; done";
+                              while kill -0 $PPID; do sleep 0.05; done";
                 *WRITER.lock().unwrap() = Some(spawn("sh", &["-c", script])?);
                 Ok(())
             }

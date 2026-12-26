@@ -169,7 +169,7 @@ fn a_sidecar_that_is_interrupted_can_go_on_until_it_is_killed() {
         Ok(SidecarEvent::Output { bytes, .. }) => String::from_utf8(bytes).unwrap(),
         other => panic!("{other:?}"),
     };
-    let deaf = "trap 'echo no' INT; echo ready; while :; do sleep 0.05; done";
+    let deaf = "trap 'echo no' INT; echo ready; while kill -0 $PPID; do sleep 0.05; done";
     let id = sidecars.start(&shell(deaf)).unwrap();
     assert_eq!(printed(&events), "ready\n");
     sidecars.interrupt(id);
@@ -234,7 +234,7 @@ fn a_write_to_a_sidecar_that_is_not_reading_returns_and_is_delivered_later() {
     let _ = std::fs::remove_file(&go);
     // Reads nothing until the file is there, then counts the bytes of its input.
     let script = format!(
-        "while [ ! -e '{}' ]; do sleep 0.05; done; wc -c",
+        "while [ ! -e '{}' ] && kill -0 $PPID; do sleep 0.05; done; wc -c",
         go.display()
     );
     let id = sidecars.start(&shell(&script)).unwrap();

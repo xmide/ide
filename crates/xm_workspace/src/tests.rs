@@ -19785,7 +19785,7 @@ fn a_configuration_is_recorded_after_what_runs_before_it(cx: &mut TestAppContext
     let file = [
         run(
             "Build",
-            "while [ ! -e go ]; do sleep 0.02; done; echo build >> log",
+            "while [ ! -e go ] && kill -0 $PPID; do sleep 0.02; done; echo build >> log",
             "",
         ),
         run("Bad", "exit 3", ""),

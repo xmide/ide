@@ -687,7 +687,9 @@ mod tests {
 
     #[test]
     fn by_force_one_that_ignores_the_end_of_its_terminal_ends_with_those_it_started() {
-        let script = "trap '' HUP INT TERM; sleep 600 & echo \"$$ $!.\"; while :; do wait; done";
+        // Not longer than what it started, if the test ended before it ended them.
+        let script = "trap '' HUP INT TERM; sleep 60 & echo \"$$ $!.\"; \
+                      while kill -0 $! 2>/dev/null; do wait; done";
         // The first is waited for by whoever drops it, the second not.
         for is_awaited in [true, false] {
             let (terminal, _events, its) = two_processes(script);

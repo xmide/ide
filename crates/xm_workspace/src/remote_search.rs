@@ -436,10 +436,12 @@ mod tests {
         for name in ["a.txt", "b.txt"] {
             std::fs::write(root.join(name), "foo\n").unwrap();
         }
-        // An rg that names one file and is long with the next: until `go` is there.
+        // An rg that names one file and is long with the next: until `go` is there, or some
+        // 30 seconds. The shell between would hide from it that the test ended.
         let programs = Arc::new(WithoutRg::new("as-found-path"));
         let rg = programs.0.join("rg");
-        let slow = "#!/bin/sh\necho ./a.txt\nwhile [ ! -e go ]; do sleep 0.05; done\n\
+        let slow = "#!/bin/sh\necho ./a.txt\n\
+                    while [ ! -e go ] && [ $((i+=1)) -lt 600 ]; do sleep 0.05; done\n\
                     echo ./b.txt\n";
         std::fs::write(&rg, slow).unwrap();
         let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
