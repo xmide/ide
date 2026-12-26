@@ -56,6 +56,7 @@ fn application() -> Menu {
         MenuItem::action("Export Settings...", ExportSettings),
         MenuItem::action("Import Settings...", ImportSettings),
         MenuItem::separator(),
+        MenuItem::action("Agents", OpenAgents),
         MenuItem::submenu(menu("Plugins", plugins)),
         MenuItem::separator(),
     ];

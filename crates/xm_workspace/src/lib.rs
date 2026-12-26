@@ -30,8 +30,10 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity_bar;
+mod agent_launch;
 mod agent_trust;
 mod agents;
+mod agents_tab;
 mod asked;
 mod asked_diagnostics;
 mod asked_project;
@@ -230,6 +232,7 @@ mod window_frame;
 mod window_place;
 mod workspace_edit;
 
+pub use agent_launch::NoLaunch;
 pub use agent_trust::AgentTrust;
 pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent};
 pub use auto_save::register_auto_save_settings;
@@ -414,6 +417,8 @@ actions!(
         OpenFolder,
         AddFolder,
         RemoveFolder,
+        /// The coding agents there are, and how each is started.
+        OpenAgents,
         StopTrustingFolder,
         OpenRemoteFolder,
         OpenContainerFolder,
@@ -595,6 +600,7 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Remove Folder from Project",
         RemoveFolder,
     )?;
+    registry.register("workspace.open_agents", "Agents: Open Agents", OpenAgents)?;
     registry.register(
         "workspace.stop_trusting_folder",
         "Agents: Stop Trusting a Folder...",
@@ -1115,6 +1121,8 @@ pub struct Workspace {
     settings_project: Option<std::sync::Arc<std::path::Path>>,
     /// The Explorer shows, dimmed, what `files.exclude` leaves out.
     pub(crate) show_excluded_files: bool,
+    /// The Agents tab, while it is open. See `agents_tab.rs`.
+    agents_tab: Option<gpui::WeakEntity<agents_tab::AgentsTab>>,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
     /// The pages with all the changes of a group, or of a set that a provider shows. See
@@ -1436,6 +1444,7 @@ impl Workspace {
             project_watch: None,
             settings_project: None,
             show_excluded_files: false,
+            agents_tab: None,
             keys_tab: None,
             group_pages: Vec::new(),
             viewed_files: group_page::ViewedFiles::default(),

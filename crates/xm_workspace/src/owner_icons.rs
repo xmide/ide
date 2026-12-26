@@ -52,9 +52,24 @@ pub(crate) fn render_owner_icon(
     color: Hsla,
     cx: &App,
 ) -> Div {
-    let icon = cx
-        .try_global::<OwnerIcons>()
-        .and_then(|icons| icons.get(owner));
+    let icons = cx.try_global::<OwnerIcons>();
+    render_icon(
+        icons.and_then(|icons| icons.get(owner)),
+        name,
+        size,
+        color,
+        cx,
+    )
+}
+
+/// The same for an `icon`, if there is one.
+pub(crate) fn render_icon(
+    icon: Option<&OwnerIcon>,
+    name: &str,
+    size: Pixels,
+    color: Hsla,
+    cx: &App,
+) -> Div {
     let square = div().flex_none().size(size);
     match icon {
         Some(icon) => square.child(

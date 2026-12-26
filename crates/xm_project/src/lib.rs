@@ -11,7 +11,9 @@
 //! - `search`: the files of the folder that contain some text, found in the background.
 //! - `session`: what was open in the folder, kept between runs of the IDE.
 //! - `trust`: which folders agents may work in.
+//! - `agent_options`: what the user changed of how an agent is started.
 
+mod agent_options;
 mod breakpoints;
 mod excludes;
 mod file;
@@ -31,6 +33,7 @@ mod watch;
 mod window_place;
 mod worktree;
 
+pub use agent_options::{AgentOptions, KeptAgentOptions};
 pub use breakpoints::{
     Breakpoint, BreakpointId, BreakpointShown, BreakpointState, Breakpoints, DebugSessionId,
     SavedBreakpoint,

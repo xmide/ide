@@ -45,7 +45,7 @@ const SHARE: u64 = 10;
 const MERGED: u64 = 10_000;
 
 /// What the name of a file that is being written starts with.
-const PART: &str = "part-";
+pub(crate) const PART: &str = "part-";
 
 /// How old such a file is when whoever wrote it is surely gone.
 const PART_AGE: Duration = Duration::from_secs(60 * 60);
@@ -411,7 +411,7 @@ fn is_gone(file: &Path) -> bool {
 
 /// Writes a file of `folder`, which has its name when it is whole. Several of the IDE can be
 /// at it, each with a part of its own.
-fn write_whole(folder: &Path, name: &str, text: &str) -> io::Result<()> {
+pub(crate) fn write_whole(folder: &Path, name: &str, text: &str) -> io::Result<()> {
     let part = folder.join(format!("{PART}{}", std::process::id()));
     let written = fs::write(&part, text).and_then(|()| fs::rename(&part, folder.join(name)));
     if written.is_err() {
@@ -421,7 +421,7 @@ fn write_whole(folder: &Path, name: &str, text: &str) -> io::Result<()> {
 }
 
 /// Deletes what was being written in `folder` when an IDE ended.
-fn remove_leftovers(folder: &Path, now: SystemTime) {
+pub(crate) fn remove_leftovers(folder: &Path, now: SystemTime) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let is_part = entry.file_name().to_string_lossy().starts_with(PART);
         let written = entry.metadata().and_then(|it| it.modified()).ok();

@@ -11,6 +11,10 @@
 //! plugins that come later are looked for as they come. What was found stays as it is until
 //! [`Agents::look_again`], which finds what the user installed meanwhile (decision-124).
 //!
+//! The user can choose the programs of an agent, and what they are started with
+//! ([`AgentOptions`]): what is written of that is read before each look. A program they chose
+//! is that one or none. What is started in the end is in `agent_launch.rs`.
+//!
 //! It is all done on other threads, and one look at a time. What is learnt arrives piece by
 //! piece: whoever shows it observes the entity.
 
@@ -19,8 +23,9 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
 use xm_agents::{AgentPrograms, InstalledAgent, LookNews, Search, SearchPath, look_for};
+use xm_project::{AgentOptions, KeptAgentOptions};
 
-use crate::OwnerIcon;
+use crate::{OwnerIcon, SessionStore};
 
 /// Which agent it is. What is kept for one is kept under both: two plugins may name an agent
 /// alike, and what the user gave one of them is not the other's.
@@ -68,24 +73,65 @@ pub struct DeclaredAdapter {
 }
 
 impl DeclaredAgent {
-    /// What is looked for.
-    fn programs(&self) -> AgentPrograms {
+    /// What is looked for: what the user chose, and nothing else in its place, or else what
+    /// was declared.
+    fn programs(&self, options: &AgentOptions) -> AgentPrograms {
+        let chosen = |chosen: &Option<_>, declared: &str| {
+            let chosen = chosen.clone();
+            chosen.unwrap_or_else(|| declared.into())
+        };
+        let adapter = self.adapter.as_ref();
         AgentPrograms {
-            command: self.program.as_str().into(),
-            adapter: self.adapter.as_ref().map(|it| it.program.as_str().into()),
+            command: chosen(&options.command, &self.program),
+            adapter: adapter.map(|it| chosen(&options.adapter, &it.program)),
         }
     }
 }
 
+/// What is learnt in a look.
+enum News {
+    /// What the user changed of each of the agents, or why that cannot be read.
+    Options(Vec<Result<AgentOptions, String>>),
+    Found(LookNews),
+}
+
 /// An agent, and what is known of it.
 struct Entry {
-    /// Its own among all there ever were: one declared again is another.
+    /// Its own among all there ever were: one declared again is another, and so is one that
+    /// the user changed, for what a look that is going on finds is of what it was.
     number: u64,
     agent: DeclaredAgent,
+    /// What the user changed of it, or why that cannot be read. `None` until it was read.
+    options: Option<Result<AgentOptions, String>>,
     /// What was found the last time. `None` until it was looked for.
     installed: Option<InstalledAgent>,
     /// Whether the next look is for it too.
     to_look: bool,
+}
+
+impl Entry {
+    /// Takes `options` as what the user changed. What was found is forgotten if it is of other
+    /// programs than they say: it would be started with what is for these.
+    fn set_options(&mut self, options: Result<AgentOptions, String>) {
+        let programs = |options: &Result<AgentOptions, String>| {
+            let options = options.as_ref().ok();
+            options.map(|options| self.agent.programs(options))
+        };
+        let before = self.options.as_ref().and_then(programs);
+        if before.is_none() || before != programs(&options) {
+            self.installed = None;
+        }
+        self.options = Some(options);
+    }
+}
+
+const GONE: &str = "there is no such agent any more";
+
+/// Where what the user changed is written.
+fn kept_options(cx: &App) -> Result<KeptAgentOptions, String> {
+    let sessions = cx.try_global::<SessionStore>();
+    let sessions = sessions.ok_or("there is no folder to keep it in")?;
+    Ok(KeptAgentOptions::new(&sessions.0))
 }
 
 /// The agents that were declared, in that order. One for the application: [`Self::global`].
@@ -93,9 +139,9 @@ struct Entry {
 pub struct Agents {
     entries: Vec<Entry>,
     icons: HashMap<AgentKey, OwnerIcon>,
-    /// How many were declared so far.
-    declared: u64,
-    search: Search,
+    /// The number given last.
+    last_number: u64,
+    pub(crate) search: Search,
     /// The `PATH` of the user's shell, as it was at the last look.
     path: Option<SearchPath>,
     /// Whether something needed to know what is installed.
@@ -120,10 +166,11 @@ impl Agents {
     }
 
     pub fn register(&mut self, agent: DeclaredAgent, cx: &mut Context<Self>) {
-        self.declared += 1;
+        self.last_number += 1;
         self.entries.push(Entry {
-            number: self.declared,
+            number: self.last_number,
             agent,
+            options: None,
             installed: None,
             to_look: true,
         });
@@ -164,6 +211,60 @@ impl Agents {
         self.entry(key)?.installed.as_ref()
     }
 
+    /// What the user changed of how an agent is started, or why that cannot be read. `None` if
+    /// it was not read yet, which [`Self::look`] does first.
+    pub fn options(&self, key: &AgentKey) -> Option<&Result<AgentOptions, String>> {
+        self.entry(key)?.options.as_ref()
+    }
+
+    /// Has `change` change what the user changed of an agent, for what is started from now on.
+    /// It is given what is written at this moment: another copy of the IDE may have changed
+    /// something else meanwhile.
+    ///
+    /// # Errors
+    /// Why not, for the user, as when `change` says so; nothing changes then.
+    pub fn change_options(
+        &mut self,
+        key: &AgentKey,
+        change: impl FnOnce(&DeclaredAgent, &mut AgentOptions) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let agent = self.agent(key).ok_or(GONE)?;
+        let mut options = kept_options(cx)?.read(&key.owner, &key.id)?;
+        change(agent, &mut options)?;
+        self.keep_options(key, options, cx)
+    }
+
+    /// Takes away all that the user changed of an agent, also what cannot be read.
+    ///
+    /// # Errors
+    /// Why not, for the user; nothing changes then.
+    pub fn forget_options(&mut self, key: &AgentKey, cx: &mut Context<Self>) -> Result<(), String> {
+        self.keep_options(key, AgentOptions::default(), cx)
+    }
+
+    /// Writes `options`. The agent is looked for again if they say which programs it is.
+    fn keep_options(
+        &mut self,
+        key: &AgentKey,
+        options: AgentOptions,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let is_looking = self.looking.is_some();
+        let mut entries = self.entries.iter_mut();
+        let entry = entries.find(|it| it.agent.key == *key).ok_or(GONE)?;
+        kept_options(cx)?
+            .write(&key.owner, &key.id, &options)
+            .map_err(|error| format!("it cannot be written: {error}"))?;
+        entry.set_options(Ok(options));
+        entry.to_look |= is_looking || entry.installed.is_none();
+        self.last_number += 1;
+        entry.number = self.last_number;
+        self.look_if_needed(cx);
+        cx.notify();
+        Ok(())
+    }
+
     /// The `PATH` the agents were looked for in, and what is wrong with the user's shell if
     /// it did not say all of its own. An agent is started with it: what it runs itself may be found
     /// nowhere else.
@@ -196,6 +297,11 @@ impl Agents {
         self.entries.iter().find(|it| it.agent.key == *key)
     }
 
+    /// `None` if its plugin went meanwhile, or the user changed it.
+    fn entry_numbered(&mut self, number: u64) -> Option<&mut Entry> {
+        self.entries.iter_mut().find(|it| it.number == number)
+    }
+
     /// Starts a look for the agents that are to be looked for, if it matters to somebody, and
     /// no other is going on.
     fn look_if_needed(&mut self, cx: &mut Context<Self>) {
@@ -203,21 +309,37 @@ impl Agents {
             return;
         }
         let mut numbers = Vec::new();
-        let mut programs = Vec::new();
+        let mut agents = Vec::new();
         for entry in self.entries.iter_mut().filter(|it| it.to_look) {
             entry.to_look = false;
             numbers.push(entry.number);
-            programs.push(entry.agent.programs());
+            agents.push(entry.agent.clone());
         }
-        if programs.is_empty() {
+        if agents.is_empty() {
             return;
         }
+        let kept = kept_options(cx);
         let search = self.search.clone();
         let (tell, news) = async_channel::unbounded();
         // A thread of its own: it waits for other programs, for seconds.
         std::thread::spawn(move || {
+            let read = |agent: &DeclaredAgent| match &kept {
+                Ok(kept) => kept.read(&agent.key.owner, &agent.key.id),
+                Err(_) => Ok(AgentOptions::default()),
+            };
+            let options: Vec<_> = agents.iter().map(read).collect();
+            let programs = agents.iter().zip(&options);
+            let programs: Vec<_> = programs
+                .map(|(agent, options)| match options {
+                    Ok(options) => agent.programs(options),
+                    Err(_) => agent.programs(&AgentOptions::default()),
+                })
+                .collect();
             // Nobody hears it when the IDE is quitting.
-            look_for(&search, &programs, |it| drop(tell.send_blocking(it)));
+            drop(tell.send_blocking(News::Options(options)));
+            look_for(&search, &programs, |it| {
+                drop(tell.send_blocking(News::Found(it)));
+            });
         });
         self.looking = Some(cx.spawn(async move |this, cx| {
             while let Ok(first) = news.recv().await {
@@ -243,13 +365,18 @@ impl Agents {
     }
 
     /// Keeps what a look for the agents with these `numbers` found.
-    fn learn(&mut self, news: LookNews, numbers: &[u64]) {
+    fn learn(&mut self, news: News, numbers: &[u64]) {
         match news {
-            LookNews::Path(path) => self.path = Some(path),
-            LookNews::Agent(index, installed) => {
-                // One whose plugin went meanwhile is not there.
-                let mut entries = self.entries.iter_mut();
-                if let Some(entry) = entries.find(|it| it.number == numbers[index]) {
+            News::Options(all) => {
+                for (number, options) in numbers.iter().zip(all) {
+                    if let Some(entry) = self.entry_numbered(*number) {
+                        entry.set_options(options);
+                    }
+                }
+            }
+            News::Found(LookNews::Path(path)) => self.path = Some(path),
+            News::Found(LookNews::Agent(index, installed)) => {
+                if let Some(entry) = self.entry_numbered(numbers[index]) {
                     entry.installed = Some(installed);
                 }
             }
@@ -258,7 +385,7 @@ impl Agents {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -272,14 +399,14 @@ mod tests {
     /// More than anything here takes.
     const LONG: Duration = Duration::from_secs(60);
 
-    fn write_program(path: &Path, script: &str) {
+    pub(crate) fn write_program(path: &Path, script: &str) {
         fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// A folder for the test called `name`, which is all there is in the `PATH` of the shell
     /// in it. The shell leaves a line in `asked` each time.
-    fn machine(name: &str) -> PathBuf {
+    pub(crate) fn machine(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("xm-ws-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
@@ -289,7 +416,7 @@ mod tests {
         folder
     }
 
-    fn agents_of(folder: &Path, cx: &mut TestAppContext) -> Entity<Agents> {
+    pub(crate) fn agents_of(folder: &Path, cx: &mut TestAppContext) -> Entity<Agents> {
         let agents = cx.update(Agents::global);
         let search = Search {
             shell: UserShell::new(folder.join("shell"), LONG),
@@ -299,7 +426,7 @@ mod tests {
         agents
     }
 
-    fn key(owner: &str, id: &str) -> AgentKey {
+    pub(crate) fn key(owner: &str, id: &str) -> AgentKey {
         AgentKey {
             owner: owner.into(),
             id: id.into(),
@@ -307,7 +434,7 @@ mod tests {
     }
 
     /// An agent whose command has its id as its name.
-    fn agent(owner: &str, id: &str) -> DeclaredAgent {
+    pub(crate) fn agent(owner: &str, id: &str) -> DeclaredAgent {
         DeclaredAgent {
             key: key(owner, id),
             owner_name: owner.to_owned().into(),
@@ -322,7 +449,7 @@ mod tests {
     }
 
     /// Waits until no look is going on: they run on real threads.
-    fn wait_for_the_look(agents: &Entity<Agents>, cx: &mut TestAppContext) {
+    pub(crate) fn wait_for_the_look(agents: &Entity<Agents>, cx: &mut TestAppContext) {
         let started = Instant::now();
         loop {
             cx.run_until_parked();
@@ -346,7 +473,7 @@ mod tests {
         })
     }
 
-    fn times_asked(folder: &Path) -> usize {
+    pub(crate) fn times_asked(folder: &Path) -> usize {
         fs::read_to_string(folder.join("asked")).map_or(0, |it| it.lines().count())
     }
 
