@@ -31,9 +31,7 @@ use crate::source_control_rows::{
     Row, RowKind, belongs_to, forget_closed, hidden_count, info, name_and_folder, place, rows,
     shown,
 };
-use crate::{
-    ContextMenu, ContextMenuItem, PanelButton, SourceControl, Workspace, run_message_action,
-};
+use crate::{ContextMenu, ContextMenuItem, PanelButton, SourceControl, Workspace};
 
 actions!(source_control, [HideRepository, ShowHiddenRepositories]);
 
@@ -53,7 +51,7 @@ struct Selected {
 type KeptRows = (u64, SourceControlLayout, u64, Rc<Vec<Row>>);
 
 pub struct SourceControlPanel {
-    workspace: WeakEntity<Workspace>,
+    pub(crate) workspace: WeakEntity<Workspace>,
     /// It is drawn whenever the window is, and there may be many thousands.
     rows: RefCell<Option<KeptRows>>,
     selected: Option<Selected>,
@@ -875,8 +873,8 @@ impl Render for SourceControlPanel {
             .on_action(cx.listener(|this, action: &RunRepositoryAction, _, cx| {
                 this.run_action(action, cx);
             }))
-            .on_action(cx.listener(|_, action: &RunMessageAction, _, cx| {
-                run_message_action(RepositoryId(action.repository), &action.id, cx);
+            .on_action(cx.listener(|this, action: &RunMessageAction, window, cx| {
+                this.run_message_action(RepositoryId(action.repository), &action.id, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowHiddenRepositories, _, cx| this.show_hidden(cx)))
             .on_mouse_down(

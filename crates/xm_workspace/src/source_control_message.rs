@@ -12,14 +12,15 @@ use gpui::{
     SharedString, Subscription, Window, canvas, div, prelude::*, px,
 };
 use xm_actions::{Keymap, display_keystrokes};
-use xm_editor::{Editor, EditorEvent, RemoveSecondaryCursors};
+use xm_editor::{Editor, EditorEvent, RemoveSecondaryCursors, Underline};
 use xm_icons::{Icon, icon};
 use xm_scm::RepositoryId;
+use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_theme::OneLine;
 
 use crate::source_control_panel::{ROW_HEIGHT, SourceControlPanel};
 use crate::source_control_rows::{Row, RowKind, shown};
-use crate::{ContextMenuItem, RunMainMessageAction, SourceControl, run_message_action};
+use crate::{ContextMenuItem, RunMainMessageAction, SourceControl};
 
 /// How many lines of a message are shown; with more it scrolls.
 const MOST_LINES: usize = 8;
@@ -28,6 +29,29 @@ const MOST_LINES: usize = 8;
 const AROUND_TEXT: f32 = 10.0;
 const BUTTON: f32 = 24.0;
 const GAP: f32 = 4.0;
+
+const FIRST_LINE_KEY: &str = "scm.message_first_line";
+const FIRST_LINE: i64 = 72;
+
+pub(crate) fn register_setting(registry: &mut SettingsRegistry) -> Result<(), RegisterError> {
+    registry.register(Setting {
+        key: FIRST_LINE_KEY.into(),
+        kind: Kind::Integer { min: 0, max: 1000 },
+        default: Value::Integer(FIRST_LINE),
+        description:
+            "How many letters the first line of the message of a commit may have: what is \
+                      beyond is underlined, for many tools cut it there. With 0 none is."
+                .into(),
+        per_language: false,
+    })
+}
+
+/// What of the first line of `text` is beyond `most` letters.
+fn beyond(text: &str, most: usize) -> Option<std::ops::Range<usize>> {
+    let line = text.split('\n').next().unwrap_or_default();
+    let (at, _) = line.char_indices().nth(most).filter(|_| most > 0)?;
+    Some(at..line.len())
+}
 
 /// Does one of the actions of the menu of a box.
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
@@ -100,6 +124,12 @@ impl SourceControlPanel {
         let keys = cx.try_global::<Keymap>();
         let keys = keys.and_then(|it| it.keystrokes_for("workspace.run_main_message_action"));
         let keys = keys.map(|it| display_keystrokes(it));
+        let workspace = self.workspace.upgrade();
+        let project = workspace.and_then(|it| it.read(cx).settings_project.clone());
+        let most: Option<i64> =
+            Settings::global(cx).and_then(|it| it.read(cx).get(FIRST_LINE_KEY, project.as_deref()));
+        let most = usize::try_from(most.unwrap_or(FIRST_LINE)).unwrap_or(0);
+        let color = xm_theme::colors(cx).notification_warning;
         for (repository, title, text) in wanted {
             if self.messages.editor(repository).is_none() {
                 let its = self.new_message(repository, window, cx);
@@ -125,6 +155,8 @@ impl SourceControlPanel {
                         }
                     });
                 }
+                let long = beyond(&text, most).map(|range| Underline { range, color });
+                editor.set_underlines(long.into_iter().collect(), cx);
                 let lines = editor.rows_drawn(window).clamp(1, MOST_LINES);
                 let text = lines as f32 * f32::from(editor.options().line_height);
                 let others = AROUND_TEXT + BUTTON + 3.0 * GAP;
@@ -138,6 +170,19 @@ impl SourceControlPanel {
         if has_changed {
             self.messages.version += 1;
         }
+    }
+
+    /// Does something with the message, once the user was asked about what is not saved.
+    pub(crate) fn run_message_action(
+        &self,
+        repository: RepositoryId,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.workspace.update(cx, |workspace, cx| {
+            workspace.run_message_action(repository, id, window, cx);
+        });
     }
 
     fn new_message(
@@ -259,9 +304,9 @@ impl SourceControlPanel {
         let main = actions.first().cloned();
         let field = field.on_action(cx.listener({
             let main = main.clone();
-            move |_, _: &RunMainMessageAction, _, cx| {
+            move |this, _: &RunMainMessageAction, window, cx| {
                 if let Some((id, _)) = &main {
-                    run_message_action(repository, id, cx);
+                    this.run_message_action(repository, id, window, cx);
                 }
             }
         }));
@@ -280,7 +325,9 @@ impl SourceControlPanel {
             let run = part("run").flex_1().min_w_0().px_2();
             let title = div().flex_1().min_w_0().text_center().one_line(title);
             run.child(title)
-                .on_click(cx.listener(move |_, _, _, cx| run_message_action(repository, &id, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_message_action(repository, &id, window, cx);
+                }))
         });
         let others = (actions.len() > 1).then(|| {
             let mark = icon(Icon::ChevronDown, px(14.0), colors.button_foreground);
@@ -475,6 +522,24 @@ mod tests {
             model.set_message("acme", RepositoryId(1), "First", None);
         });
         assert_eq!(rows(cx).0, low);
+
+        // Where the first line gets too long is shown.
+        assert_eq!(beyond("eñe\nlonger", 3), None);
+        assert_eq!(beyond("eñes y\nlonger", 3), Some(4..7));
+        assert_eq!(beyond("eñes", 0), None);
+        let long = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            panel.read_with(cx, |it, cx| {
+                let its = it.messages.all[0].editor.read(cx).underlines();
+                let its = its.iter().map(|it| (it.range.start, it.range.end));
+                its.collect::<Vec<_>>()
+            })
+        };
+        assert!(long(cx).is_empty());
+        cx.simulate_input(&"n".repeat(70));
+        assert_eq!(long(cx), [(72, 75)]);
+        cx.simulate_keystrokes("backspace backspace backspace");
+        assert!(long(cx).is_empty());
 
         // What is pasted has the line breaks of the box; as much as fits is in view.
         let scrolled = |cx: &mut VisualTestContext| {

@@ -129,6 +129,7 @@ mod lsp_rename;
 mod lsp_semantic_tokens;
 mod lsp_signature;
 mod lsp_symbols;
+mod message_action;
 mod missing_program;
 mod notifications;
 mod output;

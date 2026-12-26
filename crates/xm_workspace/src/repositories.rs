@@ -48,6 +48,7 @@ pub fn register_source_control_settings(
     crate::changed_lines::register_setting(registry)?;
     crate::file_states::register_setting(registry)?;
     crate::diff_tab::register_setting(registry)?;
+    crate::source_control_message::register_setting(registry)?;
     registry.register(Setting {
         key: DEPTH_KEY.into(),
         kind: Kind::Integer { min: 0, max: 100 },
@@ -159,6 +160,8 @@ pub struct SourceControl {
     watching: Watching,
     /// What the user chose to have done and has not ended.
     pub(crate) running: RunningActions,
+    /// Where the user is asked what to do with files that are not saved, before one.
+    pub(crate) asked_to_save: std::collections::HashSet<RepositoryId>,
     /// What the user writes for an action, where it is not empty. It is there for as long as
     /// the IDE runs: a repository may be gone for a while, or its provider.
     messages: HashMap<MessageOf, String>,
