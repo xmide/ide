@@ -32239,8 +32239,8 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(home.join("w"), window, cx).unwrap();
     });
-    // What was told, one after another, until there is some of each of `expected`, and then
-    // for as long as something could still come.
+    // What was told, one after another, until all of `expected` was, also with more or in two
+    // parts, and then for as long as something could still come.
     let told = |expected: &[(u64, bool, bool)], cx: &mut gpui::VisualTestContext| {
         let all = std::cell::RefCell::new(Vec::new());
         let take = |cx: &mut gpui::VisualTestContext| {
@@ -32249,7 +32249,12 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
         };
         wait_until(&workspace, "what changed to be told", cx, &|cx| {
             take(cx);
-            expected.iter().all(|it| all.borrow().contains(it))
+            let is_told = |(repository, files, kept): &(u64, bool, bool)| {
+                let all = all.borrow();
+                let its = || all.iter().filter(|it| it.0 == *repository);
+                (!files || its().any(|it| it.1)) && (!kept || its().any(|it| it.2))
+            };
+            expected.iter().all(is_told)
         });
         let start = std::time::Instant::now();
         wait_until(&workspace, "nothing more", cx, &|cx| {
@@ -32263,7 +32268,21 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
     };
     // The watch of what each keeps has begun: something could have changed before.
     let (blue, red) = ((1, false, true), (2, false, true));
-    assert_eq!(told(&[blue, red], cx), [blue, red]);
+    // The system may tell late of the files just made, after the watch has begun: they come as
+    // changes too, with it or on their own. It tells in order, so all of that is over once it
+    // tells of a file made now.
+    told(&[blue, red], cx);
+    for file in [
+        "w/blue/z.card",
+        "w/red/z.card",
+        "w/blue/.deck/z",
+        "w/red/.deck/z",
+    ] {
+        std::fs::write(home.join(file), "").unwrap();
+    }
+    let mut both = told(&[(1, true, true), (2, true, true)], cx);
+    both.retain(|it| ![1, 2].contains(&it.0));
+    assert_eq!(both, []);
     assert_eq!(asked.borrow().len(), 2);
 
     // Files, many at once: told once, and only of their repository.

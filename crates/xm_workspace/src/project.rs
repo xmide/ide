@@ -439,7 +439,7 @@ impl Workspace {
                     workspace.sync_documents(cx);
                     workspace.tell_changed_files(cx);
                     let index = workspace.file_index.as_ref();
-                    if index.is_some_and(|it| it.take_watched_again()) {
+                    if index.is_some_and(|it| it.take_unheard()) {
                         workspace.note_any_file(cx);
                     }
                     workspace.tell_repositories(cx);

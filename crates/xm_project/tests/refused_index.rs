@@ -62,7 +62,7 @@ fn a_list_that_was_refused_is_watched_once_there_is_room() {
     // Still refused, it is listed when the user is back.
     index.look_again();
     assert!(soon(|| has("added/one")));
-    assert!(index.is_refused() && !index.take_watched_again());
+    assert!(index.is_refused() && !index.take_unheard());
 
     drop(watcher);
     assert!(soon(|| {
@@ -70,7 +70,7 @@ fn a_list_that_was_refused_is_watched_once_there_is_room() {
         std::thread::sleep(Duration::from_millis(500));
         !index.is_refused()
     }));
-    assert!(index.take_watched_again() && !index.take_watched_again());
+    assert!(index.take_unheard() && !index.take_unheard());
     std::fs::write(added.join("two"), "").unwrap();
     assert!(soon(|| has("added/two")));
     std::fs::remove_dir_all(&root).unwrap();

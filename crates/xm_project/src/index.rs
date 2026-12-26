@@ -117,8 +117,8 @@ struct State {
     is_missing_one: AtomicBool,
     /// The system refused to watch one of the folders.
     is_refused: AtomicBool,
-    /// One that was refused is watched since it was last asked.
-    is_watched_again: AtomicBool,
+    /// Files may have been written that nobody told of, since it was last asked.
+    is_unheard: AtomicBool,
     include_ignored: AtomicBool,
     /// What the user leaves out by settings, as in a `.gitignore`: not listed, unless the
     /// ignored files are.
@@ -169,7 +169,7 @@ impl FileIndex {
             added: Mutex::default(),
             is_missing_one: AtomicBool::new(false),
             is_refused: AtomicBool::new(false),
-            is_watched_again: AtomicBool::new(false),
+            is_unheard: AtomicBool::new(false),
             include_ignored: AtomicBool::new(include_ignored),
             excludes: Mutex::new(Arc::new(excludes)),
             files: Mutex::default(),
@@ -200,7 +200,7 @@ impl FileIndex {
             added: Mutex::default(),
             is_missing_one: AtomicBool::new(false),
             is_refused: AtomicBool::new(false),
-            is_watched_again: AtomicBool::new(false),
+            is_unheard: AtomicBool::new(false),
             include_ignored: AtomicBool::new(false),
             excludes: Mutex::default(),
             files: Mutex::default(),
@@ -341,10 +341,11 @@ impl FileIndex {
         self.state.is_refused.load(Ordering::Acquire)
     }
 
-    /// Whether one that was refused is watched since this was last asked. What was written
-    /// in its files until then is not among [`Self::take_changes`], for nobody knows of it.
-    pub fn take_watched_again(&self) -> bool {
-        self.state.is_watched_again.swap(false, Ordering::AcqRel)
+    /// Whether files may have been written since this was last asked that are not among
+    /// [`Self::take_changes`], for nobody knows which: a folder that was refused is watched
+    /// now, or the system lost notifications.
+    pub fn take_unheard(&self) -> bool {
+        self.state.is_unheard.swap(false, Ordering::AcqRel)
     }
 
     /// The user is back: if a folder is not watched it is asked for again now, and the files
@@ -517,6 +518,7 @@ impl State {
             self.dirty.store(true, Ordering::Release);
         }
         let Ok(event) = event else {
+            self.is_unheard.store(true, Ordering::Release);
             return true;
         };
         let (is_lost, comes_or_goes) = (event.need_rescan(), changes_the_list(&event.kind));
@@ -533,6 +535,10 @@ impl State {
             }));
         }
         drop(directories);
+        // Listing again finds what came or went, and not what was written.
+        if is_lost && (all || !touched.is_empty()) {
+            self.is_unheard.store(true, Ordering::Release);
+        }
         if touched.is_empty() {
             return all;
         }
@@ -750,7 +756,7 @@ impl State {
                 Ok(()) => {
                     is_other = true;
                     if refused.contains(&folder) {
-                        self.is_watched_again.store(true, Ordering::Release);
+                        self.is_unheard.store(true, Ordering::Release);
                     }
                     watch.watched.insert(folder);
                 }
@@ -1507,6 +1513,33 @@ mod tests {
         let lost = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
         let lost = lost.add_path(state.root.join("target/debug/deps"));
         assert!(!state.told(Ok(lost)), "nothing is listed there");
+    }
+
+    #[test]
+    fn where_notifications_were_lost_files_may_have_been_written() {
+        use notify::event::{DataChange, Flag};
+        let folder = TestFolder::new("index-lost", &[("in/a.txt", ""), ("target/b.txt", "")]);
+        folder.write(".gitignore", "target/\n");
+        let index = FileIndex::given(folder.0.canonicalize().unwrap());
+        let state = &index.state;
+        let listing = state.list().unwrap();
+        state.set_directories(listing.directories, listing.links);
+        let is_unheard_after = |event: notify::Result<notify::Event>| {
+            state.told(event);
+            index.take_unheard()
+        };
+        let lost = || notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        assert!(is_unheard_after(Err(notify::Error::generic("lost"))));
+        assert!(is_unheard_after(Ok(lost())));
+        assert!(is_unheard_after(Ok(lost().add_path("/".into()))));
+        let inside = lost().add_path(state.root.join("in"));
+        assert!(is_unheard_after(Ok(inside)));
+        // Not where nothing is listed, nor when it is said which file it was.
+        let ignored = lost().add_path(state.root.join("target/debug"));
+        assert!(!is_unheard_after(Ok(ignored)));
+        let written = notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)));
+        let written = written.add_path(state.root.join("in/a.txt"));
+        assert!(!is_unheard_after(Ok(written)));
     }
 
     #[test]
