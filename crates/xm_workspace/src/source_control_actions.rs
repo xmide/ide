@@ -46,6 +46,8 @@ pub enum ActionOn {
     Commits,
     /// A name that points at a commit.
     Name,
+    /// The items that are chosen of a list of the repository.
+    Items,
 }
 
 /// Something a provider can do.
@@ -55,12 +57,13 @@ pub struct ProviderAction {
     pub id: SharedString,
     pub title: SharedString,
     pub on: ActionOn,
-    /// The ids of the groups it is for; none, for all.
+    /// The ids of the groups it is for, or of the lists; none, for all. One on a group is for the
+    /// heading of a list only if that is here.
     pub groups: Vec<String>,
     /// Which names it is for, each kind with whether it is the branch the head is on; none, for
     /// all.
     pub names: Vec<(NameKind, bool)>,
-    /// Whether it is what opening a commit does, or two: it shows something.
+    /// Whether it is what opening a commit does, or two, or an item: it shows something.
     pub opens: bool,
     /// That of its button on the row, if it has one. It is in the menu either way.
     pub button: Option<Icon>,
@@ -73,7 +76,7 @@ pub struct ProviderAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActionRun(pub u64);
 
-/// Files of a group, or the whole group if there are none.
+/// Files of a group, or items of a list, or the whole of it if there are none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionTarget {
     pub group: String,
@@ -81,6 +84,8 @@ pub struct ActionTarget {
     pub files: Vec<String>,
     /// For an action on lines: which, of its one file.
     pub lines: Option<ChosenLines>,
+    /// For an action on items: their ids.
+    pub items: Vec<String>,
 }
 
 /// Lines of a file that changed, for an action on them.
@@ -121,6 +126,8 @@ pub(crate) struct Running {
     to_lines: bool,
     /// What of the history it is done to, if it is.
     on_history: Option<HistoryTarget>,
+    /// The list and the items that it is done to, if it is.
+    on_items: Option<(String, Vec<String>)>,
     /// It has run for long enough to be said.
     is_shown: bool,
 }
@@ -319,6 +326,14 @@ fn can_be_done(
             | (RowKind::File(group, _) | RowKind::Folder(group, _), ActionOn::Files) => {
                 is_for(*group)
             }
+            (RowKind::List(list), ActionOn::Group) => {
+                let list = repository.lists.get(*list);
+                list.is_some_and(|it| action.groups.contains(&it.id))
+            }
+            (RowKind::Item(list, _), ActionOn::Items) => {
+                let list = repository.lists.get(*list);
+                list.is_some_and(|it| action.groups.is_empty() || action.groups.contains(&it.id))
+            }
             _ => false,
         };
         is_it && Some(row.repository) == of
@@ -359,9 +374,31 @@ fn targets(repository: &Repository, rows: &[Row], chosen: &[usize]) -> Vec<Actio
             group: group.id.clone(),
             files: files.map(|(file, _)| file.path.clone()).collect(),
             lines: None,
+            items: Vec::new(),
         }
     };
-    marked.into_iter().map(of_group).collect()
+    let mut targets: Vec<ActionTarget> = marked.into_iter().map(of_group).collect();
+    // Those of one list are together: the rows are in order.
+    for row in chosen.iter().map(|at| &rows[*at]) {
+        let (list, item) = match row.kind {
+            RowKind::List(list) => (list, None),
+            RowKind::Item(list, item) => (list, Some(item)),
+            _ => continue,
+        };
+        let list = &repository.lists[list];
+        if targets.last().is_none_or(|it| it.group != list.id) {
+            targets.push(ActionTarget {
+                group: list.id.clone(),
+                files: Vec::new(),
+                lines: None,
+                items: Vec::new(),
+            });
+        }
+        let its = targets.last_mut().map(|it| &mut it.items);
+        let id = item.map(|it| list.items[it].id.clone());
+        its.into_iter().for_each(|its| its.extend(id.clone()));
+    }
+    targets
 }
 
 impl SourceControlPanel {
@@ -383,6 +420,27 @@ impl SourceControlPanel {
         actions
             .filter(|action| can_be_done(action, repository, rows, &chosen))
             .collect()
+    }
+
+    /// What a click and Enter do to the item at `index`: the first that opens it and can be done
+    /// now. Not while that is being done to it.
+    pub(crate) fn open_item(&mut self, index: usize, rows: &[Row], cx: &mut Context<Self>) {
+        let id = self.with_repositories(cx, |all, _| {
+            let repository = all.get(rows[index].repository)?;
+            let mut actions = self.actions_on(index, rows, all, cx).into_iter();
+            let action = actions.find(|it| it.opens)?;
+            let mut running = cx.try_global::<SourceControl>()?.running.all.iter();
+            let target = targets(repository, rows, &[index]).pop()?;
+            let of = Some((target.group, target.items));
+            let is_done = running.any(|it| {
+                it.repository == repository.id && it.id == action.id && it.on_items == of
+            });
+            (!is_done).then(|| action.id.clone())
+        });
+        if let Some(id) = id.flatten() {
+            let row = row_key(&rows[index]);
+            self.run_action(&RunRepositoryAction { id, row }, cx);
+        }
     }
 
     /// The items for them in the menu of the row at `index`.
@@ -639,6 +697,13 @@ fn start(
             Of::History(target) => Some(target.clone()),
             Of::Changes(..) => None,
         },
+        on_items: match &of {
+            Of::Changes(targets, _) => targets
+                .first()
+                .filter(|it| !it.items.is_empty())
+                .map(|it| (it.group.clone(), it.items.clone())),
+            Of::History(_) => None,
+        },
         is_shown: false,
     });
     let action = id.to_string();
@@ -795,5 +860,160 @@ mod tests {
             messages.join("|")
         });
         assert_eq!(messages, "|Merge it");
+    }
+
+    #[gpui::test]
+    fn the_lists_of_a_repository_are_under_its_changes(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("scm-lists", &["w/.deck"]);
+        let home = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        let action = |id: &str, on, opens| ProviderAction {
+            id: id.to_owned().into(),
+            title: id.to_owned().into(),
+            on,
+            groups: vec!["stashes".into()],
+            button: None,
+            names: Vec::new(),
+            opens,
+            when_offered: false,
+        };
+        let asked = cx.update(|_, cx| {
+            let panels = cx.global_mut::<crate::SidePanelRegistry>();
+            let (id, build) = (SourceControlPanel::ID, SourceControlPanel::build());
+            panels
+                .register(id, "Changes", Icon::GitBranch, build)
+                .unwrap();
+            let asked = deck_provider("acme", &home, cx);
+            let of_all = ProviderAction {
+                groups: Vec::new(),
+                ..action("stage-all", ActionOn::Group, false)
+            };
+            let actions = vec![
+                action("drop", ActionOn::Items, false),
+                action("show", ActionOn::Items, true),
+                action("drop-all", ActionOn::Group, false),
+                of_all,
+            ];
+            cx.global_mut::<SourceControl>()
+                .set_actions("acme", actions);
+            asked
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.select_panel(&SourceControlPanel::ID.into(), cx);
+            workspace.open_folder(home.join("w"), window, cx).unwrap();
+        });
+        wait_until(&workspace, "it", cx, &|_| asked.borrow().len() == 1);
+        asked.take();
+        let one = RepositoryId(1);
+        let say = |stashes: &[&str], cx: &mut gpui::VisualTestContext| {
+            let list = |id: &str, items: &[&str]| xm_scm::ItemList {
+                id: id.into(),
+                label: id.into(),
+                items: items
+                    .iter()
+                    .map(|it| xm_scm::ListItem {
+                        id: format!("{it}/1"),
+                        title: (*it).into(),
+                        note: Some("old".into()),
+                        icon: Some("archive".into()),
+                    })
+                    .collect(),
+            };
+            let lists = vec![list("stashes", stashes), list("remotes", &[])];
+            cx.update(|_, cx| {
+                let all = cx.global_mut::<SourceControl>().repositories_mut();
+                assert!(all.set_lists("acme", one, lists));
+            });
+            workspace.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        cx.update(|_, cx| {
+            let all = cx.global_mut::<SourceControl>().repositories_mut();
+            let info = RepositoryInfo {
+                name: "w".into(),
+                kind: RepositoryKind::Main,
+                parent: None,
+                head: None,
+                watched: Vec::new(),
+                offers: Vec::new(),
+                base: None,
+                versions: Vec::new(),
+                history: None,
+            };
+            all.set_info("acme", one, info);
+            let group = ChangeGroup {
+                id: "changes".into(),
+                label: "changes".into(),
+                files: Vec::new(),
+                compare: None,
+            };
+            all.set_changes("acme", one, vec![group]);
+        });
+        say(&["one", "two", "three"], cx);
+        let view = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.active_panel_view(window, cx).unwrap()
+        });
+        let panel = view.downcast::<SourceControlPanel>().unwrap();
+        let rows =
+            |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |it, cx| it.row_texts(cx));
+        let click = |index: usize, keys, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            let name = format!("source-control-row-{index}").leak();
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_click(at, keys);
+            cx.run_until_parked();
+        };
+        let menu = |index: usize, cx: &mut gpui::VisualTestContext| {
+            panel.update_in(cx, |panel, window, cx| {
+                let rows = panel.rows(cx);
+                panel.chosen.follow(&rows);
+                let items = panel.action_items(index, &rows, cx);
+                panel.show_menu(items, gpui::point(gpui::px(9.0), gpui::px(9.0)), window, cx);
+                panel.menu_labels(cx)
+            })
+        };
+        // Closed at first, and one without items is not there.
+        assert_eq!(rows(cx), ["w", "changes 0", "stashes 3"]);
+        // One for any group is for those of changes.
+        assert_eq!(menu(1, cx), Some(vec!["stage-all".into()]));
+        assert_eq!(menu(2, cx), Some(vec!["drop-all".into()]));
+        cx.simulate_keystrokes("escape");
+        let none = gpui::Modifiers::default();
+        click(2, none, cx);
+        let shown = [
+            "w",
+            "changes 0",
+            "> stashes 3",
+            "  one old",
+            "  two old",
+            "  three old",
+        ];
+        assert_eq!(rows(cx), shown);
+        assert!(asked.take().is_empty());
+
+        // A click opens one, once while that is done.
+        click(3, none, cx);
+        click(3, none, cx);
+        assert_eq!(asked.take(), ["run 1 show in 1 stashes[] and one/1"]);
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(asked.take(), ["run 2 show in 1 stashes[] and two/1"]);
+        // Several together.
+        click(5, gpui::Modifiers::secondary_key(), cx);
+        assert_eq!(menu(5, cx), Some(vec!["drop".into(), "show".into()]));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(
+            asked.take(),
+            ["run 3 drop in 1 stashes[] and two/1 and three/1"]
+        );
+
+        // It stays open while it is not there, and so it does in the session.
+        say(&[], cx);
+        assert_eq!(rows(cx).len(), 2);
+        say(&["four"], cx);
+        assert_eq!(rows(cx)[2..], ["stashes 1", "  > four old"]);
+        let layout = workspace.read_with(cx, |it, _| it.source_control_layout.clone());
+        assert_eq!((layout.opened.len(), layout.closed.len()), (1, 0));
+        click(2, none, cx);
+        assert_eq!(rows(cx)[2..], ["> stashes 1"]);
     }
 }

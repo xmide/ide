@@ -195,8 +195,11 @@
 //!                              # The first that can be done is its main one (decision-99);
 //!                              # or "lines": a block of changed lines of a file, or those
 //!                              # that are selected. The title is then a verb, "Stage", to
-//!                              # which the IDE adds "Selected Lines" (decision-101)
-//! groups = ["changes"]         # optional: the ids of the only groups it is for
+//!                              # which the IDE adds "Selected Lines" (decision-101); or
+//!                              # "item": of a list (decision-117)
+//! groups = ["changes"]         # optional: the ids of the only groups it is for, or lists.
+//!                              # One on a "group" is on the heading of a list only if that
+//!                              # is named here
 //! button = "plus"              # optional: it has a button on the row too, with this icon,
 //!                              # one of the IDE's; a row has at most 4
 //! when_offered = false         # true: only while the plugin says that it can be done
@@ -873,6 +876,8 @@ pub enum ScmActionOn {
     Commits,
     /// A name that points at a commit, as a branch.
     Name,
+    /// The items that are chosen of one of the provider's lists (decision-117).
+    Item,
 }
 
 /// Which names of a history an action is for.
@@ -895,11 +900,13 @@ pub struct ScmAction {
     pub id: String,
     pub title: String,
     pub on: ScmActionOn,
-    /// The ids of the groups it is for; empty for all.
+    /// The ids of the groups or lists it is for; empty for all. One on a group is on the heading
+    /// of a list only if that is here.
     pub groups: Vec<String>,
     /// Which names it is for, if it is on one; empty for all.
     pub names: Vec<ScmName>,
-    /// Whether Enter and a double click on a commit do it: it only shows something.
+    /// Whether Enter and a double click on a commit do it, or a click on an item: it only shows
+    /// something.
     pub opens: bool,
     /// The icon of its button, one of [`ICONS`], if it has one.
     pub button: Option<String>,
@@ -1620,28 +1627,31 @@ const MAX_ACTION_BUTTONS: usize = 4;
 fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, ManifestError> {
     let mut checked: Vec<ScmAction> = Vec::new();
     // By what they are done to: one for a file and one for its group may be the same thing.
-    let mut seen: [HashSet<String>; 10] = Default::default();
+    let mut seen: [HashSet<String>; 11] = Default::default();
     for (index, raw) in actions.into_iter().enumerate() {
         let field = |key: &str| format!("contributes.scm.actions[{index}].{key}");
         check_local_id(field("id"), &raw.id, &mut seen[raw.on as usize])?;
         check_title(field("title"), &raw.title)?;
         let of_files = matches!(raw.on, ScmActionOn::Group | ScmActionOn::File);
-        let of_groups = of_files || raw.on == ScmActionOn::Lines;
+        let of_item = raw.on == ScmActionOn::Item;
+        let of_groups = of_files || of_item || raw.on == ScmActionOn::Lines;
         if !of_groups && !raw.groups.is_empty() {
-            let message = "only an action on a group, a file or lines is for some groups";
+            let message = "only an action on a group, a file, lines or an item is for some groups";
             return Err(invalid(field("groups"), message));
         }
         if raw.on != ScmActionOn::Name && !raw.names.is_empty() {
             let message = "only an action on a name is for some names";
             return Err(invalid(field("names"), message));
         }
-        if !matches!(raw.on, ScmActionOn::Commit | ScmActionOn::Commits) && raw.opens {
-            let message = "only an action on a commit or two opens what it is on";
+        let is_commit = matches!(raw.on, ScmActionOn::Commit | ScmActionOn::Commits);
+        if !is_commit && !of_item && raw.opens {
+            let message = "only an action on a commit or two, or an item, opens what it is on";
             return Err(invalid(field("opens"), message));
         }
-        let of_a_row = of_files || raw.on == ScmActionOn::Repository;
+        let of_a_row = of_files || of_item || raw.on == ScmActionOn::Repository;
         if !of_a_row && raw.button.is_some() {
-            let message = "only an action on a repository, a group or a file has a button on a row";
+            let message =
+                "only an action on a repository, a group, a file or an item has a button on a row";
             return Err(invalid(field("button"), message));
         }
         if let Some(icon) = &raw.button
@@ -1668,6 +1678,7 @@ fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, Manif
         ScmActionOn::Repository,
         ScmActionOn::Group,
         ScmActionOn::File,
+        ScmActionOn::Item,
     ] {
         for group in &named {
             let buttons = checked.iter().filter(|it| {
@@ -4248,6 +4259,7 @@ name = "Debug"
             "id = \"stage\"\non = \"commit\"\nopens = true",
             "id = \"stage\"\non = \"commits\"",
             "id = \"stage\"\non = \"name\"\nnames = [\"current-branch\", \"tag\"]",
+            "id = \"stage\"\non = \"item\"\nopens = true\ngroups = [\"piles\"]\nbutton = \"plus\"",
         ]);
         let actions = manifest.unwrap().scm.unwrap().actions;
         let stage = ScmAction {
@@ -4273,6 +4285,8 @@ name = "Debug"
         assert_eq!(actions[8].on, ScmActionOn::Commits);
         assert_eq!(actions[9].on, ScmActionOn::Name);
         assert_eq!(actions[9].names, [ScmName::CurrentBranch, ScmName::Tag]);
+        assert_eq!(actions[10].on, ScmActionOn::Item);
+        assert!(actions[10].opens && actions[10].groups == ["piles"]);
 
         let wrong = |actions: &[&str]| match with(actions) {
             Err(ManifestError::Invalid { field, .. }) => field,

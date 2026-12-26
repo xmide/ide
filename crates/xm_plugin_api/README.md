@@ -1316,6 +1316,36 @@ folder stands for all that is in it, as `git status --ignored` names them; what 
 be named, for there may be very many. The IDE takes the first 100000. What is in a group too, as
 a file that was added in spite of that, is not dimmed.
 
+What else a repository has, as work that was put aside, is in lists under its changes
+(decision-117). Each has a heading that is closed until the user opens it, and is not there
+without items:
+
+```rust,ignore
+let stash = scm::ListItem {
+    id: commit.clone(), // not its number: that is another's once one before it is gone
+    title: "On main: half of it".into(),
+    note: Some("2 days ago".into()),
+    icon: Some("archive".into()), // one of the IDE's
+};
+let stashes = scm::ItemList { id: "stashes".into(), label: "Stashes".into(), items: vec![stash] };
+scm::set_lists(repository, &[stashes]); // all of them, whenever one is another
+```
+
+```toml
+[[contributes.scm.actions]]
+id = "show-stash"
+title = "Show Changes"
+on = "item"                  # those that are chosen: `items` of the target has their ids
+groups = ["stashes"]         # optional: only for these lists
+opens = true                 # what a click and Enter do: it only shows something
+
+[[contributes.scm.actions]]
+id = "drop-all"
+title = "Drop All..."
+on = "group"                 # the heading of a list, if that is named in `groups`
+groups = ["stashes"]
+```
+
 What changed in a file is seen by comparing two versions of it (decision-98). The plugin names
 them, for all the files of a group, and says what a file is in one when it is asked. The file on
 disk is the IDE's, with what is typed and not saved:
@@ -1857,6 +1887,7 @@ away.
 | `profiling::fail(profile, message)` | Says why there is no profile |
 | `scm::set_repository(repository, info)` | Says what a repository the plugin looks after is |
 | `scm::set_changes(repository, groups)` | Says what changed in it, in groups |
+| `scm::set_lists(repository, lists)` | Says what else it has, in lists under its changes |
 | `scm::set_ignored(repository, paths)` | Says which files the tool ignores in it, a whole folder once |
 | `scm::set_message(repository, text, instead_of)` | Sets what is written in its message box, if that is `instead_of` |
 | `scm::show_changes(repository, set)` | Shows a set of changes on a page, or goes to the page that has it |

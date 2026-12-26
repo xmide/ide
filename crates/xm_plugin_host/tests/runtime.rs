@@ -513,6 +513,12 @@ fn plugins_are_activated_and_called_on_their_own_thread() {
             PluginEvent::IgnoredFilesSet { repository, paths, .. }
                 if repository == id && paths == ["discards", "rules.toml"]
         ));
+        assert!(matches!(
+            next(&events),
+            PluginEvent::RepositoryListsSet { repository, lists, .. }
+                if repository == id && lists[0].id == "piles"
+                    && lists[0].items[0].note.as_deref() == Some("7 cards")
+        ));
     }
     // What a file is in a version of one, which a plugin that is not there cannot say.
     let (version, path) = ("dealt".to_owned(), "a".to_owned());

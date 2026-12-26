@@ -165,6 +165,9 @@ pub struct SourceControlLayout {
     pub hidden: BTreeSet<ChangesPlace>,
     /// What does not show what it has.
     pub closed: BTreeSet<ChangesPlace>,
+    /// What does, of what is closed at first: the lists of a repository.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub opened: BTreeSet<ChangesPlace>,
 }
 
 impl SourceControlLayout {

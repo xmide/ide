@@ -29,7 +29,7 @@ use crate::source_control_chosen::Chosen;
 use crate::source_control_message::{MessageBoxes, RunMessageAction};
 use crate::source_control_rows::{
     Row, RowKind, belongs_to, forget_closed, hidden_count, info, name_and_folder, place, rows,
-    shown,
+    set_open, shown,
 };
 use crate::{ContextMenu, ContextMenuItem, PanelButton, SourceControl, Workspace};
 
@@ -144,8 +144,9 @@ impl SourceControlPanel {
         let close = |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             let rows = panel.rows(cx);
             let open = rows.iter().filter(|row| row.is_open.is_some());
-            let places: Vec<_> = open.map(|row| row.place.clone()).collect();
-            panel.change_layout(cx, |layout| layout.closed.extend(places));
+            panel.change_layout(cx, |layout| {
+                open.for_each(|row| set_open(layout, row, false));
+            });
         };
         let title = "View as Tree or List";
         vec![
@@ -258,12 +259,7 @@ impl SourceControlPanel {
         if row.is_open.is_none_or(|is_open| is_open == open) {
             return;
         }
-        self.change_layout(cx, |layout| {
-            match open {
-                true => layout.closed.remove(&row.place),
-                false => layout.closed.insert(row.place.clone()),
-            };
-        });
+        self.change_layout(cx, |layout| set_open(layout, row, open));
     }
 
     /// What a click or Enter does to a row: what changed in the file is shown, or the file
@@ -297,6 +293,13 @@ impl SourceControlPanel {
                 let path = (file.state != FileState::Deleted).then_some(path);
                 Some(Ok((change, path)))
             }),
+            // The second click of a double one has nothing more to do.
+            RowKind::Item(..) => {
+                if !how.keep {
+                    self.open_item(index, &rows, cx);
+                }
+                None
+            }
             _ => {
                 self.set_open(row, row.is_open == Some(false), cx);
                 None
@@ -680,6 +683,15 @@ impl SourceControlPanel {
                         let group = &of.groups[*at];
                         format!("{} {}", group.label, group.files.len())
                     }
+                    RowKind::List(at) => {
+                        let list = &of.lists[*at];
+                        format!("{} {}", list.label, list.items.len())
+                    }
+                    RowKind::Item(list, at) => {
+                        let item = &of.lists[*list].items[*at];
+                        let note = item.note.as_deref().unwrap_or_default();
+                        format!("{} {note}", item.title).trim_end().to_owned()
+                    }
                     RowKind::Folder(_, name) => format!("{name}/"),
                     RowKind::File(group, at) => {
                         let file = &of.groups[*group].files[*at];
@@ -765,11 +777,38 @@ fn render_words(
             words.chain([end(), badge]).collect()
         }
         RowKind::Message(_) => return None,
-        RowKind::Group(at) => {
-            let group = repository.groups.get(*at)?;
-            let label = div().min_w_0().one_line(group.label.clone());
-            let count = render_badge(group.files.len(), &colors);
+        RowKind::Group(_) | RowKind::List(_) => {
+            let (label, count) = match row.kind {
+                RowKind::List(at) => {
+                    let list = repository.lists.get(at)?;
+                    (&list.label, list.items.len())
+                }
+                RowKind::Group(at) => {
+                    let group = repository.groups.get(at)?;
+                    (&group.label, group.files.len())
+                }
+                _ => return None,
+            };
+            let label = div().min_w_0().one_line(label.clone());
+            let count = render_badge(count, &colors);
             vec![label.into_any_element(), end(), count.into_any_element()]
+        }
+        RowKind::Item(list, at) => {
+            let item = repository.lists.get(*list)?.items.get(*at)?;
+            let picture = item.icon.as_deref().and_then(Icon::named);
+            let picture = picture.map(|it| {
+                let picture = icon(it, px(14.0), colors.text_muted);
+                picture.flex_none().into_any_element()
+            });
+            let title = div().min_w_0().one_line(item.title.clone());
+            let note = item.note.clone().unwrap_or_default();
+            let words = [
+                title.into_any_element(),
+                muted(note.into()).text_xs().into_any_element(),
+                end(),
+                div().into_any_element(),
+            ];
+            picture.into_iter().chain(words).collect()
         }
         RowKind::Folder(_, name) => {
             let picture = folder_icon(row.is_open == Some(true), theme);

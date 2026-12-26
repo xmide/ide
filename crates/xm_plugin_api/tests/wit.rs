@@ -131,6 +131,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "set-message",
             "set-repository",
             "set-changes",
+            "set-lists",
             "set-ignored",
             "has-bin",
             "move-to-bin"

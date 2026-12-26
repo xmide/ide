@@ -175,12 +175,12 @@ pub mod scm {
     pub use super::bindings::xmide::plugin::scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangeSet, ChangedFile, ChosenLines, Commit,
         CommitName, Comparison, FileState, FileVersion, Head, HistoryPage, HistoryQuery,
-        HistoryRequest, HistoryTarget, LineBlock, LineCounts, LineRange, NameKind, NamesRequest,
-        Repository, RepositoryChanges, RepositoryId, RepositoryKind, SetEvent, SetFile, SetSwitch,
-        VersionRequest,
+        HistoryRequest, HistoryTarget, ItemList, LineBlock, LineCounts, LineRange, ListItem,
+        NameKind, NamesRequest, Repository, RepositoryChanges, RepositoryId, RepositoryKind,
+        SetEvent, SetFile, SetSwitch, VersionRequest,
     };
 }
-use scm::{ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery};
+use scm::{ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery, ItemList};
 use scm::{CommitName, HistoryRequest, NamesRequest, Repository, RepositoryId, VersionRequest};
 
 /// What a plugin asks the user (decision-96): the types of the `questions` interface.
@@ -376,6 +376,16 @@ pub trait HostHandler: Send + 'static {
         _plugin_id: &str,
         _repository: RepositoryId,
         _groups: Vec<ChangeGroup>,
+    ) {
+    }
+
+    /// The plugin says what else such a repository has: every list, replacing what it said
+    /// before. By default it is dropped.
+    fn set_repository_lists(
+        &mut self,
+        _plugin_id: &str,
+        _repository: RepositoryId,
+        _lists: Vec<ItemList>,
     ) {
     }
 
@@ -1297,6 +1307,13 @@ impl bindings::xmide::plugin::scm::Host for State {
         if self.repositories.contains_key(&repository) {
             self.handler
                 .set_repository_changes(&self.plugin_id, repository, groups);
+        }
+    }
+
+    fn set_lists(&mut self, repository: RepositoryId, lists: Vec<ItemList>) {
+        if self.repositories.contains_key(&repository) {
+            self.handler
+                .set_repository_lists(&self.plugin_id, repository, lists);
         }
     }
 

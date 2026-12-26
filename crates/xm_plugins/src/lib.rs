@@ -1386,6 +1386,15 @@ impl Plugins {
                 let groups = groups.into_iter().map(convert::change_group).collect();
                 all.set_changes(&plugin_id, RepositoryId(repository), groups);
             }
+            PluginEvent::RepositoryListsSet {
+                plugin_id,
+                repository,
+                lists,
+            } => {
+                let all = cx.default_global::<SourceControl>().repositories_mut();
+                let lists = lists.into_iter().map(convert::item_list).collect();
+                all.set_lists(&plugin_id, RepositoryId(repository), lists);
+            }
             PluginEvent::IgnoredFilesSet {
                 plugin_id,
                 repository,

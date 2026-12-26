@@ -17,8 +17,8 @@ use xm_plugin_host::view as wit;
 use xm_plugin_host::{decorations, drawing, questions, run, scm, tests};
 use xm_scm::{
     AboutFile, ChangeGroup, ChangeSet, ChangedFile, Commit, CommitName, Comparison, FileState,
-    FileVersion, Head, HistoryPage, HistoryQuery, NameKind, RepositoryInfo, RepositoryKind,
-    SetEvent, SetSwitch,
+    FileVersion, Head, HistoryPage, HistoryQuery, ItemList, ListItem, NameKind, RepositoryInfo,
+    RepositoryKind, SetEvent, SetSwitch,
 };
 use xm_text::SyntaxKind;
 use xm_ui_tree as ui;
@@ -98,6 +98,21 @@ fn file_version(said: scm::FileVersion) -> FileVersion {
     }
 }
 
+/// What else a repository has.
+pub(crate) fn item_list(said: scm::ItemList) -> ItemList {
+    let item = |it: scm::ListItem| ListItem {
+        id: it.id,
+        title: it.title,
+        note: it.note,
+        icon: it.icon,
+    };
+    ItemList {
+        id: said.id,
+        label: said.label,
+        items: said.items.into_iter().map(item).collect(),
+    }
+}
+
 /// What the user chose to have an action done to.
 pub(crate) fn action_target(chosen: ActionTarget) -> scm::ActionTarget {
     let version = |it: FileVersion| scm::FileVersion {
@@ -113,6 +128,7 @@ pub(crate) fn action_target(chosen: ActionTarget) -> scm::ActionTarget {
     scm::ActionTarget {
         group: chosen.group,
         files: chosen.files,
+        items: chosen.items,
         lines: chosen.lines.map(|lines| scm::ChosenLines {
             compare: scm::Comparison {
                 old: version(lines.compare.old),
@@ -260,6 +276,7 @@ pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
             ScmActionOn::Commit => ActionOn::Commit,
             ScmActionOn::Commits => ActionOn::Commits,
             ScmActionOn::Name => ActionOn::Name,
+            ScmActionOn::Item => ActionOn::Items,
         },
         groups: declared.groups.clone(),
         names: declared.names.iter().map(|it| named(*it)).collect(),

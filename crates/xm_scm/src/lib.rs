@@ -122,6 +122,27 @@ pub struct ChangeGroup {
     pub compare: Option<Comparison>,
 }
 
+/// Something else that a repository has, as work that was put aside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListItem {
+    /// The provider's name for it, unique in its list.
+    pub id: String,
+    pub title: String,
+    /// Said after the title.
+    pub note: Option<String>,
+    /// The name of its picture, which may be none that there is.
+    pub icon: Option<String>,
+}
+
+/// Items of one kind, in the provider's order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemList {
+    /// The provider's name for it, unique among the lists and the groups of the repository.
+    pub id: String,
+    pub label: String,
+    pub items: Vec<ListItem>,
+}
+
 /// Files that are not the same in two versions, which a provider has on a page of their own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangeSet {
@@ -200,6 +221,10 @@ const MOST_WATCHED: usize = 16;
 /// How many versions a changed file can be opened in.
 const MOST_VERSIONS: usize = 8;
 
+/// How many lists a repository can have, and items each of them.
+const MOST_LISTS: usize = 16;
+const MOST_ITEMS: usize = 10_000;
+
 /// How many ignored files and folders of a repository are kept.
 const MOST_IGNORED: usize = 100_000;
 
@@ -216,6 +241,8 @@ pub struct Repository {
     pub info: Option<RepositoryInfo>,
     /// In the provider's order.
     pub groups: Vec<ChangeGroup>,
+    /// What else it has: see [`Self::shown_lists`].
+    pub lists: Vec<ItemList>,
     /// Whether its provider has said what changed in it, which may be nothing.
     pub has_told_changes: bool,
     /// The files that are not to be in it, and the folders with all that is in them, as paths
@@ -232,6 +259,14 @@ impl Repository {
     pub fn ignores(&self, path: &str) -> bool {
         let folders = path.match_indices('/').map(|(at, _)| &path[..at]);
         !self.ignored.is_empty() && folders.chain([path]).any(|it| self.ignored.contains(it))
+    }
+
+    /// The lists that have something, each with its place among all. Not one that has the id of a
+    /// group: which of the two is meant could not be told.
+    pub fn shown_lists(&self) -> impl Iterator<Item = (usize, &ItemList)> {
+        let is_group = |id: &str| self.groups.iter().any(|it| it.id == id);
+        let lists = self.lists.iter().enumerate();
+        lists.filter(move |(_, it)| !it.items.is_empty() && !is_group(&it.id))
     }
 
     /// Where the file that is now at `path` is in the version `version`: where it was before,
@@ -272,6 +307,7 @@ impl Repositories {
             marker: marker.into(),
             info: None,
             groups: Vec::new(),
+            lists: Vec::new(),
             has_told_changes: false,
             ignored: Arc::default(),
             revision: 0,
@@ -325,6 +361,25 @@ impl Repositories {
         repository.groups.iter_mut().for_each(ChangeGroup::sanitize);
         repository.has_told_changes = true;
         repository.revision += 1;
+        true
+    }
+
+    /// `owner` says what else its repository `id` has, in place of what it said before. Left out:
+    /// a second list with an id, a second item of a list with one, and those that are too many.
+    /// Whether it was taken, as [`Self::set_info`]. The revision stays, as with what is ignored.
+    pub fn set_lists(&mut self, owner: &str, id: RepositoryId, mut lists: Vec<ItemList>) -> bool {
+        let Some(repository) = self.its(owner, id) else {
+            return false;
+        };
+        let mut ids = HashSet::new();
+        lists.retain(|it| ids.insert(it.id.clone()));
+        lists.truncate(MOST_LISTS);
+        for list in &mut lists {
+            let mut ids = HashSet::new();
+            list.items.retain(|it| ids.insert(it.id.clone()));
+            list.items.truncate(MOST_ITEMS);
+        }
+        repository.lists = lists;
         true
     }
 
@@ -410,6 +465,43 @@ mod tests {
             files: files.iter().map(|path| file(path)).collect(),
             compare: None,
         }
+    }
+
+    #[test]
+    fn a_repository_has_lists_of_other_things() {
+        let list = |id: &str, items: &[&str]| ItemList {
+            id: id.into(),
+            label: id.to_uppercase(),
+            items: items
+                .iter()
+                .map(|it| ListItem {
+                    id: (*it).into(),
+                    title: (*it).into(),
+                    note: None,
+                    icon: None,
+                })
+                .collect(),
+        };
+        let mut all = Repositories::default();
+        let id = all.open("git", Path::new("/w"), ".git").unwrap();
+        all.set_changes("git", id, vec![group("changes", &["a"])]);
+        let said = vec![
+            list("stashes", &["one", "two", "one"]),
+            list("remotes", &[]),
+            list("stashes", &["three"]),
+            list("changes", &["four"]),
+        ];
+        assert!(!all.set_lists("other", id, said.clone()));
+        assert!(all.set_lists("git", id, said));
+        let shown = |all: &Repositories| {
+            let its = all.get(id).unwrap();
+            let lists = its.shown_lists();
+            let lists = lists.map(|(at, it)| (at, it.id.clone(), it.items.len()));
+            lists.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&all), [(0, "stashes".into(), 2)]);
+        all.set_lists("git", id, Vec::new());
+        assert!(shown(&all).is_empty());
     }
 
     #[test]

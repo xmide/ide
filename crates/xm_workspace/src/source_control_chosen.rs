@@ -75,6 +75,8 @@ impl Chosen {
             RowKind::Group(_) => 1,
             RowKind::Folder(..) | RowKind::File(..) => 2,
             RowKind::Message(_) => 3,
+            RowKind::List(_) => 4,
+            RowKind::Item(..) => 5,
         };
         let of = kind(&self.rows[first]);
         let is_open = |row: &Row| of == 2 && row.is_open == Some(true);

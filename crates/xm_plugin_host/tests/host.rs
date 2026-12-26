@@ -1556,6 +1556,7 @@ fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
         group: "hand".into(),
         files: files.iter().map(ToString::to_string).collect(),
         lines: None,
+        items: Vec::new(),
     };
     let log = |what: &str| format!("xmide.hello log LogLevel::Debug: {what}");
 
@@ -1609,6 +1610,14 @@ fn an_action_in_a_repository_ends_once_when_its_provider_says_so() {
         run(8, 1, "turn", &[target]),
         [log(told), "action 8 ended: None".into()]
     );
+    // Of items of a list.
+    let piles = scm::ActionTarget {
+        group: "piles".into(),
+        items: vec!["pile-1".into(), "pile-2".into()],
+        ..hand(&[])
+    };
+    let told = log("play in 1: [\"piles [] and pile-1 and pile-2\"]");
+    assert_eq!(run(9, 1, "play", &[piles])[0], told);
     // Where there is no repository nothing is done.
     assert_eq!(run(5, 7, "play", &[]), ["action 5 ended: None"]);
 

@@ -157,6 +157,32 @@ interface scm {
         compare: option<comparison>,
     }
 
+    /// Something else that a repository has, beside the files that changed: work that was put
+    /// aside, another copy that it is sent to.
+    record list-item {
+        /// The provider's own name for it, unique in its list. It stays that of this item however
+        /// the others change, as the number of it in the list does not: what the user chose is
+        /// known by it.
+        id: string,
+        /// What the user reads.
+        title: string,
+        /// Said after the title, less visibly.
+        note: option<string>,
+        /// The name of one of the IDE's icons.
+        icon: option<string>,
+    }
+
+    /// Items of one kind.
+    record item-list {
+        /// The provider's own name for it: unique among the lists and the groups of the
+        /// repository, and the same each time that it is said.
+        id: string,
+        /// What the user reads.
+        label: string,
+        /// In the order to show them.
+        items: list<list-item>,
+    }
+
     /// Files that are not the same in two versions, to look at together on a page of their own:
     /// what a commit changed, or a branch since it parted from another.
     record change-set {
@@ -335,9 +361,10 @@ interface scm {
     /// One time the user chose an action. Chosen by the IDE and never used again.
     type action-run = u64;
 
-    /// What an action is done to: files of a group, all of it, or lines of a file.
+    /// What an action is done to: files of a group, all of it, or lines of a file; or items of
+    /// a list, or that list.
     record action-target {
-        /// The id of the group.
+        /// The id of the group or of the list.
         group: string,
         /// Their paths from the folder of the repository, with `/`. Empty for an action on the group itself:
         /// what is in it now.
@@ -345,6 +372,8 @@ interface scm {
         /// Only for an action on lines (`on = "lines"`): which of those that changed in its
         /// one file.
         lines: option<chosen-lines>,
+        /// Only for an action on items (`on = "item"`): their ids.
+        items: list<string>,
     }
 
     /// Lines of a file that are not the same in the two versions that its group compares.
@@ -414,6 +443,13 @@ interface scm {
     /// the IDE sees fit; no groups at all is a repository where nothing changed. Ignored
     /// for a repository that is not open.
     set-changes: func(repository: repository-id, groups: list<change-group>);
+
+    /// Says what else a repository has: every list (decision-117), replacing what the provider
+    /// said before. The IDE shows each under the changes, closed until the user opens it, with
+    /// how many items it has. One without any is not shown. What can be done with an item is in
+    /// the manifest. At most 16 lists, each with the first 10000 items. Ignored for a repository
+    /// that is not open.
+    set-lists: func(repository: repository-id, lists: list<item-list>);
 
     /// Says which files the tool ignores in a repository, all of them, replacing what the
     /// provider said before: the IDE dims their names. Each is a path as that of a

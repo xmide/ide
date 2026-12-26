@@ -20,6 +20,9 @@ pub(crate) enum RowKind {
     /// A folder of the tree, with what is shown of it: the part after the folder it is in.
     Folder(usize, String),
     File(usize, usize),
+    /// A list of other things of the repository.
+    List(usize),
+    Item(usize, usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,8 +161,56 @@ pub(crate) fn rows(
             };
             within.push(depth, &mut rows);
         }
+        push_lists(all[repository], repository, layout, depth, &mut rows);
     }
     rows
+}
+
+/// The rows of what else a repository has, the one with the index `at`.
+fn push_lists(
+    of: &Repository,
+    at: usize,
+    layout: &SourceControlLayout,
+    depth: usize,
+    rows: &mut Vec<Row>,
+) {
+    for (index, list) in of.shown_lists() {
+        let place = ChangesPlace {
+            group: Some(list.id.clone()),
+            ..place(of)
+        };
+        let is_open = layout.opened.contains(&place);
+        rows.push(Row {
+            place: place.clone(),
+            repository: at,
+            kind: RowKind::List(index),
+            depth,
+            is_open: Some(is_open),
+        });
+        let items = list.items.iter().enumerate().filter(|_| is_open);
+        rows.extend(items.map(|(item, it)| Row {
+            place: ChangesPlace {
+                path: Some(it.id.clone()),
+                ..place.clone()
+            },
+            repository: at,
+            kind: RowKind::Item(index, item),
+            depth: depth + 1,
+            is_open: None,
+        }));
+    }
+}
+
+/// Opens or closes a row.
+pub(crate) fn set_open(layout: &mut SourceControlLayout, row: &Row, open: bool) {
+    let (places, is_there) = match row.kind {
+        RowKind::List(_) => (&mut layout.opened, open),
+        _ => (&mut layout.closed, !open),
+    };
+    match is_there {
+        true => places.insert(row.place.clone()),
+        false => places.remove(&row.place),
+    };
 }
 
 /// A group whose rows are made.
@@ -358,6 +409,7 @@ mod tests {
                 history: None,
             }),
             groups: Vec::new(),
+            lists: Vec::new(),
         }
     }
 
@@ -392,6 +444,8 @@ mod tests {
                     format!("{}{}", info.name, parent.unwrap_or_default())
                 }
                 RowKind::Group(at) => of.groups[*at].label.clone(),
+                RowKind::List(at) => of.lists[*at].label.clone(),
+                RowKind::Item(list, at) => of.lists[*list].items[*at].title.clone(),
                 RowKind::Folder(_, name) => format!("{name}/"),
                 RowKind::File(group, at) => {
                     let file = &of.groups[*group].files[*at];

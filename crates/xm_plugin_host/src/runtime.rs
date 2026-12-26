@@ -27,8 +27,8 @@ use crate::{
     run::{RunConfiguration, RunDebug},
     scm::{
         ActionRun, ActionTarget, ChangeGroup, ChangeSet, CommitName, HistoryPage, HistoryQuery,
-        HistoryRequest, HistoryTarget, NamesRequest, Repository, RepositoryChanges, RepositoryId,
-        SetEvent, VersionRequest,
+        HistoryRequest, HistoryTarget, ItemList, NamesRequest, Repository, RepositoryChanges,
+        RepositoryId, SetEvent, VersionRequest,
     },
     tests::{FileCoverage, RunId, TestItem, TestResult},
     view,
@@ -318,6 +318,12 @@ pub enum PluginEvent {
         plugin_id: String,
         repository: RepositoryId,
         groups: Vec<ChangeGroup>,
+    },
+    /// A plugin said what else such a repository has: every list, replacing what it said before.
+    RepositoryListsSet {
+        plugin_id: String,
+        repository: RepositoryId,
+        lists: Vec<ItemList>,
     },
     /// A plugin said which files are ignored in such a repository, a folder with all that is in
     /// it, replacing what it said before.
@@ -733,6 +739,19 @@ impl HostHandler for Forward {
             plugin_id: plugin_id.into(),
             repository,
             groups,
+        });
+    }
+
+    fn set_repository_lists(
+        &mut self,
+        plugin_id: &str,
+        repository: RepositoryId,
+        lists: Vec<ItemList>,
+    ) {
+        (self.emit)(PluginEvent::RepositoryListsSet {
+            plugin_id: plugin_id.into(),
+            repository,
+            lists,
         });
     }
 

@@ -1430,6 +1430,18 @@ echo "${#name} and ${#word}""#;
         report_deck(repository, &root, &marker);
         report_changes(repository, 0);
         scm::set_ignored(repository, &["discards".into(), "rules.toml".into()]);
+        let pile = scm::ListItem {
+            id: "pile-1".into(),
+            title: "The first pile".into(),
+            note: Some("7 cards".into()),
+            icon: Some("archive".into()),
+        };
+        let piles = scm::ItemList {
+            id: "piles".into(),
+            label: "Piles".into(),
+            items: vec![pile],
+        };
+        scm::set_lists(repository, &[piles]);
         DECKS.lock().unwrap().push((repository, root));
     }
 
@@ -1459,7 +1471,9 @@ echo "${#name} and ${#word}""#;
         }
         let chosen = targets.iter().map(|it| {
             let lines = it.lines.as_ref().map(chosen_lines).unwrap_or_default();
-            format!("{} {:?}{lines}", it.group, it.files)
+            let items = it.items.iter().map(|it| format!(" and {it}"));
+            let items: String = items.collect();
+            format!("{} {:?}{lines}{items}", it.group, it.files)
         });
         let chosen: Vec<_> = chosen.collect();
         guest::log(

@@ -243,6 +243,7 @@ impl Workspace {
         let target = ActionTarget {
             group: of.group.clone(),
             files: vec![of.path.clone()],
+            items: Vec::new(),
             lines: Some(ChosenLines {
                 compare,
                 blocks: wanted.blocks,
