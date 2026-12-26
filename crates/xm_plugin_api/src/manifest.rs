@@ -1112,14 +1112,7 @@ fn check_setting(field: &str, raw: RawSetting) -> Result<SettingContribution, Ma
         return Err(invalid(field("max"), "must not be less than min"));
     }
     let default = setting_value(&kind, raw.default).ok_or_else(|| {
-        let message = match &kind {
-            SettingKind::Bool => "must be true or false".to_string(),
-            SettingKind::Integer { .. } => "must be a whole number between min and max".into(),
-            SettingKind::Number { .. } => "must be a number between min and max".into(),
-            SettingKind::Text => "must be a text".into(),
-            SettingKind::Choice(_) => "must be one of the values".into(),
-            SettingKind::List => "must be a list of texts".into(),
-        };
+        let message = kind.expected();
         invalid(field("default"), message)
     })?;
     Ok(SettingContribution {
@@ -1130,33 +1123,57 @@ fn check_setting(field: &str, raw: RawSetting) -> Result<SettingContribution, Ma
     })
 }
 
+impl SettingKind {
+    /// Whether a setting of this kind can have this value.
+    ///
+    /// # Errors
+    /// What it must be instead.
+    pub fn check(&self, value: &SettingValue) -> Result<(), &'static str> {
+        fn within<T: PartialOrd>(it: &T, min: &Option<T>, max: &Option<T>) -> bool {
+            min.as_ref().is_none_or(|min| it >= min) && max.as_ref().is_none_or(|max| it <= max)
+        }
+        let is_one = match (self, value) {
+            (Self::Integer { min, max }, SettingValue::Integer(it)) => within(it, min, max),
+            (Self::Number { min, max }, SettingValue::Number(it)) => {
+                it.is_finite() && within(it, min, max)
+            }
+            (Self::Choice(values), SettingValue::Text(it)) => values.contains(it),
+            (Self::Bool, SettingValue::Bool(_))
+            | (Self::Text, SettingValue::Text(_))
+            | (Self::List, SettingValue::List(_)) => true,
+            _ => false,
+        };
+        is_one.then_some(()).ok_or_else(|| self.expected())
+    }
+
+    const fn expected(&self) -> &'static str {
+        match self {
+            Self::Bool => "must be true or false",
+            Self::Integer { .. } => "must be a whole number between min and max",
+            Self::Number { .. } => "must be a number between min and max",
+            Self::Text => "must be a text",
+            Self::Choice(_) => "must be one of the values",
+            Self::List => "must be a list of texts",
+        }
+    }
+}
+
 /// `value` as a value of `kind`, if it is one.
 fn setting_value(kind: &SettingKind, value: toml::Value) -> Option<SettingValue> {
-    let within = |it: f64, min: Option<f64>, max: Option<f64>| {
-        min.is_none_or(|min| it >= min) && max.is_none_or(|max| it <= max)
-    };
-    match (kind, value) {
-        (SettingKind::Bool, toml::Value::Boolean(it)) => Some(SettingValue::Bool(it)),
-        (SettingKind::Integer { min, max }, toml::Value::Integer(it)) => {
-            let fits = min.is_none_or(|min| it >= min) && max.is_none_or(|max| it <= max);
-            fits.then_some(SettingValue::Integer(it))
-        }
-        (SettingKind::Number { min, max }, toml::Value::Integer(it)) => {
-            within(it as f64, *min, *max).then_some(SettingValue::Number(it as f64))
-        }
-        (SettingKind::Number { min, max }, toml::Value::Float(it)) => {
-            (it.is_finite() && within(it, *min, *max)).then_some(SettingValue::Number(it))
-        }
-        (SettingKind::Text, toml::Value::String(it)) => Some(SettingValue::Text(it)),
-        (SettingKind::Choice(values), toml::Value::String(it)) => {
-            values.contains(&it).then_some(SettingValue::Text(it))
-        }
-        (SettingKind::List, toml::Value::Array(all)) => {
+    let value = match (kind, value) {
+        (_, toml::Value::Boolean(it)) => SettingValue::Bool(it),
+        // A whole number is as good as any.
+        (SettingKind::Number { .. }, toml::Value::Integer(it)) => SettingValue::Number(it as f64),
+        (_, toml::Value::Integer(it)) => SettingValue::Integer(it),
+        (_, toml::Value::Float(it)) => SettingValue::Number(it),
+        (_, toml::Value::String(it)) => SettingValue::Text(it),
+        (_, toml::Value::Array(all)) => {
             let texts = all.into_iter().map(|it| it.as_str().map(str::to_owned));
-            texts.collect::<Option<_>>().map(SettingValue::List)
+            SettingValue::List(texts.collect::<Option<_>>()?)
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    kind.check(&value).is_ok().then_some(value)
 }
 
 /// Whether the whole of `name` is what `pattern` describes: `*` is any run of characters,

@@ -1847,3 +1847,116 @@ fn a_plugin_is_given_its_settings_and_told_when_they_change(cx: &mut TestAppCont
     assert_eq!(seen[1..], [told("loud = true / true")]);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[gpui::test]
+fn a_plugin_writes_a_setting_in_the_file_of_the_user(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-set-setting");
+    let _ = fs::remove_dir_all(&root);
+    let folder = root.join("plugins/hello");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [MANIFEST_FILE, common::WASM] {
+        fs::copy(common::fixture_folder().join(file), folder.join(file)).unwrap();
+    }
+    let file = root.join("settings.toml");
+    let before = "# Mine\nxmide.hello.greeting = 'Hi' # short\n";
+    fs::write(&file, before).unwrap();
+    cx.update(|cx| {
+        let registry = xm_settings::SettingsRegistry::default();
+        xm_settings::Settings::init(registry, Some(file.clone()), cx);
+    });
+    start(&root.join("plugins"), cx);
+    let is_said = |text: &'static str| {
+        move |cx: &mut TestAppContext| notifications(cx).iter().any(|it| it.contains(text))
+    };
+    wait_for(
+        "the settings of the file",
+        cx,
+        is_said("greeting = Hi / Hi"),
+    );
+    let shout = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.global::<Plugins>().run_command("xmide.hello", "shout"));
+    };
+    // It cannot be written in a file that is not TOML, which is told once.
+    fs::write(&file, "not = = toml").unwrap();
+    let failed = "xmide.hello.greeting, xmide.hello.loud could not be written in the settings";
+    shout(cx);
+    wait_for("the user to be told", cx, is_said(failed));
+    shout(cx);
+    let refused = |cx: &mut TestAppContext| {
+        let all = notifications(cx);
+        all.iter()
+            .filter(|it| it.contains("must be true or false"))
+            .count()
+            == 2
+    };
+    wait_for("the second time", cx, refused);
+    cx.run_until_parked();
+    let told = notifications(cx);
+    assert_eq!(told.iter().filter(|it| it.contains(failed)).count(), 1);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "not = = toml");
+
+    // The last value of each, at once.
+    fs::write(&file, before).unwrap();
+    shout(cx);
+    wait_for(
+        "the change",
+        cx,
+        is_said("greeting = Two / Two, loud = true / true"),
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.starts_with("# Mine\nxmide.hello.greeting = \"Two\" # short\n"),
+        "{text}"
+    );
+    let loud = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let settings = xm_settings::Settings::global(cx).unwrap();
+            settings.read(cx).get::<bool>("xmide.hello.loud", None)
+        })
+    };
+    assert_eq!(loud(cx), Some(true));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[gpui::test]
+fn a_setting_written_in_activate_is_kept_and_one_of_the_ide_is_never_written(
+    cx: &mut TestAppContext,
+) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xm-plugins-early-setting");
+    let _ = fs::remove_dir_all(&root);
+    let manifest = fs::read_to_string(common::fixture_folder().join(MANIFEST_FILE)).unwrap();
+    let manifest = manifest.replace("default = \"Hello\"", "default = \"SHOUT\"");
+    // The second has the name of a setting that is there, as one of the IDE.
+    for id in ["xmide.hello", "acme.taken"] {
+        let folder = root.join("plugins").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = manifest.replacen("id = \"xmide.hello\"", &format!("id = \"{id}\""), 1);
+        fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+        fs::copy(
+            common::fixture_folder().join(common::WASM),
+            folder.join(common::WASM),
+        )
+        .unwrap();
+    }
+    let file = root.join("settings.toml");
+    cx.update(|cx| {
+        let mut registry = xm_settings::SettingsRegistry::default();
+        let taken = xm_settings::Setting {
+            key: "acme.taken.loud".into(),
+            kind: xm_settings::Kind::Bool,
+            default: xm_settings::Value::Bool(false),
+            description: "Of the IDE.".into(),
+            per_language: false,
+        };
+        registry.register(taken).unwrap();
+        xm_settings::Settings::init(registry, Some(file.clone()), cx);
+    });
+    start(&root.join("plugins"), cx);
+    let is_ready = |cx: &mut TestAppContext| cx.update(|cx| cx.global::<Plugins>().is_ready());
+    wait_for("the plugins", cx, is_ready);
+    wait_for("the file", cx, |_| file.exists());
+    cx.run_until_parked();
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "[xmide.hello]\nloud = true\n");
+    let _ = fs::remove_dir_all(&root);
+}

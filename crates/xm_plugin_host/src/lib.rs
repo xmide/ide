@@ -43,7 +43,7 @@ use wasmtime::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use xm_plugin_api::{
-    Capability, MANIFEST_FILE, Manifest, ManifestError, ProfileMeasure, SettingValue,
+    Capability, MANIFEST_FILE, Manifest, ManifestError, ProfileMeasure, SettingKind, SettingValue,
 };
 use xm_profile::{Builder, Profile, Unit};
 pub use xm_project::FolderElsewhere;
@@ -208,6 +208,9 @@ pub const FIRST_TAB_INSTANCE: EditorInstanceId = 1 << 63;
 
 /// The largest state, in bytes, a plugin may give a view tab to restore it from.
 pub const MAX_TAB_STATE: usize = 64 * 1024;
+
+/// The most bytes that a plugin can write in one of its settings.
+pub const MAX_SETTING: usize = 64 * 1024;
 
 /// Identifies one open editor of a plugin: one tab. Chosen by whoever calls
 /// [`Plugin::open_editor`], and not to be reused while the plugin runs.
@@ -452,6 +455,10 @@ pub trait HostHandler: Send + 'static {
         _settings: Option<serde_json::Value>,
     ) {
     }
+
+    /// The plugin writes its setting `key`, without its id, in the user's file: one of its
+    /// manifest, with a value that is allowed. By default it is dropped.
+    fn set_setting(&mut self, _plugin_id: &str, _key: &str, _value: SettingValue) {}
 
     /// The plugin opens a view tab: an editor instance without a file, named `instance`
     /// (chosen by the host, from [`FIRST_TAB_INSTANCE`] up), with its title and first tree.
@@ -726,6 +733,8 @@ struct State {
     profiles: HashMap<ProfileId, Recording>,
     /// The values of its settings, as the IDE last gave them, or their defaults until then.
     settings: PluginSettings,
+    /// What each of them can be.
+    setting_kinds: BTreeMap<String, SettingKind>,
     files_time: FilesTime,
     wasi: WasiCtx,
     table: ResourceTable,
@@ -865,6 +874,26 @@ impl bindings::xmide::plugin::host::Host for State {
     fn get_setting(&mut self, key: String, path: Option<String>) -> Option<WitSettingValue> {
         setting_in(&self.settings, &key, path.as_deref().map(Path::new)).map(to_wit)
     }
+
+    fn set_setting(&mut self, key: String, value: WitSettingValue) -> Result<(), String> {
+        let Some(kind) = self.setting_kinds.get(&key) else {
+            return Err(format!("{key} is not a setting in the manifest"));
+        };
+        let size = match &value {
+            WitSettingValue::Text(it) => it.len(),
+            WitSettingValue::Texts(all) => all.iter().map(|it| it.len() + 1).sum(),
+            _ => 0,
+        };
+        if size > MAX_SETTING {
+            return Err(format!(
+                "{key} may have {MAX_SETTING} bytes at most, not {size}"
+            ));
+        }
+        let value = from_wit(value);
+        kind.check(&value).map_err(|why| format!("{key} {why}"))?;
+        self.handler.set_setting(&self.plugin_id, &key, value);
+        Ok(())
+    }
 }
 
 impl State {
@@ -929,6 +958,16 @@ fn to_wit(value: &SettingValue) -> WitSettingValue {
         SettingValue::Number(it) => WitSettingValue::Number(*it),
         SettingValue::Text(it) => WitSettingValue::Text(it.clone()),
         SettingValue::List(it) => WitSettingValue::Texts(it.clone()),
+    }
+}
+
+fn from_wit(value: WitSettingValue) -> SettingValue {
+    match value {
+        WitSettingValue::Boolean(it) => SettingValue::Bool(it),
+        WitSettingValue::Integer(it) => SettingValue::Integer(it),
+        WitSettingValue::Number(it) => SettingValue::Number(it),
+        WitSettingValue::Text(it) => SettingValue::Text(it),
+        WitSettingValue::Texts(it) => SettingValue::List(it),
     }
 }
 
@@ -1672,6 +1711,10 @@ impl PluginHost {
                 let defaults = manifest.settings.iter();
                 let defaults = defaults.map(|it| (it.key.clone(), it.default.clone()));
                 vec![(None, defaults.collect())]
+            },
+            setting_kinds: {
+                let all = manifest.settings.iter();
+                all.map(|it| (it.key.clone(), it.kind.clone())).collect()
             },
             markers: manifest
                 .scm

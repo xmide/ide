@@ -747,8 +747,8 @@ pub(crate) fn setting(
     key: String,
     contributed: &xm_plugin_api::SettingContribution,
 ) -> xm_settings::Setting {
-    use xm_plugin_api::{SettingKind, SettingValue};
-    use xm_settings::{Kind, Value};
+    use xm_plugin_api::SettingKind;
+    use xm_settings::Kind;
     let kind = match &contributed.kind {
         SettingKind::Bool => Kind::Bool,
         SettingKind::Integer { min, max } => Kind::Integer {
@@ -765,19 +765,26 @@ pub(crate) fn setting(
         }
         SettingKind::List => Kind::List,
     };
-    let default = match &contributed.default {
-        SettingValue::Bool(it) => Value::Bool(*it),
-        SettingValue::Integer(it) => Value::Integer(*it),
-        SettingValue::Number(it) => Value::Number(*it),
-        SettingValue::Text(it) => Value::Text(it.clone()),
-        SettingValue::List(it) => Value::List(it.clone()),
-    };
+    let default = settings_value(contributed.default.clone());
     xm_settings::Setting {
         key: key.into(),
         kind,
         default,
         description: contributed.description.clone().into(),
         per_language: false,
+    }
+}
+
+/// A value that a plugin gives a setting, as the IDE's settings have it.
+pub(crate) fn settings_value(value: xm_plugin_api::SettingValue) -> xm_settings::Value {
+    use xm_plugin_api::SettingValue;
+    use xm_settings::Value;
+    match value {
+        SettingValue::Bool(it) => Value::Bool(it),
+        SettingValue::Integer(it) => Value::Integer(it),
+        SettingValue::Number(it) => Value::Number(it),
+        SettingValue::Text(it) => Value::Text(it),
+        SettingValue::List(it) => Value::List(it),
     }
 }
 

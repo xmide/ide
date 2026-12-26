@@ -94,6 +94,17 @@ interface host {
     /// setting has its default: `handle-settings-changed` follows with those that differ.
     get-setting: func(key: string, path: option<string>) -> option<setting-value>;
 
+    /// Writes one of the plugin's settings, `key` as in `get-setting`, in the settings file of
+    /// the user (decision-115): what else is there stays as it is. Only for what the user just
+    /// chose, as "Always" in a question. No project's file is written, so a project with a value
+    /// of its own keeps that.
+    ///
+    /// Returns an error for a key that the manifest does not declare, and a value of another
+    /// kind, outside what the manifest allows or over 64 KB. The file is written after that, without the
+    /// plugin waiting: `get-setting` has the new value once `handle-settings-changed` tells of
+    /// it. If the file cannot be read or written the user is told, and the setting stays.
+    set-setting: func(key: string, value: setting-value) -> result<_, string>;
+
     /// Where `open-folder` opens a folder.
     enum folder-window {
         /// In place of the folder that is open in the window, whose tabs stay.

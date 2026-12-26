@@ -740,11 +740,22 @@ fn handle_settings_changed(keys: Vec<String>) {
 ```
 
 A key is as the manifest writes it, without the plugin's id: a plugin reads only its own
-settings, and none can be written. Every value is the default where no settings file gives
+settings. Every value is the default where no settings file gives
 one. Until the IDE gives the values, as in `activate`, every setting has its default; right
 after `activate` the plugin is told the keys whose values differ. Later it is told each time one
 changes, for the user or in an open project; the keys may include one whose value is back to
 what it was.
+
+When the user says in a question that an answer is for always, the plugin can write it in a
+setting of its own, in the user's file (decision-115):
+
+```rust,ignore
+guest::set_setting("commit-all", &SettingValue::Text("always".into()))?;
+```
+
+It is an error if the manifest has no such setting, or does not allow that value (64 KB at most). The file is
+written just after, so `get_setting` has the new value once `handle_settings_changed` says so; if
+it cannot be written the user is told. A project that gives the setting a value keeps its own.
 
 ## Excludes
 
@@ -1789,6 +1800,7 @@ away.
 | `log(level, message)` | A line in the IDE's log, tagged with the plugin id |
 | `write_output(text)` | Adds text to the plugin's channel in the Output panel, for the user to read when they want |
 | `show_message(level, message)` | A notification shown to the user |
+| `set_setting(key, value)` | Writes one of the plugin's own settings in the user's settings file |
 | `open_folder(folder, root, window)` | Opens a folder in this window or in a new one, or goes to the window that has it |
 | `show_notification(level, message, actions)` | A notification with buttons (at most three; the first is the main one, in the accent colour); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |
 | `questions::ask_choice(question)`, `questions::ask_text(question)` | Asks the user to choose from a list, or for a text; see "Questions to the user" |

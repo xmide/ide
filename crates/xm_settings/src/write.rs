@@ -226,6 +226,27 @@ fn remove(table: &mut dyn TableLike, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The library writes a text with line breaks in as many lines, and in a file with those of
+/// Windows it would have these when it is read again: so they are written as `\n`.
+fn text_to_toml(text: &str) -> toml_edit::Value {
+    if !text.contains(['\n', '\r']) {
+        return text.into();
+    }
+    let mut written = String::from('"');
+    for it in text.chars() {
+        match it {
+            '"' | '\\' => written.extend(['\\', it]),
+            '\n' => written += "\\n",
+            '\r' => written += "\\r",
+            '\t' => written += "\\t",
+            it if it.is_control() => written += &format!("\\u{:04X}", u32::from(it)),
+            it => written.push(it),
+        }
+    }
+    written.push('"');
+    written.parse().unwrap_or_else(|_| text.into())
+}
+
 fn to_toml(value: &Value) -> toml_edit::Value {
     match value {
         Value::Bool(it) => (*it).into(),
@@ -233,8 +254,12 @@ fn to_toml(value: &Value) -> toml_edit::Value {
         // As the user would write it: `14`, not `14.0`.
         Value::Number(it) if it.fract() == 0.0 && it.abs() < 1e15 => (*it as i64).into(),
         Value::Number(it) => (*it).into(),
-        Value::Text(it) => it.as_str().into(),
-        Value::List(all) => all.iter().map(String::as_str).collect::<Array>().into(),
+        Value::Text(it) => text_to_toml(it),
+        Value::List(all) => all
+            .iter()
+            .map(|it| text_to_toml(it))
+            .collect::<Array>()
+            .into(),
         Value::Map(all) => {
             let all = all
                 .iter()
@@ -254,6 +279,26 @@ mod tests {
 
     fn reset(text: &str, key: &str) -> String {
         with_value(text, key, None).unwrap()
+    }
+
+    #[test]
+    fn a_text_keeps_its_line_breaks_in_any_file() {
+        let text = "one\ntwo\r\n\t\"3\" \\ \u{1}\u{7f}ñ";
+        for file in [
+            "",
+            "a = 1\n",
+            "a = 1\r\n",
+            "[b]\r\nc = 'x'\r\n",
+            "b = { c = 'x' }\r\n",
+        ] {
+            let list = Value::List(vec![text.into(), "plain".into()]);
+            for value in [Value::Text(text.into()), list] {
+                let written = with_value(file, "b.c", Some(&value)).unwrap();
+                let table: toml::Table = toml::from_str(&written).unwrap();
+                let read = Value::from_toml(&table["b"]["c"]);
+                assert_eq!(read, Some(value), "{written}");
+            }
+        }
     }
 
     #[test]

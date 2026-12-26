@@ -314,6 +314,12 @@ impl SettingsRegistry {
         self.1.iter().find(|(id, _)| is_in_group(key, id))
     }
 
+    /// Whether the setting `key` is one that the plugin `id` added. Not if its settings could
+    /// not be, as when the IDE has one called so.
+    pub fn is_of_plugin(&self, key: &str, id: &str) -> bool {
+        self.1.contains_key(id) && is_in_group(key, id) && self.get(key).is_some()
+    }
+
     /// Whether `name`, a first name, is a group of the IDE's own settings.
     fn is_core_group(&self, name: &str) -> bool {
         let is_of_core = |it: &&Setting| self.plugin_of(&it.key).is_none();

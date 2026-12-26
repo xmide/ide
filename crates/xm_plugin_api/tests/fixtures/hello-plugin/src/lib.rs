@@ -584,6 +584,12 @@ struct Hello;
 impl Plugin for Hello {
     fn activate() {
         guest::log(LogLevel::Info, "hello plugin activated");
+        // Only with the default that a test gives it.
+        if let Some(SettingValue::Text(it)) = guest::get_setting("greeting", None)
+            && it == "SHOUT"
+        {
+            let _ = guest::set_setting("loud", &SettingValue::Boolean(true));
+        }
     }
 
     // The commands of its language server: each answers with one of the things the IDE
@@ -626,6 +632,22 @@ impl Plugin for Hello {
                 for (server, root, settings) in tries {
                     let refused = language_servers::set_settings(server, root, settings);
                     guest::show_message(MessageLevel::Info, &format!("{refused:?}"));
+                }
+                Ok(())
+            }
+            // Not in the manifest: the second is loud from now on, and the others are refused.
+            "shout" => {
+                let text = |it: &str| SettingValue::Text(it.into());
+                for (key, value) in [
+                    ("other", text("x")),
+                    ("loud", SettingValue::Boolean(true)),
+                    ("loud", text("very")),
+                    ("greeting", text(&"x".repeat(64 * 1024 + 1))),
+                    ("greeting", text("One")),
+                    ("greeting", text("Two")),
+                ] {
+                    let set = guest::set_setting(key, &value);
+                    guest::show_message(MessageLevel::Info, &format!("{key}: {set:?}"));
                 }
                 Ok(())
             }

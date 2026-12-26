@@ -285,23 +285,41 @@ impl Settings {
         table: &toml::Table,
         cx: &mut Context<Self>,
     ) -> Result<(usize, Vec<Problem>), String> {
-        let registry = self.registry.clone();
         let mut new = Layer::new(PathBuf::new());
-        new.take(table, "", &registry);
-        let values: BTreeMap<_, _> = new.values.iter().chain(&new.kept).collect();
+        new.take(table, "", &self.registry);
+        let values = new
+            .values
+            .into_iter()
+            .chain(new.kept)
+            .collect::<BTreeMap<_, _>>();
+        self.set_values(&values, cx)?;
+        Ok((values.len(), new.problems))
+    }
+
+    /// Writes each of `values`, by its key, in the user's file at once, and applies them.
+    /// Those that the file has already are not written again. They are values that the
+    /// settings can have.
+    ///
+    /// # Errors
+    /// Why not, for the user; nothing is written then.
+    pub fn set_values(
+        &mut self,
+        values: &BTreeMap<SharedString, Value>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let registry = self.registry.clone();
         let change = |text: &str| {
             // Those it has already are not written again: a list may have comments in it.
             let mut now = Layer::new(PathBuf::new());
             now.update(Ok(Some(text.to_owned())), &registry);
             let has = |key: &SharedString| now.values.get(key).or_else(|| now.kept.get(key));
             let all = values.iter();
-            let mut all = all.filter(|(key, value)| has(key) != Some(**value));
+            let mut all = all.filter(|(key, value)| has(key) != Some(*value));
             all.try_fold(text.to_owned(), |text, (key, value)| {
                 write::with_value(&text, key, Some(value))
             })
         };
-        self.write(None, change, cx)?;
-        Ok((values.len(), new.problems))
+        self.write(None, change, cx)
     }
 
     /// Makes `change` in the text of the file of `project`, or of the user's, and takes what

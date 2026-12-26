@@ -275,6 +275,12 @@ pub enum PluginEvent {
         root: PathBuf,
         settings: Option<serde_json::Value>,
     },
+    /// A plugin writes one of its settings in the user's file, as [`HostHandler::set_setting`].
+    SettingWritten {
+        plugin_id: String,
+        key: String,
+        value: xm_plugin_api::SettingValue,
+    },
     /// A plugin could not be asked what can be run in `root`, as
     /// [`PluginEvent::ViewEventFailed`].
     RunDiscoveryFailed {
@@ -826,6 +832,14 @@ impl HostHandler for Forward {
             server: server.into(),
             root: root.into(),
             settings,
+        });
+    }
+
+    fn set_setting(&mut self, plugin_id: &str, key: &str, value: xm_plugin_api::SettingValue) {
+        (self.emit)(PluginEvent::SettingWritten {
+            plugin_id: plugin_id.into(),
+            key: key.into(),
+            value,
         });
     }
 

@@ -144,6 +144,11 @@ pub struct Plugins {
     /// The badges a plugin gave its views (by their ids) in its `activate`, until it is
     /// known to be active and the views are registered.
     early_badges: Vec<(String, String, u32)>,
+    /// The settings that plugins write, by their ids and keys, until the next turn of the event
+    /// loop writes them all at once, or until the plugin is known to be active.
+    settings_to_write: std::collections::BTreeMap<(String, String), xm_plugin_api::SettingValue>,
+    /// Why they could not be written the last time, which the user was told.
+    settings_not_written: Option<String>,
     /// The processes of plugins that have an output channel, in the order they started.
     processes: Vec<PluginProcess>,
     /// The commands of language servers given to plugins that have not answered yet, each
@@ -941,6 +946,51 @@ impl Plugins {
         }
     }
 
+    /// Writes in the user's file what plugins that are active set, all at once. The plugins
+    /// are told of the new values as of any change.
+    fn write_settings(&mut self, cx: &mut App) {
+        let active: Vec<&str> = self
+            .active
+            .iter()
+            .map(|it| it.manifest.id.as_str())
+            .collect();
+        let all = std::mem::take(&mut self.settings_to_write);
+        let (now, later) = all
+            .into_iter()
+            .partition(|((id, _), _)| active.contains(&id.as_str()));
+        self.settings_to_write = later;
+        let Some(settings) = xm_settings::Settings::global(cx) else {
+            return;
+        };
+        let registry = settings.read(cx).registry();
+        let mut values = std::collections::BTreeMap::new();
+        for ((id, key), value) in now {
+            let name = format!("{id}.{key}");
+            // It has the name of a setting of the IDE or of another plugin, which has it.
+            if !registry.is_of_plugin(&name, &id) {
+                eprintln!("xmide: [{id}] {name} is not a setting of it: it was not written");
+                continue;
+            }
+            values.insert(name.into(), convert::settings_value(value));
+        }
+        if values.is_empty() {
+            return;
+        }
+        let written = settings.update(cx, |it, cx| it.set_values(&values, cx));
+        let why = written.err();
+        // Not again and again for the same.
+        if let Some(why) = why.as_ref().filter(|_| why != self.settings_not_written) {
+            let names: Vec<&str> = values.keys().map(AsRef::as_ref).collect();
+            let text = format!(
+                "{} could not be written in the settings: {why}",
+                names.join(", ")
+            );
+            let notification = Notification::new(NotificationLevel::Error, "Plugins", text);
+            xm_workspace::notify(notification, cx);
+        }
+        self.settings_not_written = why;
+    }
+
     /// The plugin set the badge of one of its views, or took it away.
     fn badge_arrived(&mut self, plugin_id: String, view_id: String, count: u32, cx: &mut App) {
         let running = |plugin: &&ActivePlugin| plugin.manifest.id == plugin_id;
@@ -1010,6 +1060,9 @@ impl Plugins {
                 for (plugin_id, view_id, count) in std::mem::take(&mut self.early_badges) {
                     self.badge_arrived(plugin_id, view_id, count, cx);
                 }
+                if !self.settings_to_write.is_empty() {
+                    write_settings_soon(cx);
+                }
             }
             PluginEvent::LanguageIcons { plugin_id, icons } => {
                 let registry = cx.default_global::<LanguageIcons>();
@@ -1033,6 +1086,9 @@ impl Plugins {
                 self.problems.push(PluginProblem { folder, error });
                 // If it was its `activate` that failed, what it said there is void.
                 self.early_badges.clear();
+                let active = &self.active;
+                self.settings_to_write
+                    .retain(|(id, _), _| active.iter().any(|it| it.manifest.id == *id));
             }
             PluginEvent::Ready => self.ready = true,
             PluginEvent::Unloaded { plugin_id } => {
@@ -1285,6 +1341,14 @@ impl Plugins {
             } => cx
                 .default_global::<LanguageServerRegistry>()
                 .set_settings(&plugin_id, &server, &root, settings),
+            PluginEvent::SettingWritten {
+                plugin_id,
+                key,
+                value,
+            } => {
+                self.settings_to_write.insert((plugin_id, key), value);
+                write_settings_soon(cx);
+            }
             PluginEvent::RunDiscoveryFailed {
                 plugin_id,
                 root,
@@ -2303,6 +2367,18 @@ fn register_debuggers(manifest: &Manifest, folder: &Path, cx: &mut App) {
         };
         cx.default_global::<DebuggerRegistry>().register(debugger);
     }
+}
+
+/// Writes what plugins set, after what else they asked in the same moment: the last value of
+/// each setting, and the file once.
+fn write_settings_soon(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        // An error is that the IDE is quitting.
+        let _ = cx.update(|cx| {
+            cx.update_global::<Plugins, _>(|plugins, cx| plugins.write_settings(cx));
+        });
+    })
+    .detach();
 }
 
 /// Takes what a plugin contributed out of the IDE when it is unloaded: its commands are no

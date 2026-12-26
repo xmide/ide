@@ -254,6 +254,11 @@ impl HostHandler for Recorder {
         self.0.lock().unwrap().push(line);
     }
 
+    fn set_setting(&mut self, plugin_id: &str, key: &str, value: SettingValue) {
+        let line = format!("{plugin_id} sets {key}: {value:?}");
+        self.0.lock().unwrap().push(line);
+    }
+
     fn set_run_configurations(&mut self, plugin_id: &str, root: &str, all: Vec<RunConfiguration>) {
         let mut lines = vec![format!("{plugin_id} runs in {root}:")];
         for it in all {
@@ -1886,6 +1891,27 @@ fn a_plugin_reads_its_own_settings_and_is_told_which_changed() {
         .unwrap();
     let back = "greeting = Hello / Hello, loud = true / true";
     assert_eq!(since(start), [told(back)]);
+}
+
+#[test]
+fn a_plugin_writes_only_its_own_settings_and_what_they_can_be() {
+    let (mut plugin, recorder) = load_fixture();
+    plugin.run_command("shout").unwrap();
+    let said = |text: &str| format!("xmide.hello message MessageLevel::Info: {text}");
+    assert_eq!(
+        recorder.calls(),
+        [
+            said("other: Err(\"other is not a setting in the manifest\")"),
+            "xmide.hello sets loud: Bool(true)".to_owned(),
+            said("loud: Ok(())"),
+            said("loud: Err(\"loud must be true or false\")"),
+            said("greeting: Err(\"greeting may have 65536 bytes at most, not 65537\")"),
+            "xmide.hello sets greeting: Text(\"One\")".to_owned(),
+            said("greeting: Ok(())"),
+            "xmide.hello sets greeting: Text(\"Two\")".to_owned(),
+            said("greeting: Ok(())"),
+        ]
+    );
 }
 
 #[test]
