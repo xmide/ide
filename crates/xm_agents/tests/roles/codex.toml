@@ -1,0 +1,29 @@
+# The one that looks for what is slow.
+name = "slow-finder"
+description = "Finds what is slow in a request, and proves it with numbers."
+nickname_candidates = ["Snail", 'Tortoise']
+
+model = "gpt-6-luna"        # it only reads
+model_reasoning_effort = "high"
+developer_instructions = """
+Measure before you say anything.
+Give the file and the line: "src/a.rs:10".
+
+- No change to the code.
+"""
+
+# Not a key of the tool.
+reviewed = 2026-12-26
+budget = 1_000
+
+[features]
+shell_tool = true
+apps = false
+
+[[skills.config]]
+path = "/srv/skills/profiler/SKILL.md"
+enabled = true
+
+[[skills.config]]
+path = "/srv/skills/docs/SKILL.md"
+enabled = false

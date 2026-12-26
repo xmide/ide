@@ -18,6 +18,7 @@
 //! - `mcp`: what a server of the Model Context Protocol answers for a set.
 //! - `mcp_over_acp`: how that travels on the connection with the agent, which is a draft.
 //! - `installed`: which agents this machine has, and in what version.
+//! - `role`: a file of an agent that describes one of its subagents (decision-128).
 //!
 //! A message is JSON-RPC on a line of its own. The conversation, and how an agent's process is
 //! run, are those of `xm_process`, shared with language servers and debug adapters.
@@ -30,6 +31,7 @@ mod greeting;
 mod installed;
 mod mcp;
 mod mcp_over_acp;
+mod role;
 mod served;
 mod session;
 mod sessions;
@@ -46,6 +48,7 @@ pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_
 pub use installed::{
     AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,
 };
+pub use role::{RoleError, RoleField, RoleFile, RoleFormat, RoleValue};
 pub use session::{
     Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session, SessionState,
     StopReason,
