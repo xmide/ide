@@ -206,12 +206,14 @@ pub trait Plugin {
     }
 
     /// The user chose one of the actions of the manifest on a commit, on two or on a name that
-    /// points at one: it ends as the others do. By default it cannot be done.
+    /// points at one: it ends as the others do. With `file`, they look at the history of that
+    /// one. By default it cannot be done.
     fn run_history_action(
         run: ActionRun,
         repository: RepositoryId,
         action: String,
         target: HistoryTarget,
+        file: Option<String>,
     ) {
         scm::finish_action(run, Some("the plugin does not do it"));
     }
@@ -415,8 +417,9 @@ impl<P: Plugin> bindings::Guest for P {
         repository: RepositoryId,
         action: String,
         target: HistoryTarget,
+        file: Option<String>,
     ) {
-        <P as Plugin>::run_history_action(run, repository, action, target)
+        <P as Plugin>::run_history_action(run, repository, action, target, file)
     }
 
     fn read_file_version(

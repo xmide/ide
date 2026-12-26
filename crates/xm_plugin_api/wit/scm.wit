@@ -274,7 +274,8 @@ interface scm {
         /// Only those that changed this file: its path from the folder of the repository,
         /// with `/`. Under the names it had before too, if the provider can tell.
         file: option<string>,
-        /// Only with `file`: those that changed these lines of it, as it is at the head.
+        /// Only with `file`: those that changed these lines of it, as it is in the `base` of the
+        /// repository, or at the head if that has none.
         lines: option<line-range>,
         /// Only those by an author with this in the name or the e-mail address.
         author: option<string>,

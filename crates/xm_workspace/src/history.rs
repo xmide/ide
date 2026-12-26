@@ -37,6 +37,8 @@ pub struct History {
     used: usize,
     /// The commits are still those of the query before.
     is_of_before: bool,
+    /// The file that they are the history of.
+    file: Option<String>,
     reading: Option<Task<()>>,
     _changes: Subscription,
 }
@@ -75,6 +77,7 @@ impl History {
             error: None,
             used: 0,
             is_of_before: false,
+            file: None,
             reading: None,
             _changes: cx.observe_global::<SourceControl>(Self::follow),
         };
@@ -110,6 +113,12 @@ impl History {
 
     pub fn query(&self) -> &HistoryQuery {
         &self.query
+    }
+
+    /// The file that [`Self::commits`] are the history of, if they are that of one. The query may
+    /// be for another already.
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
     }
 
     /// Why the last page could not be read.
@@ -185,6 +194,7 @@ impl History {
                 self.error = Some(error);
                 if is_of_before {
                     self.commits.clear();
+                    self.file.clone_from(&self.query.file);
                     cx.emit(HistoryEvent::Replaced);
                 }
                 HistoryEvent::Failed
@@ -207,6 +217,7 @@ impl History {
                             return self.read_more(cx);
                         }
                         self.commits = fresh;
+                        self.file.clone_from(&self.query.file);
                         HistoryEvent::Replaced
                     }
                     None => {

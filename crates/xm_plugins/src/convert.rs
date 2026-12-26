@@ -283,6 +283,7 @@ pub(crate) fn provider_action(declared: &ScmAction) -> ProviderAction {
         opens: declared.opens,
         button: declared.button.as_deref().and_then(Icon::named),
         when_offered: declared.when_offered,
+        of_file: declared.of_file,
     }
 }
 

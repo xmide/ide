@@ -8,6 +8,7 @@
 //! what is typed until then. A file that is in no repository has none, nor has one that is
 //! not in that version, for being new or ignored.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -87,6 +88,37 @@ impl Workspace {
         let is_of_now = version == document.read(cx).version() && !blocks.is_empty();
         let path = file.path.clone();
         is_of_now.then_some(KnownChanges { path, old, blocks })
+    }
+
+    /// Which lines of the version that the file at `path` is compared with are in the place of these
+    /// of `document`, or are these. `None` if none are: they are all new. The version is read again:
+    /// the one the marks are of may not be there, or not be the last.
+    pub(crate) fn lines_in_base(
+        &self,
+        path: &Path,
+        document: &Entity<Document>,
+        lines: Range<usize>,
+        cx: &mut App,
+    ) -> Task<Result<Option<Range<u32>>, String>> {
+        let text = document.read(cx).buffer().text();
+        // Without one they are taken to be the same.
+        let base = self.base_of(path, cx).map(|(base, _)| base.read(cx));
+        cx.background_spawn(async move {
+            let base = match base {
+                None => text.clone(),
+                Some(base) => match base.await? {
+                    FileContent::Text(base) => base,
+                    FileContent::Missing => return Ok(None),
+                    FileContent::NotShown(why) => return Err(why),
+                },
+            };
+            let blocks = compare(&base, &text, WhiteSpace::Counts);
+            // The empty one after the last is none.
+            let count = base.lines().count();
+            let found = old_lines(&blocks, &lines);
+            let found = found.map(|it| it.start as u32..it.end.min(count) as u32);
+            Ok(found.filter(|it| !it.is_empty()))
+        })
     }
 
     /// Reads the version that each open file is compared with, where it is another than the
@@ -251,6 +283,21 @@ impl Workspace {
     }
 }
 
+/// The lines of the old version that are in the place of `lines` of the new, which are some. Lines
+/// of a block that changed go with all of the block: it is not known which is which.
+fn old_lines(blocks: &[Block], lines: &Range<usize>) -> Option<Range<usize>> {
+    let old = |line: usize| match blocks.iter().rfind(|it| it.after.start <= line) {
+        Some(it) if line < it.after.end => it.before.clone(),
+        Some(it) => {
+            let line = line - it.after.end + it.before.end;
+            line..line + 1
+        }
+        None => line..line + 1,
+    };
+    let lines = old(lines.start).start..old(lines.end - 1).end;
+    (!lines.is_empty()).then_some(lines)
+}
+
 fn changed_lines(block: &Block) -> ChangedLines {
     ChangedLines {
         change: match block.kind() {
@@ -311,6 +358,21 @@ mod tests {
             assert!(all.set_changes("acme", RepositoryId(1), vec![renamed]));
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn lines_are_told_as_they_are_in_the_old_version() {
+        let old = "a\nb\nc\nd\ne\nf\ng\n";
+        // Two are new, one is another, two are gone.
+        let new = "x\ny\na\nB\nc\nf\ng\n";
+        let blocks = compare(old, new, WhiteSpace::Counts);
+        let old = |lines: Range<usize>| old_lines(&blocks, &lines);
+        assert_eq!(old(0..2), None);
+        assert_eq!(old(1..3), Some(0..1));
+        assert_eq!(old(3..4), Some(1..2));
+        assert_eq!(old(4..6), Some(2..6));
+        assert_eq!(old(6..7), Some(6..7));
+        assert_eq!(old_lines(&[], &(4..9)), Some(4..9));
     }
 
     #[gpui::test]
@@ -412,10 +474,31 @@ mod tests {
         assert_eq!(asked.take(), [""; 0]);
         assert_eq!(marks(&outside, cx), []);
 
+        // The lines of a history are told as in the last version, which is read for it.
+        let lines = |name: &str, lines: Range<usize>, answer, cx: &mut VisualTestContext| {
+            let document = open(name, cx);
+            let path = home.join(name);
+            let found =
+                workspace.update(cx, |it, cx| it.lines_in_base(&path, &document, lines, cx));
+            let read = asked.take().pop().unwrap();
+            let request = read.split(' ').nth(1).unwrap().parse().unwrap();
+            give(request, answer, cx);
+            cx.executor().block(found)
+        };
+        // It has `one` and `three`.
+        let base = || text("zero\none\nthree\n");
+        assert_eq!(lines("w/src/new", 0..1, base(), cx), Ok(Some(1..2)));
+        assert_eq!(lines("w/src/new", 1..3, base(), cx), Ok(Some(2..3)));
+        assert_eq!(lines("w/src/new", 2..3, base(), cx), Ok(None));
+        let missing = Ok(FileContent::Missing);
+        assert_eq!(lines("w/b", 0..1, missing, cx), Ok(None));
+        let broken = Err("broken".into());
+        assert_eq!(lines("w/b", 0..1, broken, cx), Err("broken".to_owned()));
+
         // The provider has no version to compare with any more.
         say(Some("head"), Some("ghi"), cx);
         assert_eq!(asked.take().len(), 2);
-        give(7, text(""), cx);
+        give(12, text(""), cx);
         assert_eq!(marks(&document, cx).len(), 1);
         say(None, None, cx);
         assert_eq!(marks(&document, cx), []);

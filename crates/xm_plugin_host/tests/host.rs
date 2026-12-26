@@ -1722,7 +1722,8 @@ fn an_action_on_a_commit_or_a_name_ends_once_as_the_others_do() {
     plugin.open_repository(1, red, ".deck").unwrap();
     let mut run = |run, repository, action: &str, target: scm::HistoryTarget| {
         let before = recorder.calls().len();
-        plugin.run_history_action(run, repository, action, &target);
+        let file = (action == "take").then_some("score.greeting");
+        plugin.run_history_action(run, repository, action, &target, file);
         recorder.calls().split_off(before)
     };
     let two = || scm::HistoryTarget::Commits(vec!["game-1".into(), "game-3".into()]);
@@ -1735,7 +1736,7 @@ fn an_action_on_a_commit_or_a_name_ends_once_as_the_others_do() {
     assert_eq!(run(1, 1, "compare", two()), shown);
     let name = scm::HistoryTarget::Name("decks/half".into());
     let taken = [
-        r#"xmide.hello log LogLevel::Debug: take in 1: HistoryTarget::Name("decks/half")"#,
+        r#"xmide.hello log LogLevel::Debug: take in 1: HistoryTarget::Name("decks/half") for score.greeting"#,
         r#"action 2 ended: Some("the cards are too thick")"#,
     ];
     assert_eq!(run(2, 1, "take", name), taken);

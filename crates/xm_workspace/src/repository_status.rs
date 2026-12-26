@@ -140,6 +140,7 @@ mod tests {
             names: Vec::new(),
             opens: false,
             when_offered: false,
+            of_file: false,
         };
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.open_folder(home.join("w"), window, cx).unwrap();

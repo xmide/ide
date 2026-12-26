@@ -1575,6 +1575,13 @@ id = "switch"
 title = "Switch to the Branch"
 on = "name"
 names = ["branch"]           # optional; also "current-branch", "remote-branch", "tag", "other"
+
+[[contributes.scm.actions]]
+id = "restore"
+title = "Restore File"
+on = "commit"
+of_file = true               # optional, on a commit or two: only while the history of a file, or
+                             # of some of its lines, is shown (decision-119)
 ```
 
 ```rust,ignore
@@ -1584,6 +1591,8 @@ fn run_history_action(
     action: String,
     target: scm::HistoryTarget, // `Commits` with one id, or with two, that further down in the
                                 // history first; or `Name`
+    file: Option<String>,       // the one whose history the user looks at, as `query.file` has it;
+                                // never for a name
 ) {
     // Start the tool and return. When it has ended, to show what a commit changed:
     scm::show_changes(repository, &changes);

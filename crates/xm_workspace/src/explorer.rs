@@ -1074,7 +1074,7 @@ impl Explorer {
         let found = self.selected_with_history(cx).zip(self.workspace.upgrade());
         if let Some(((of, file), workspace)) = found {
             workspace.update(cx, |workspace, cx| {
-                workspace.show_commits(of, Some(file), window, cx)
+                workspace.show_commits(of, Some((file, None)), window, cx)
             });
         }
     }

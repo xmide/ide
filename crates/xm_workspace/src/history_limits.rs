@@ -1,6 +1,8 @@
 //! What limits the history that the History tab shows (decision-108): words, an author, names
 //! that point at commits, and a file. A row of the tab, under its header.
 
+use std::fmt::Write as _;
+use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
@@ -25,6 +27,8 @@ pub(crate) struct Limits {
     names: Vec<CommitName>,
     /// From the folder of the repository, with `/`.
     file: Option<String>,
+    /// Lines of it, as it is in the base of the repository.
+    lines: Option<Range<u32>>,
     /// Where the words and the author are typed, once the row was drawn.
     boxes: Option<[(Entity<Editor>, Subscription); 2]>,
     /// The pause after what was typed.
@@ -44,7 +48,7 @@ impl Limits {
         HistoryQuery {
             names: self.names.iter().map(|it| it.id.clone()).collect(),
             file: self.file.clone(),
-            lines: None,
+            lines: self.lines.clone(),
             author: typed(1),
             text: typed(0),
         }
@@ -52,12 +56,13 @@ impl Limits {
 
     /// Those that are of one repository.
     pub(crate) fn forget_repository(&mut self) {
-        (self.names, self.file, self.asking) = (Vec::new(), None, None);
+        (self.names, self.asking) = (Vec::new(), None);
+        (self.file, self.lines) = (None, None);
     }
 
     /// All but the names, that is, what leaves out commits between others.
     pub(crate) fn clear_gaps(&mut self, cx: &mut gpui::App) {
-        self.file = None;
+        (self.file, self.lines) = (None, None);
         for (editor, _) in self.boxes.iter().flatten() {
             clear(editor, cx);
         }
@@ -115,15 +120,20 @@ impl CommitsTab {
 
     /// Not only the commits of a file.
     pub(crate) fn limit_to_no_file(&mut self, cx: &mut Context<Self>) {
-        self.limits.file = None;
+        (self.limits.file, self.limits.lines) = (None, None);
         self.limit(cx);
     }
 
-    /// Only the commits that changed a file.
-    pub(crate) fn limit_to_file(&mut self, file: String, cx: &mut Context<Self>) {
+    /// Only the commits that changed a file, or some lines of it.
+    pub(crate) fn limit_to_file(
+        &mut self,
+        file: String,
+        lines: Option<Range<u32>>,
+        cx: &mut Context<Self>,
+    ) {
         self.limits.forget_repository();
         self.limits.clear_gaps(cx);
-        self.limits.file = Some(file);
+        (self.limits.file, self.limits.lines) = (Some(file), lines);
         self.limit(cx);
     }
 
@@ -290,11 +300,19 @@ impl CommitsTab {
         }
         if let Some(file) = &self.limits.file {
             // Its name says more than the folders it is in.
-            let name = file.rsplit('/').next().unwrap_or(file).to_owned();
+            let mut name = file.rsplit('/').next().unwrap_or(file).to_owned();
+            match &self.limits.lines {
+                Some(lines) if lines.len() > 1 => {
+                    let _ = write!(name, ", lines {} to {}", lines.start + 1, lines.end);
+                }
+                Some(lines) => {
+                    let _ = write!(name, ", line {}", lines.start + 1);
+                }
+                None => {}
+            }
             let chip = chip("history-file".into(), name, file);
             chips.push(chip.on_click(cx.listener(|this, _, _, cx| {
-                this.limits.file = None;
-                this.limit(cx);
+                this.limit_to_no_file(cx);
             })));
         }
         let branch = xm_theme::button(false, cx)

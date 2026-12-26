@@ -1108,6 +1108,7 @@ enum Request {
         repository: RepositoryId,
         action: String,
         target: HistoryTarget,
+        file: Option<String>,
     },
     ReadFileVersion {
         plugin_id: String,
@@ -1723,6 +1724,7 @@ impl PluginRuntime {
         repository: RepositoryId,
         action: String,
         target: HistoryTarget,
+        file: Option<String>,
     ) {
         let _ = self.requests.send(Request::RunHistoryAction {
             plugin_id: plugin_id.into(),
@@ -1730,6 +1732,7 @@ impl PluginRuntime {
             repository,
             action,
             target,
+            file,
         });
     }
 
@@ -2348,9 +2351,11 @@ impl Plugins {
                 repository,
                 action,
                 target,
+                file,
             } => {
                 let asked = |plugin: &mut Plugin| {
-                    plugin.run_history_action(run, repository, &action, &target);
+                    let file = file.as_deref();
+                    plugin.run_history_action(run, repository, &action, &target, file);
                     Ok(())
                 };
                 if let Err(error) = self.call(&plugin_id, asked) {

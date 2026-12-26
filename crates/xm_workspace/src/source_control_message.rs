@@ -444,6 +444,7 @@ mod tests {
                 names: Vec::new(),
                 opens: false,
                 when_offered,
+                of_file: false,
             };
             let actions = vec![
                 action("pull", "Pull", ActionOn::Repository, false),
@@ -686,6 +687,7 @@ mod tests {
                 names: Vec::new(),
                 opens: false,
                 when_offered: false,
+                of_file: false,
             };
             let model = cx.global_mut::<SourceControl>();
             model.set_actions("acme", vec![commit]);

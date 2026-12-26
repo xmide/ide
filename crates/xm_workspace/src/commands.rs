@@ -91,6 +91,10 @@ impl Workspace {
         let history = self.file_at_hand_with_history(cx).is_some();
         let show: Act = |it, w, cx| it.show_history_of_file_at_hand(w, cx);
         let root = on::<ShowFileHistory>(root, history, show, cx);
+        let its = self.active_text_file(cx);
+        let history = its.is_some_and(|(path, _)| self.file_with_history(&path, cx).is_some());
+        let show: Act = |it, w, cx| it.show_history_of_lines(w, cx);
+        let root = on::<ShowLineHistory>(root, history, show, cx);
         let compared = self.active_text_file(cx).is_some();
         let compare: Act = |it, w, cx| it.compare_with_saved(w, cx);
         let root = on::<CompareWithSaved>(root, compared, compare, cx);

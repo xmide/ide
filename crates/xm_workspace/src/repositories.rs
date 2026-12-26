@@ -94,6 +94,8 @@ pub enum SourceControlRequest {
         repository: RepositoryId,
         action: String,
         target: HistoryTarget,
+        /// The one whose history is shown, if it is that of a file.
+        file: Option<String>,
     },
     /// What a file is in a version the provider named: `path` is from the folder of the
     /// repository, with `/`. To be answered with

@@ -26921,7 +26921,14 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
                 repository,
                 action,
                 target,
-            } => format!("run {} {action} in {} on {target:?}", run.0, repository.0),
+                file,
+            } => {
+                let of = file.map_or_else(String::new, |it| format!(" for {it}"));
+                format!(
+                    "run {} {action} in {} on {target:?}{of}",
+                    run.0, repository.0
+                )
+            }
             crate::SourceControlRequest::ReadVersion {
                 request,
                 repository,
@@ -26949,6 +26956,7 @@ pub(crate) fn deck_provider(owner: &str, base: &std::path::Path, cx: &mut gpui::
                 ] {
                     limits.extend(limit.map(|it| format!(" {name} {it:?}")));
                 }
+                limits.extend(query.lines.map(|it| format!(" lines {it:?}")));
                 if !query.names.is_empty() {
                     limits.push_str(&format!(" from {:?}", query.names));
                 }
@@ -32476,6 +32484,7 @@ fn what_a_provider_can_do_is_on_the_rows_and_is_told_for_all_that_are_chosen(
             names: Vec::new(),
             opens: false,
             when_offered: id == "abort",
+            of_file: false,
         };
         let actions = vec![
             action("stage", ActionOn::Files, &["changes", "new"], true),

@@ -174,6 +174,7 @@ mod tests {
                 names: Vec::new(),
                 opens: false,
                 when_offered: false,
+                of_file: false,
             };
             cx.global_mut::<SourceControl>()
                 .set_actions("acme", vec![commit]);

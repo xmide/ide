@@ -2190,9 +2190,11 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
                 repository,
                 action,
                 target,
+                file,
             } => {
                 let target = convert::history_target(target);
-                runtime.run_history_action(&plugin_id, run.0, repository.0, action, target);
+                let (run, repository) = (run.0, repository.0);
+                runtime.run_history_action(&plugin_id, run, repository, action, target, file);
             }
             SourceControlRequest::ReadVersion {
                 request,

@@ -208,6 +208,8 @@
 //! button = "plus"              # optional: it has a button on the row too, with this icon,
 //!                              # one of the IDE's; a row has at most 4
 //! when_offered = false         # true: only while the plugin says that it can be done
+//! of_file = false              # true, for a "commit" or "commits": only in the history of a
+//!                              # file, which the plugin is told (decision-119)
 //!
 //! [[contributes.problems]]     # optional, any number: how a program of some projects writes
 //!                              # a problem in its output, for the IDE to list it when it is
@@ -930,6 +932,8 @@ pub struct ScmAction {
     pub button: Option<String>,
     /// Only while the plugin says so (`offers` of `scm.set-repository`).
     pub when_offered: bool,
+    /// Only in the history of a file.
+    pub of_file: bool,
 }
 
 impl ScmContribution {
@@ -1638,6 +1642,8 @@ struct RawScmAction {
     button: Option<String>,
     #[serde(default)]
     when_offered: bool,
+    #[serde(default)]
+    of_file: bool,
 }
 
 /// The most buttons a row has for the actions of a provider.
@@ -1694,6 +1700,10 @@ fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, Manif
             let message = "only an action on a commit or two, or an item, opens what it is on";
             return Err(invalid(field("opens"), message));
         }
+        if !is_commit && raw.of_file {
+            let message = "only an action on a commit or two is for the history of a file";
+            return Err(invalid(field("of_file"), message));
+        }
         let of_a_row = of_files || of_item || raw.on == ScmActionOn::Repository;
         if !of_a_row && raw.button.is_some() {
             let message =
@@ -1715,6 +1725,7 @@ fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, Manif
             opens: raw.opens,
             button: raw.button,
             when_offered: raw.when_offered,
+            of_file: raw.of_file,
         });
     }
     // Those of a row: of each group that is named, and of any other.
@@ -4304,7 +4315,7 @@ name = "Debug"
             "id = \"stage\"\non = \"upstream\"",
             "id = \"stage\"\non = \"lines\"\ngroups = [\"changes\"]",
             "id = \"stage\"\non = \"commit\"\nopens = true",
-            "id = \"stage\"\non = \"commits\"",
+            "id = \"stage\"\non = \"commits\"\nof_file = true",
             "id = \"stage\"\non = \"name\"\nnames = [\"current-branch\", \"tag\"]",
             "id = \"stage\"\non = \"item\"\nopens = true\ngroups = [\"piles\"]\nbutton = \"plus\"",
         ]);
@@ -4318,6 +4329,7 @@ name = "Debug"
             opens: false,
             button: Some("plus".into()),
             when_offered: false,
+            of_file: false,
         };
         assert_eq!(actions[0], stage);
         assert_eq!(actions[1].on, ScmActionOn::Group);
@@ -4330,6 +4342,7 @@ name = "Debug"
         assert_eq!(actions[7].on, ScmActionOn::Commit);
         assert!(actions[7].opens && !actions[8].opens);
         assert_eq!(actions[8].on, ScmActionOn::Commits);
+        assert!(actions[8].of_file && !actions[7].of_file);
         assert_eq!(actions[9].on, ScmActionOn::Name);
         assert_eq!(actions[9].names, [ScmName::CurrentBranch, ScmName::Tag]);
         assert_eq!(actions[10].on, ScmActionOn::Item);
@@ -4341,6 +4354,8 @@ name = "Debug"
         };
         let stage = "id = \"stage\"\non = \"file\"";
         assert_eq!(wrong(&[stage, stage]), "contributes.scm.actions[1].id");
+        let of_file = "id = \"pull\"\non = \"name\"\nof_file = true";
+        assert_eq!(wrong(&[of_file]), "contributes.scm.actions[0].of_file");
         let of_group = "id = \"pull\"\non = \"repository\"\ngroups = [\"changes\"]";
         assert_eq!(wrong(&[of_group]), "contributes.scm.actions[0].groups");
         let names = "id = \"pull\"\non = \"commit\"\nnames = [\"tag\"]";

@@ -9,7 +9,8 @@ pub struct HistoryQuery {
     pub names: Vec<String>,
     /// Those that changed this file: from the folder of the repository, with `/`.
     pub file: Option<String>,
-    /// Those that changed these lines of the file, as it is at the head.
+    /// Those that changed these lines of the file, as it is in the base of the repository, or at
+    /// the head without one.
     pub lines: Option<Range<u32>>,
     /// Those by an author with this in the name or the address.
     pub author: Option<String>,

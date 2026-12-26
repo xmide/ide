@@ -1534,10 +1534,12 @@ echo "${#name} and ${#word}""#;
         repository: RepositoryId,
         action: String,
         target: HistoryTarget,
+        file: Option<String>,
     ) {
+        let of = file.map_or_else(String::new, |it| format!(" for {it}"));
         guest::log(
             LogLevel::Debug,
-            &format!("{action} in {repository}: {target:?}"),
+            &format!("{action} in {repository}: {target:?}{of}"),
         );
         match (action.as_str(), target) {
             ("show" | "compare", HistoryTarget::Commits(games)) => {

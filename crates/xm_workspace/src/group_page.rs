@@ -559,6 +559,7 @@ mod tests {
                 names: Vec::new(),
                 opens: false,
                 when_offered: false,
+                of_file: false,
             };
             let all = cx.global_mut::<SourceControl>();
             all.set_actions("acme", vec![action]);

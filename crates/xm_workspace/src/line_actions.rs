@@ -305,6 +305,7 @@ mod tests {
             names: Vec::new(),
             opens: false,
             when_offered,
+            of_file: false,
         }
     }
 

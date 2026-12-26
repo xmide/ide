@@ -437,6 +437,8 @@ actions!(
         /// The commits that changed the file of the active tab or, in the Explorer, the selected
         /// one.
         ShowFileHistory,
+        /// The commits that changed the selected lines of the active file, or that of the cursor.
+        ShowLineHistory,
         /// What was changed in the active file since it was saved, side by side.
         CompareWithSaved,
         /// Shows the two texts that a tab compares in one column, or side by side.
@@ -689,6 +691,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_file_history",
         "Show History of File",
         ShowFileHistory,
+    )?;
+    registry.register(
+        "workspace.show_line_history",
+        "Show History of Selected Lines",
+        ShowLineHistory,
     )?;
     registry.register(
         "workspace.compare_with_saved",

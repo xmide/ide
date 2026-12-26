@@ -70,6 +70,8 @@ pub struct ProviderAction {
     /// Only while the provider says so, in what it says of the repository
     /// (`RepositoryInfo::offers`).
     pub when_offered: bool,
+    /// For one on commits: only in the history of a file, which the provider is told.
+    pub of_file: bool,
 }
 
 /// Names an action that is running: one time it was chosen.
@@ -112,6 +114,8 @@ pub enum HistoryTarget {
 pub(crate) struct RunHistoryAction {
     pub(crate) id: SharedString,
     pub(crate) target: HistoryTarget,
+    /// The file whose history it was chosen in, if it is that of one.
+    pub(crate) file: Option<String>,
 }
 
 pub(crate) struct Running {
@@ -126,8 +130,8 @@ pub(crate) struct Running {
     to_lines: bool,
     /// It is done to whole groups.
     to_groups: bool,
-    /// What of the history it is done to, if it is.
-    on_history: Option<HistoryTarget>,
+    /// What of the history it is done to, if it is, and in that of which file.
+    on_history: Option<(HistoryTarget, Option<String>)>,
     /// The list and the items that it is done to, if it is.
     on_items: Option<(String, Vec<String>)>,
     /// It has run for long enough to be said.
@@ -193,13 +197,15 @@ impl SourceControl {
         &self,
         repository: RepositoryId,
         two: bool,
+        in_file: bool,
     ) -> impl Iterator<Item = &ProviderAction> {
         let on = if two {
             ActionOn::Commits
         } else {
             ActionOn::Commit
         };
-        self.actions_now(repository, on)
+        let actions = self.actions_now(repository, on);
+        actions.filter(move |it| in_file || !it.of_file)
     }
 
     /// What can be done now to a name that points at a commit.
@@ -641,20 +647,18 @@ pub(crate) fn run_history_action(repository: RepositoryId, asked: &RunHistoryAct
     };
     let action = all
         .actions_now(repository, on)
-        .find(|it| it.id == asked.id)
+        .find(|it| it.id == asked.id && (asked.file.is_some() || !it.of_file))
         .map(|it| (it.id.clone(), it.title.clone()));
     let its = all.repositories().get(repository);
     let Some((what, owner)) = action.zip(its.map(|it| it.owner.to_string())) else {
         return;
     };
+    let on = (asked.target.clone(), asked.file.clone());
     let is_it = |it: &Running| {
-        it.repository == repository
-            && it.id == asked.id
-            && it.on_history.as_ref() == Some(&asked.target)
+        it.repository == repository && it.id == asked.id && it.on_history.as_ref() == Some(&on)
     };
     if !all.running.all.iter().any(is_it) {
-        let of = Of::History(asked.target.clone());
-        start(repository, owner, what, of, cx);
+        start(repository, owner, what, Of::History(on.0, on.1), cx);
     }
 }
 
@@ -680,7 +684,8 @@ pub(crate) fn begin(
 enum Of {
     /// What of the changes it is done to, and what the user wrote for it.
     Changes(Vec<ActionTarget>, Option<String>),
-    History(HistoryTarget),
+    /// What of the history, and in that of which file.
+    History(HistoryTarget, Option<String>),
 }
 
 fn start(
@@ -709,7 +714,7 @@ fn start(
         to_groups: matches!(&of, Of::Changes(targets, _)
             if targets.iter().any(|it| it.files.is_empty() && it.items.is_empty())),
         on_history: match &of {
-            Of::History(target) => Some(target.clone()),
+            Of::History(target, file) => Some((target.clone(), file.clone())),
             Of::Changes(..) => None,
         },
         on_items: match &of {
@@ -717,7 +722,7 @@ fn start(
                 .first()
                 .filter(|it| !it.items.is_empty())
                 .map(|it| (it.group.clone(), it.items.clone())),
-            Of::History(_) => None,
+            Of::History(..) => None,
         },
         is_shown: false,
     });
@@ -730,11 +735,12 @@ fn start(
             targets,
             message,
         },
-        Of::History(target) => SourceControlRequest::ActOnHistory {
+        Of::History(target, file) => SourceControlRequest::ActOnHistory {
             run,
             repository,
             action,
             target,
+            file,
         },
     };
     ask(request, cx);
@@ -777,6 +783,7 @@ mod tests {
             names: Vec::new(),
             opens: false,
             when_offered,
+            of_file: false,
         };
         cx.update(|_, cx| {
             let actions = vec![
@@ -891,6 +898,7 @@ mod tests {
             names: Vec::new(),
             opens,
             when_offered: false,
+            of_file: false,
         };
         let asked = cx.update(|_, cx| {
             let panels = cx.global_mut::<crate::SidePanelRegistry>();

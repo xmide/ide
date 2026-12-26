@@ -21,10 +21,15 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::changed_lines::path_inside;
 use crate::custom_editors::CustomEditorView;
+use crate::files::in_open_window;
 use crate::history_limits::Limits;
 use crate::icon_button::row_button;
+use crate::line_actions::selected_lines;
 use crate::source_control_actions::{HistoryTarget, RunHistoryAction, run_history_action};
-use crate::{ContextMenu, ContextMenuItem, History, HistoryEvent, SourceControl, Workspace};
+use crate::{
+    ContextMenu, ContextMenuItem, History, HistoryEvent, Notification, NotificationLevel,
+    SourceControl, Workspace, notify,
+};
 
 const ROW_HEIGHT: Pixels = px(26.0);
 /// How high the part is that says all of a commit.
@@ -292,11 +297,19 @@ impl CommitsTab {
         both.into_iter().map(|(_, id)| id.clone()).collect()
     }
 
+    /// The file whose history is shown, if it is that of one.
+    fn file(&self, cx: &App) -> Option<String> {
+        let history = self.shown_history()?.read(cx);
+        history.file().map(str::to_owned)
+    }
+
     /// The first thing that can be done to what is chosen that shows what that changed.
     fn opening(&self, cx: &App) -> Option<(SharedString, SharedString)> {
         let count = self.chosen_commits().len();
         let id = self.repository(cx).filter(|_| count > 0)?.id;
-        let mut actions = cx.global::<SourceControl>().commit_actions(id, count > 1);
+        let mut actions =
+            cx.global::<SourceControl>()
+                .commit_actions(id, count > 1, self.file(cx).is_some());
         let action = actions.find(|it| it.opens)?;
         Some((action.id.clone(), action.title.clone()))
     }
@@ -306,7 +319,9 @@ impl CommitsTab {
         let Some(id) = self.repository(cx).map(|it| it.id) else {
             return Vec::new();
         };
-        let actions = cx.global::<SourceControl>().commit_actions(id, two);
+        let in_file = self.file(cx).is_some();
+        let all = cx.global::<SourceControl>();
+        let actions = all.commit_actions(id, two, in_file);
         actions
             .map(|it| (it.id.clone(), it.title.clone()))
             .collect()
@@ -322,7 +337,8 @@ impl CommitsTab {
     fn open(&mut self, cx: &mut Context<Self>) {
         if let Some((id, _)) = self.opening(cx) {
             let target = HistoryTarget::Commits(self.chosen_commits());
-            self.run(&RunHistoryAction { id, target }, cx);
+            let file = self.file(cx);
+            self.run(&RunHistoryAction { id, target, file }, cx);
         }
     }
 
@@ -332,7 +348,8 @@ impl CommitsTab {
         let actions = self.actions_on_commits(ids.len() > 1, cx).into_iter();
         let items = actions.map(|(id, title)| {
             let target = HistoryTarget::Commits(ids.clone());
-            ContextMenuItem::new(title, RunHistoryAction { id, target })
+            let file = self.file(cx);
+            ContextMenuItem::new(title, RunHistoryAction { id, target, file })
         });
         let mut items: Vec<_> = items.collect();
         let commit = self.chosen.as_ref().and_then(|it| self.commit(it.1?, cx));
@@ -360,7 +377,8 @@ impl CommitsTab {
             let all = cx.global::<SourceControl>();
             items.extend(all.name_actions(repository, name).map(|it| {
                 let (id, target) = (it.id.clone(), HistoryTarget::Name(name.id.clone()));
-                ContextMenuItem::new(it.title.clone(), RunHistoryAction { id, target })
+                let file = None;
+                ContextMenuItem::new(it.title.clone(), RunHistoryAction { id, target, file })
             }));
         }
         items.push(ContextMenuItem::new(
@@ -1041,16 +1059,58 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some((of, file)) = self.file_at_hand_with_history(cx) {
-            self.show_commits(of, Some(file), window, cx);
+            self.show_commits(of, Some((file, None)), window, cx);
         }
     }
 
+    /// Show History of Selected Lines, or of that of the cursor. Of several selections it is that
+    /// of the first.
+    pub(crate) fn show_history_of_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, document)) = self.active_text_file(cx) else {
+            return;
+        };
+        let Some((of, file)) = self.file_with_history(&path, cx) else {
+            return;
+        };
+        let Some(editor) = self.active_editor(cx) else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let selected = selected_lines(editor).into_iter().next();
+        let lines = selected.unwrap_or_else(|| {
+            let at = editor.buffer().clip_offset(editor.selection().head());
+            let line = editor.buffer().offset_to_point(at).unwrap_or_default().line;
+            line..line + 1
+        });
+        let found = self.lines_in_base(&path, &document, lines, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            in_open_window(&this, cx, |this, window, cx| {
+                let (level, text) = match found {
+                    Ok(Some(lines)) => {
+                        return this.show_commits(of, Some((file, Some(lines))), window, cx);
+                    }
+                    Ok(None) => {
+                        let text = "These lines are not in a version yet: they have no history.";
+                        (NotificationLevel::Info, text.to_owned())
+                    }
+                    Err(error) => {
+                        let text = format!("The last version of the file cannot be read: {error}");
+                        (NotificationLevel::Error, text)
+                    }
+                };
+                notify(Notification::new(level, "History", text), cx);
+            });
+        })
+        .detach();
+    }
+
     /// Goes to the tab with the history of a repository, which is one for all of them; with
-    /// `file`, only what changed it.
+    /// `file`, only what changed it, or these lines of it.
     pub(crate) fn show_commits(
         &mut self,
         of: (Arc<str>, PathBuf),
-        file: Option<String>,
+        file: Option<(String, Option<Range<u32>>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1059,7 +1119,7 @@ impl Workspace {
             tab.update(cx, |tab, cx| {
                 tab.show(of.0, of.1, cx);
                 match file {
-                    Some(file) => tab.limit_to_file(file, cx),
+                    Some((file, lines)) => tab.limit_to_file(file, lines, cx),
                     None => tab.limit_to_no_file(cx),
                 }
             });
@@ -1067,8 +1127,8 @@ impl Workspace {
         }
         let this = cx.weak_entity();
         let tab = cx.new(|cx| CommitsTab::new(this, of, cx));
-        if let Some(file) = file {
-            tab.update(cx, |tab, cx| tab.limit_to_file(file, cx));
+        if let Some((file, lines)) = file {
+            tab.update(cx, |tab, cx| tab.limit_to_file(file, lines, cx));
         }
         self.commits_tab = Some(tab.downgrade());
         self.open_view_tab("History", CustomEditorView::new(tab, cx), window, cx);
@@ -1305,6 +1365,7 @@ mod tests {
                 opens: matches!(*id, "abort" | "show" | "compare"),
                 button: None,
                 when_offered: *id == "abort",
+                of_file: false,
             };
             let actions = actions.iter().map(action).collect();
             cx.update(|_, cx| {
@@ -1524,7 +1585,7 @@ mod tests {
             assert!(it.file_with_history(&file, cx).is_none());
             let file = file.parent().unwrap().with_file_name("b.card");
             let (of, file) = it.file_with_history(&file, cx).unwrap();
-            it.show_commits(of, Some(file), window, cx);
+            it.show_commits(of, Some((file, None)), window, cx);
         });
         give(r#"in 1: 500 file "b.card""#, line(5, 1), None, &asked, cx);
         cx.dispatch_action(crate::ShowRepositoryHistory);
@@ -1566,6 +1627,46 @@ mod tests {
         asked.take();
         cx.dispatch_action(crate::ShowFileHistory);
         give(r#"in 1: 500 file "ñ.card""#, line(5, 1), None, &asked, cx);
+        // What is done to a commit there is told the file, and there is more to do.
+        let action = |id: &str, of_file| ProviderAction {
+            id: id.to_owned().into(),
+            title: id.to_owned().into(),
+            on: ActionOn::Commit,
+            groups: Vec::new(),
+            names: Vec::new(),
+            opens: true,
+            button: None,
+            when_offered: false,
+            of_file,
+        };
+        cx.update(|_, cx| {
+            let actions = vec![action("show-file", true), action("show", false)];
+            cx.global_mut::<SourceControl>()
+                .set_actions("acme", actions);
+        });
+        press("commit-0", 2, cx);
+        let of = r#"run 1 show-file in 1 on Commits(["c5"]) for ñ.card"#;
+        assert_eq!(asked.take(), [of]);
+
+        // Of the lines that are selected, or that of the cursor.
+        let file = file.with_file_name("lines.card");
+        std::fs::write(&file, "a\nb\nc\nd\n").unwrap();
+        workspace.update_in(cx, |it, window, cx| it.open_file(&file, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down shift-down shift-down");
+        cx.dispatch_action(crate::ShowLineHistory);
+        let of = r#"in 1: 500 file "lines.card" lines 1..3"#;
+        give(of, line(5, 1), None, &asked, cx);
+        // Until others take their place, those that are there are of the file.
+        press("history-file", 1, cx);
+        let of_all = asked.take();
+        press("commit-0", 2, cx);
+        let of = r#"run 2 show-file in 1 on Commits(["c5"]) for lines.card"#;
+        assert_eq!(asked.take(), [of]);
+        asked.borrow_mut().extend(of_all);
+        give("in 1: 500", line(5, 3), None, &asked, cx);
+        press("commit-0", 2, cx);
+        assert_eq!(asked.take(), [r#"run 3 show in 1 on Commits(["c5"])"#]);
     }
 
     #[gpui::test]

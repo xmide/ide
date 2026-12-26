@@ -365,7 +365,10 @@ world plugin {
     /// Asks the plugin to do one of the actions of its manifest to something of the history of a
     /// repository (`on` is `commit`, `commits` or `name`). It ends as the others do, with
     /// `finish-action`. To show what the commits changed, `show-changes` is called before that.
-    export run-history-action: func(run: action-run, repository: repository-id, action: string, target: history-target);
+    /// If the user looks at the history of one file, `file` is that file, as in the
+    /// `history-query` that the commits were read with: what is done is then about it.
+    /// It is `none` for an action on a name.
+    export run-history-action: func(run: action-run, repository: repository-id, action: string, target: history-target, file: option<string>);
 
     /// Asks the plugin what a file of a repository is in one of its versions: `version` is the
     /// id of one it named there, and `path` is from the folder of the repository, with `/`.

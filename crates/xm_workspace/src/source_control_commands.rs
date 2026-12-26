@@ -334,6 +334,7 @@ mod tests {
             names: Vec::new(),
             opens: false,
             when_offered,
+            of_file: false,
         };
         cx.update(|_, cx| {
             let actions = vec![

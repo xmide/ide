@@ -2575,6 +2575,7 @@ impl Plugin {
         repository: RepositoryId,
         action: &str,
         target: &scm::HistoryTarget,
+        file: Option<&str>,
     ) {
         let state = self.store.data_mut();
         state.action_runs.insert(run);
@@ -2582,7 +2583,7 @@ impl Plugin {
             return state.end_action(run, None);
         }
         let begun = self.call(|exports, store| {
-            exports.call_run_history_action(store, run, repository, action, target)
+            exports.call_run_history_action(store, run, repository, action, target, file)
         });
         // As there.
         if let Err(error) = begun {
