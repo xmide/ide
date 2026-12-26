@@ -7,8 +7,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use xm_agents::{
-    Role, RoleFile, RoleFolder, RoleFormat, RoleId, RoleList, RoleRemoval, RoleRules, RoleValue,
-    RoleWriteError,
+    Role, RoleFile, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval,
+    RoleRules, RoleStart, RoleValue, RoleWriteError,
 };
 
 const CLAUDE: &str = include_str!("roles/claude.md");
@@ -78,6 +78,7 @@ fn rules(id: RoleId, ending: &str) -> RoleRules {
         id,
         name_key: Some("name".into()),
         instructions_key: is_toml.then(|| "developer_instructions".into()),
+        keys: RoleKeys::default(),
         new: vec![("mode".into(), "subagent".into())],
         path_separator: "/".into(),
         endings: vec![ending.into(), ".md".into()],
@@ -536,4 +537,158 @@ fn a_role_is_removed_as_was_said_and_a_link_without_what_it_leads_to() {
         .unwrap();
     assert_eq!(disk.names("home/.one/agents"), ["c.md"]);
     assert_eq!(disk.read("out/d.md"), "d");
+}
+
+#[test]
+fn what_a_form_asks_for_is_shown_and_then_done_as_it_was_shown() {
+    let disk = Disk::new("plan");
+    let at = "site/.one/agents";
+    let model = |to: &str| [("model".to_owned(), Some(text(to)))];
+    let rules = rules(RoleId::Name, ".md");
+    let [_, site] = disk.look(&rules);
+    let start = RoleStart::New(site.clone());
+    let done = rules.plan(start.clone(), None, &[], None);
+    assert!(matches!(done, Err(RoleWriteError::Name(_))), "{done:?}");
+    // What has no value is not written.
+    let fields = [model("fast").as_slice(), &[("tools".into(), None)]].concat();
+    let plan = rules.plan(start, Some("qa"), &fields, Some("Do it.\n"));
+    let plan: RolePlan = plan.unwrap();
+    assert_eq!(plan.path(), disk.at("site/.one/agents/qa.md"));
+    assert_eq!((plan.before(), plan.is_same()), (None, false));
+    assert!(!plan.path().exists());
+    assert_eq!(rules.carry_out(&plan).unwrap(), plan.path());
+    let new = "---\nname: qa\nmodel: fast\nmode: subagent\n---\nDo it.\n";
+    assert_eq!(disk.read(&format!("{at}/qa.md")), new);
+    let again = rules.carry_out(&plan);
+    assert_eq!(again, Err(RoleWriteError::Taken(plan.path().into())));
+
+    // A copy has all that the form does not know, and never the name of the first.
+    disk.write(&format!("{at}/schema.md"), CLAUDE);
+    let [_, site] = disk.look(&rules);
+    let its = role(&site, "schema.md").clone();
+    let file = its.file.clone().unwrap();
+    let copy = RoleStart::Copy(site.clone(), file.clone());
+    assert!(rules.plan(copy.clone(), Some("../a"), &[], None).is_err());
+    let plan = rules.plan(copy, Some("other"), &[], None).unwrap();
+    assert_eq!(plan.before(), None);
+    rules.carry_out(&plan).unwrap();
+    let renamed = CLAUDE.replace("name: schema-reviewer", "name: other");
+    assert_eq!(disk.read(&format!("{at}/other.md")), renamed);
+
+    // One that is there: its name in its key, and what cannot be changed is said by its key.
+    let kept = RoleStart::Kept(site, its);
+    let same = rules.plan(kept.clone(), None, &[], Some(file.body().unwrap()));
+    assert!(same.unwrap().is_same());
+    let hooks = [("hooks".to_owned(), None)];
+    match rules.plan(kept.clone(), None, &hooks, None) {
+        Err(RoleWriteError::ByHand(why)) => assert!(why.starts_with("hooks: "), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let plan = rules.plan(kept, Some("new"), &model("fast"), None).unwrap();
+    assert_eq!(plan.before(), Some((CLAUDE, None)));
+    disk.write(&format!("{at}/schema.md"), "---\nname: mine\n---\n");
+    assert_eq!(rules.carry_out(&plan), Err(RoleWriteError::Changed));
+    disk.write(&format!("{at}/schema.md"), CLAUDE);
+    rules.carry_out(&plan).unwrap();
+    assert_eq!(disk.read(&format!("{at}/schema.md")), plan.file().text());
+    assert!(plan.file().text().contains("name: new\n"));
+}
+
+#[test]
+fn a_file_gets_its_new_name_before_it_is_changed() {
+    let disk = Disk::new("plan-named");
+    let at = "site/.one/agents/team";
+    let rules = rules(RoleId::Path, ".agent.md");
+    let old = "---\nname: shown\n---\nDo it.\n";
+    disk.write(&format!("{at}/a.agent.md"), old);
+    disk.write(&format!("{at}/b.agent.md"), old);
+    let [_, site] = disk.look(&rules);
+    let its = role(&site, "a.agent.md").clone();
+    assert_eq!(rules.stem(&its.path), "a");
+    let kept = RoleStart::Kept(site, its);
+    let plan = |name: &str| rules.plan(kept.clone(), Some(name), &[], Some("Now.\n"));
+    assert!(plan("x/y").is_err());
+    let taken = plan("b").unwrap();
+    let done = rules.carry_out(&taken);
+    assert!(matches!(done, Err(RoleWriteError::Taken(_))), "{done:?}");
+    assert_eq!(disk.read(&format!("{at}/a.agent.md")), old);
+    let plan = plan("c").unwrap();
+    let from = disk.at(&format!("{at}/a.agent.md"));
+    assert_eq!(plan.before(), Some((old, Some(&*from))));
+    let path = rules.carry_out(&plan).unwrap();
+    assert_eq!(path, disk.at(&format!("{at}/c.agent.md")));
+    assert_eq!(disk.names(at), ["b.agent.md", "c.agent.md"]);
+    let now = "---\nname: shown\n---\nNow.\n";
+    assert_eq!(disk.read(&format!("{at}/c.agent.md")), now);
+}
+
+#[test]
+fn what_was_not_shown_is_not_written() {
+    let disk = Disk::new("plan-others");
+    let at = "site/.one/agents";
+    let mut rules = rules(RoleId::Path, ".md");
+    disk.write(&format!("{at}/a.md"), "one");
+    disk.write("out/real.md", "far");
+    symlink(disk.at("out/real.md"), disk.at("home/link.md")).unwrap();
+    fs::create_dir_all(disk.at("home/.one/agents")).unwrap();
+    fs::rename(disk.at("home/link.md"), disk.at("home/.one/agents/link.md")).unwrap();
+    let [home, site] = disk.look(&rules);
+    let kept = |folder: &RoleFolder, name: &str| {
+        RoleStart::Kept(folder.clone(), role(folder, name).clone())
+    };
+    let its = kept(&site, "a.md");
+    let mode = |path: &str, mode: u32| {
+        fs::set_permissions(disk.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    // One that cannot be written does not get its name either, but gets it if that is all.
+    let both = rules
+        .plan(its.clone(), Some("b"), &[], Some("two"))
+        .unwrap();
+    let name = rules.plan(its.clone(), Some("b"), &[], None).unwrap();
+    mode(&format!("{at}/a.md"), 0o444);
+    assert!(matches!(
+        rules.carry_out(&both),
+        Err(RoleWriteError::Failed(_))
+    ));
+    assert_eq!(disk.names(at), ["a.md"]);
+    assert_eq!(rules.carry_out(&name), Ok(disk.at(&format!("{at}/b.md"))));
+    fs::rename(
+        disk.at(&format!("{at}/b.md")),
+        disk.at(&format!("{at}/a.md")),
+    )
+    .unwrap();
+    mode(&format!("{at}/a.md"), 0o644);
+
+    // Where only the disk can tell, it is said what was done.
+    let far = rules.plan(kept(&home, "link.md"), Some("new"), &[], Some("two"));
+    mode("out", 0o555);
+    let done = rules.carry_out(&far.unwrap());
+    mode("out", 0o755);
+    let new = disk.at("home/.one/agents/new.md");
+    match &done {
+        Err(error @ RoleWriteError::Renamed(path, _)) => {
+            assert_eq!(*path, new);
+            assert!(error.to_string().starts_with("has its new name"), "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read_to_string(new).unwrap(), "far");
+
+    // The plugin says something else by now: it would be another file.
+    let new = rules.plan(RoleStart::New(site.clone()), Some("c"), &[], None);
+    let new = new.unwrap();
+    rules.endings.insert(0, ".agent.md".into());
+    assert_eq!(rules.carry_out(&new), Err(RoleWriteError::Changed));
+    rules.id = RoleId::Name;
+    assert_eq!(rules.carry_out(&name), Err(RoleWriteError::Changed));
+    assert_eq!(disk.names(at), ["a.md"]);
+
+    // A name in a key is looked at too.
+    disk.write(&format!("{at}/a.md"), "---\nname: a\n---\n");
+    let named = kept(&disk.look(&rules)[1], "a.md");
+    for name in ["", " a", "a\u{200b}"] {
+        let done = rules.plan(named.clone(), Some(name), &[], None);
+        assert!(matches!(done, Err(RoleWriteError::Name(_))), "{name:?}");
+    }
 }

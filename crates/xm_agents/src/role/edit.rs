@@ -88,9 +88,9 @@ impl RoleFile {
                 let at = place.ok_or_else(|| by_hand("its place in the file is not sure"))?;
                 match value {
                     Some(value) => {
-                        let written = self.instead(field, &at, value)?;
+                        let (written, end) = self.instead(field, &at, value)?;
                         let before = before_value(&self.text[..at.start], &written);
-                        format!("{before}{written}{}", &self.text[at.end..])
+                        format!("{before}{written}{}", &self.text[end..])
                     }
                     None => self.without(field, &at)?,
                 }
@@ -187,15 +187,17 @@ impl RoleFile {
         Ok(format!("{}{}", &text[..start], &text[end..]))
     }
 
-    /// What is written for `value` in the place `at` of that of `field`, as that was written. What
-    /// is asked for is changed if names in a list go where they are in one text.
+    /// What is written for `value` in the place `at` of that of `field`, as that was written, and
+    /// where what it replaces ends: after the comment beside the last name, if others come after
+    /// that. What is asked for is changed if names in a list go where they are in one text.
     fn instead(
         &self,
         field: &RoleField,
         at: &Range<usize>,
         value: &mut RoleValue,
-    ) -> Result<String, RoleWriteError> {
+    ) -> Result<(String, usize), RoleWriteError> {
         let (format, text) = (self.format(), &self.text[at.clone()]);
+        let in_place = |written: String| (written, at.end);
         let lost = || by_hand("it has comments, which would be lost or be beside something else");
         let RoleValue::List(old) = &field.value else {
             if let (RoleValue::List(new), RoleValue::Text(_)) = (&*value, &field.value)
@@ -205,7 +207,7 @@ impl RoleFile {
             }
             return match has_comment(&field.value, text, format) {
                 true => Err(lost()),
-                false => written(value, text, format),
+                false => written(value, text, format).map(in_place),
             };
         };
         let items = &field.items;
@@ -216,7 +218,7 @@ impl RoleFile {
         let (Some(first), Some(last)) = (items.first(), items.last()) else {
             // It has nothing, or something without a place.
             return match old.is_empty() && !text.contains('#') {
-                true => written(value, "", format),
+                true => written(value, "", format).map(in_place),
                 false => Err(by_hand("its list has more than names")),
             };
         };
@@ -253,20 +255,33 @@ impl RoleFile {
         };
         let mut gone = gaps.iter().enumerate().filter(|(gap, _)| !is_kept(*gap));
         let is_first_kept = places.first() == Some(&Some(0));
-        let is_last_kept = places.last() == Some(&Some(old.len() - 1));
+        // The last name takes what is beside it along, in its line, if others come after it.
+        let its_place = places.iter().position(|it| *it == Some(old.len() - 1));
+        let is_followed = its_place.is_some_and(|it| it + 1 < places.len());
+        let line = beside.find(['\r', '\n']).unwrap_or(beside.len());
+        let (its_line, below) = beside.split_at(line);
+        let is_moved = is_followed && its_line.contains('#');
         let mut left = left.iter().zip(items);
         if gone.any(|(_, gap)| gap.contains('#'))
             || left.any(|(it, at)| {
                 it.is_some_and(|it| has_comment(it, &self.text[at.clone()], format))
             })
             || (!is_first_kept && is_above)
-            || (!is_last_kept && beside.contains('#'))
+            || (its_place.is_none() && beside.contains('#'))
+            || (is_followed && below.contains('#'))
             || (new.is_empty() && head.contains('#'))
         {
             return Err(lost());
         }
         if new.is_empty() {
-            return written(value, "", format);
+            return written(value, "", format).map(in_place);
+        }
+        let mut end = at.end;
+        let its_line = its_line.to_owned();
+        if is_moved && is_in_brackets {
+            tail = below.to_owned();
+        } else if is_moved {
+            end += line;
         }
         if format == RoleFormat::Markdown && tail.ends_with("\n]") {
             // Read all the same, but no YAML.
@@ -281,6 +296,17 @@ impl RoleFile {
                 (false, _) => format!("{}{indent}{head}", self.line_end()),
             }
         });
+        // Nothing can come after a comment in its line.
+        let next = match (is_in_brackets, gap.rfind('\n')) {
+            (false, _) => gap.clone(),
+            (true, Some(line)) => format!("{}{}", self.line_end(), &gap[line + 1..]),
+            (true, None) => {
+                let indent = &self.text[self.line_start(field.start)..field.start];
+                format!("{}{indent}  ", self.line_end())
+            }
+        };
+        let has_comma = !is_in_brackets || its_line.trim_start().starts_with(',');
+        let after_its = format!("{}{its_line}{next}", if has_comma { "" } else { "," });
         let mut all = head.to_owned();
         for (nth, value) in new.iter().enumerate() {
             all += &match places[nth] {
@@ -289,11 +315,12 @@ impl RoleFile {
             };
             all += match (places[nth], places.get(nth + 1)) {
                 (_, None) => &tail,
+                (Some(place), _) if is_moved && place == old.len() - 1 => &after_its,
                 (Some(place), Some(Some(next))) if *next == place + 1 => gaps[place],
                 _ => &gap,
             };
         }
-        Ok(all)
+        Ok((all, end))
     }
 }
 

@@ -61,7 +61,8 @@ pub use installed::{
 };
 pub use role::{
     FolderState, Role, RoleDoubt, RoleError, RoleField, RoleFile, RoleFolder, RoleFormat, RoleId,
-    RoleList, RoleRemoval, RoleRules, RoleUse, RoleValue, RoleWriteError,
+    RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules, RoleStart, RoleUse, RoleValue,
+    RoleWriteError,
 };
 pub use session::{
     Asked, Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session,

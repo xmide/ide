@@ -36,6 +36,8 @@ pub enum RoleWriteError {
     Taken(PathBuf),
     /// The file is not as it was shown: it has to be looked at again.
     Changed,
+    /// It has its new name, with this path, and is otherwise as it was. Why.
+    Renamed(PathBuf, String),
     /// The folder is on another machine, where nothing is written. Why.
     Elsewhere(String),
     Failed(String),
@@ -58,6 +60,9 @@ impl fmt::Display for RoleWriteError {
             Self::Name(why) => write!(f, "cannot have this name: {why}"),
             Self::Taken(path) => write!(f, "there is something at {} already", path.display()),
             Self::Changed => f.write_str("changed meanwhile, and was left as it is"),
+            Self::Renamed(_, why) => {
+                write!(f, "has its new name, and is otherwise as it was: {why}")
+            }
             Self::Elsewhere(why) | Self::Failed(why) => f.write_str(why),
         }
     }
@@ -146,6 +151,21 @@ impl RoleRules {
         Ok(path)
     }
 
+    /// Whether [`Self::save`] could write `now`, as far as can be known before.
+    ///
+    /// # Errors
+    /// Why not, as those of [`Self::save`].
+    pub(super) fn check_save(
+        &self,
+        folder: &RoleFolder,
+        role: &Role,
+        now: &RoleFile,
+    ) -> Result<(), RoleWriteError> {
+        let place = Place::of(folder, role, shown(folder, role)?)?;
+        self.check(now)?;
+        Ok(place.folder.check_writable(place.name())?)
+    }
+
     /// Writes `now` in the file of a role of `folder`. If it is a link, in what that leads to.
     ///
     /// # Errors
@@ -179,15 +199,10 @@ impl RoleRules {
         name: &str,
     ) -> Result<PathBuf, RoleWriteError> {
         let before = shown(folder, role)?;
-        let key = self.name_key.as_ref().filter(|key| match self.id {
-            RoleId::Name => true,
-            RoleId::Path => false,
-            RoleId::NameOrPath => is_name(before.value(key)),
-        });
-        if let Some(key) = key {
+        if let Some(key) = self.name_key_of(before) {
             check_name(name)?;
             let name = RoleValue::Text(name.into());
-            let now = before.changed(&[(key.clone(), Some(name))])?;
+            let now = before.changed(&[(key.into(), Some(name))])?;
             self.save(folder, role, &now)?;
             return Ok(role.path.clone());
         }
@@ -407,7 +422,7 @@ impl Place {
     }
 }
 
-fn is_name(value: Option<&RoleValue>) -> bool {
+pub(super) fn is_name(value: Option<&RoleValue>) -> bool {
     match value {
         Some(RoleValue::Text(name)) => !name.trim().is_empty(),
         Some(RoleValue::Other(_)) => true,
@@ -415,7 +430,7 @@ fn is_name(value: Option<&RoleValue>) -> bool {
     }
 }
 
-fn check_name(name: &str) -> Result<(), RoleWriteError> {
+pub(super) fn check_name(name: &str) -> Result<(), RoleWriteError> {
     let why = if name.trim().is_empty() {
         "it is empty"
     } else if name.trim() != name {
@@ -431,7 +446,7 @@ fn check_name(name: &str) -> Result<(), RoleWriteError> {
 }
 
 /// Whether `name` can be that of a file, on every system: a project goes from one to another.
-fn check_file_name(name: &str) -> Result<(), RoleWriteError> {
+pub(super) fn check_file_name(name: &str) -> Result<(), RoleWriteError> {
     check_name(name)?;
     let odd = name.chars().find(|it| r#"/\:*?"<>|"#.contains(*it));
     let first = name.split('.').next().unwrap_or_default().trim_end();

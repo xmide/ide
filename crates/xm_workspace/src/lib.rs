@@ -400,7 +400,7 @@ pub use user_snippets::{
 };
 pub use window_place::saved_window_place;
 // What a plugin says of the roles of its agent.
-pub use xm_agents::{RoleFormat, RoleId, RoleRules, RoleWriteError};
+pub use xm_agents::{RoleFormat, RoleId, RoleKeys, RoleRules, RoleWriteError};
 pub use xm_tests::{
     FileCoverage, RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState,
     TestSummary,

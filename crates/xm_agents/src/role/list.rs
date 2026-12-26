@@ -17,7 +17,7 @@ use std::{fs, io};
 
 use crate::platform;
 
-use super::{LONGEST, RoleError, RoleFile, RoleFormat, RoleValue};
+use super::{LONGEST, RoleError, RoleFile, RoleFormat, RoleKeys, RoleValue};
 
 /// How much is looked at in each folder: one with more is not kept for roles, and is somebody's
 /// mistake or a trap. The user's has its own, so that a project cannot use them up.
@@ -45,6 +45,8 @@ pub struct RoleRules {
     pub name_key: Option<String>,
     /// That of the instructions, in a format that has them in one.
     pub instructions_key: Option<String>,
+    /// Those of the other parts that a form has.
+    pub keys: RoleKeys,
     /// What every new file is given beside what is asked for, each a key with a text.
     pub new: Vec<(String, String)>,
     /// What joins the folders and the file in a path that is an id.

@@ -282,6 +282,7 @@ mod tests {
             id: RoleId::Name,
             name_key: Some("name".into()),
             instructions_key: None,
+            keys: xm_agents::RoleKeys::default(),
             new: Vec::new(),
             path_separator: "/".into(),
             endings: vec![".md".into()],

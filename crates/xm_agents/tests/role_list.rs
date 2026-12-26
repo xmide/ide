@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use xm_agents::{
-    FolderState, Role, RoleDoubt, RoleFolder, RoleFormat, RoleId, RoleList, RoleRules, RoleUse,
+    FolderState, Role, RoleDoubt, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RoleRules,
+    RoleUse,
 };
 
 const CLAUDE: &str = include_str!("roles/claude.md");
@@ -106,6 +107,7 @@ fn rules(folder: &str) -> RoleRules {
         id: RoleId::Name,
         name_key: Some("name".into()),
         instructions_key: None,
+        keys: RoleKeys::default(),
         new: Vec::new(),
         path_separator: "/".into(),
         endings: vec![".md".into()],

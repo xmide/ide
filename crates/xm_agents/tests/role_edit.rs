@@ -216,6 +216,24 @@ fn a_list_stays_in_the_style_it_had() {
             &["x", "y", "z"],
             "a: [\n    x, # c\n    y,\n    z\n  ]",
         ),
+        // Also beside the last one, when others come after it.
+        (
+            "a: # d\n  - x\n  - y # c\nb: 1",
+            &["x", "y", "z", "w"],
+            "a: # d\n  - x\n  - y # c\n  - z\n  - w\nb: 1",
+        ),
+        ("a:\n- 'x'  # c", &["x", "z"], "a:\n- 'x'  # c\n- 'z'"),
+        ("a:\n  - x\n  - y # c", &["y", "x"], "a:\n  - y # c\n  - x"),
+        (
+            "a: [\n    x,\n    y # c\n  ] # d",
+            &["x", "y", "z"],
+            "a: [\n    x,\n    y, # c\n    z\n  ] # d",
+        ),
+        (
+            "a: [x, y, # c\n  ]",
+            &["x", "y", "z", "w"],
+            "a: [x, y, # c\n  z, w\n  ]",
+        ),
         // But not if there are none: that could be taken for no list.
         ("a: x, y # c", &[], "a: [] # c"),
         // What is said beside the key or the bracket is of the list.
@@ -237,6 +255,11 @@ fn a_list_stays_in_the_style_it_had() {
             &["x", "y", "z"],
             "a = [\n  'x', # c\n  'y',\n  'z',\n]",
         ),
+        (
+            "a = [\n  'x',\n  'y', # c\n]",
+            &["x", "y", "z"],
+            "a = [\n  'x',\n  'y', # c\n  'z'\n]",
+        ),
         ("a = []", &["x"], "a = [\"x\"]"),
     ] {
         assert_eq!(toml(lines, "a", Some(list(names))), expected);
@@ -244,7 +267,9 @@ fn a_list_stays_in_the_style_it_had() {
     // What would be lost, or be said of another name, is left to the user.
     for (lines, names) in [
         ("a:\n  - x # c\n  - y", &["y"][..]),
-        ("a:\n  - x\n  - y # c", &["x", "y", "z"]),
+        ("a:\n  - x\n  - y # c", &["x", "z"]),
+        ("a: [\n  x\n  # c\n  ]", &["x", "y"]),
+        ("a: [\n  x # c\n  # d\n  ]", &["x", "y"]),
         ("a:\n  - x\n  # c\n  - y", &["x"]),
         ("a: [\n  x # c\n  ]", &["y"]),
         ("a: [ # c\n  x ]", &[]),
@@ -491,10 +516,13 @@ fn whatever_is_changed_the_rest_stays_byte_for_byte() {
                 let at = field.at.clone().unwrap();
                 // But for the space before a value, which can come from the line below its key.
                 let (start, end) = (file[..at.start].trim_end(), &file[at.end..]);
-                assert!(
-                    now.text().starts_with(start) && now.text().ends_with(end),
-                    "{now:?}"
-                );
+                // And for what is beside the last name of a list, if others come after it.
+                let is_list = matches!(field.value, RoleValue::List(_));
+                let below = end.find('\n').filter(|_| is_list && !end.starts_with(']'));
+                let below = below.filter(|it| end[..*it].contains('#'));
+                let is_same = now.text().ends_with(end)
+                    || below.is_some_and(|it| now.text().ends_with(&end[it..]));
+                assert!(now.text().starts_with(start) && is_same, "{now:?}");
                 check(&before, &now, &field.key, Some(value));
                 assert_eq!(marks(now.text()), marks(&file), "{now:?}");
                 let is_there = |it: &&str| !file.contains(*it) || now.text().contains(*it);
@@ -675,7 +703,7 @@ fn no_comment_is_lost_or_moved() {
         marks: 0,
         said: Vec::new(),
     };
-    let (mut written, mut refused, mut beside_quotes) = (0, 0, 0);
+    let (mut written, mut refused, mut beside_quotes, mut followed) = (0, 0, 0, 0);
     for _ in 0..12_000 {
         (made.marks, made.said) = (0, Vec::new());
         let keys = &["a", "b", "'k'", "d"][..1 + made.dice.next(4)];
@@ -735,7 +763,14 @@ fn no_comment_is_lost_or_moved() {
         let now = now.text();
         beside_quotes += usize::from(old.ends_with(['"', '\'']) && after.starts_with("  #"));
         assert_eq!(marks(now), marks(&file), "{file}\n{now}");
-        let is_around = now.starts_with(&ends(&before)) && now.ends_with(&ends(&after));
+        // What is beside the last name of a list of lines is in the list when others follow it.
+        let is_in_lines = matches!(field.value, RoleValue::List(_)) && !old.ends_with(']');
+        let below = after.split_once('\n').filter(|_| is_in_lines);
+        let is_followed = below.is_some_and(|(beside, _)| beside.contains("# c"))
+            && !now.ends_with(&ends(&after));
+        followed += usize::from(is_followed);
+        let after = below.filter(|_| is_followed).map_or(&*after, |it| it.1);
+        let is_around = now.starts_with(&ends(&before)) && now.ends_with(&ends(after));
         assert!(is_around, "{file}\n{now}");
         for said in &made.said {
             assert!(now.contains(&ends(said)), "{said}\n{file}\n{now}");
@@ -746,7 +781,7 @@ fn no_comment_is_lost_or_moved() {
         );
     }
     assert!(
-        written > 6_000 && beside_quotes > 500,
-        "{written} {refused} {beside_quotes}"
+        written > 6_000 && beside_quotes > 500 && followed > 40,
+        "{written} {refused} {beside_quotes} {followed}"
     );
 }
