@@ -1,5 +1,5 @@
 //! The form of a role of a coding agent, in a tab of its own (decision-128): one that is there,
-//! which is changed or renamed, or a new one.
+//! which is changed, renamed, duplicated or removed, or a new one.
 //!
 //! Typing writes nothing. Saving first shows the file, or what changes in it, and that is written
 //! once the user says so there: also when it is saved because its tab is closed. A file that was
@@ -33,6 +33,7 @@ use crate::{
 
 mod draw;
 mod values;
+mod whole;
 
 use values::{Given, Part};
 
@@ -46,6 +47,8 @@ pub(crate) enum Press {
     /// Shows what will be written.
     LookOver,
     OpenFile,
+    Duplicate,
+    Remove,
     /// Writes what is shown.
     Write,
     /// Back to the form.
@@ -107,6 +110,7 @@ pub(crate) struct RoleTab {
     /// Those who asked to save, told once the user wrote it or went back.
     waiting: Vec<oneshot::Sender<bool>>,
     data: Entity<CustomEditorData>,
+    whole: whole::Whole,
     focus: FocusHandle,
     /// Of the buttons and of the parts with choices.
     presses: HashMap<Press, FocusHandle>,
@@ -213,6 +217,7 @@ impl RoleTab {
             before: None,
             waiting: Vec::new(),
             data,
+            whole: whole::Whole::default(),
             focus,
             presses: HashMap::new(),
             choices: HashMap::new(),
@@ -587,6 +592,8 @@ impl RoleTab {
                     let _ = self.workspace.update(cx, open);
                 }
             }
+            Press::Duplicate => self.duplicate(window, cx),
+            Press::Remove => self.ask_to_remove(window, cx),
             Press::LoadAgain | Press::KeepMine => {
                 let Some(News::Changed(start)) = &self.news else {
                     return;

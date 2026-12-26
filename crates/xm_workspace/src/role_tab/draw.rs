@@ -78,6 +78,8 @@ impl Press {
         match self {
             Self::LookOver => "Save...",
             Self::OpenFile => "Open File",
+            Self::Duplicate => "Duplicate",
+            Self::Remove => "Remove...",
             Self::Write => "Write File",
             Self::Back => "Back",
             Self::LoadAgain => "Load the File Again",
@@ -100,6 +102,9 @@ impl RoleTab {
         }
         if self.start.role().is_some() && self.news != Some(News::Gone) {
             all.push(Press::OpenFile);
+            if self.barred.is_none() && self.news.is_none() {
+                all.extend([Press::Duplicate, Press::Remove]);
+            }
         }
         all
     }
@@ -249,7 +254,7 @@ impl RoleTab {
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 // One that takes something from the user is not for a click on what was there
                 // before, nor for one that brings the window to the front.
-                let takes = matches!(press, Press::Write | Press::LoadAgain);
+                let takes = matches!(press, Press::Write | Press::LoadAgain | Press::Remove);
                 let is_new = cx.background_executor().now().duration_since(this.drawn.1) < NOT_YET;
                 if click.click_count() > 1 || (takes && (is_new || click.first_focus())) {
                     return;
@@ -491,6 +496,7 @@ impl RoleTab {
             .px(px(24.0))
             .pb(px(24.0))
             .child(small(cx).flex_none().child(self.whose()))
+            .children(self.render_note(cx))
             // They keep their height, so that the page scrolls.
             .children(parts.into_iter().map(|it| it.flex_none()))
             .children(self.render_others(cx).map(|it| it.flex_none()))
