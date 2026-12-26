@@ -1,0 +1,236 @@
+//! The sessions of the fake agent. A prompt is a script: each of its lines says what the agent
+//! does next, one of these, or it is said back.
+//!
+//! - `say <text>`, `think <text>`: sends a piece of a message, or of a thought, without an id.
+//! - `pieces <n> <text>`: says the text so many times.
+//! - `update <json>`: sends this `session/update`, whatever it is: tool calls, plans, messages
+//!   with an id, and what no client knows.
+//! - `ask <json>`: asks for permission for this tool call, and says the outcome.
+//! - `folder`: says the folder of the session.
+//! - `answer`: answers the prompt, and goes on with the lines that follow.
+//! - `hold`: does nothing until the work is cancelled, or another session says `go`.
+//! - `go <n>`: the session made as number n, which holds, goes on until it holds again.
+//! - `stubborn`: from here on, being cancelled only ends a `hold`: the lines that follow are done.
+//! - `stop <reason>`: answers the prompt with this reason and does nothing more.
+//! - `fail <message>`: answers the prompt with an error, and does nothing more.
+//! - `exit`: the agent ends, with code 3.
+//!
+//! After the last line the prompt is answered, if it was not.
+
+use std::collections::VecDeque;
+use std::process;
+
+use serde_json::{Value, json};
+
+use crate::{notify, refuse, respond, send};
+
+#[derive(Default)]
+pub struct Sessions {
+    made: Vec<Session>,
+    /// What the client answered to what they asked.
+    outcomes: Vec<Value>,
+}
+
+struct Session {
+    id: String,
+    folder: Value,
+    /// What it was asked for with.
+    params: Value,
+    is_open: bool,
+    lines: VecDeque<String>,
+    /// The id of the prompt that was not answered.
+    prompt: Option<Value>,
+    /// The id of what it asked the client.
+    asked: Option<String>,
+    holds: bool,
+    stubborn: bool,
+    cancelled: bool,
+}
+
+impl Sessions {
+    /// Makes a session. With `early`, says something in it before that is answered, and in one
+    /// that nobody asked for.
+    pub fn create(&mut self, id: &Value, params: Value, early: bool, same_id: bool) {
+        let number = if same_id { 1 } else { self.made.len() + 1 };
+        let session = Session {
+            id: format!("fake-{number}"),
+            folder: params["cwd"].clone(),
+            params,
+            is_open: true,
+            lines: VecDeque::new(),
+            prompt: None,
+            asked: None,
+            holds: false,
+            stubborn: false,
+            cancelled: false,
+        };
+        if early {
+            session.say("agent_message_chunk", "early");
+            let update = json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "lost"}});
+            notify(
+                "session/update",
+                json!({"sessionId": "other", "update": update}),
+            );
+        }
+        respond(id, json!({"sessionId": session.id}));
+        self.made.push(session);
+    }
+
+    pub fn outcomes(&self) -> Value {
+        self.outcomes.clone().into()
+    }
+
+    /// What the sessions that are open were asked for with.
+    pub fn open(&self) -> Value {
+        let open = self.made.iter().filter(|it| it.is_open);
+        open.map(|it| it.params.clone()).collect()
+    }
+
+    pub fn prompt(&mut self, id: &Value, params: &Value) {
+        let Some(at) = self
+            .find(params)
+            .filter(|at| self.made[*at].prompt.is_none())
+        else {
+            return refuse(id, -32602, "no such session, or it works");
+        };
+        let blocks = params["prompt"].as_array().into_iter().flatten();
+        let text: Vec<_> = blocks.filter_map(|it| it["text"].as_str()).collect();
+        let session = &mut self.made[at];
+        session.lines = text.join("\n").lines().map(str::to_string).collect();
+        session.prompt = Some(id.clone());
+        (session.stubborn, session.cancelled) = (false, false);
+        self.run(at);
+    }
+
+    pub fn cancel(&mut self, params: &Value) {
+        if let Some(at) = self.find(params) {
+            let session = &mut self.made[at];
+            (session.cancelled, session.holds) = (true, false);
+            if !session.stubborn {
+                session.lines.clear();
+            }
+            self.run(at);
+        }
+    }
+
+    pub fn close(&mut self, id: &Value, params: &Value) {
+        self.cancel(params);
+        if let Some(at) = self.find(params) {
+            self.made[at].is_open = false;
+        }
+        respond(id, json!({}));
+    }
+
+    /// The client answered something. Returns whether a session asked it.
+    pub fn answered(&mut self, answer: &Value) -> bool {
+        let mut sessions = self.made.iter();
+        let asked = sessions.position(|it| it.asked.as_deref() == answer["id"].as_str());
+        let Some(at) = asked.filter(|_| answer["id"].is_string()) else {
+            return false;
+        };
+        let session = &mut self.made[at];
+        session.asked = None;
+        let answer = answer.get("result").unwrap_or(&answer["error"]);
+        session.say("agent_message_chunk", &answer.to_string());
+        self.outcomes.push(answer.clone());
+        self.run(at);
+        true
+    }
+
+    fn find(&self, params: &Value) -> Option<usize> {
+        let mut sessions = self.made.iter();
+        sessions.position(|it| it.is_open && params["sessionId"] == it.id)
+    }
+
+    /// Does what the lines of a session say until it holds, asks, or has done them all.
+    fn run(&mut self, at: usize) {
+        loop {
+            let session = &mut self.made[at];
+            if session.holds || session.asked.is_some() {
+                return;
+            }
+            let Some(line) = session.lines.pop_front() else {
+                return session.answer(None);
+            };
+            let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
+            match word {
+                "say" => session.say("agent_message_chunk", rest),
+                "think" => session.say("agent_thought_chunk", rest),
+                "pieces" => {
+                    let (count, text) = rest.split_once(' ').expect("a number and a text");
+                    for _ in 0..count.parse::<usize>().expect("a number") {
+                        session.say("agent_message_chunk", text);
+                    }
+                }
+                "update" => session.update(&json(rest)),
+                "ask" => session.ask(&json(rest)),
+                "folder" => session.say("agent_message_chunk", &session.folder.to_string()),
+                "answer" => session.answer(None),
+                "hold" => session.holds = true,
+                "go" => {
+                    let other = rest.parse::<usize>().expect("a number") - 1;
+                    self.made[other].holds = false;
+                    self.run(other);
+                }
+                "stubborn" => session.stubborn = true,
+                "stop" => {
+                    session.answer(Some(rest));
+                    session.lines.clear();
+                }
+                "fail" => {
+                    if let Some(prompt) = session.prompt.take() {
+                        refuse(&prompt, -32603, rest);
+                    }
+                    session.lines.clear();
+                }
+                "exit" => process::exit(3),
+                _ => session.say("agent_message_chunk", &line),
+            }
+        }
+    }
+}
+
+impl Session {
+    fn update(&self, update: &Value) {
+        notify(
+            "session/update",
+            json!({"sessionId": self.id, "update": update}),
+        );
+    }
+
+    fn say(&self, kind: &str, text: &str) {
+        self.update(&json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
+    }
+
+    fn ask(&mut self, call: &Value) {
+        let id = format!("{}-{}", self.id, self.lines.len());
+        let option = |kind: &str, name| json!({"optionId": kind.replace('_', "-"), "kind": kind, "name": name});
+        let options = [
+            option("allow_once", "Allow once"),
+            option("allow_always", "Always allow"),
+            option("reject_once", "Reject"),
+        ];
+        let params = json!({"sessionId": self.id, "toolCall": call, "options": options});
+        send(
+            &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": params}),
+        );
+        self.asked = Some(id);
+    }
+
+    fn answer(&mut self, reason: Option<&str>) {
+        let reason = reason.unwrap_or(if self.cancelled {
+            "cancelled"
+        } else {
+            "end_turn"
+        });
+        if let Some(prompt) = self.prompt.take() {
+            respond(&prompt, json!({"stopReason": reason}));
+        }
+    }
+}
+
+fn json(text: &str) -> Value {
+    serde_json::from_str(text).expect("the script has JSON")
+}

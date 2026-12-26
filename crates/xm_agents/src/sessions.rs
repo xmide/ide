@@ -1,0 +1,530 @@
+//! The sessions of an agent: several conversations at a time with one process.
+//!
+//! [`Sessions`] is the model that a view draws, and is owned by one thread, that of the user
+//! interface. Nothing here waits. What the agent says arrives on threads of its connection, as
+//! [`News`], which the function given to [`Sessions::start`] hands over to the thread of the
+//! model, in the order they came: the sender of a channel does. There:
+//!
+//! 1. Each is given to [`Sessions::receive`], which gives back what is not about a session: that
+//!    the agent is ready, what it printed, how it ended.
+//! 2. [`Sessions::take_changes`] says what is to be drawn again: the state of a session, or an
+//!    entry of its conversation. What changed several times is said once, so whoever draws takes
+//!    all that is in the channel first and draws then. A text that arrives in thousands of
+//!    pieces is so drawn as often as the screen is, and not for each piece.
+//!
+//! What the user does (a prompt, a cancellation, an answer) changes the model at once, and is
+//! said by the same changes.
+//!
+//! When the application quits, the owner calls [`Agent::end`] for each agent that has not exited,
+//! those that were told to end too: so it keeps a [`Sessions`] until [`AgentEvent::Exited`].
+//!
+//! What an agent asks of the user is held until it is answered ([`Session::permissions`]). The
+//! model answers by itself only what is cancelled; whoever owns it answers the rest, with
+//! [`Sessions::answer`] or with [`Sessions::refuse`] while it has no way to ask (TASK-169).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use xm_process::rpc::{RequestError, RequestId, ResponseError};
+use xm_process::{Exit, LocalPrograms, Programs, StartError};
+
+use crate::agent::{Agent, AgentEvent, AgentSpec, REQUEST_PERMISSION};
+use crate::content::{Content, take, take_list, take_text};
+use crate::early::EarlyUpdates;
+use crate::session::{
+    Failure, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
+    SessionState, StopReason, Turn,
+};
+use crate::tool_call::ToolCallUpdate;
+
+/// The code of an answer to a request that makes no sense.
+const INVALID_PARAMS: i64 = -32602;
+
+/// How many questions of a session may wait for the user. The rest are answered as cancelled.
+const MAX_PERMISSIONS: usize = 100;
+
+/// How many answers a question may have, and how much they may take in bytes. One with more is
+/// answered as cancelled: with some of them left out, the one the user wants may be missing.
+const MAX_OPTIONS: usize = 50;
+const MAX_OPTIONS_SIZE: usize = 64 * 1024;
+
+/// Something that arrived from the agent, for [`Sessions::receive`].
+#[derive(Debug)]
+pub struct News(Kind);
+
+#[derive(Debug)]
+enum Kind {
+    Agent(AgentEvent),
+    /// The answer to `session/new`.
+    Created(SessionKey, Result<Value, RequestError>),
+    /// The answer to `session/prompt`.
+    Answered(SessionKey, Result<Value, RequestError>),
+}
+
+/// Names a session here, from before the agent has made it. Never given twice by one
+/// [`Sessions`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionKey(u64);
+
+/// Something to be drawn again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Change {
+    /// What a session says of itself other than its entries: its state, what it asks, how the
+    /// last prompt ended.
+    Session(SessionKey),
+    /// The entry with this index, which may be a new one: they come at the end, in order.
+    Entry(SessionKey, usize),
+}
+
+/// An agent and its sessions. Dropping it ends the agent by force, unless it was told to end.
+pub struct Sessions {
+    agent: Agent,
+    send: Arc<dyn Fn(News) + Send + Sync>,
+    ready: bool,
+    exit: Option<Exit>,
+    sessions: BTreeMap<SessionKey, Session>,
+    /// The number of the last session or question.
+    last_number: u64,
+    /// The updates of sessions that are not known, while one is being made: they may be of that
+    /// one.
+    early: EarlyUpdates,
+    changes: BTreeSet<Change>,
+}
+
+impl Sessions {
+    /// Starts an agent. `send` is called on threads of its connection with what it says, to be
+    /// handed over to [`Self::receive`]; it may also be called on the thread of the model, from
+    /// inside its methods, so it must not call them.
+    ///
+    /// # Errors
+    /// If the program is not found or cannot be run.
+    pub fn start(
+        spec: &AgentSpec,
+        send: impl Fn(News) + Send + Sync + 'static,
+    ) -> Result<Self, StartError> {
+        Self::start_through(&LocalPrograms, spec, send)
+    }
+
+    /// The same, the agent being one of `programs`: of this machine, or of another one.
+    ///
+    /// # Errors
+    /// If the program cannot be started.
+    pub fn start_through(
+        programs: &dyn Programs,
+        spec: &AgentSpec,
+        send: impl Fn(News) + Send + Sync + 'static,
+    ) -> Result<Self, StartError> {
+        let send: Arc<dyn Fn(News) + Send + Sync> = Arc::new(send);
+        let events = send.clone();
+        let agent = Agent::start_through(programs, spec, move |event| {
+            events(News(Kind::Agent(event)));
+        })?;
+        Ok(Self {
+            agent,
+            send,
+            ready: false,
+            exit: None,
+            sessions: BTreeMap::new(),
+            last_number: 0,
+            early: EarlyUpdates::default(),
+            changes: BTreeSet::new(),
+        })
+    }
+
+    /// The agent, to be asked what it can do, told to end ([`Agent::close`]), or ended when the
+    /// application quits ([`Agent::end`]).
+    pub fn agent(&self) -> &Agent {
+        &self.agent
+    }
+
+    /// A session that was not closed.
+    pub fn get(&self, key: SessionKey) -> Option<&Session> {
+        self.sessions.get(&key)
+    }
+
+    /// The sessions that were not closed, those that are over too, in the order they were made.
+    pub fn iter(&self) -> impl Iterator<Item = (SessionKey, &Session)> {
+        self.sessions.iter().map(|(key, session)| (*key, session))
+    }
+
+    /// What is to be drawn again since this was last asked, the sessions in order and the
+    /// entries of each too.
+    pub fn take_changes(&mut self) -> BTreeSet<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Asks the agent for a session that works in `folder`, now or as soon as it is ready. The
+    /// user has accepted that the agent works there (decision-121).
+    pub fn create(&mut self, folder: &Path) -> SessionKey {
+        self.last_number += 1;
+        let key = SessionKey(self.last_number);
+        let mut session = Session::new(folder);
+        if let Some(exit) = &self.exit {
+            session.over = Some(over(exit));
+        } else if !folder.is_absolute() || folder.to_str().is_none() {
+            let reason = format!("an agent cannot be told to work in {}", folder.display());
+            session.over = Some(Over::Failed(Failure::Broken(reason)));
+        } else if self.ready {
+            self.ask_for(key, folder);
+        }
+        self.sessions.insert(key, session);
+        self.changes.insert(Change::Session(key));
+        key
+    }
+
+    fn ask_for(&self, key: SessionKey, folder: &Path) {
+        let (send, folder) = (self.send.clone(), folder.to_str());
+        let params = json!({"cwd": folder, "mcpServers": []});
+        self.agent.request("session/new", params, move |answer| {
+            send(News(Kind::Created(key, answer)));
+        });
+    }
+
+    /// Sends the agent what the user says, which becomes an entry of the conversation. Returns
+    /// whether it did: only a session that the agent made and that works on no other prompt
+    /// takes one, and what it holds must be of the kinds that can be sent.
+    #[must_use]
+    pub fn prompt(&mut self, key: SessionKey, content: Vec<Content>) -> bool {
+        let blocks: Option<Vec<_>> = content.iter().map(Content::write).collect();
+        let Some(blocks) = blocks.filter(|it| !it.is_empty()) else {
+            return false;
+        };
+        let session = self.sessions.get_mut(&key);
+        let Some(session) = session.filter(|it| it.over.is_none() && it.turn.is_none()) else {
+            return false;
+        };
+        let Some(id) = &session.id else {
+            return false;
+        };
+        let params = json!({"sessionId": id, "prompt": blocks});
+        session.turn = Some(Turn::default());
+        session.last_answer = None;
+        session.conversation.start_turn();
+        let entry = session.conversation.send(content);
+        self.changes
+            .extend([Change::Session(key), Change::Entry(key, entry)]);
+        let send = self.send.clone();
+        self.agent.request("session/prompt", params, move |answer| {
+            send(News(Kind::Answered(key, answer)));
+        });
+        true
+    }
+
+    /// Tells the agent to stop what it does in a session, also what goes on after a prompt was
+    /// answered. What it asked is answered as cancelled, and the tool calls that were not
+    /// finished are taken for cancelled at once. A prompt ends when the agent answers it.
+    pub fn cancel(&mut self, key: SessionKey) {
+        let Some(session) = self.sessions.get_mut(&key).filter(|it| it.over.is_none()) else {
+            return;
+        };
+        let Some(id) = &session.id else {
+            return;
+        };
+        self.agent
+            .notify("session/cancel", json!({"sessionId": id}));
+        if let Some(turn) = &mut session.turn {
+            turn.cancelled = true;
+        }
+        for permission in session.permissions.drain(..) {
+            self.agent.respond(&permission.request, Ok(cancelled()));
+        }
+        let entries = session.conversation.cancel_tool_calls(false);
+        self.changed(key, entries);
+    }
+
+    /// Ends a session, whatever it is doing, and gives back what it was. The agent forgets it if
+    /// it can, and is told to stop working on it if not.
+    pub fn close(&mut self, key: SessionKey) -> Option<Session> {
+        let mut session = self.sessions.remove(&key)?;
+        if session.over.is_none() {
+            for permission in &session.permissions {
+                self.agent.respond(&permission.request, Ok(cancelled()));
+            }
+            if let Some(id) = &session.id {
+                self.leave(id);
+            }
+            session.end(Over::Ended);
+        }
+        self.forget_early();
+        // Nobody can draw what is not here.
+        self.changes.retain(|change| {
+            let (Change::Session(of) | Change::Entry(of, _)) = change;
+            *of != key
+        });
+        Some(session)
+    }
+
+    fn leave(&self, id: &str) {
+        let params = json!({"sessionId": id});
+        let details = self.agent.details();
+        if details.is_some_and(|it| it.supports("sessionCapabilities.close")) {
+            // Whatever it answers, the session is not used again.
+            self.agent.request("session/close", params, |_| {});
+        } else {
+            self.agent.notify("session/cancel", params);
+        }
+    }
+
+    /// Answers what the agent asked with one of the options it gave, by its id. Without one, or
+    /// with one that is not among them, it is answered as cancelled.
+    pub fn answer(&mut self, key: SessionKey, id: PermissionId, option: Option<&str>) {
+        let Some(session) = self.sessions.get_mut(&key) else {
+            return;
+        };
+        let Some(at) = session.permissions.iter().position(|it| it.id == id) else {
+            return;
+        };
+        let permission = session.permissions.remove(at);
+        let option = option.filter(|id| permission.options.iter().any(|it| it.id == *id));
+        let outcome = option.map_or_else(
+            cancelled,
+            |id| json!({"outcome": {"outcome": "selected", "optionId": id}}),
+        );
+        self.agent.respond(&permission.request, Ok(outcome));
+        self.changes.insert(Change::Session(key));
+    }
+
+    /// Says no to what the agent asked, this time only. If it gave no such option it is answered
+    /// as cancelled, which is no yes either.
+    pub fn refuse(&mut self, key: SessionKey, id: PermissionId) {
+        let asked = self.get(key).into_iter().flat_map(Session::permissions);
+        let options = asked.filter(|it| it.id == id).flat_map(|it| &it.options);
+        let mut no = options.filter(|it| it.kind == PermissionKind::RejectOnce);
+        let no = no.next().map(|it| it.id.clone());
+        self.answer(key, id, no.as_deref());
+    }
+
+    /// Takes in what arrived from the agent. Gives back what is not about a session, for
+    /// whoever shows the agent: when it is ready, what it printed, how it ended. The sessions
+    /// know that already.
+    pub fn receive(&mut self, news: News) -> Option<AgentEvent> {
+        match news.0 {
+            Kind::Created(key, answer) => self.created(key, answer),
+            Kind::Answered(key, answer) => self.answered(key, answer),
+            Kind::Agent(AgentEvent::Notification { method, params })
+                if method == "session/update" =>
+            {
+                self.update(params);
+            }
+            Kind::Agent(AgentEvent::Request { id, method, params })
+                if method == REQUEST_PERMISSION =>
+            {
+                if let Err(error) = self.asked(&id, params) {
+                    self.agent.respond(&id, Err(error));
+                }
+            }
+            Kind::Agent(AgentEvent::Cancelled(id)) => self.withdrawn(&id),
+            Kind::Agent(event) => {
+                match &event {
+                    AgentEvent::Ready => {
+                        self.ready = true;
+                        for (key, session) in &self.sessions {
+                            if session.over.is_none() {
+                                self.ask_for(*key, &session.folder);
+                            }
+                        }
+                    }
+                    AgentEvent::Exited(exit) => self.ended(exit),
+                    _ => {}
+                }
+                return Some(event);
+            }
+        }
+        None
+    }
+
+    fn created(&mut self, key: SessionKey, answer: Result<Value, RequestError>) {
+        let id = match answer {
+            Ok(mut answer) => match take_text(&mut answer, "sessionId") {
+                Some(id) if self.key_of(&id).is_none() => Ok(id),
+                Some(_) => Err("the agent gave the session the name of another one"),
+                None => Err("the agent did not name the session it made"),
+            }
+            .map_err(|reason| Failure::Broken(reason.into())),
+            Err(RequestError::Response(error)) => Err(Failure::Refused(error)),
+            Err(RequestError::Closed) => return self.disconnected(),
+        };
+        let Some(session) = self.sessions.get_mut(&key) else {
+            // Closed before it was there.
+            if let Ok(id) = id {
+                self.leave(&id);
+            }
+            return;
+        };
+        match id {
+            Ok(id) => {
+                session.id = Some(id.clone());
+                for update in self.early.take(&id) {
+                    self.changes.extend(session.apply(key, update));
+                }
+            }
+            Err(failure) => session.over = Some(Over::Failed(failure)),
+        }
+        self.forget_early();
+        self.changes.insert(Change::Session(key));
+    }
+
+    fn answered(&mut self, key: SessionKey, answer: Result<Value, RequestError>) {
+        let Some(session) = self.sessions.get_mut(&key) else {
+            return;
+        };
+        let answer = match answer {
+            Ok(answer) => Ok(StopReason::read(answer)),
+            // Some fail with whatever their work failed with when it was stopped.
+            Err(RequestError::Response(_)) if session.is_cancelling() => Ok(StopReason::Cancelled),
+            Err(RequestError::Response(error)) => Err(error),
+            Err(RequestError::Closed) => return self.disconnected(),
+        };
+        // It may have gone on for a while after it was told to stop.
+        let was_cancelled = answer == Ok(StopReason::Cancelled);
+        let entries = match was_cancelled {
+            true => session.conversation.cancel_tool_calls(false),
+            false => Vec::new(),
+        };
+        session.turn = None;
+        session.last_answer = Some(answer);
+        self.changed(key, entries);
+    }
+
+    /// A `session/update`.
+    fn update(&mut self, mut params: Value) {
+        let id = take_text(&mut params, "sessionId");
+        let Some((id, update)) = id.zip(take(&mut params, "update")) else {
+            return;
+        };
+        let session = self.key_of(&id).and_then(|key| {
+            let session = self.sessions.get_mut(&key)?;
+            Some((key, session))
+        });
+        if let Some((key, session)) = session {
+            self.changes.extend(session.apply(key, update));
+        } else if self.is_making_one() {
+            self.early.keep(id, update);
+        }
+    }
+
+    /// A permission request. The error is for the agent: it asked about nothing.
+    fn asked(&mut self, request: &RequestId, mut params: Value) -> Result<(), ResponseError> {
+        let wrong = |message: &str| ResponseError {
+            code: INVALID_PARAMS,
+            message: message.into(),
+            data: None,
+        };
+        let key = take_text(&mut params, "sessionId").and_then(|id| self.key_of(&id));
+        let key = key.ok_or_else(|| wrong("unknown session"))?;
+        let call = take(&mut params, "toolCall").and_then(ToolCallUpdate::read);
+        let call = call.ok_or_else(|| wrong("no tool call"))?;
+        let Some(session) = self.sessions.get_mut(&key) else {
+            return Err(wrong("unknown session"));
+        };
+        let entry = session.conversation.tool_call(call);
+        let options = take_list(&mut params, "options").unwrap_or_default();
+        let options = options.into_iter().filter_map(PermissionOption::read);
+        let options: Vec<_> = options.take(MAX_OPTIONS + 1).collect();
+        let sizes = options.iter().map(|it| it.id.len() + it.name.len());
+        let size = request.to_string().len() + sizes.sum::<usize>();
+        // One asked before the agent knew that it was cancelled. And the user is not asked about
+        // what cannot be shown.
+        let to_ask = entry.filter(|_| {
+            !session.is_cancelling()
+                && !session.conversation.is_full()
+                && session.permissions.len() < MAX_PERMISSIONS
+                && options.len() <= MAX_OPTIONS
+                && size <= MAX_OPTIONS_SIZE
+        });
+        match to_ask {
+            Some(entry) => {
+                self.last_number += 1;
+                session.permissions.push(Permission {
+                    id: PermissionId(self.last_number),
+                    entry,
+                    options,
+                    request: request.clone(),
+                });
+            }
+            None => self.agent.respond(request, Ok(cancelled())),
+        }
+        self.changed(key, entry);
+        Ok(())
+    }
+
+    /// The agent no longer wants the answer to what it asked, and is still owed one.
+    fn withdrawn(&mut self, request: &RequestId) {
+        let asked = self.sessions.iter().find_map(|(key, session)| {
+            let mut asked = session.permissions.iter();
+            Some((*key, asked.find(|it| it.request == *request)?.id))
+        });
+        if let Some((key, id)) = asked {
+            self.answer(key, id, None);
+        }
+    }
+
+    /// A request was not answered because nobody listens at the other side: nothing works any
+    /// more. How the agent ended is said when it is known, which can take a while, as something
+    /// it started may go on ([`AgentEvent::Exited`]).
+    fn disconnected(&mut self) {
+        let is_closing = self.agent.is_closing();
+        self.end_all(|| match is_closing {
+            true => Over::Ended,
+            false => Over::Failed(Failure::Disconnected),
+        });
+    }
+
+    fn ended(&mut self, exit: &Exit) {
+        self.exit = Some(exit.clone());
+        self.end_all(|| over(exit));
+    }
+
+    /// Ends the sessions that are not over, or of which it was not known why.
+    fn end_all(&mut self, over: impl Fn() -> Over) {
+        for (key, session) in &mut self.sessions {
+            if session.over.is_none() || session.is_disconnected() {
+                let entries = session.end(over()).into_iter();
+                self.changes.insert(Change::Session(*key));
+                self.changes
+                    .extend(entries.map(|it| Change::Entry(*key, it)));
+            }
+        }
+        self.forget_early();
+    }
+
+    fn changed(&mut self, key: SessionKey, entries: impl IntoIterator<Item = usize>) {
+        self.changes.insert(Change::Session(key));
+        let entries = entries.into_iter().map(|entry| Change::Entry(key, entry));
+        self.changes.extend(entries);
+    }
+
+    /// The session the agent calls `id`. There are few.
+    fn key_of(&self, id: &str) -> Option<SessionKey> {
+        let mut sessions = self.sessions.iter();
+        let found = sessions.find(|(_, it)| it.over.is_none() && it.id.as_deref() == Some(id));
+        found.map(|(key, _)| *key)
+    }
+
+    fn is_making_one(&self) -> bool {
+        let mut sessions = self.sessions.values();
+        sessions.any(|it| it.state() == SessionState::Starting)
+    }
+
+    /// What was said of sessions that are not known is of none, once none is being made.
+    fn forget_early(&mut self) {
+        if !self.is_making_one() {
+            self.early = EarlyUpdates::default();
+        }
+    }
+}
+
+/// How the sessions of an agent that ended so are over.
+fn over(exit: &Exit) -> Over {
+    match exit.requested {
+        true => Over::Ended,
+        false => Over::Failed(Failure::AgentEnded(exit.clone())),
+    }
+}
+
+/// The answer to a permission request that nobody gives any more.
+fn cancelled() -> Value {
+    json!({"outcome": {"outcome": "cancelled"}})
+}

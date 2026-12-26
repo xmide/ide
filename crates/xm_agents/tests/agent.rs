@@ -348,6 +348,21 @@ fn closing_ends_the_agent_and_the_processes_it_started() {
     assert!(told.elapsed() >= STOP_TIMEOUT);
     assert!(is_let_go(held));
 
+    // The IDE quits before its time is over, or without having told it: it is not waited for.
+    for told_before in [true, false] {
+        let (agent, events, held) = with_child(&["--stay"]);
+        let told = Instant::now();
+        if told_before {
+            agent.close();
+        }
+        agent.end();
+        assert!(is_let_go(held));
+        assert_eq!(exit(&events), ended(None, true, None));
+        assert!(told.elapsed() < STOP_TIMEOUT);
+        // It has ended already.
+        agent.end();
+    }
+
     // Dropped without a word.
     let (agent, events, held) = with_child(&["--stay"]);
     drop(agent);

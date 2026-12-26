@@ -27,7 +27,10 @@ use crate::greeting::{self, AgentDetails};
 
 /// The requests of an agent that whoever owns it answers. Any other is answered here, as a
 /// method that is not known.
-const ANSWERED: [&str; 1] = ["session/request_permission"];
+const ANSWERED: [&str; 1] = [REQUEST_PERMISSION];
+
+/// Asks the user whether a tool may be used.
+pub(crate) const REQUEST_PERMISSION: &str = "session/request_permission";
 
 /// Says, in both directions, that the answer to a request is no longer wanted.
 const CANCEL: &str = "$/cancel_request";
@@ -99,7 +102,7 @@ pub enum AgentEvent {
 pub struct Call(u64);
 
 /// A running agent. Dropping it ends the agent by force, unless it was told to end: then it is
-/// given its time.
+/// given its time, if the IDE runs for that long (see [`Agent::end`]).
 pub struct Agent {
     inner: Arc<Inner>,
 }
@@ -211,14 +214,27 @@ impl Agent {
 
     /// Tells the agent to end, which is said by closing its input: the protocol has no message
     /// for it. Returns at once. One that is still there after
-    /// [`STOP_TIMEOUT`](crate::STOP_TIMEOUT) is ended by force. The processes it started end
-    /// with it either way, and [`AgentEvent::Exited`] follows.
+    /// [`STOP_TIMEOUT`](crate::STOP_TIMEOUT) is ended by force, or a second after it closed its
+    /// own output, if it does that before. The processes it started end with it either way, and
+    /// [`AgentEvent::Exited`] follows.
     pub fn close(&self) {
         if self.inner.program.set_stopping() {
             return;
         }
         self.inner.connection().finish();
         self.inner.program.kill_later();
+    }
+
+    /// Ends the agent and the processes it started by force, also one that was told to end and
+    /// has not yet. They are gone when this returns, which takes some milliseconds;
+    /// [`AgentEvent::Exited`] follows, if there is still somebody to hear it.
+    ///
+    /// For when the IDE quits: that drops nothing, and who would end an agent after its time
+    /// goes with the IDE. So whoever owns an agent keeps it until it has exited, also after
+    /// [`Self::close`], and calls this for each that is left when the application quits.
+    pub fn end(&self) {
+        self.inner.program.set_stopping();
+        self.inner.program.kill();
     }
 }
 

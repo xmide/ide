@@ -1,5 +1,5 @@
-//! A coding agent for the tests of `xm_agents`: it does the least an agent must, and what its
-//! arguments tell it to do wrong.
+//! A coding agent for the tests of `xm_agents`: it does the least an agent must, what its
+//! arguments tell it to do wrong, and what the lines of a prompt say (see `script.rs`).
 //!
 //! - `--refuse`: answers `initialize` with an error.
 //! - `--version=<n>`: answers that it speaks this version of the protocol.
@@ -10,21 +10,31 @@
 //! - `--stray`: prints lines that are no messages before it answers the greeting.
 //! - `--noise`: prints such lines without end instead of answering it.
 //! - `--long-line`: sends a line that is longer than one may be instead of answering it.
+//! - `--early`: says something of a new session before it answers that it is made.
+//! - `--signed-out`: answers `session/new` with the error of one who has to sign in.
+//! - `--same-id`: gives each session the same id.
+//! - `--no-close`: does not know `session/close`.
 //! - `--stay`: goes on when its input is closed. Without this it exits with code 0.
-//! - `--child=<address>`: starts a process that connects to this address and stays.
+//! - `--child=<address>`: starts a process that connects to this address and stays until that is
+//!   closed.
+//! - `--keep-output`: that process holds the output of the agent open.
 //! - `--hold=<address>`: is that process.
 //!
-//! It answers these requests, all of them its own (extensions of the protocol):
+//! Beside those of the protocol, it answers these requests of its own:
 //! - `_echo`: with its parameters.
 //! - `_start`: with the folder it runs in, its variable `FAKE` and how it was greeted.
 //! - `_wait`: only when it is cancelled, with the error for that.
 //! - `_ask`: sends the client the request `method` with `params` of the parameters, and with
 //!   `cancel` cancels it at once. The whole answer to it is given back in a notification
 //!   `_answer`.
+//! - `_sessions`: with what each session that is open was asked for with.
+//! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
 //! Any other it answers as a method that is not known.
 
-use std::io::{self, BufReader, Write};
+mod script;
+
+use std::io::{self, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{self, Command, Stdio};
 use std::time::Duration;
@@ -41,6 +51,7 @@ struct Agent {
     last_id: u64,
     /// The ids of the requests `_wait` that were not cancelled yet.
     waiting: Vec<Value>,
+    sessions: script::Sessions,
 }
 
 fn send(message: &Value) {
@@ -91,6 +102,7 @@ impl Agent {
     fn receive(&mut self, message: Value) {
         let (id, params) = (&message["id"], &message["params"]);
         match message["method"].as_str() {
+            None if self.sessions.answered(&message) => {}
             None => notify("_answer", message),
             Some("initialize") => self.greet(id, params.clone()),
             Some("$/cancel_request") => {
@@ -100,6 +112,18 @@ impl Agent {
                     refuse(cancelled, -32800, "Request cancelled");
                 }
             }
+            Some("session/new") if self.told("--signed-out") => {
+                refuse(id, -32000, "Authentication required");
+            }
+            Some("session/new") => {
+                let (early, same_id) = (self.told("--early"), self.told("--same-id"));
+                self.sessions.create(id, params.clone(), early, same_id);
+            }
+            Some("session/prompt") => self.sessions.prompt(id, params),
+            Some("session/cancel") => self.sessions.cancel(params),
+            Some("session/close") if !self.told("--no-close") => self.sessions.close(id, params),
+            Some("_sessions") => respond(id, self.sessions.open()),
+            Some("_outcomes") => respond(id, self.sessions.outcomes()),
             Some("_echo") => respond(id, params.clone()),
             Some("_start") => {
                 let folder = env::current_dir().expect("it runs in a folder");
@@ -136,10 +160,14 @@ impl Agent {
         if self.told("--long-line") {
             return print(&vec![b'x'; MAX_LINE_SIZE + 1]);
         }
+        let mut can = json!({"list": {}, "close": {}});
+        if self.told("--no-close") {
+            can["close"] = Value::Null;
+        }
         let version = self.value("--version=").unwrap_or("1");
         let answer = json!({
             "protocolVersion": version.parse::<u64>().expect("a number"),
-            "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"list": {}}},
+            "agentCapabilities": {"loadSession": true, "sessionCapabilities": can},
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "0.1"},
             "authMethods": [
                 {"id": "browser", "name": "In the browser"},
@@ -184,16 +212,21 @@ fn main() {
         greeting: Value::Null,
         last_id: 0,
         waiting: Vec::new(),
+        sessions: script::Sessions::default(),
     };
     if let Some(address) = agent.value("--hold=") {
-        let _held = TcpStream::connect(address).expect("the test listens");
-        stay();
+        let mut held = TcpStream::connect(address).expect("the test listens");
+        let _ = held.read(&mut [0]);
+        return;
     }
     if let Some(address) = agent.value("--child=") {
         // With pipes of its own, as an agent runs its commands: it does not hold ours open.
         let mut child = Command::new(env::current_exe().expect("it has a path"));
         child.arg(format!("--hold={address}")).stdin(Stdio::null());
-        child.stdout(Stdio::null()).stderr(Stdio::null());
+        child.stderr(Stdio::null());
+        if !agent.told("--keep-output") {
+            child.stdout(Stdio::null());
+        }
         let mut child = child.spawn().expect("it starts itself");
         thread::spawn(move || child.wait());
     }

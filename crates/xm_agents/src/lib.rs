@@ -6,14 +6,38 @@
 //! - `agent`: an agent as a process, greeted, talked to, and ended.
 //! - `greeting`: what is said in the first message, and what the agent answers: its name, what
 //!   it can do and how one signs in to it.
+//! - `sessions`: the sessions of an agent, the model that a view draws: made, prompted,
+//!   cancelled and closed. How a view follows it is said there.
+//! - `early`: what is said of a session before it is known to be there.
+//! - `session`: one of them: its state, how its last prompt ended, what it asks the user.
+//! - `conversation`: what was said and done in one, in order.
+//! - `tool_call`: what an agent does with a tool, one of the entries of a conversation.
+//! - `content`: what messages and tool calls hold.
 //!
 //! A message is JSON-RPC on a line of its own. The conversation, and how an agent's process is
 //! run, are those of `xm_process`, shared with language servers and debug adapters.
 
 mod agent;
+mod content;
+mod conversation;
+mod early;
 mod greeting;
+mod session;
+mod sessions;
+mod tool_call;
 
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
+pub use content::Content;
+pub use conversation::{
+    Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,
+    PlanStatus,
+};
 pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_VERSION};
+pub use session::{
+    Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session, SessionState,
+    StopReason,
+};
+pub use sessions::{Change, News, SessionKey, Sessions};
+pub use tool_call::{ToolCall, ToolContent, ToolKind, ToolLocation, ToolStatus};
 pub use xm_process::rpc::{RequestError, RequestId, ResponseError};
 pub use xm_process::{Exit, STOP_TIMEOUT, StartError};
