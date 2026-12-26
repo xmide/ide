@@ -58,18 +58,27 @@ pub fn terminal_command(
 }
 
 /// What ends by force the group noted in `file`, a word of the shell, or the process alone.
-/// No file: it ended by itself.
+/// No file: it ended by itself. A file with nothing in it, as when the disk is full: that is
+/// told, as it cannot be found.
 ///
-/// As with a program of this machine (`xm_process::kill_tree`), one kill may miss a process
-/// that is just being started, except on Linux. So it is repeated until nobody in the group
-/// runs, 50 times at most: about a second.
+/// It is done as with a program of this machine (`xm_process::kill_tree`, which says why): the
+/// group is stopped first, so that none goes on because another ended before it. One kill may
+/// miss a process that is just being started, except on Linux. So it is repeated, 200 times
+/// without a pause, which takes some milliseconds, and then until nobody in the group runs,
+/// for about a second at most.
 fn stop_script(file: &str) -> String {
+    // What takes time, as to ask for the system does, comes before the first signal.
     format!(
         r#"p=$(cat {file} 2>/dev/null) || exit 0
+[ -n "$p" ] || exit 1
+system=$(uname)
+kill -s STOP -- "-$p" 2>/dev/null
 if kill -s KILL -- "-$p" 2>/dev/null; then
     n=0
-    [ "$(uname)" = Linux ] && n=50
-    while [ $n -lt 50 ] && sleep 0.01 && kill -s KILL -- "-$p" 2>/dev/null; do
+    [ "$system" = Linux ] && n=250
+    while [ $n -lt 250 ]; do
+        [ $n -lt 200 ] || sleep 0.01
+        kill -s KILL -- "-$p" 2>/dev/null || [ $n -lt 200 ] || break
         n=$((n + 1))
     done
 else
@@ -385,6 +394,40 @@ mod tests {
         let _ = std::process::Command::new("pkill")
             .args(["-f", &mark])
             .status();
+    }
+
+    #[test]
+    fn nothing_is_done_there_because_another_of_them_ended_first() {
+        let Some(server) = Server::start("first") else {
+            return;
+        };
+        let connection = server.open("test").unwrap();
+        // As the test of `xm_process::kill_tree`: a shell that sees the end of what it waits
+        // for says so, and goes on with its script. Without the stop, one of ten runs shows it.
+        let script = "i=0; while [ $i -lt 40 ]; do \
+                      (sleep 0.2; sleep 30; echo late) & i=$((i+1)); done; \
+                      sleep 0.4; echo started; wait";
+        let stop_some = || {
+            let programs = SshPrograms::new(&connection);
+            let args = ["-c".to_owned(), format!("exec 2>&1; {script}")];
+            for _ in 0..4 {
+                let (program, mut pipes) =
+                    programs.start("sh", &args, &[], &server.folder).unwrap();
+                let mut printed = [0; 8];
+                pipes.stdout.read_exact(&mut printed).unwrap();
+                program.kill();
+                let mut more = String::new();
+                pipes.stdout.read_to_string(&mut more).unwrap();
+                assert_eq!((&printed, more.as_str()), (b"started\n", ""));
+                program.read_stderr(pipes.stderr, |_| ());
+                assert_eq!(program.wait_for_exit().error, None);
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(stop_some);
+            }
+        });
     }
 
     #[test]
