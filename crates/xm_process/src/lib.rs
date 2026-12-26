@@ -184,8 +184,10 @@ mod tests {
     #[test]
     fn it_and_those_it_started_are_asked_to_end_and_can_do_something_first() {
         let mut command = Command::new("sh");
-        // The one it starts says so too, and is in its group. Its `sleep` ends with it.
-        let one = "trap 'echo one; exit 0' INT; echo ready; while :; do sleep 0.05; done";
+        // The one it starts says so too, and is in its group. It starts nothing once it is
+        // ready: the shell of macOS may lose a signal in that moment. The `sleep` outlives it
+        // a little.
+        let one = "trap 'echo one; exit 0' INT; sleep 5 >/dev/null & echo ready; wait";
         let script = format!("trap 'wait; echo both; exit 3' INT; sh -c \"{one}\"");
         command.args(["-c", &script]);
         own_group(&mut command);
