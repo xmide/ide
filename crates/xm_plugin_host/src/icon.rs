@@ -60,6 +60,22 @@ impl PluginIcon {
         read.collect()
     }
 
+    /// The icons `manifest` gives its agents, by the agent's id (decision-122).
+    pub(crate) fn of_agents(
+        manifest: &Manifest,
+        folder: &Path,
+    ) -> Result<Vec<(String, Self)>, PluginError> {
+        let with_icon = manifest
+            .agents
+            .iter()
+            .filter_map(|agent| Some((agent, agent.icon.as_ref()?)));
+        let read = with_icon.map(|(agent, icon)| {
+            let icon = Self::read(folder, icon, agent.icon_dark.as_deref())?;
+            Ok((agent.id.clone(), icon))
+        });
+        read.collect()
+    }
+
     /// The picture in the file `icon` of `folder`, and the one for dark themes in `dark`.
     fn read(folder: &Path, icon: &Path, dark: Option<&Path>) -> Result<Self, PluginError> {
         let read = |file: &Path| {

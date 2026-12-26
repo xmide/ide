@@ -110,8 +110,8 @@ title = "Hello: Say Hello"
 ```
 
 A command is all this manifest contributes. What else there can be, each with its section
-below: views, custom editors, kinds of project, languages, language servers, debuggers, run
-configurations, tests and decorations. A key the IDE does not know is refused, with its
+below: views, custom editors, kinds of project, languages, language servers, debuggers, coding
+agents, run configurations, tests and decorations. A key the IDE does not know is refused, with its
 name, so a typo is found when the plugin is loaded.
 
 An icon is optional: `icon = "icon.svg"`, and `icon_dark` for another one in dark themes
@@ -934,6 +934,7 @@ contribute what the IDE does by itself:
 - languages, with their grammars (`contributes.languages`),
 - language servers (`contributes.language-servers`, with the capability `process`),
 - debuggers (`contributes.debuggers`),
+- coding agents (`contributes.agents`, with the capability `process`),
 - how problems are written in the output of what is run (`contributes.problems`).
 
 A whole language plugin, with nothing to build but the grammar:
@@ -978,8 +979,8 @@ standard input and output.
 
 When the program is not there, on this machine or on the one the folder is on, the user is told
 which one is missing, and then `install` as it is written: "To get it: rustup component add
-rust-analyzer". It is one line of at most 200 characters, a command or a few words, and should
-be right on every platform. The IDE only shows it: it never runs it.
+rust-analyzer". It is one line of at most 200 characters, a command or a few words, without
+characters that are not seen, and should be right on every platform. The IDE only shows it: it never runs it.
 
 One that is started and fails before it answers anything may be missing too: the `rust-analyzer`
 of rustup is in the `PATH` also when the toolchain has none. The user is told how it ended, and
@@ -1155,6 +1156,75 @@ The folder and the environment of the configuration are filled in wherever its d
 does not give them. The program and its arguments are filled in only if the debug part
 names no program: one that does is debugging another program than the one that is run, as
 a configuration that runs a build tool does. What the debug part says always wins.
+
+## Coding agents
+
+The IDE is the client of coding agents too: it starts them and speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) to them, on the standard input and
+output of a program. A plugin says which agents there are (decision-122), and its code is not
+called for any of it:
+
+```toml
+capabilities = ["process"]   # an agent is a program the IDE runs for the plugin
+
+[[contributes.agents]]
+id = "opencode"              # unique in the plugin
+name = "OpenCode"            # what the user reads
+icon = "icons/opencode.svg"            # optional
+icon_dark = "icons/opencode-dark.svg"  # optional, only with an icon: for dark themes
+program = "opencode"         # named as a language server's program
+args = ["acp"]               # optional: what makes it speak the protocol
+env = { NAME = "value" }     # optional: added to its environment when it does
+install = "npm install -g opencode-ai" # optional: the command that gets the program
+```
+
+`program` is the command of the agent, the one its user types. Without `args` it is the agent's
+own interface in a terminal, so put in `args` only what makes it speak the protocol. A program
+with no `args` and no adapter does nothing but speak the protocol: it has no such interface.
+
+`install` is one line of at most 200 characters. Unlike that of a language server it must be a
+command, right on every platform, and not words about one: the user is to be offered to run it
+in a terminal, after seeing it. An agent that no such command gets has no `install`.
+
+Some agents do not speak the protocol, and another program, an adapter, does it for them and
+runs their command. Both are said, each with its own way to get it:
+
+```toml
+[[contributes.agents]]
+id = "codex"
+name = "Codex"
+program = "codex"            # the agent's own command
+install = "npm install -g @openai/codex"
+
+[contributes.agents.adapter]   # right after its [[contributes.agents]]
+program = "codex-acp"        # what the IDE starts and speaks to
+args = []                    # optional
+env = {}                     # optional
+command-env = "CODEX_PATH"   # needed: the variable that tells the adapter where the
+                             # agent's own command is
+install = "npm install -g @agentclientprotocol/codex-acp"   # optional
+```
+
+The IDE always sets the variable of `command-env` to the path of the user's command, and does not
+start the adapter when the command is not there. The key is needed because adapters may bring a
+copy of the command and run that one unless they are told: the user would work with another
+version than the one they installed. An adapter that cannot be told is described as an agent that
+speaks the protocol itself: its program is the adapter, and it has no `adapter`.
+
+An agent with an adapter has no `args` and no `env` of its own: those of the program that speaks
+the protocol are in `adapter`.
+
+`env` is for what the program needs to speak the protocol or to be used from an IDE. Everyone who
+has the plugin can read it: never put a key or a token there.
+
+An agent is known by the id of its plugin and its own. Two plugins that name an agent with the same
+id have two agents, and what the user gives one of them (the program to use, a key) is not given
+to the other.
+
+The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
+loading. Most are trademarks: check that you may ship them.
+
+This version of the IDE reads and checks agents, and does not show or start them yet.
 
 ## Run configurations
 

@@ -2323,6 +2323,35 @@ fn load_errors_name_the_file_and_the_reason() {
     assert_eq!((language.as_str(), picture.light.size), ("card", 64));
     assert_eq!(picture.light, picture.dark);
 
+    // The icons of agents are read in the same way, for a plugin that is only its manifest.
+    let catalog = "id = \"acme.agents\"\nname = \"Agents\"\nversion = \"0.1.0\"\n\
+                   api_version = \"0.1\"\ncapabilities = [\"process\"]\n\
+                   [[contributes.agents]]\nid = \"plain\"\nname = \"Plain\"\nprogram = \"plain\"\n\
+                   [[contributes.agents]]\nid = \"drawn\"\nname = \"Drawn\"\nprogram = \"drawn\"\n\
+                   icon = \"images/light.svg\"\nicon_dark = \"images/dark.svg\"\n";
+    let agents = folder_with_manifest("agent-icons", catalog);
+    let (light, dark) = (
+        agents.join("images/light.svg"),
+        agents.join("images/dark.svg"),
+    );
+    fs::create_dir_all(light.parent().unwrap()).unwrap();
+    fs::write(&light, square).unwrap();
+    let _ = fs::remove_file(&dark);
+    match load_error(&agents) {
+        PluginError::Icon { path, .. } => assert_eq!(path, dark),
+        other => panic!("expected an icon error, got {other:?}"),
+    }
+    let filled = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>\
+                  <rect width='8' height='8' fill='#fff'/></svg>";
+    fs::write(&dark, filled).unwrap();
+    let plugin = host.load(&agents, Box::new(Recorder::default()));
+    let plugin = plugin.expect("a plugin with agents loads without a component");
+    let [(agent, picture)] = plugin.agent_icons() else {
+        panic!("one agent has an icon");
+    };
+    assert_eq!((agent.as_str(), picture.light.size), ("drawn", 64));
+    assert_ne!(picture.light, picture.dark);
+
     let no_entry = folder_with_manifest("no-entry", &manifest);
     match load_error(&no_entry) {
         PluginError::Component { path, .. } => assert_eq!(path, no_entry.join("hello_plugin.wasm")),

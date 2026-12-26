@@ -9,7 +9,7 @@
 //!                              # Optional: a plugin without one is only its manifest and
 //!                              # its files, and contributes nothing that calls its code:
 //!                              # kinds of project, languages, language servers, debuggers
-//!                              # (decision-57)
+//!                              # and agents (decision-57)
 //! capabilities = ["process"]   # optional: what it may do beyond the API ("fs", "process",
 //!                              # "network")
 //! icon = "icon.svg"            # optional: a square .svg or .png inside the plugin's folder
@@ -152,6 +152,33 @@
 //! program = "${file}"          # with the request, in its own terms; in texts, ${file} is
 //! cwd = "${root}"              # the file being edited and ${root} its project's folder
 //!
+//! [[contributes.agents]]       # optional, any number: coding agents the IDE starts and talks
+//!                              # to itself, with the Agent Client Protocol (decision-122);
+//!                              # needs the "process" capability
+//! id = "opencode"              # unique in this plugin
+//! name = "OpenCode"            # shown to the user
+//! icon = "icons/opencode.svg"  # optional, as the plugin's own, and so is icon_dark
+//! program = "opencode"         # the agent's own command, as in a language server; without
+//!                              # arguments it is its own interface, in a terminal
+//! args = ["acp"]               # optional: what makes it speak the protocol
+//! env = { LOG = "warn" }       # optional: added to its environment when it does
+//! install = "npm install -g opencode-ai"  # optional: the command that gets the program, a
+//!                              # line of at most 200 characters
+//!
+//! [[contributes.agents]]       # one whose command does not speak the protocol: it has no args
+//! id = "codex"                 # and no env, and says the program that does
+//! name = "Codex"
+//! program = "codex"
+//! install = "npm install -g @openai/codex"
+//!
+//! [contributes.agents.adapter]  # optional: the program that speaks the protocol for the agent
+//! program = "codex-acp"        # as in a language server
+//! args = []                    # optional
+//! env = { LOG = "warn" }       # optional
+//! command-env = "CODEX_PATH"   # needed: the variable that tells it where the agent's own
+//!                              # command is; the IDE sets it
+//! install = "npm install -g @agentclientprotocol/codex-acp"  # optional
+//!
 //! [contributes.decorations]    # optional, once: the files whose text the plugin decorates
 //!                              # in the text editor (decision-33), by language, by name or both
 //! languages = ["rust"]         # ids of languages, of this plugin or of any other
@@ -254,6 +281,10 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+
+mod agents;
+
+pub use agents::{AgentAdapterContribution, AgentContribution};
 
 /// The name of the manifest file in a plugin's folder.
 pub const MANIFEST_FILE: &str = "xmide-plugin.toml";
@@ -1264,6 +1295,7 @@ pub struct Manifest {
     pub languages: Vec<LanguageContribution>,
     pub language_servers: Vec<LanguageServerContribution>,
     pub debuggers: Vec<DebuggerContribution>,
+    pub agents: Vec<AgentContribution>,
     pub decorations: Option<DecorationsContribution>,
     pub tests: Option<TestsContribution>,
     pub run: Option<RunContribution>,
@@ -1329,6 +1361,8 @@ struct RawContributions {
     language_servers: Vec<RawLanguageServer>,
     #[serde(default)]
     debuggers: Vec<RawDebugger>,
+    #[serde(default)]
+    agents: Vec<agents::RawAgent>,
     decorations: Option<RawDecorations>,
     tests: Option<RawTests>,
     run: Option<RawRun>,
@@ -1545,6 +1579,27 @@ fn check_title(field: String, title: &str) -> Result<(), ManifestError> {
     }
 }
 
+/// Whether `it` is a character that is not seen, or that changes how those around it are:
+/// with one, a line would not be what the user reads. The spaces and the controls of ASCII
+/// are not among them.
+fn is_hidden(it: char) -> bool {
+    matches!(
+        it,
+        // Joiners, fillers and the soft hyphen.
+        '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
+        // Zero width, and those of Mongolian and Khmer.
+        | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200d}'
+        | '\u{2060}'..='\u{2065}' | '\u{feff}'
+        // The direction of the text.
+        | '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2066}'..='\u{206f}'
+        // The separators of lines and paragraphs, and those of notes in a text.
+        | '\u{2028}'..='\u{2029}' | '\u{fff9}'..='\u{fffb}'
+        // Variants of the character before, and tags.
+        | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
 /// `install`, how to get a program, must be a line that fits in a notification.
 fn check_install(field: String, install: Option<&str>) -> Result<(), ManifestError> {
     let Some(install) = install else {
@@ -1553,6 +1608,13 @@ fn check_install(field: String, install: Option<&str>) -> Result<(), ManifestErr
     check_title(field.clone(), install)?;
     if install.chars().any(char::is_control) {
         return Err(invalid(field, "must be one line"));
+    }
+    if let Some(hidden) = install.chars().find(|it| is_hidden(*it)) {
+        let message = format!(
+            "has the character U+{:04X}, which is not seen as it is",
+            u32::from(hidden)
+        );
+        return Err(invalid(field, message));
     }
     if install.chars().count() > MAX_INSTALL {
         let message = format!("must be at most {MAX_INSTALL} characters");
@@ -2400,6 +2462,8 @@ impl Manifest {
             });
         }
 
+        let agents = agents::check_agents(raw.contributes.agents, &capabilities)?;
+
         let mut seen = HashSet::new();
         let mut debuggers = Vec::new();
         for (index, debugger) in raw.contributes.debuggers.into_iter().enumerate() {
@@ -2695,6 +2759,7 @@ impl Manifest {
             languages,
             language_servers,
             debuggers,
+            agents,
             decorations,
             tests,
             run,
@@ -2722,7 +2787,7 @@ impl Manifest {
     }
 
     /// The files of the plugin's folder the manifest names, besides the component: the
-    /// icons, and the grammars, queries and icons of its languages.
+    /// icons, the grammars, queries and icons of its languages, and the icons of its agents.
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
         let of_languages = self.languages.iter();
         let of_languages = of_languages.flat_map(|it| it.icon.iter().chain(&it.icon_dark));
@@ -2732,7 +2797,9 @@ impl Manifest {
             queries.chain(&it.injections)
         });
         let icons = self.icon.iter().chain(&self.icon_dark);
-        icons.chain(grammars).chain(of_languages)
+        let of_agents = self.agents.iter();
+        let of_agents = of_agents.flat_map(|it| it.icon.iter().chain(&it.icon_dark));
+        icons.chain(grammars).chain(of_languages).chain(of_agents)
     }
 }
 
@@ -3790,6 +3857,14 @@ entry = "tiny.wasm"
             (
                 changed("cargo install build-ls", "cargo\\ninstall"),
                 "contributes.language-servers[1].install",
+            ),
+            (
+                changed("cargo install build-ls", "cargo\u{202e}install"),
+                "contributes.language-servers[1].install",
+            ),
+            (
+                changed("brew install llvm", "brew\u{200b}install"),
+                "contributes.debuggers[0].install",
             ),
             (
                 changed("brew install llvm", &"x".repeat(201)),

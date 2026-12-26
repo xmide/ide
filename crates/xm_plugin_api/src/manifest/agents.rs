@@ -1,0 +1,542 @@
+//! `contributes.agents`: the coding agents a plugin makes known (decision-122).
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::{
+    Capability, ManifestError, check_icon, check_install, check_local_id, check_program,
+    check_title, invalid, program_path,
+};
+
+/// A coding agent the IDE starts and talks to itself, with the Agent Client Protocol on the
+/// standard input and output of a program (decision-121): its own program, or an adapter
+/// that stands before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentContribution {
+    /// Unique within the plugin.
+    pub id: String,
+    /// What the user reads.
+    pub name: String,
+    /// The path of its icon, as [`super::Manifest::icon`].
+    pub icon: Option<PathBuf>,
+    /// The icon for dark themes, if it is not the same one.
+    pub icon_dark: Option<PathBuf>,
+    /// The agent's own command, which the user has or installs, named as the program of a
+    /// language server ([`super::LanguageServerContribution::program`]). Without arguments
+    /// it is the agent's own interface, for a terminal.
+    pub program: String,
+    /// What makes the program speak the protocol. Empty with an adapter, which speaks it.
+    pub args: Vec<String>,
+    /// Added to the environment of the program when it speaks the protocol. Empty with an
+    /// adapter, which has its own.
+    pub env: BTreeMap<String, String>,
+    /// The command that gets the program, one line, shown to the user.
+    pub install: Option<String>,
+    /// The program that speaks the protocol for an agent whose own does not.
+    pub adapter: Option<AgentAdapterContribution>,
+}
+
+/// The program that speaks the Agent Client Protocol for an agent, and runs the agent's own
+/// command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentAdapterContribution {
+    /// Named as the program of a language server.
+    pub program: String,
+    pub args: Vec<String>,
+    /// Added to the environment of the adapter.
+    pub env: BTreeMap<String, String>,
+    /// The variable of its environment that tells it where the agent's own command is. The
+    /// IDE always sets it, and does not start the adapter without the command: some bring a
+    /// copy of their own, and would run that one instead of the user's.
+    pub command_env: String,
+    /// The command that gets the adapter, one line, shown to the user.
+    pub install: Option<String>,
+}
+
+impl AgentContribution {
+    /// The agent's own command, for a plugin installed in `folder`; see
+    /// [`super::LanguageServerContribution::program_path`].
+    #[must_use]
+    pub fn program_path(&self, folder: &Path) -> PathBuf {
+        program_path(&self.program, folder)
+    }
+
+    /// Whether the program, without arguments, is something the user can work with in a
+    /// terminal. One that speaks the protocol with no arguments and no adapter does nothing
+    /// else.
+    #[must_use]
+    pub fn has_own_interface(&self) -> bool {
+        self.adapter.is_some() || !self.args.is_empty()
+    }
+}
+
+impl AgentAdapterContribution {
+    /// The adapter to start, for a plugin installed in `folder`; see
+    /// [`super::LanguageServerContribution::program_path`].
+    #[must_use]
+    pub fn program_path(&self, folder: &Path) -> PathBuf {
+        program_path(&self.program, folder)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawAgent {
+    id: String,
+    name: String,
+    icon: Option<String>,
+    icon_dark: Option<String>,
+    program: String,
+    args: Option<Vec<String>>,
+    env: Option<BTreeMap<String, String>>,
+    install: Option<String>,
+    adapter: Option<RawAdapter>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAdapter {
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(rename = "command-env")]
+    command_env: String,
+    install: Option<String>,
+}
+
+/// Checks the agents of a manifest that declares `capabilities`.
+pub(super) fn check_agents(
+    agents: Vec<RawAgent>,
+    capabilities: &[Capability],
+) -> Result<Vec<AgentContribution>, ManifestError> {
+    if !agents.is_empty() && !capabilities.contains(&Capability::Process) {
+        let message = "an agent needs the capability 'process'";
+        return Err(invalid("capabilities", message));
+    }
+    let mut seen = HashSet::new();
+    let checked = agents.into_iter().enumerate().map(|(index, agent)| {
+        let field = |key: &str| format!("contributes.agents[{index}].{key}");
+        check_local_id(field("id"), &agent.id, &mut seen)?;
+        check_agent(&field, agent)
+    });
+    checked.collect()
+}
+
+fn check_agent(
+    field: &dyn Fn(&str) -> String,
+    agent: RawAgent,
+) -> Result<AgentContribution, ManifestError> {
+    check_title(field("name"), &agent.name)?;
+    let icon = |key: &str, icon: Option<String>| {
+        icon.map(|icon| check_icon(&field(key), &icon)).transpose()
+    };
+    let (light, dark) = (
+        icon("icon", agent.icon)?,
+        icon("icon_dark", agent.icon_dark)?,
+    );
+    if light.is_none() && dark.is_some() {
+        let message = "needs an icon for light themes too";
+        return Err(invalid(field("icon_dark"), message));
+    }
+    check_program(field("program"), &agent.program)?;
+    check_install(field("install"), agent.install.as_deref())?;
+    // They are of the program that speaks the protocol: there would be two places to look.
+    if agent.adapter.is_some() {
+        for (key, is_there) in [("args", agent.args.is_some()), ("env", agent.env.is_some())] {
+            if is_there {
+                let message = format!("with an adapter they are the adapter's: adapter.{key}");
+                return Err(invalid(field(key), message));
+            }
+        }
+    }
+    let args = agent.args.unwrap_or_default();
+    check_args(&field("args"), &args)?;
+    let env = agent.env.unwrap_or_default();
+    check_env(&field("env"), &env)?;
+    let adapter = agent.adapter.map(|adapter| {
+        let field = |key: &str| field(&format!("adapter.{key}"));
+        check_adapter(&field, adapter)
+    });
+    Ok(AgentContribution {
+        id: agent.id,
+        name: agent.name,
+        icon: light,
+        icon_dark: dark,
+        program: agent.program,
+        args,
+        env,
+        install: agent.install,
+        adapter: adapter.transpose()?,
+    })
+}
+
+fn check_adapter(
+    field: &dyn Fn(&str) -> String,
+    adapter: RawAdapter,
+) -> Result<AgentAdapterContribution, ManifestError> {
+    check_program(field("program"), &adapter.program)?;
+    check_install(field("install"), adapter.install.as_deref())?;
+    check_args(&field("args"), &adapter.args)?;
+    check_env(&field("env"), &adapter.env)?;
+    let name = &adapter.command_env;
+    check_variable(field("command-env"), name)?;
+    if adapter.env.contains_key(name) {
+        let message = format!("'{name}' is in adapter.env too: the IDE sets it");
+        return Err(invalid(field("command-env"), message));
+    }
+    Ok(AgentAdapterContribution {
+        program: adapter.program,
+        args: adapter.args,
+        env: adapter.env,
+        command_env: adapter.command_env,
+        install: adapter.install,
+    })
+}
+
+/// `args`, the list at `field`, must be ones a process can be started with.
+fn check_args(field: &str, args: &[String]) -> Result<(), ManifestError> {
+    match args.iter().position(|arg| arg.contains('\0')) {
+        Some(at) => {
+            let message = "an argument cannot hold the character 0";
+            Err(invalid(format!("{field}[{at}]"), message))
+        }
+        None => Ok(()),
+    }
+}
+
+/// `env`, the table at `field`, must be one a process can be started with.
+fn check_env(field: &str, env: &BTreeMap<String, String>) -> Result<(), ManifestError> {
+    for (name, value) in env {
+        check_variable(field.into(), name)?;
+        if value.contains('\0') {
+            let message = "a variable cannot hold the character 0";
+            return Err(invalid(format!("{field}.{name}"), message));
+        }
+    }
+    Ok(())
+}
+
+/// `name` must be one the environment can have, on any system.
+fn check_variable(field: String, name: &str) -> Result<(), ManifestError> {
+    let is_odd = |it: char| it == '=' || it.is_whitespace() || it.is_control();
+    if name.is_empty() || name.contains(is_odd) {
+        let message = format!("{name:?} must be the name of a variable, without '=' or spaces");
+        return Err(invalid(field, message));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Manifest;
+    use super::*;
+
+    /// A plugin that is only its manifest, with an agent of each shape.
+    const CATALOG: &str = r#"
+id = "acme.agents"
+name = "Agents"
+version = "0.1.0"
+api_version = "0.1"
+capabilities = ["process"]
+
+[[contributes.agents]]
+id = "claude"
+name = "Claude Agent"
+icon = "icons/claude.svg"
+icon_dark = "icons/claude-dark.svg"
+program = "claude"
+install = "npm install -g @anthropic-ai/claude-code"
+
+[contributes.agents.adapter]
+program = "claude-agent-acp"
+command-env = "CLAUDE_CODE_EXECUTABLE"
+install = "npm install -g @agentclientprotocol/claude-agent-acp"
+
+[[contributes.agents]]
+id = "codex"
+name = "Codex"
+program = "codex"
+install = "npm install -g @openai/codex"
+
+[contributes.agents.adapter]
+program = "bin/codex-acp"
+args = ["--quiet"]
+env = { LOG = "" }
+command-env = "CODEX_PATH"
+
+[[contributes.agents]]
+id = "opencode"
+name = "OpenCode"
+icon = "icons/opencode.png"
+program = "opencode"
+args = ["acp"]
+env = { MODE = "a b", ON = "1" }
+install = "npm install -g opencode-ai"
+
+[[contributes.agents]]
+id = "bridge"
+name = "Bridge"
+program = "bin/bridge"
+"#;
+
+    /// `CATALOG` with `from` replaced by `to`, which must be there.
+    fn changed(from: &str, to: &str) -> String {
+        assert!(CATALOG.contains(from), "{from}");
+        CATALOG.replacen(from, to, 1)
+    }
+
+    #[test]
+    fn an_agent_speaks_the_protocol_itself_or_has_an_adapter() {
+        let agents = Manifest::parse(CATALOG).unwrap().agents;
+        let [claude, codex, opencode, bridge] = &agents[..] else {
+            panic!("{agents:?}");
+        };
+
+        assert_eq!(
+            (claude.id.as_str(), claude.name.as_str()),
+            ("claude", "Claude Agent")
+        );
+        assert_eq!(claude.program, "claude");
+        assert_eq!(
+            claude.install.as_deref(),
+            Some("npm install -g @anthropic-ai/claude-code")
+        );
+        assert_eq!(
+            claude.adapter,
+            Some(AgentAdapterContribution {
+                program: "claude-agent-acp".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+                command_env: "CLAUDE_CODE_EXECUTABLE".into(),
+                install: Some("npm install -g @agentclientprotocol/claude-agent-acp".into()),
+            })
+        );
+
+        let adapter = codex.adapter.as_ref().unwrap();
+        assert_eq!(adapter.args, ["--quiet"]);
+        assert_eq!(adapter.env, BTreeMap::from([("LOG".into(), String::new())]));
+        assert_eq!(adapter.command_env, "CODEX_PATH");
+        // How to get one of the two can be left out.
+        assert_eq!(adapter.install, None);
+        // Named as other programs: in the PATH, or in the folder of the plugin.
+        let folder = Path::new("/plugins/agents");
+        assert_eq!(codex.program_path(folder), Path::new("codex"));
+        assert_eq!(adapter.program_path(folder), folder.join("bin/codex-acp"));
+
+        assert_eq!(opencode.args, ["acp"]);
+        let env = [("MODE", "a b"), ("ON", "1")];
+        let env = env.map(|(name, value)| (name.to_string(), value.to_string()));
+        assert_eq!(opencode.env, BTreeMap::from(env));
+        assert_eq!(opencode.adapter, None);
+
+        // Only a program that does nothing but speak the protocol has no interface.
+        let own = agents.iter().map(AgentContribution::has_own_interface);
+        assert_eq!(own.collect::<Vec<_>>(), [true, true, true, false]);
+        assert!(bridge.args.is_empty() && bridge.env.is_empty() && bridge.install.is_none());
+    }
+
+    #[test]
+    fn the_icons_of_agents_are_files_of_the_plugin() {
+        let manifest = Manifest::parse(CATALOG).unwrap();
+        let claude = &manifest.agents[0];
+        assert_eq!(claude.icon.as_deref(), Some(Path::new("icons/claude.svg")));
+        let dark = Path::new("icons/claude-dark.svg");
+        assert_eq!(claude.icon_dark.as_deref(), Some(dark));
+        assert_eq!(manifest.agents[1].icon, None);
+        let files: Vec<_> = manifest.files().map(PathBuf::as_path).collect();
+        let icons = [
+            "icons/claude.svg",
+            "icons/claude-dark.svg",
+            "icons/opencode.png",
+        ];
+        assert_eq!(files, icons.map(Path::new));
+    }
+
+    #[test]
+    fn an_agent_needs_the_capability_to_run_programs() {
+        for capabilities in ["", "capabilities = [\"network\"]\n"] {
+            let text = changed("capabilities = [\"process\"]\n", capabilities);
+            let error = Manifest::parse(&text).unwrap_err().to_string();
+            let expected =
+                "xmide-plugin.toml: capabilities: an agent needs the capability 'process'";
+            assert_eq!(error, expected);
+        }
+    }
+
+    #[test]
+    fn what_is_wrong_in_an_agent_is_refused_with_its_key() {
+        let opencode = "program = \"opencode\"\n";
+        let args = "args = [\"acp\"]\n";
+        let env = "env = { MODE = \"a b\", ON = \"1\" }";
+        let install = "install = \"npm install -g opencode-ai\"";
+        let codex = "program = \"codex\"\n";
+        let adapter = "program = \"bin/codex-acp\"\n";
+        let log = "env = { LOG = \"\" }";
+        let told = "command-env = \"CODEX_PATH\"";
+        let long = format!("install = \"{}\"", "x".repeat(201));
+        let cases = [
+            (changed("id = \"codex\"", "id = \"Codex\""), "[1].id"),
+            (changed("id = \"codex\"", "id = \"claude\""), "[1].id"),
+            (changed("name = \"Codex\"", "name = \" \""), "[1].name"),
+            (
+                changed("icon = \"icons/claude.svg\"", "icon = \"../claude.svg\""),
+                "[0].icon",
+            ),
+            (
+                changed("icons/claude-dark.svg", "icons/claude-dark.jpeg"),
+                "[0].icon_dark",
+            ),
+            // Dark alone: a light theme would have none.
+            (
+                changed("icon = \"icons/claude.svg\"\n", ""),
+                "[0].icon_dark",
+            ),
+            (changed(opencode, "program = \"\"\n"), "[2].program"),
+            (changed(opencode, "program = \"../open\"\n"), "[2].program"),
+            (changed(install, "install = \"\""), "[2].install"),
+            (changed(install, "install = \"a\\nb\""), "[2].install"),
+            (changed(install, &long), "[2].install"),
+            (changed(env, "env = { \"\" = \"1\" }"), "[2].env"),
+            (changed(env, "env = { \"A=B\" = \"1\" }"), "[2].env"),
+            (changed(env, "env = { \"A B\" = \"1\" }"), "[2].env"),
+            (changed(env, "env = { \"A\\u0007\" = \"1\" }"), "[2].env"),
+            (changed(env, "env = { A = \"\\u0000\" }"), "[2].env.A"),
+            (
+                changed(args, "args = [\"acp\", \"a\\u0000\"]\n"),
+                "[2].args[1]",
+            ),
+            (
+                changed("args = [\"--quiet\"]", "args = [\"\\u0000\"]"),
+                "[1].adapter.args[0]",
+            ),
+            // What speaks the protocol is the adapter, also where they say nothing.
+            (changed(codex, &format!("{codex}{args}")), "[1].args"),
+            (changed(codex, &format!("{codex}args = []\n")), "[1].args"),
+            (changed(codex, &format!("{codex}{log}\n")), "[1].env"),
+            (
+                changed(adapter, "program = \"../codex-acp\"\n"),
+                "[1].adapter.program",
+            ),
+            (
+                changed(adapter, &format!("{adapter}install = \" \"\n")),
+                "[1].adapter.install",
+            ),
+            (changed(log, "env = { \"A=\" = \"\" }"), "[1].adapter.env"),
+            (
+                changed(told, "command-env = \"\""),
+                "[1].adapter.command-env",
+            ),
+            (
+                changed(told, "command-env = \"CODEX PATH\""),
+                "[1].adapter.command-env",
+            ),
+            // The IDE sets that one: it would not be known which of the two wins.
+            (
+                changed(told, "command-env = \"LOG\""),
+                "[1].adapter.command-env",
+            ),
+        ];
+        for (text, key) in cases {
+            match Manifest::parse(&text) {
+                Err(ManifestError::Invalid { field, message }) => {
+                    assert_eq!(field, format!("contributes.agents{key}"), "{message}");
+                }
+                other => panic!("{key}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_with_characters_that_are_not_seen_is_refused() {
+        let install = "npm install -g opencode-ai";
+        // One of each kind: the soft hyphen, joined and filled, zero width, the direction,
+        // the separators of lines and paragraphs, those of notes, variants, tags.
+        for hidden in [
+            '\u{ad}',
+            '\u{34f}',
+            '\u{3164}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200d}',
+            '\u{2060}',
+            '\u{feff}',
+            '\u{61c}',
+            '\u{200f}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{fffa}',
+            '\u{fe0f}',
+            '\u{e0041}',
+        ] {
+            let text = changed(install, &format!("npm install{hidden} -g x"));
+            match Manifest::parse(&text) {
+                Err(ManifestError::Invalid { field, message }) => {
+                    assert_eq!(field, "contributes.agents[2].install");
+                    let code = format!("U+{:04X}", u32::from(hidden));
+                    assert!(message.contains(&code), "{message}");
+                }
+                other => panic!("{hidden:?}: {other:?}"),
+            }
+        }
+        // Letters of any language are seen.
+        assert!(Manifest::parse(&changed(install, "instálalo — 安装")).is_ok());
+    }
+
+    /// The examples an author copies are taken: those of the guide, and that of the format.
+    #[test]
+    fn the_examples_that_are_written_down_are_read() {
+        let head = "id = \"a.b\"\nname = \"B\"\nversion = \"0.1.0\"\napi_version = \"0.1\"\n";
+        let ids = |text: &str| {
+            let manifest = Manifest::parse(&format!("{head}{text}")).unwrap();
+            let agents = manifest.agents.into_iter();
+            let ids = agents.map(|it| (it.id, it.adapter.is_some()));
+            ids.collect::<Vec<_>>()
+        };
+        let both = [("opencode".to_string(), false), ("codex".to_string(), true)];
+
+        let guide = include_str!("../../README.md");
+        let (_, section) = guide.split_once("\n## Coding agents\n").unwrap();
+        let (section, _) = section.split_once("\n## ").unwrap();
+        let blocks = section.split("```toml\n").skip(1);
+        let blocks = blocks.map(|it| it.split_once("```").unwrap().0);
+        assert_eq!(ids(&blocks.collect::<String>()), both);
+
+        let format = include_str!("../manifest.rs");
+        let (_, format) = format.split_once("//! [[contributes.agents]]").unwrap();
+        let (format, _) = format.split_once("//! [contributes.decorations]").unwrap();
+        let lines = format.lines().map(|it| it.trim_start_matches("//!"));
+        let lines = lines.collect::<Vec<_>>().join("\n");
+        let text = format!("capabilities = [\"process\"]\n[[contributes.agents]]{lines}");
+        assert_eq!(ids(&text), both);
+    }
+
+    #[test]
+    fn keys_an_agent_does_not_have_or_lacks_are_refused_by_name() {
+        let codex = "program = \"codex\"\n";
+        let told = "command-env = \"CODEX_PATH\"";
+        for (text, key) in [
+            (
+                changed(codex, "program = \"codex\"\nversion = \"1\"\n"),
+                "version",
+            ),
+            (changed(told, "command_env = \"CODEX_PATH\""), "command_env"),
+            // Without it the adapter could run a copy of its own.
+            (changed(&format!("{told}\n"), ""), "command-env"),
+            (changed(codex, ""), "program"),
+            (changed("program = \"bin/codex-acp\"\n", ""), "program"),
+            (changed("name = \"Codex\"\n", ""), "name"),
+            (changed("LOG = \"\"", "LOG = 1"), "LOG"),
+        ] {
+            match Manifest::parse(&text) {
+                Err(ManifestError::Syntax(message)) => assert!(message.contains(key), "{message}"),
+                other => panic!("{key}: {other:?}"),
+            }
+        }
+    }
+}
