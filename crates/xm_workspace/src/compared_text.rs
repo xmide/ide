@@ -141,6 +141,20 @@ impl ComparedText {
         this
     }
 
+    /// All the lines of the only version there is, which are of this kind.
+    pub(crate) fn of_one(side: &Side, kind: LineKind) -> Self {
+        let lines = Lines::new(&side.text, &side.spans);
+        let mut this = Self::default();
+        for line in 0..lines.count() {
+            let numbers = match kind {
+                LineKind::Removed => (Some(line), None),
+                _ => (None, Some(line)),
+            };
+            this.push(&lines, line, kind, numbers);
+        }
+        this
+    }
+
     /// Only the block of `blocks`, all of those of the two versions, that is at `index`.
     pub(crate) fn of_block(before: &Side, after: &Side, blocks: &[Block], index: usize) -> Self {
         let (old, new) = (

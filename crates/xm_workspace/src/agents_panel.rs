@@ -360,6 +360,7 @@ impl AgentsPanel {
                     .follow(chat.number, session.conversation(), cx);
             }
         });
+        self.work_out_tools(cx);
         let rows = cx.processor(|this, index, window, cx| this.render_message(index, window, cx));
         let messages = div()
             .debug_selector(|| "agent-messages".into())

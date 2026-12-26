@@ -29,6 +29,7 @@ use xm_agents::{
 };
 use xm_markdown::harmless;
 
+use crate::agent_changes::without_escapes;
 use crate::agent_messages::words;
 use crate::agent_trust::AgentsAsked;
 use crate::shown_folder::{folder_name, shortened};
@@ -306,13 +307,17 @@ impl Chat {
         }
     }
 
+    /// The tool call that an entry is.
+    pub fn tool_call(&self, entry: usize) -> Option<&ToolCall> {
+        match self.session()?.conversation().entries().get(entry)?.kind() {
+            EntryKind::ToolCall(call) => Some(call),
+            _ => None,
+        }
+    }
+
     /// What the entry of a tool call is about now.
     fn about(&self, entry: usize) -> Option<(u64, Option<u64>)> {
-        let entry = self.session()?.conversation().entries().get(entry)?;
-        let EntryKind::ToolCall(call) = entry.kind() else {
-            return None;
-        };
-        Some(about(call, self.answers.hasher()))
+        Some(about(self.tool_call(entry)?, self.answers.hasher()))
     }
 
     /// Forgets the answer that is shown with an entry if the entry is about something else now:
@@ -348,17 +353,6 @@ impl Chat {
             self.failed_before = session.conversation().entries().len();
         }
     }
-}
-
-/// `text` without the sequences that a terminal takes for colours and the like (`ESC [ 1 m`).
-fn without_escapes(text: &str) -> String {
-    let mut parts = text.split("\u{1b}[");
-    let mut plain = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let end = part.find(|it: char| ('@'..='~').contains(&it));
-        plain.push_str(end.map_or("", |end| &part[end + 1..]));
-    }
-    plain
 }
 
 impl AgentChat {
@@ -748,16 +742,5 @@ impl Workspace {
                 (it.chat, it.leaving) = (None, Vec::new());
             });
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_gives_colours_is_taken_out_of_what_is_printed() {
-        let printed = "\u{1b}[1;31merror\u{1b}[0m: no\u{1b}[";
-        assert_eq!(without_escapes(printed), "error: no");
     }
 }

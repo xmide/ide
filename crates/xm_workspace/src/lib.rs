@@ -30,12 +30,14 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity_bar;
+mod agent_changes;
 mod agent_chat;
 mod agent_launch;
 mod agent_messages;
 mod agent_question;
 mod agent_request;
 mod agent_text;
+mod agent_tool_parts;
 mod agent_tools;
 mod agent_trust;
 mod agent_unsaved;

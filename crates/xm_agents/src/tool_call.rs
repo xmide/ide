@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -26,7 +27,8 @@ pub struct ToolCall {
     pub status: ToolStatus,
     /// What the tool is given (`rawInput`): the command to run, say.
     pub input: Vec<ToolInput>,
-    pub content: Vec<ToolContent>,
+    /// Shared: a view keeps what it made something of, and sees at once whether it is the same.
+    pub content: Arc<[ToolContent]>,
     /// The files it reads or changes.
     pub locations: Vec<ToolLocation>,
 }
@@ -109,7 +111,7 @@ pub struct ToolCallUpdate {
     pub kind: Option<ToolKind>,
     pub status: Option<ToolStatus>,
     pub input: Option<Vec<ToolInput>>,
-    pub content: Option<Vec<ToolContent>>,
+    pub content: Option<Arc<[ToolContent]>>,
     pub locations: Option<Vec<ToolLocation>>,
 }
 
@@ -123,7 +125,7 @@ impl ToolCall {
             kind: ToolKind::default(),
             status: ToolStatus::default(),
             input: Vec::new(),
-            content: Vec::new(),
+            content: Arc::default(),
             locations: Vec::new(),
         }
     }

@@ -74,7 +74,7 @@ pub(crate) struct Quote {
 
 /// `text` with a sign for each character that is not seen, and for each space that is not the
 /// usual one. Its lines and their spaces are as they are: it may be code.
-fn seen_lines(text: &str) -> SharedString {
+pub(crate) fn seen_lines(text: &str) -> SharedString {
     let mut seen = String::with_capacity(text.len());
     let mut letters = text.chars().peekable();
     while let Some(it) = letters.next() {
@@ -374,6 +374,8 @@ impl<'a> Quoting<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use xm_agents::{ToolInput, ToolStatus};
 
     use super::*;
@@ -391,7 +393,7 @@ mod tests {
             kind,
             status: ToolStatus::Pending,
             input: input.collect(),
-            content: Vec::new(),
+            content: Default::default(),
             locations: Vec::new(),
         }
     }
@@ -485,11 +487,12 @@ mod tests {
     fn a_place_is_left_out_only_if_its_whole_path_is_there() {
         let places = |input: &[(&str, &str)], path: &str| {
             let mut call = call(ToolKind::Edit, "", input);
-            call.content = vec![ToolContent::Diff {
+            call.content = [ToolContent::Diff {
                 path: "src/a.rs".into(),
                 old: None,
                 new: "x".into(),
-            }];
+            }]
+            .into();
             let path = path.into();
             call.locations = vec![ToolLocation { path, line: None }];
             let request = ask(&call);
@@ -584,7 +587,7 @@ mod tests {
             let since = ToolCallUpdate {
                 title: Some(String::new()),
                 input: Some(Vec::new()),
-                content: Some(Vec::new()),
+                content: Some(Arc::default()),
                 ..Default::default()
             };
             let said = ask_and_say(&asked, &since).since.unwrap();
@@ -604,11 +607,12 @@ mod tests {
             old: old.map(Into::into),
             new: new.into(),
         };
-        edit.content = vec![
+        edit.content = [
             diff("/a.rs", Some("a\n"), &new),
             diff("/new.rs", None, "all"),
             diff("/b.rs", Some("x"), ""),
-        ];
+        ]
+        .into();
         let place = |path: &str, line| ToolLocation {
             path: path.into(),
             line,
@@ -636,7 +640,7 @@ mod tests {
         assert_eq!(shown(&request), expected);
         assert_eq!(request.tool.as_ref().unwrap(), "edit_file");
 
-        edit.content = vec![ToolContent::Content(Content::Unsupported("image".into()))];
+        edit.content = [ToolContent::Content(Content::Unsupported("image".into()))].into();
         assert!(ask(&edit).is_cut);
         let nothing = ask(&call(ToolKind::Other, " ", &[]));
         assert!(nothing.is_empty() && nothing.asks == "Fake wants to use a tool");
@@ -689,7 +693,7 @@ mod tests {
             assert_eq!(last.label, "What the tool is given");
             shown(&request).pop().unwrap().1
         };
-        edit.content = vec![diff(Some(&old))];
+        edit.content = [diff(Some(&old))].into();
         edit.locations = vec![ToolLocation {
             path: "/work/a.rs".into(),
             line: None,
@@ -700,11 +704,11 @@ mod tests {
             "path: a.rs",
         ];
         assert_eq!(given(&edit), expected);
-        edit.content = vec![diff(None)];
+        edit.content = [diff(None)].into();
         assert_eq!(given(&edit)[0], "old: [The same as what it writes]");
         assert_eq!(given(&edit)[1], format!("new: {old}"));
         // Of two changes, it would not be known which.
-        edit.content = vec![diff(Some(&old)), diff(None)];
+        edit.content = [diff(Some(&old)), diff(None)].into();
         assert_eq!(given(&edit)[0], format!("old: {new}"));
     }
 

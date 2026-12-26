@@ -4,7 +4,8 @@
 //! is long, several, one for each part of its text (`agent_text.rs`); a tool call is one. Each
 //! time the panel is drawn [`Messages::follow`] looks for the entries of the conversation that
 //! are others by their revision: only their rows are measured again, and of a text that grew
-//! only the last part. A part is read as Markdown when it is first in view.
+//! only the last part. A part is read as Markdown when it is first in view. What came out of a
+//! tool is more rows under that of the tool (`agent_tool_parts.rs`).
 //!
 //! The list stays at its end while the user is there, and where it is when they are not. What
 //! is selected goes from a place in one row to one in another, whatever comes meanwhile.
@@ -28,6 +29,7 @@ use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 
 use crate::agent_chat::{Chat, ChatState};
 use crate::agent_text::{Part, cut};
+use crate::agent_tool_parts::{Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
 use crate::shown_folder::{seen, shortened};
 
@@ -35,7 +37,7 @@ use crate::shown_folder::{seen, shortened};
 const MEASURED_BEYOND: Pixels = px(1000.0);
 /// The size of what is said, and of what is beside it.
 const TEXT_SIZE: Pixels = px(13.0);
-const SMALL_SIZE: Pixels = px(12.0);
+pub(crate) const SMALL_SIZE: Pixels = px(12.0);
 /// How much of the title of a tool call is shown, in letters.
 const TITLE_LENGTH: usize = 300;
 /// A part with more blocks than this is shown as it was written. Each cell of a table is one,
@@ -74,6 +76,8 @@ struct Known {
     /// The revision of the entry that the pieces are of. None is 0.
     revision: u64,
     pieces: Vec<Piece>,
+    /// What came out of the tool, if it is a tool call: the pieces after the first.
+    tool: Option<Tool>,
 }
 
 pub(crate) struct Messages {
@@ -98,6 +102,9 @@ pub(crate) struct Messages {
     /// How many parts were read so far.
     #[cfg(test)]
     pub(crate) read: usize,
+    /// How many times something was made of what came out of a tool.
+    #[cfg(test)]
+    pub(crate) made: usize,
 }
 
 /// A few words of the agent's in one line, as much of them as is `most` wide.
@@ -176,6 +183,8 @@ impl Messages {
             is_placed: false,
             #[cfg(test)]
             read: 0,
+            #[cfg(test)]
+            made: 0,
         }
     }
 
@@ -226,8 +235,11 @@ impl Messages {
                     }
                 }
                 EntryKind::Message(message) => known.cut_again(message, 0),
-                EntryKind::ToolCall(_) => {
-                    known.pieces = vec![Piece::default()];
+                EntryKind::ToolCall(call) => {
+                    let tool = known.tool.get_or_insert_default();
+                    tool.follow(call);
+                    let count = 1 + tool.row_count();
+                    known.pieces = std::iter::repeat_with(Piece::default).take(count).collect();
                     0
                 }
                 // TASK-292 draws it.
@@ -389,6 +401,15 @@ impl Messages {
 
     /// Opens a thought, or closes it. Its line stays where it is.
     fn toggle(&mut self, entry: usize) {
+        self.stay();
+        if !self.open.remove(&entry) {
+            self.open.insert(entry);
+        }
+        self.entries[entry].revision = 0;
+    }
+
+    /// What is in view stays there when the rows after it are others, also at the end.
+    pub fn stay(&mut self) {
         // A list that is at its end stays there: it is told where that is instead.
         let is_at_end = self.list.logical_scroll_top().item_ix >= self.rows.len();
         if is_at_end {
@@ -396,10 +417,20 @@ impl Messages {
             self.list.scroll_by(-height);
         }
         self.is_placed = true;
-        if !self.open.remove(&entry) {
-            self.open.insert(entry);
-        }
-        self.entries[entry].revision = 0;
+    }
+
+    /// What came out of the tools there are, by the entries of these.
+    pub fn tools(&mut self) -> impl Iterator<Item = (usize, &mut Tool)> {
+        let entries = self.entries.iter_mut().enumerate();
+        entries.filter_map(|(entry, it)| Some((entry, it.tool.as_mut()?)))
+    }
+
+    pub fn tool(&self, entry: usize) -> Option<&Tool> {
+        self.entries.get(entry)?.tool.as_ref()
+    }
+
+    pub fn tool_mut(&mut self, entry: usize) -> Option<&mut Tool> {
+        self.entries.get_mut(entry)?.tool.as_mut()
     }
 
     /// The row of an entry says something else that the entry does not know.
@@ -559,6 +590,7 @@ impl AgentsPanel {
                         let is_going = is_last && chat.state() == ChatState::Working;
                         Drawn::Message(voice, text, is_going)
                     }
+                    EntryKind::ToolCall(_) if row.1 > 0 => Drawn::ToolPart,
                     EntryKind::ToolCall(call) => {
                         let title = match call.title.trim() {
                             "" => "A tool",
@@ -603,6 +635,7 @@ impl AgentsPanel {
                 let text = div().debug_selector(|| name).child(text);
                 outer.children(said).child(text)
             }
+            Drawn::ToolPart => outer.children(self.render_tool_part(row, cx)),
             Drawn::Tool {
                 title,
                 state,
@@ -624,15 +657,11 @@ impl AgentsPanel {
                     let answer = div().font_family(self.code_font.clone()).child(answer);
                     line.child("You answered:").child(answer)
                 });
+                let has_parts = self.messages.entries[row.0].pieces.len() > 1;
                 outer.child(
-                    div()
+                    tool_box(true, !has_parts, &colors)
                         .debug_selector(|| name)
-                        .px_2()
                         .py_1()
-                        .rounded(xm_theme::CONTROL_RADIUS)
-                        .border_1()
-                        .border_color(colors.border)
-                        .text_size(SMALL_SIZE)
                         .child(
                             div()
                                 .flex()
@@ -790,6 +819,8 @@ impl AgentsPanel {
 enum Drawn {
     /// Without a text it is the line over a thought. With whether the agent is at it now.
     Message(Voice, Option<Markdown>, bool),
+    /// Some of what came out of a tool.
+    ToolPart,
     Tool {
         title: String,
         state: (&'static str, Icon),

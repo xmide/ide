@@ -16,6 +16,7 @@ use crate::agents::tests::{agents_of, machine, times_asked};
 use crate::tests::{TestFolder, fake_agent, open_workspace, wait_until};
 use crate::{OutlinePanel, SecondarySidePanelRegistry, SessionStore, ShowAgents};
 
+mod changes;
 mod offered;
 mod questions;
 mod unsaved;

@@ -657,13 +657,14 @@ mod tests {
             kind: ToolKind::Edit,
             status: ToolStatus::InProgress,
             input: Vec::new(),
-            content: vec![
+            content: [
                 diff("/a.rs", Some("a"), "b"),
                 diff("/b.rs", None, "new"),
                 unsupported("diff"),
                 unsupported("terminal"),
                 unsupported("image"),
-            ],
+            ]
+            .into(),
             locations: vec![location("/a.rs", Some(3)), location("/b.rs", None)],
         };
         assert_eq!(tool_call(&conversation, 0), &expected);
@@ -677,7 +678,7 @@ mod tests {
             "status": "failed", "content": []});
         conversation.apply(update);
         expected.status = ToolStatus::Failed;
-        expected.content.clear();
+        expected.content = [].into();
         assert_eq!(tool_call(&conversation, 0), &expected);
 
         let update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "1",

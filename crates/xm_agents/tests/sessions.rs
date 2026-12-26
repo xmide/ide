@@ -246,7 +246,7 @@ say  that."#;
         panic!("not a tool call");
     };
     let found = ToolContent::Content(Content::Text("found".into()));
-    assert_eq!(call.content, [found]);
+    assert_eq!(*call.content, [found]);
 }
 
 #[test]
