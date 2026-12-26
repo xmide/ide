@@ -16,10 +16,11 @@ use xm_actions::{ActionRegistry, Keymap};
 use xm_icons::{Icon, IconAssets};
 use xm_settings::SettingsRegistry;
 use xm_workspace::{
-    BottomPanelRegistry, CallHierarchyPanel, DebugPanel, Explorer, OpenRecent, OpenSettings,
-    OpenSettingsFile, OutlinePanel, OutputPanel, ProblemsPanel, RecentFolder, ReferencesPanel,
-    SearchPanel, SecondarySidePanelRegistry, SettingsScope, SidePanelRegistry, SourceControlPanel,
-    StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel, ThemeChoices, Workspace,
+    AgentsPanel, BottomPanelRegistry, CallHierarchyPanel, DebugPanel, Explorer, OpenRecent,
+    OpenSettings, OpenSettingsFile, OutlinePanel, OutputPanel, ProblemsPanel, RecentFolder,
+    ReferencesPanel, SearchPanel, SecondarySidePanelRegistry, SettingsScope, SidePanelRegistry,
+    SourceControlPanel, StatusAlignment, StatusBarRegistry, TerminalPanel, TestsPanel,
+    ThemeChoices, Workspace,
 };
 
 actions!(
@@ -103,7 +104,12 @@ fn default_keymap() -> Keymap {
         // context of its own, and the workspace takes these for it.
         .bind("cmd-z", "editor.undo")
         .bind("cmd-shift-z", "editor.redo");
+    let prompt = AgentsPanel::PROMPT_KEY_CONTEXT;
+    // After those of the editor, as its box is one: the last on the same keys wins.
     xm_editor::bind_default_keys(keymap)
+        .bind("ctrl-cmd-i", "workspace.show_agents")
+        .bind_in(prompt, "enter", "workspace.send_prompt")
+        .bind_in(prompt, "shift-enter", "editor.newline")
 }
 
 /// Registers every built-in action and installs the default keymap.
@@ -313,8 +319,17 @@ fn init_contributions(cx: &mut App) {
             Icon::Logs,
             OutlinePanel::build(),
         )
+        .and_then(|()| {
+            secondary.register(
+                AgentsPanel::ID,
+                "Agents",
+                Icon::Terminal,
+                AgentsPanel::build(),
+            )
+        })
         .expect("built-in panel ids are unique");
     secondary.set_focus(OutlinePanel::ID, OutlinePanel::focus());
+    secondary.set_focus(AgentsPanel::ID, AgentsPanel::focus());
 
     let mut status_bar = StatusBarRegistry::default();
     let version = format!("xmide {}", env!("CARGO_PKG_VERSION"));

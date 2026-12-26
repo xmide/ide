@@ -12,7 +12,10 @@ use gpui::{
 use xm_text::HighlightSpan;
 use xm_theme::ThemeColors;
 
-use crate::read::{Block, BlockKind, Level, Place, Style, read, table_len, text_between};
+use crate::read::{
+    Block, BlockKind, Level, Place, Style, is_hidden, read, read_plain, read_up_to, table_len,
+    text_between,
+};
 use crate::table::{Cell, Table};
 
 /// How much larger than the text around them headings are, by their level.
@@ -59,6 +62,22 @@ impl Markdown {
         Self { blocks }
     }
 
+    /// The same, or `None` if it has more than `most` blocks, each cell of a table being one:
+    /// all are drawn, and a few letters can make a great many.
+    pub fn up_to(most: usize, source: &str, cx: &mut App) -> Option<Self> {
+        let mut blocks = read_up_to(source, most)?;
+        highlight(&mut blocks, cx);
+        let blocks = blocks.into();
+        Some(Self { blocks })
+    }
+
+    /// A text that is not Markdown, drawn and selected as one that is: a paragraph, with its
+    /// lines as they are.
+    pub fn plain(text: &str) -> Self {
+        let blocks = read_plain(text).into();
+        Self { blocks }
+    }
+
     /// Highlights the blocks of code as [`CodeHighlighter`] says now. Returns whether any of
     /// them changed. The text and the places in it are the same.
     pub fn highlight_again(&mut self, cx: &mut App) -> bool {
@@ -78,6 +97,49 @@ impl Markdown {
     pub fn end(&self) -> Option<Place> {
         let last = self.blocks.last()?;
         Some((self.blocks.len() - 1, last.text.len()))
+    }
+
+    /// The place of this text that is nearest to one of another version of it. `None` if there
+    /// is no text.
+    pub fn nearest(&self, place: Place) -> Option<Place> {
+        let end = self.end()?;
+        let (block, mut at) = place.min(end);
+        let text = &self.blocks[block].text;
+        at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        Some((block, at))
+    }
+
+    /// How many letters are before a place, without the white space, which is not the same when
+    /// a text is read in parts. `None` if the place is not in it.
+    pub fn letters_before(&self, place: Place) -> Option<usize> {
+        let part = self.blocks.get(place.0)?.text.get(..place.1)?;
+        let before = self.blocks[..place.0].iter().map(|it| letters(&it.text));
+        Some(before.sum::<usize>() + letters(part))
+    }
+
+    /// The place with so many letters before it: right after the last of them, or with
+    /// `is_first` right before the next one. If it is not in this text, how many this has.
+    pub fn place_after(&self, count: usize, is_first: bool) -> Result<Place, usize> {
+        let mut before = 0;
+        for (index, block) in self.blocks.iter().enumerate() {
+            for (at, it) in block.text.char_indices() {
+                if it.is_whitespace() {
+                    continue;
+                }
+                if is_first && before == count {
+                    return Ok((index, at));
+                }
+                before += 1;
+                if !is_first && before >= count {
+                    let end = at + it.len_utf8();
+                    return Ok((index, if count == 0 { at } else { end }));
+                }
+            }
+        }
+        Err(before)
     }
 
     /// The text between two places, the first one first, as it is copied: plain, with the
@@ -136,6 +198,10 @@ impl Markdown {
         let blocks = self.blocks.clone();
         (drawn, Shown { blocks, layouts })
     }
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|it| !it.is_whitespace()).count()
 }
 
 /// The blocks of a text, with those of code highlighted if their language is known.
@@ -302,9 +368,22 @@ impl Render for LinkTarget {
     }
 }
 
+/// How much of where a link leads is shown, in letters. No address that is meant to be read is
+/// longer.
+const TARGET_LENGTH: usize = 1000;
+
+/// Where a link leads, as it is shown: with a sign for each character that is not seen, as an
+/// address with one is not the one it reads as.
+fn shown_target(target: &str) -> SharedString {
+    let letters = target.chars().take(TARGET_LENGTH);
+    let letters = letters.map(|it| if is_hidden(it) { '\u{fffd}' } else { it });
+    let more = target.chars().nth(TARGET_LENGTH).map(|_| '\u{2026}');
+    letters.chain(more).collect::<String>().into()
+}
+
 /// The tooltip of a link: where it leads, as its text can say anything.
 pub fn link_tooltip(target: Arc<str>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let target = SharedString::from(target);
+    let target = shown_target(&target);
     move |_, cx| cx.new(|_| LinkTarget(target.clone())).into()
 }
 
@@ -407,6 +486,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_target_of_a_link_is_shown_without_hidden_characters_and_not_all_if_long() {
+        let hidden = [
+            "\u{200b}",
+            "\u{ad}",
+            "\u{2028}",
+            "\u{200e}",
+            "\u{61c}",
+            "\u{e0041}",
+        ];
+        for it in hidden
+            .into_iter()
+            .chain(["\u{202e}", "\u{200d}", "\u{7}", "\n"])
+        {
+            let shown = shown_target(&format!("https://a{it}.example"));
+            assert_eq!(shown, "https://a\u{fffd}.example", "{it:?}");
+        }
+        let whole = "https://\u{e9}.example/a?b=c#d";
+        assert_eq!(shown_target(whole), whole);
+        let whole = "\u{e9}".repeat(TARGET_LENGTH);
+        assert_eq!(shown_target(&whole), whole);
+        assert_eq!(
+            shown_target(&format!("{whole}ab")),
+            format!("{whole}\u{2026}")
+        );
+    }
+
+    #[gpui::test]
+    fn a_text_with_too_many_blocks_is_not_read(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let table = "|a|b|\n|-|-|\n|c|d|\n";
+            assert!(Markdown::up_to(4, table, cx) == Some(Markdown::new(table, cx)));
+            assert!(Markdown::up_to(3, table, cx).is_none());
+            assert!(Markdown::up_to(0, "a", cx).is_none());
+        });
+    }
+
     #[gpui::test]
     fn pieces_are_drawn_in_the_colours_of_the_theme(cx: &mut TestAppContext) {
         cx.update(xm_theme::init);
@@ -470,6 +586,19 @@ mod tests {
             cx.remove_global::<CodeHighlighter>();
             assert!(text.highlight_again(cx) && text == plain);
         });
+        // A place in what was there before, in what is there now.
+        let text = cx.update(|cx| Markdown::new("ab\n\nc\u{e9}", cx));
+        let nearest = |place| text.nearest(place).unwrap();
+        let places = [(0, 1), (0, 9), (1, 2), (1, 9), (7, 0)].map(nearest);
+        assert_eq!(places, [(0, 1), (0, 2), (1, 1), (1, 3), (1, 3)]);
+        // Of `ab`, `c` and an e with an accent.
+        let letters = [(0, 0), (0, 2), (1, 1), (1, 3)].map(|it| text.letters_before(it));
+        assert_eq!(letters, [Some(0), Some(2), Some(3), Some(4)]);
+        assert_eq!(text.letters_before((7, 0)), None);
+        assert_eq!(text.place_after(2, true), Ok((1, 0)));
+        assert_eq!(text.place_after(2, false), Ok((0, 2)));
+        assert_eq!(text.place_after(4, false), Ok((1, 3)));
+        assert_eq!(text.place_after(4, true), Err(4));
         // What is selected, across two pieces.
         let parts = drawn("ab*cd*", Some(1..3));
         let parts = parts.iter().map(|run| (run.len, run.background_color));

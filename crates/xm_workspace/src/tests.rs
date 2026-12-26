@@ -8209,6 +8209,12 @@ fn fake_debug_adapter() -> &'static std::path::Path {
     PROGRAM.get_or_init(|| fake_program("xm_dap", "xm-dap-fake-adapter"))
 }
 
+/// The fake agent of `xm_agents`, built once per test run.
+pub(crate) fn fake_agent() -> &'static std::path::Path {
+    static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| fake_program("xm_agents", "xm-agents-fake-agent"))
+}
+
 /// Declares the kind of project `cards/deck` (a folder with a `cards.toml`), the language
 /// `card` (`*.card`) and the fake language server for them, started with `args`.
 fn declare_card_server(args: &[String], cx: &mut App) {

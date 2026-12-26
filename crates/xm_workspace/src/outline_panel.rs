@@ -23,7 +23,7 @@ use xm_icons::{Icon, icon};
 use xm_lsp::lsp_types::SymbolKind;
 
 use crate::lsp_outline::OutlineSymbol;
-use crate::{SecondarySidePanelRegistry, Workspace};
+use crate::{AgentsPanel, SecondarySidePanelRegistry, Workspace};
 
 /// What kind of thing a symbol is, in a word.
 fn kind_word(kind: SymbolKind) -> &'static str {
@@ -449,10 +449,12 @@ impl Workspace {
     }
 
     /// Shows the docks around the editor area when a folder opens. The secondary side
-    /// dock stays hidden while the Outline is all it has: that one is shown when asked for.
+    /// dock stays hidden while the panels of the core are all it has: those are shown when
+    /// asked for.
     pub(crate) fn show_docks_of_folder(&mut self, cx: &App) {
         let registry = cx.try_global::<SecondarySidePanelRegistry>();
-        let other = |panel: &crate::SidePanel| panel.id.as_ref() != OutlinePanel::ID;
+        let own = [OutlinePanel::ID, AgentsPanel::ID];
+        let other = |panel: &crate::SidePanel| !own.contains(&panel.id.as_ref());
         let secondary = registry.is_some_and(|registry| registry.iter().any(other));
         self.side_dock.show();
         self.bottom_dock.show();

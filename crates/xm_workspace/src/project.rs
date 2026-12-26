@@ -627,6 +627,7 @@ impl Workspace {
         self.stop_runs(cx);
         self.stop_language_servers(cx);
         self.stop_debug_sessions(cx);
+        self.leave_agent_chat(cx);
         self.run_file_problem = None;
         self.underline_diagnostics(cx);
     }

@@ -10,6 +10,8 @@
 //! - `--stray`: prints lines that are no messages before it answers the greeting.
 //! - `--noise`: prints such lines without end instead of answering it.
 //! - `--long-line`: sends a line that is longer than one may be instead of answering it.
+//! - `--wait=<file>`: prints a line on its standard error, and answers the greeting once this
+//!   file is there. It ends if that takes a minute.
 //! - `--early`: says something of a new session before it answers that it is made.
 //! - `--tools`: says that it takes tools over this connection, and as Claude's adapter asks each
 //!   server of a new session for its tools before it answers that the session is made.
@@ -39,8 +41,9 @@ mod script;
 
 use std::io::{self, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::process::{self, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use serde_json::{Value, json};
@@ -180,6 +183,16 @@ impl Agent {
             print(b"Fake agent is starting...");
             print(b"");
             print(br#"{"level":"info","text":"ready"}"#);
+        }
+        if let Some(file) = self.value("--wait=") {
+            eprintln!("the fake agent waits");
+            let started = Instant::now();
+            while !Path::new(file).exists() {
+                if started.elapsed() > Duration::from_secs(60) {
+                    process::exit(4);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
         }
         while self.told("--noise") {
             print(b"y");

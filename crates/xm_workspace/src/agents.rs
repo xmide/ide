@@ -277,6 +277,28 @@ impl Agents {
         self.looking.is_some()
     }
 
+    /// Has an agent as if it was looked for in `folders`, and this was found: nothing is run.
+    #[cfg(test)]
+    pub(crate) fn pretend(
+        &mut self,
+        agent: DeclaredAgent,
+        installed: InstalledAgent,
+        folders: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.path = Some(SearchPath {
+            folders: folders.into(),
+            problem: None,
+        });
+        self.register(agent, cx);
+        let entry = self.entries.last_mut().expect("it was registered");
+        (entry.installed, entry.to_look) = (Some(installed), false);
+        // What the user changed of it, as if it was read.
+        if entry.options.is_none() {
+            entry.options = Some(Ok(AgentOptions::default()));
+        }
+    }
+
     /// Looks for the agents that were not looked for yet, now and whenever one is declared.
     /// To be called by what needs to know: it runs the user's shell, and each program found.
     pub fn look(&mut self, cx: &mut Context<Self>) {

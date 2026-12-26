@@ -261,10 +261,10 @@ fn in_words(is_for_itself: bool) -> SharedString {
         false => "The folders in it are trusted too.",
     };
     format!(
-        "Agents read and change files, and run commands that can do all that you can on this \
-         computer.\n\n\
-         They also run what the files of the folder tell them to: hooks, MCP servers and helper \
-         commands. Some start with the agent, without asking you.\n\n\
+        "Agents read and change files and run commands that can do all you can on this \
+         computer, often without asking you.\n\n\
+         They also run what the files of the folder, and at times of those above it, tell them \
+         to: hooks, MCP servers, helper commands. Some start with the agent, without asking.\n\n\
          Trust it only if you know who wrote what is in it. {inside}"
     )
     .into()
@@ -410,7 +410,13 @@ mod tests {
         // It names the folder and what is allowed. Enter allows nothing.
         let answered = ask(&workspace, &site.join("../site"), cx);
         let asked = question(&workspace, cx).unwrap();
-        for part in ["run commands", "hooks, MCP servers", "folders in it are"] {
+        for part in [
+            "run commands",
+            "often without asking you",
+            "of those above it",
+            "hooks, MCP servers",
+            "folders in it are",
+        ] {
             assert!(asked.contains(part), "{part}: {asked}");
         }
         let shown = workspace.read_with(cx, |it, _| it.question_folder_shown());
@@ -708,7 +714,8 @@ mod tests {
                 }
                 let words = part("ssh-question-words", cx);
                 let end = part("ssh-question-end", cx);
-                assert!(end.bottom() <= words.bottom(), "{end:?} {words:?}");
+                // A height of half a pixel is rounded; a line that is not seen is of many.
+                assert!(end.bottom() < words.bottom() + px(1.0), "{end:?} {words:?}");
                 assert!(part("question-folder", cx).bottom() <= words.top());
                 heights.push(words.size.height);
                 cx.simulate_keystrokes("escape");

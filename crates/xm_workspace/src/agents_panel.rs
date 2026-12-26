@@ -1,0 +1,581 @@
+//! The Agents panel of the secondary side dock: a chat with one coding agent.
+//!
+//! It is on the other side of the code from the Explorer, where VS Code has its chat: a rail
+//! panel (decision-39) would take the place of the files the agent works on. As the Outline, it
+//! is shown when it is asked for (Show Agents), and nothing is looked for or started before.
+//!
+//! Without a chat it lists the agents there are, those that this machine has to be chosen;
+//! the others say how to get them. With one it has the conversation
+//! (`agent_messages.rs`), what went wrong if something did, and the box the user writes in:
+//! Enter sends what is there, Shift-Enter makes a line. The chat itself is that of the window
+//! (`agent_chat.rs`) and goes on while the panel is not in view.
+
+use std::path::Path;
+
+use gpui::{
+    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, Pixels, Render, SharedString, Stateful, Subscription, WeakEntity,
+    Window, div, list, prelude::*, px,
+};
+use xm_agents::SessionState;
+use xm_editor::{Editor, EditorOptions};
+use xm_icons::Icon;
+use xm_markdown::{CodeHighlighter, harmless};
+use xm_theme::{OneLine, ThemeColors};
+
+use crate::activity_bar::PanelDock;
+use crate::agent_chat::{AgentChat, ChatState};
+use crate::agent_messages::Messages;
+use crate::icon_button::row_button;
+use crate::owner_icons::render_icon;
+use crate::shown_folder::{folder_name, shortened};
+use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, OwnerIcon, SendPrompt, Workspace};
+
+/// How many lines of a prompt are shown; with more it scrolls.
+const MOST_LINES: usize = 10;
+/// How many of the last lines an agent printed are shown when it fails.
+const PRINTED_LINES: usize = 12;
+/// And how much of each, in letters.
+const PRINTED_LENGTH: usize = 300;
+/// How much of what went wrong is shown, in letters.
+const PROBLEM_LENGTH: usize = 600;
+/// How high that is at most, with what the agent said and printed: with more it scrolls.
+const PROBLEM_HEIGHT: Pixels = px(220.0);
+
+const TEXT: Pixels = px(12.0);
+
+pub struct AgentsPanel {
+    workspace: WeakEntity<Workspace>,
+    pub(crate) chat: Entity<AgentChat>,
+    pub(crate) messages: Messages,
+    prompt: Entity<Editor>,
+    focus_handle: FocusHandle,
+    /// The font of code, as of this draw.
+    pub(crate) code_font: SharedString,
+    _changed: [Subscription; 4],
+}
+
+impl AgentsPanel {
+    /// The id the panel is registered under.
+    pub const ID: &'static str = "agents";
+
+    /// What the keys that apply only while a prompt is written are bound in.
+    pub const PROMPT_KEY_CONTEXT: &'static str = "AgentPrompt > Editor";
+
+    /// What to give [`SecondarySidePanelRegistry`](crate::SecondarySidePanelRegistry)'s
+    /// `register`.
+    pub fn build() -> impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static {
+        |workspace, window, cx| {
+            let its = workspace.clone();
+            let chat = cx.new(|cx| AgentChat::new(its, cx));
+            // The window ends the agents when it closes. It is being updated now.
+            let (its, of_window) = (workspace.clone(), chat.clone());
+            cx.defer(move |cx| {
+                let _ = its.update(cx, |it, _| it.agent_chat = Some(of_window));
+            });
+            cx.new(|cx| Self::new(workspace, chat, window, cx)).into()
+        }
+    }
+
+    /// What to give [`SecondarySidePanelRegistry`](crate::SecondarySidePanelRegistry)'s
+    /// `set_focus`.
+    pub fn focus() -> impl Fn(&AnyView, &mut Window, &mut App) + 'static {
+        |view, window, cx| {
+            if let Ok(panel) = view.clone().downcast::<Self>() {
+                let handle = panel.read(cx).focus_handle(cx);
+                window.focus(&handle);
+            }
+        }
+    }
+
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        chat: Entity<AgentChat>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let prompt = cx.new(|cx| Editor::text_box(window, cx));
+        prompt.update(cx, |it, _| it.set_placeholder("Ask, or say what to do"));
+        let agents = Agents::global(cx);
+        Self {
+            workspace,
+            messages: Messages::new(cx),
+            focus_handle: cx.focus_handle(),
+            code_font: SharedString::default(),
+            _changed: [
+                cx.observe(&chat, |_, _, cx| cx.notify()),
+                cx.observe(&agents, |_, _, cx| cx.notify()),
+                // It may be higher now.
+                cx.observe(&prompt, |_, _, cx| cx.notify()),
+                cx.observe_global::<CodeHighlighter>(|this, cx| {
+                    this.messages.read_again();
+                    cx.notify();
+                }),
+            ],
+            chat,
+            prompt,
+        }
+    }
+
+    /// Sends what is written, if the agent takes a prompt now. It stays in the box until then.
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.prompt.read(cx).buffer().text();
+        if text.trim().is_empty() {
+            return;
+        }
+        let sending = self.chat.update(cx, |chat, cx| chat.send(text.clone(), cx));
+        cx.spawn_in(window, async move |this, cx| {
+            if !sending.await {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.messages.go_to_end();
+                this.prompt.update(cx, |prompt, cx| {
+                    // What was typed meanwhile is of the next one.
+                    if prompt.buffer().text() == text {
+                        let document = prompt.document().clone();
+                        document.update(cx, |document, cx| document.reload("", cx));
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn start(&mut self, agent: AgentKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.start(agent, cx));
+        // The question about the folder takes the keyboard, and gives it back.
+        window.focus(&self.prompt.focus_handle(cx));
+    }
+
+    /// Why no agent can be chosen in this window, if so.
+    fn not_offered(&self, cx: &App) -> Option<String> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        if let Some(why) = workspace.not_here("Working with agents") {
+            return Some(why);
+        }
+        let none = "Open a folder to work with an agent in it.";
+        workspace.project().is_none().then(|| none.into())
+    }
+
+    /// The agents there are, to choose one.
+    fn render_agents(&self, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+        let root = div().flex_1().min_h_0().p_3().flex().flex_col().gap_2();
+        if let Some(why) = self.not_offered(cx) {
+            return root
+                .text_color(colors.text_muted)
+                .child(why)
+                .into_any_element();
+        }
+        let agents = Agents::global(cx);
+        // Later: it tells who observes it, as this panel does.
+        let looking = agents.clone();
+        cx.defer(move |cx| looking.update(cx, |it, cx| it.look(cx)));
+        let agents = agents.read(cx);
+        let rows = agents.agents().map(|agent| {
+            let installed = agents.installed(&agent.key);
+            let version = installed.and_then(|it| it.command.version());
+            // What it would say in any folder.
+            let missing = agents.launch(&agent.key, Path::new("")).err();
+            let icon = agents.icon(&agent.key);
+            self.render_agent(agent, version, missing, icon, colors, cx)
+        });
+        let rows: Vec<_> = rows.collect();
+        let problem = agents.path().and_then(|it| it.problem.clone());
+        let is_looking = agents.is_looking();
+        if rows.is_empty() {
+            let none = "There are no agents: they come with plugins, and none of those you have \
+                        brings one.";
+            return root
+                .text_color(colors.text_muted)
+                .child(none)
+                .into_any_element();
+        }
+        let workspace = self.workspace.upgrade();
+        let folder = workspace.and_then(|it| {
+            let project = it.read(cx).project()?;
+            Some(folder_name(project.entry(project.root()).path()))
+        });
+        let notice = self.chat.read(cx).notice.clone();
+        let warning = |text: String| div().text_color(colors.notification_warning).child(text);
+        let look = div()
+            .id("agents-look-again")
+            .debug_selector(|| "agents-look-again".into())
+            .text_color(colors.text_muted)
+            .child(match is_looking {
+                true => "Looking for the agents of this machine\u{2026}",
+                false => "Look for them again",
+            })
+            .when(!is_looking, |it| {
+                it.cursor_pointer()
+                    .hover(|it| it.underline())
+                    .on_click(|_, _, cx| {
+                        Agents::global(cx).update(cx, |it, cx| it.look_again(cx));
+                    })
+            });
+        root.id("agents-list")
+            .overflow_y_scroll()
+            .children(notice.map(warning))
+            .child(match folder {
+                Some(folder) => format!("Choose an agent to work with in {folder}"),
+                None => "Choose an agent".into(),
+            })
+            .children(rows)
+            .children(problem.map(|it| warning(format!("Some may be missing. {it}"))))
+            .child(look)
+            .into_any_element()
+    }
+
+    fn render_agent(
+        &self,
+        agent: &DeclaredAgent,
+        version: Option<&str>,
+        missing: Option<NoLaunch>,
+        icon: Option<&OwnerIcon>,
+        colors: &ThemeColors,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let is_there = missing.is_none();
+        let color = if is_there {
+            colors.text
+        } else {
+            colors.text_muted
+        };
+        let name = div().flex_1().min_w_0().one_line(agent.name.clone());
+        let line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(render_icon(icon, &agent.name, px(16.0), color, cx))
+            .child(name)
+            .children(version.map(|it| {
+                let version = SharedString::from(it.to_owned());
+                div().text_color(colors.text_muted).child(version)
+            }));
+        // What is missing, and how to get it.
+        let missing = missing.and_then(|missing| {
+            let (what, install) = match missing {
+                NoLaunch::NotFound { program, install } => {
+                    (format!("Not found: {program}"), install)
+                }
+                NoLaunch::Options(why) => (format!("It cannot be started: {why}"), None),
+                // Said once for all of them.
+                NoLaunch::NotLooked | NoLaunch::Gone => return None,
+            };
+            let how = install.map(|install| {
+                let install = div().font_family(self.code_font.clone()).child(install);
+                div().child("Get it with:").child(install)
+            });
+            Some(div().pl(px(24.0)).child(what).children(how))
+        });
+        let id = format!("agent-{}-{}", agent.key.owner, agent.key.id);
+        let key = agent.key.clone();
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(|| id)
+            .px_2()
+            .py(px(6.0))
+            .rounded(xm_theme::CONTROL_RADIUS)
+            .border_1()
+            .border_color(colors.border)
+            .text_color(color)
+            .child(line)
+            .children(missing)
+            .when(is_there, |it| {
+                let hovered = colors.list_selection_background;
+                it.cursor_pointer()
+                    .hover(move |it| it.bg(hovered))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.start(key.clone(), window, cx);
+                    }))
+            })
+    }
+
+    /// The conversation, and what is under it.
+    fn render_chat(
+        &mut self,
+        colors: &ThemeColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let chat = self.chat.clone();
+        chat.update(cx, |chat, cx| {
+            if let Some((chat, session)) = chat.chat().and_then(|it| Some((it, it.session()?))) {
+                self.messages
+                    .follow(chat.number, session.conversation(), cx);
+            }
+        });
+        let rows = cx.processor(|this, index, window, cx| this.render_message(index, window, cx));
+        let messages = div()
+            .debug_selector(|| "agent-messages".into())
+            .track_focus(self.messages.focus())
+            .flex_1()
+            .min_h_0()
+            // Over a tool call, a margin or outside, too.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.messages.stop_selecting()),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.messages.stop_selecting()),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if !event.keystroke.modifiers.secondary() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "c" => this.copy_messages(cx),
+                    "a" => this.select_all_messages(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            // The Edit menu, which is not a key.
+            .on_action(cx.listener(|this, _: &xm_editor::Copy, _, cx| this.copy_messages(cx)))
+            .on_action(cx.listener(|this, _: &xm_editor::SelectAll, _, cx| {
+                this.select_all_messages(cx);
+            }))
+            .child(list(self.messages.list(), rows).size_full());
+        let Some((name, agent, state)) = self.chat.read_with(cx, |it, _| {
+            it.chat()
+                .map(|it| (it.name.clone(), it.agent.clone(), it.state()))
+        }) else {
+            return div();
+        };
+        let agents = Agents::global(cx);
+        let icon = agents.read(cx).icon(&agent);
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(colors.border)
+            .child(render_icon(icon, &name, px(16.0), colors.text, cx))
+            .child(div().flex_1().min_w_0().one_line(name.clone()))
+            .child(
+                row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.chat.update(cx, AgentChat::leave);
+                        window.focus(&this.focus_handle);
+                    }),
+                ),
+            );
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(messages)
+            .children(self.render_problem(colors, cx))
+            .child(self.render_prompt(&name, state, colors, window, cx))
+    }
+
+    /// What went wrong, with what the agent said of it, and printed last if it failed or does
+    /// not answer. No higher than it may be: what is under it stays in view.
+    fn render_problem(&self, colors: &ThemeColors, cx: &App) -> Option<Stateful<Div>> {
+        let chat = self.chat.read(cx).chat()?;
+        let problem = chat.problem()?;
+        // The path of a program can be in it.
+        let text = shortened(&harmless(&problem.text), PROBLEM_LENGTH);
+        let session = chat.session().map(|it| it.state());
+        let is_printed = match chat.state() {
+            ChatState::Over => session != Some(SessionState::Ended),
+            state => state == ChatState::Starting,
+        };
+        let printed = is_printed.then(|| last_lines(&chat.printed()));
+        let of_agent = |name: &'static str, text: String| {
+            div()
+                .debug_selector(|| name.into())
+                .mt_1()
+                .p_2()
+                .rounded(xm_theme::CONTROL_RADIUS)
+                .bg(colors.input_background)
+                .text_color(colors.text_muted)
+                .font_family(self.code_font.clone())
+                .text_size(px(11.0))
+                .child(text)
+        };
+        let printed = printed.filter(|it| !it.is_empty());
+        let problem = div()
+            .id("agent-problem")
+            .debug_selector(|| "agent-problem".into())
+            .max_h(PROBLEM_HEIGHT)
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_3()
+            .pt_2()
+            .text_color(match chat.is_wrong() {
+                true => colors.notification_error,
+                false => colors.text_muted,
+            })
+            .child(text)
+            .children(problem.said.map(|it| of_agent("agent-said", it)))
+            .children(printed.map(|it| of_agent("agent-printed", it)));
+        Some(problem)
+    }
+
+    /// The box the user writes in, with how the chat is going and what can be done with it.
+    fn render_prompt(
+        &mut self,
+        name: &SharedString,
+        state: ChatState,
+        colors: &ThemeColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let height = self.prompt.update(cx, |prompt, _| {
+            let lines = prompt.rows_drawn(window).clamp(1, MOST_LINES);
+            let height = prompt.options().line_height * lines as f32;
+            prompt.set_height(height);
+            height
+        });
+        let has_keyboard = self.prompt.focus_handle(cx).is_focused(window);
+        let field = div()
+            .debug_selector(|| "agent-prompt".into())
+            .key_context("AgentPrompt")
+            .on_action(cx.listener(|this, _: &SendPrompt, window, cx| this.send(window, cx)))
+            .px_2()
+            .py(px(6.0))
+            .rounded(xm_theme::CONTROL_RADIUS)
+            .border_1()
+            .border_color(match has_keyboard {
+                true => colors.accent,
+                false => colors.surface_border,
+            })
+            .bg(colors.input_background)
+            // In a row: in a column it had no width beside some of what can be above it.
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(height)
+                    .child(self.prompt.clone()),
+            );
+        let said = match state {
+            ChatState::Asking => "Waiting for your answer".into(),
+            ChatState::Starting => format!("Starting {name}\u{2026}"),
+            ChatState::Working => "Working\u{2026}".into(),
+            ChatState::Stopping => "Stopping\u{2026}".into(),
+            ChatState::Ready | ChatState::Over => String::new(),
+        };
+        let is_empty = self.prompt.read(cx).buffer().is_empty();
+        let button = |id: &'static str, title: &'static str, is_used: bool| {
+            let button = div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .flex_none()
+                .px_3()
+                .py(px(3.0))
+                .rounded(xm_theme::CONTROL_RADIUS)
+                .bg(colors.button_background)
+                .text_color(colors.button_foreground)
+                .child(title);
+            match is_used {
+                true => button.cursor_pointer().hover(|it| it.opacity(0.85)),
+                false => button.opacity(0.5),
+            }
+        };
+        let button = match state {
+            ChatState::Working | ChatState::Stopping => {
+                let is_used = state == ChatState::Working;
+                button("agent-stop", "Stop", is_used).on_click(cx.listener(|this, _, _, cx| {
+                    this.chat.update(cx, AgentChat::stop);
+                }))
+            }
+            ChatState::Over => button("agent-start-again", "Start Again", true).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.chat.update(cx, AgentChat::start_again);
+                    window.focus(&this.prompt.focus_handle(cx));
+                }),
+            ),
+            _ => {
+                let is_used = state == ChatState::Ready && !is_empty;
+                button("agent-send", "Send", is_used)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+            }
+        };
+        let state = div()
+            .debug_selector(|| "agent-state".into())
+            .flex_1()
+            .min_w_0()
+            .text_color(colors.text_muted)
+            .one_line(said);
+        let last = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(state)
+            .child(button);
+        let root = div().flex_none().p_3().pt_2().flex().flex_col().gap_2();
+        root.child(field).child(last)
+    }
+}
+
+/// The last lines of what an agent printed, which can be anything. Long ones are cut.
+fn last_lines(printed: &str) -> String {
+    let lines: Vec<&str> = printed.lines().collect();
+    let last = &lines[lines.len().saturating_sub(PRINTED_LINES)..];
+    let last = last
+        .iter()
+        .map(|it| shortened(&harmless(it), PRINTED_LENGTH));
+    last.collect::<Vec<_>>().join("\n")
+}
+
+impl Focusable for AgentsPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.chat.read(cx).chat() {
+            Some(_) => self.prompt.focus_handle(cx),
+            None => self.focus_handle.clone(),
+        }
+    }
+}
+
+impl Render for AgentsPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = xm_theme::colors(cx);
+        let window_id = window.window_handle().window_id();
+        self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
+        let content: AnyElement = match self.chat.read(cx).chat().is_some() {
+            true => self.render_chat(&colors, window, cx).into_any_element(),
+            false => self.render_agents(&colors, cx),
+        };
+        div()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(TEXT)
+            .child(content)
+    }
+}
+
+impl Workspace {
+    /// Shows the Agents panel, and the secondary side dock it is in if that was hidden, and
+    /// gives it the keyboard.
+    pub fn show_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = SharedString::from(AgentsPanel::ID);
+        let panels = self.panels_here(PanelDock::Secondary, cx);
+        let Some(panel) = panels.into_iter().find(|it| it.id == id) else {
+            return;
+        };
+        self.select_secondary_panel(&id, cx);
+        // In a window of its own it takes the keyboard when it is clicked.
+        if self.front_dock_window(PanelDock::Secondary, cx) {
+            return;
+        }
+        let view = self.dock_panel_view(PanelDock::Secondary, window, cx);
+        if let (Some(view), Some(focus)) = (view, panel.focus_view) {
+            focus(&view, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

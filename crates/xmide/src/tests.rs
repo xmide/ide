@@ -70,6 +70,23 @@ fn the_keys_of_the_application_are_in_no_conflict(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn enter_sends_a_prompt_and_makes_a_line_in_any_other_text(cx: &mut TestAppContext) {
+    start(PathBuf::from("/nowhere/settings.toml"), cx);
+    let first = |keys: &str, around: &[&str]| {
+        let context = |it: &&str| gpui::KeyContext::parse(it).unwrap();
+        let around: Vec<_> = around.iter().map(context).collect();
+        let keys = [gpui::Keystroke::parse(keys).unwrap()];
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let (bindings, _) = keymap.borrow().bindings_for_input(&keys, &around);
+        bindings[0].action().boxed_clone()
+    };
+    let (send, line) = (xm_workspace::SendPrompt, xm_editor::Newline);
+    assert!(first("enter", &["AgentPrompt", "Editor"]).partial_eq(&send));
+    assert!(first("shift-enter", &["AgentPrompt", "Editor"]).partial_eq(&line));
+    assert!(first("enter", &["Editor"]).partial_eq(&line));
+}
+
+#[gpui::test]
 fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("xmide-menus-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("project")).unwrap();
@@ -124,9 +141,10 @@ fn the_items_that_cannot_be_used_now_are_disabled(cx: &mut TestAppContext) {
     }
     for name in [
         "View > Toggle Light/Dark Theme",
-        // The Outline is always there to show.
+        // The Outline and the agents are always there to show.
         "View > Toggle Secondary Side Bar",
         "View > Show Outline",
+        "View > Show Agents",
         "File > New File",
         "File > New Window",
         "File > Close Window",

@@ -30,10 +30,14 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity_bar;
+mod agent_chat;
 mod agent_launch;
+mod agent_messages;
+mod agent_text;
 mod agent_tools;
 mod agent_trust;
 mod agents;
+mod agents_panel;
 mod agents_tab;
 mod asked;
 mod asked_diagnostics;
@@ -238,6 +242,7 @@ mod workspace_edit;
 pub use agent_launch::NoLaunch;
 pub use agent_trust::AgentTrust;
 pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent};
+pub use agents_panel::AgentsPanel;
 pub use auto_save::register_auto_save_settings;
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
 pub use breadcrumbs::register_breadcrumb_settings;
@@ -406,6 +411,9 @@ actions!(
         ToggleSideDock,
         ToggleSecondarySideDock,
         ShowOutline,
+        ShowAgents,
+        /// Sends what is written in the Agents panel.
+        SendPrompt,
         ToggleBottomDock,
         NewTerminal,
         ToggleCommandPalette,
@@ -551,6 +559,12 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         ToggleSecondarySideDock,
     )?;
     registry.register("workspace.show_outline", "Show Outline", ShowOutline)?;
+    registry.register("workspace.show_agents", "Show Agents", ShowAgents)?;
+    registry.register(
+        "workspace.send_prompt",
+        "Agents: Send the Prompt",
+        SendPrompt,
+    )?;
     registry.register(
         "workspace.toggle_bottom_dock",
         "Toggle Panel",
@@ -1237,6 +1251,8 @@ pub struct Workspace {
     /// The same two for the secondary side dock.
     active_secondary_panel: Option<SharedString>,
     secondary_panel_views: HashMap<SharedString, (u64, AnyView)>,
+    /// The chat with a coding agent, once the Agents panel was shown.
+    agent_chat: Option<Entity<agent_chat::AgentChat>>,
     /// And for the bottom dock.
     active_bottom_panel: Option<SharedString>,
     bottom_panel_views: HashMap<SharedString, (u64, AnyView)>,
@@ -1476,6 +1492,7 @@ impl Workspace {
             // Its first panel becomes active when one is registered.
             active_secondary_panel: None,
             secondary_panel_views: HashMap::new(),
+            agent_chat: None,
             active_bottom_panel: None,
             bottom_panel_views: HashMap::new(),
             hidden_bottom_panels: HashSet::new(),

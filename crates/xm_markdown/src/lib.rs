@@ -6,13 +6,16 @@
 //!
 //! - `read`: from the text to a flat list of blocks.
 //! - `draw`: the blocks on screen.
+//! - `starts`: where the blocks start, to cut a long text.
 //! - `table`: those that are the cells of a table.
 
 mod draw;
 mod read;
+mod starts;
 mod table;
 
 pub use draw::{
     CodeHighlighter, Highlight, Look, Markdown, Shown, is_for_the_system, link_tooltip,
 };
-pub use read::Place;
+pub use read::{Place, harmless, is_hidden};
+pub use starts::{Start, StartKind, starts};

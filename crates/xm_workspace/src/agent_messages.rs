@@ -1,0 +1,783 @@
+//! The conversation with an agent, as the Agents panel lists it.
+//!
+//! It is a list of rows, of which only those in view are drawn. A message is one row or, if it
+//! is long, several, one for each part of its text (`agent_text.rs`); a tool call is one. Each
+//! time the panel is drawn [`Messages::follow`] looks for the entries of the conversation that
+//! are others by their revision: only their rows are measured again, and of a text that grew
+//! only the last part. A part is read as Markdown when it is first in view.
+//!
+//! The list stays at its end while the user is there, and where it is when they are not. What
+//! is selected goes from a place in one row to one in another, whatever comes meanwhile.
+//!
+//! What the agent says is drawn, and nothing in it is done: a link is opened by a click only,
+//! if it is one for the system, and says where it leads; an image is its text.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, CursorStyle, FocusHandle, Hsla, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Window, div,
+    prelude::*, px,
+};
+use xm_agents::{Content, Conversation, EntryKind, Message, MessageKind, ToolCall, ToolStatus};
+use xm_icons::{Icon, icon};
+use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
+
+use crate::agent_chat::{Chat, ChatState};
+use crate::agent_text::{Part, cut};
+use crate::agents_panel::AgentsPanel;
+use crate::shown_folder::{seen, shortened};
+
+/// How far out of view rows are measured, so that scrolling finds them as high as they are.
+const MEASURED_BEYOND: Pixels = px(1000.0);
+/// The size of what is said, and of what is beside it.
+const TEXT_SIZE: Pixels = px(13.0);
+const SMALL_SIZE: Pixels = px(12.0);
+/// How much of the title of a tool call is shown, in letters.
+const TITLE_LENGTH: usize = 300;
+/// A part with more blocks than this is shown as it was written. Each cell of a table is one,
+/// and all are drawn: a table of a few letters in each has some 1500 in the longest part, and a
+/// few bytes can make a great many more.
+const MOST_BLOCKS: usize = 2000;
+
+/// Who a text is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Voice {
+    /// The user, who sent it from here.
+    You,
+    /// The agent, which says that the user wrote it: it can say so of anything.
+    ToldOfYou,
+    Agent,
+    Thought,
+}
+
+/// A row: an entry of the conversation, and which of its pieces.
+pub(crate) type Row = (usize, usize);
+/// A place in the text of a row.
+type At = (Row, Place);
+
+/// What an entry has a row for: a part of its text, or all it is.
+#[derive(Default)]
+struct Piece {
+    /// Which content of the message it is in.
+    content: usize,
+    part: Part,
+    /// The part, once it was in view.
+    text: Option<Markdown>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// The revision of the entry that the pieces are of. None is 0.
+    revision: u64,
+    pieces: Vec<Piece>,
+}
+
+pub(crate) struct Messages {
+    /// The chat they are of.
+    chat: u64,
+    entries: Vec<Known>,
+    /// All of them, in order.
+    rows: Vec<Row>,
+    list: ListState,
+    focus: FocusHandle,
+    /// Where the selection started, and where it reaches.
+    selection: Option<(At, At)>,
+    /// Whether the button that started the selection is still down.
+    selecting: bool,
+    /// The link the button went down on, and the one under the pointer.
+    pressed: Option<Arc<str>>,
+    hovered: Option<(Row, Arc<str>)>,
+    /// The thoughts that the user opened.
+    open: HashSet<usize>,
+    /// Whether the list was just put where it is, also if that is its end.
+    is_placed: bool,
+    /// How many parts were read so far.
+    #[cfg(test)]
+    pub(crate) read: usize,
+}
+
+/// A few words of the agent's in one line, as much of them as is `most` wide.
+fn words(text: &str, most: usize) -> String {
+    let start: String = text.trim().chars().take(2 * most).collect();
+    shortened(&seen(&start), most)
+}
+
+/// Who said `message`.
+pub(crate) fn voice_of(message: &Message) -> Voice {
+    match message.kind {
+        MessageKind::User if message.sent => Voice::You,
+        MessageKind::User => Voice::ToldOfYou,
+        MessageKind::Agent => Voice::Agent,
+        MessageKind::Thought => Voice::Thought,
+    }
+}
+
+impl Piece {
+    /// Its text, read.
+    fn read(&self, message: &Message, cx: &mut App) -> Option<Markdown> {
+        if self.text.is_some() {
+            return self.text.clone();
+        }
+        let text = match message.content.get(self.content)? {
+            Content::Text(text) => self.part.source(text),
+            Content::Unsupported(kind) => format!("[{}: not shown yet]", words(kind, 40)),
+        };
+        let read = match message.kind {
+            MessageKind::User => None,
+            MessageKind::Agent | MessageKind::Thought => Markdown::up_to(MOST_BLOCKS, &text, cx),
+        };
+        Some(read.unwrap_or_else(|| Markdown::plain(&text)))
+    }
+}
+
+impl Known {
+    /// Has the pieces of a message as it is now, after the first `kept`, which are no text. It
+    /// only grew: all but the last piece are as they were. Returns the first that is another.
+    fn cut_again(&mut self, message: &Message, kept: usize) -> usize {
+        let last = match self.pieces.len() > kept {
+            true => self.pieces.pop().unwrap_or_default(),
+            false => Piece::default(),
+        };
+        let (first, from, mut last) = (self.pieces.len(), last.content, last.part);
+        let is_markdown = message.kind != MessageKind::User;
+        for (content, it) in message.content.iter().enumerate().skip(from) {
+            let last = std::mem::take(&mut last);
+            let parts = match it {
+                Content::Text(text) => cut(text, last, is_markdown),
+                Content::Unsupported(_) => vec![Part::default()],
+            };
+            self.pieces.extend(parts.into_iter().map(|part| Piece {
+                content,
+                part,
+                text: None,
+            }));
+        }
+        first
+    }
+}
+
+impl Messages {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            chat: 0,
+            entries: Vec::new(),
+            rows: Vec::new(),
+            list: ListState::new(0, ListAlignment::Bottom, MEASURED_BEYOND),
+            focus: cx.focus_handle(),
+            selection: None,
+            selecting: false,
+            pressed: None,
+            hovered: None,
+            open: HashSet::new(),
+            is_placed: false,
+            #[cfg(test)]
+            read: 0,
+        }
+    }
+
+    /// Has the rows of `conversation` as it is now: that of the chat with this number.
+    pub fn follow(&mut self, chat: u64, conversation: &Conversation, cx: &mut App) {
+        if self.chat != chat {
+            *self = Self {
+                chat,
+                focus: self.focus.clone(),
+                ..Self::new(cx)
+            };
+        }
+        // The end came in view, as when a thought was closed: it stays so.
+        let end = self.rows.len().checked_sub(1);
+        let end = end.and_then(|last| self.list.bounds_for_item(last));
+        let bottom = self.list.viewport_bounds().bottom() + px(1.0);
+        let is_seen = end.is_some_and(|it| it.bottom() <= bottom);
+        if !std::mem::take(&mut self.is_placed) && is_seen {
+            self.go_to_end();
+        }
+        for (index, entry) in conversation.entries().iter().enumerate() {
+            if index == self.entries.len() {
+                self.entries.push(Known::default());
+            }
+            let known = &mut self.entries[index];
+            if known.revision == entry.revision() {
+                continue;
+            }
+            known.revision = entry.revision();
+            let before = known.pieces.len();
+            let reached = match entry.kind() {
+                EntryKind::Message(message) => self.selected_at_the_end(index, message, cx),
+                _ => [None; 2],
+            };
+            let known = &mut self.entries[index];
+            let first = match entry.kind() {
+                EntryKind::Message(message) if message.kind == MessageKind::Thought => {
+                    // The first says that it is one.
+                    if known.pieces.is_empty() {
+                        known.pieces.push(Piece::default());
+                    }
+                    match self.open.contains(&index) {
+                        true => known.cut_again(message, 1),
+                        false => {
+                            known.pieces.truncate(1);
+                            1
+                        }
+                    }
+                }
+                EntryKind::Message(message) => known.cut_again(message, 0),
+                EntryKind::ToolCall(_) => {
+                    known.pieces = vec![Piece::default()];
+                    0
+                }
+                // TASK-292 draws it.
+                EntryKind::Plan(_) => 0,
+            };
+            // A thought has two pieces at once, if it is open.
+            let (first, now) = (first.min(before), known.pieces.len());
+            let start = self.rows.partition_point(|row| row.0 < index);
+            let changed = start + first..start + before;
+            let rows = (first..now).map(|piece| (index, piece));
+            self.rows.splice(changed.clone(), rows);
+            self.measure_again(changed, now - first);
+            if now > before {
+                self.move_selection(index, before, reached, conversation, cx);
+            }
+        }
+    }
+
+    /// How many letters of the last piece of an entry are before each end of the selection, if
+    /// that is in it: where it is in the text, however that is cut then.
+    fn selected_at_the_end(
+        &self,
+        entry: usize,
+        message: &Message,
+        cx: &mut App,
+    ) -> [Option<usize>; 2] {
+        let pieces = &self.entries[entry].pieces;
+        let (Some((one, other)), Some(piece)) = (self.selection, pieces.last()) else {
+            return [None; 2];
+        };
+        let row = (entry, pieces.len() - 1);
+        // The line over a thought has no text.
+        if ![one.0, other.0].contains(&row) || (message.kind == MessageKind::Thought && row.1 == 0)
+        {
+            return [None; 2];
+        }
+        let Some(text) = piece.read(message, cx) else {
+            return [None; 2];
+        };
+        let letters = |at: At| text.letters_before(text.nearest(at.1)?);
+        [one, other].map(|at| (at.0 == row).then(|| letters(at)).flatten())
+    }
+
+    /// Puts the ends of the selection that were so many letters from the start of the last piece
+    /// of an entry, of which there were `before`, where those letters are now.
+    fn move_selection(
+        &mut self,
+        entry: usize,
+        before: usize,
+        reached: [Option<usize>; 2],
+        conversation: &Conversation,
+        cx: &mut App,
+    ) {
+        let Some((one, other)) = self.selection.filter(|_| reached != [None; 2]) else {
+            return;
+        };
+        // After a click both are one place, and stay one: nothing is selected.
+        let is_first = [one <= other, other <= one];
+        let mut ends = [one, other];
+        for ((end, letters), is_first) in ends.iter_mut().zip(reached).zip(is_first) {
+            let Some(mut letters) = letters else {
+                continue;
+            };
+            for piece in before - 1..self.entries[entry].pieces.len() {
+                let row = (entry, piece);
+                let Some(text) = self.text(row, conversation, cx) else {
+                    continue;
+                };
+                // Not the header that is there again.
+                let again = match piece >= before {
+                    true => self.entries[entry].pieces[piece].part.columns,
+                    false => 0,
+                };
+                let again = text.letters_before((again, 0)).unwrap_or(0);
+                match text.place_after(again + letters, is_first) {
+                    Ok(place) => {
+                        *end = (row, place);
+                        break;
+                    }
+                    Err(all) => letters = (again + letters).saturating_sub(all),
+                }
+            }
+        }
+        self.selection = Some((ends[0], ends[1]));
+    }
+
+    /// Tells the list that some rows are others, `count` of them. What is in view stays where
+    /// it is.
+    fn measure_again(&self, rows: Range<usize>, count: usize) {
+        let top = self.list.logical_scroll_top();
+        self.list.splice(rows.clone(), count);
+        // It would go to the start of the row that is at the top.
+        if rows.contains(&top.item_ix) && top.item_ix < rows.start + count {
+            self.list.scroll_to(top);
+        }
+    }
+
+    /// The end is in view, and stays so.
+    pub fn go_to_end(&self) {
+        self.list.scroll_to(ListOffset {
+            item_ix: self.rows.len(),
+            offset_in_item: px(0.0),
+        });
+    }
+
+    /// The button is not down any more, wherever it went up.
+    pub fn stop_selecting(&mut self) {
+        self.selecting = false;
+        self.pressed = None;
+    }
+
+    #[cfg(test)]
+    pub fn is_selecting(&self) -> bool {
+        self.selecting
+    }
+
+    #[cfg(test)]
+    pub fn select_end(&mut self, letters: [usize; 2], conversation: &Conversation, cx: &mut App) {
+        let row = *self.rows.last().unwrap();
+        let text = self.text(row, conversation, cx).unwrap();
+        let all = text.letters_before(text.end().unwrap()).unwrap();
+        let from = text.place_after(all - letters[0], true).unwrap();
+        let to = text.place_after(all - letters[1], false).unwrap();
+        self.selection = Some(((row, from), (row, to)));
+    }
+
+    /// As a click does, right after the letter that is so many before the end.
+    #[cfg(test)]
+    pub fn click_near_end(&mut self, letters: usize, conversation: &Conversation, cx: &mut App) {
+        self.select_end([letters; 2], conversation, cx);
+        self.selection = self.selection.map(|(_, place)| (place, place));
+    }
+
+    /// As when the text that was selected is not there any more.
+    #[cfg(test)]
+    pub fn select_past_the_end(&mut self) {
+        let row = *self.rows.last().unwrap();
+        self.selection = Some(((row, (90, 0)), (row, (91, 0))));
+    }
+
+    #[cfg(test)]
+    pub fn hovered_link(&self) -> Option<Arc<str>> {
+        self.hovered.as_ref().map(|it| it.1.clone())
+    }
+
+    pub fn list(&self) -> ListState {
+        self.list.clone()
+    }
+
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The code in the texts may have other colours now.
+    pub fn read_again(&mut self) {
+        let pieces = self.entries.iter_mut().flat_map(|it| &mut it.pieces);
+        pieces.for_each(|it| it.text = None);
+    }
+
+    /// Opens a thought, or closes it. Its line stays where it is.
+    fn toggle(&mut self, entry: usize) {
+        // A list that is at its end stays there: it is told where that is instead.
+        let is_at_end = self.list.logical_scroll_top().item_ix >= self.rows.len();
+        if is_at_end {
+            let height = self.list.viewport_bounds().size.height;
+            self.list.scroll_by(-height);
+        }
+        self.is_placed = true;
+        if !self.open.remove(&entry) {
+            self.open.insert(entry);
+        }
+        self.entries[entry].revision = 0;
+    }
+
+    /// The text of a row, read if it was not. `None` for one that has none.
+    fn text(&mut self, row: Row, conversation: &Conversation, cx: &mut App) -> Option<Markdown> {
+        let EntryKind::Message(message) = conversation.entries().get(row.0)?.kind() else {
+            return None;
+        };
+        if message.kind == MessageKind::Thought && row.1 == 0 {
+            return None;
+        }
+        let piece = self.entries.get_mut(row.0)?.pieces.get_mut(row.1)?;
+        if piece.text.is_none() {
+            piece.text = Some(piece.read(message, cx)?);
+            #[cfg(test)]
+            {
+                self.read += 1;
+            }
+        }
+        piece.text.clone()
+    }
+
+    /// The selection with its first place first, if there is something in it.
+    fn selected(&self) -> Option<(At, At)> {
+        let (one, other) = self.selection?;
+        (one != other).then(|| (one.min(other), one.max(other)))
+    }
+
+    /// What is selected of the text of a row.
+    fn selected_in(&self, row: Row, text: &Markdown) -> Option<(Place, Place)> {
+        let (from, to) = self.selected()?;
+        if row < from.0 || to.0 < row {
+            return None;
+        }
+        // The text may be another than when they were there, as the last one that grows.
+        let start = if row == from.0 {
+            text.nearest(from.1)?
+        } else {
+            (0, 0)
+        };
+        let end = if row == to.0 {
+            text.nearest(to.1)?
+        } else {
+            text.end()?
+        };
+        Some((start, end))
+    }
+
+    /// The text that is selected, as it is copied.
+    fn copied(&mut self, conversation: &Conversation, cx: &mut App) -> Option<String> {
+        let (from, to) = self.selected()?;
+        let first = self.rows.partition_point(|row| *row < from.0);
+        let last = self.rows.partition_point(|row| *row <= to.0);
+        let mut copied = String::new();
+        let mut before = None;
+        let rows = self.rows[first..last].to_vec();
+        for row in rows {
+            let Some(text) = self.text(row, conversation, cx) else {
+                continue;
+            };
+            let Some((start, end)) = self.selected_in(row, &text) else {
+                continue;
+            };
+            let piece = &self.entries[row.0].pieces[row.1];
+            let is_same_text = before == Some((row.0, piece.content));
+            // The header of a table that goes on is there already.
+            let start = match (is_same_text && start == (0, 0)).then_some(piece.part.columns) {
+                Some(columns) if columns <= end.0 => (columns, 0),
+                _ => start,
+            };
+            copied.push_str(match before {
+                None => "",
+                Some(_) if is_same_text => piece.part.joint,
+                Some(_) => "\n\n",
+            });
+            before = Some((row.0, piece.content));
+            copied.push_str(&text.text_between(start, end));
+        }
+        // What is on the clipboard is not given for nothing.
+        (!copied.is_empty()).then_some(copied)
+    }
+}
+
+/// What is said of how a tool call goes, and what is drawn beside it.
+pub(crate) fn state_of(call: &ToolCall, is_given_up: bool) -> (&'static str, Icon) {
+    match call.status {
+        // Its prompt failed, and the agent did not say how it ended.
+        status if is_given_up && !status.is_finished() => ("Not finished", Icon::Square),
+        ToolStatus::Pending => ("Waiting", Icon::Ellipsis),
+        ToolStatus::InProgress => ("Running", Icon::Play),
+        ToolStatus::Completed => ("Done", Icon::Check),
+        ToolStatus::Failed => ("Failed", Icon::CircleX),
+        ToolStatus::Cancelled => ("Cancelled", Icon::Square),
+    }
+}
+
+impl AgentsPanel {
+    pub(crate) fn copy_messages(&mut self, cx: &mut Context<Self>) {
+        let chat = self.chat.clone();
+        chat.update(cx, |chat, cx| {
+            let session = chat.chat().and_then(Chat::session);
+            let conversation = session.map(|it| it.conversation());
+            if let Some(text) = conversation.and_then(|it| self.messages.copied(it, cx)) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        });
+    }
+
+    pub(crate) fn select_all_messages(&mut self, cx: &mut Context<Self>) {
+        let ends = (self.messages.rows.first(), self.messages.rows.last());
+        if let (Some(first), Some(last)) = ends {
+            // After all that is in a row.
+            let end = (usize::MAX, usize::MAX);
+            self.messages.selection = Some(((*first, (0, 0)), (*last, end)));
+            cx.notify();
+        }
+    }
+
+    /// The button went up, over a link or not: that is opened if it went down on it when it said
+    /// where it leads, and nothing was selected.
+    fn release_message(&mut self, link: Option<&Arc<str>>, cx: &mut Context<Self>) {
+        let pressed = self.messages.pressed.take();
+        self.messages.stop_selecting();
+        if let Some(target) = pressed.filter(|it| Some(it) == link)
+            && self.messages.selected().is_none()
+            && is_for_the_system(&target)
+        {
+            cx.open_url(&target);
+        }
+    }
+
+    /// The row at this place of the list, as wide as that.
+    pub(crate) fn render_message(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = self.messages.rows.get(index).copied();
+        let chat = self.chat.clone();
+        // It is lent for as long as the row is made: nothing of it is copied.
+        let drawn = row.and_then(|row| {
+            chat.update(cx, |chat, cx| {
+                let chat = chat.chat()?;
+                let conversation = chat.session()?.conversation();
+                let is_last = row.0 + 1 == conversation.entries().len();
+                Some(match conversation.entries().get(row.0)?.kind() {
+                    EntryKind::Message(message) => {
+                        let voice = voice_of(message);
+                        let text = self.messages.text(row, conversation, cx);
+                        let is_going = is_last && chat.state() == ChatState::Working;
+                        Drawn::Message(voice, text, is_going)
+                    }
+                    EntryKind::ToolCall(call) => {
+                        let title = match call.title.trim() {
+                            "" => "A tool",
+                            title => title,
+                        };
+                        Drawn::Tool {
+                            title: words(title, TITLE_LENGTH),
+                            state: state_of(call, chat.is_given_up(row.0)),
+                            is_failed: call.status == ToolStatus::Failed,
+                            is_refused: chat.refused.contains(&row.0),
+                        }
+                    }
+                    EntryKind::Plan(_) => return None,
+                })
+            })
+        });
+        let (Some(row), Some(drawn)) = (row, drawn) else {
+            return div().into_any_element();
+        };
+        let name = format!("agent-message-{}-{}", row.0, row.1);
+        let outer = div().w_full().px_3().text_size(TEXT_SIZE);
+        // The first row of an entry is a little apart from the entry before.
+        let outer = outer.when(row.1 == 0, |it| it.pt_2());
+        match drawn {
+            Drawn::Message(_, None, is_going) => {
+                outer.child(self.render_thought(row.0, is_going, cx))
+            }
+            Drawn::Message(voice, Some(text), _) => {
+                let text = self.render_text(row, voice, &text, window, cx);
+                let said = (voice == Voice::ToldOfYou && row.1 == 0).then(|| {
+                    div()
+                        .debug_selector(|| format!("agent-told-{}", row.0))
+                        .text_size(SMALL_SIZE)
+                        .text_color(xm_theme::colors(cx).text_muted)
+                        .child("The agent says you wrote:")
+                });
+                let text = div().debug_selector(|| name).child(text);
+                outer.children(said).child(text)
+            }
+            Drawn::Tool {
+                title,
+                state,
+                is_failed,
+                is_refused,
+            } => {
+                let colors = xm_theme::colors(cx);
+                let color = match (is_failed, state.0) {
+                    (true, _) => colors.notification_error,
+                    (false, "Done") => colors.test_passed,
+                    _ => colors.text_muted,
+                };
+                let refused = is_refused.then(|| {
+                    let text = "It asked for your permission. xmide cannot ask you yet, so the \
+                                answer was no.";
+                    div().text_color(colors.notification_warning).child(text)
+                });
+                outer.child(
+                    div()
+                        .debug_selector(|| name)
+                        .px_2()
+                        .py_1()
+                        .rounded(xm_theme::CONTROL_RADIUS)
+                        .border_1()
+                        .border_color(colors.border)
+                        .text_size(SMALL_SIZE)
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(div().pt(px(3.0)).child(icon(state.1, px(13.0), color)))
+                                .child(div().flex_1().min_w_0().child(title))
+                                .child(div().flex_none().text_color(color).child(state.0)),
+                        )
+                        .children(refused),
+                )
+            }
+        }
+        .into_any_element()
+    }
+
+    /// The line over a thought, which opens and closes it.
+    fn render_thought(&self, entry: usize, is_going: bool, cx: &mut Context<Self>) -> AnyElement {
+        let colors = xm_theme::colors(cx);
+        let mark = match self.messages.open.contains(&entry) {
+            true => Icon::ChevronDown,
+            false => Icon::ChevronRight,
+        };
+        div()
+            .id(("agent-thought", entry))
+            .debug_selector(|| format!("agent-thought-{entry}"))
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(SMALL_SIZE)
+            .text_color(colors.text_muted)
+            .cursor_pointer()
+            .hover(|it| it.text_color(colors.text))
+            .child(icon(mark, px(12.0), colors.text_muted))
+            .child(if is_going {
+                "Thinking\u{2026}"
+            } else {
+                "Thought"
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.messages.toggle(entry);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A text that can be selected, and whose links can be followed.
+    fn render_text(
+        &mut self,
+        row: Row,
+        voice: Voice,
+        text: &Markdown,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut colors = xm_theme::colors(cx);
+        let border: Hsla = colors.border;
+        let mut size = TEXT_SIZE;
+        if voice == Voice::Thought {
+            (colors.text, size) = (colors.text_muted, SMALL_SIZE);
+        }
+        let look = Look {
+            font: &window.text_style().font(),
+            code_font: self.code_font.clone(),
+            size,
+            colors: &colors,
+        };
+        let (drawn, shown) = text.draw(self.messages.selected_in(row, text), &look);
+        let pressed = Rc::new(shown);
+        let (moved, released) = (pressed.clone(), pressed.clone());
+        let hovered = self.messages.hovered.as_ref();
+        let hovered = hovered.filter(|it| it.0 == row).map(|it| it.1.clone());
+        let its = div()
+            .id(("agent-text", row.0 << 24 | row.1))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .cursor(match hovered {
+                Some(_) => CursorStyle::PointingHand,
+                None => CursorStyle::IBeam,
+            })
+            .when_some(hovered, |it, target| it.tooltip(link_tooltip(target)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let Some(place) = pressed.place_at(event.position) else {
+                        return;
+                    };
+                    let messages = &mut this.messages;
+                    let start = match messages.selection.filter(|_| event.modifiers.shift) {
+                        Some((start, _)) => start,
+                        None => (row, place),
+                    };
+                    messages.selection = Some((start, (row, place)));
+                    messages.selecting = true;
+                    // The list may have moved under a pointer that did not: one that did not
+                    // say where it leads does so now, and is not opened.
+                    let link = pressed.link_at(event.position).map(|link| (row, link));
+                    let is_told = messages.hovered == link;
+                    messages.hovered.clone_from(&link);
+                    messages.pressed = link.filter(|_| is_told).map(|(_, link)| link);
+                    messages.focus.focus(window);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let messages = &mut this.messages;
+                let link = moved.link_at(event.position).map(|link| (row, link));
+                if messages.hovered != link {
+                    messages.hovered = link;
+                    cx.notify();
+                }
+                if event.pressed_button != Some(MouseButton::Left) {
+                    messages.stop_selecting();
+                }
+                if messages.selecting
+                    && let Some(place) = moved.place_at(event.position)
+                    && let Some((_, reached)) = &mut messages.selection
+                    && *reached != (row, place)
+                {
+                    *reached = (row, place);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                    let link = released.link_at(event.position);
+                    this.release_message(link.as_ref(), cx);
+                }),
+            )
+            .children(drawn);
+        match voice {
+            Voice::Agent => its,
+            Voice::You => {
+                let background = xm_theme::colors(cx).list_selection_background;
+                its.ml_6()
+                    .px_2()
+                    .pt(px(6.0))
+                    .bg(background)
+                    .rounded(xm_theme::CONTROL_RADIUS)
+            }
+            Voice::Thought | Voice::ToldOfYou => its
+                .ml(px(5.0))
+                .pl_3()
+                .pt_1()
+                .border_l_1()
+                .border_color(border),
+        }
+        .into_any_element()
+    }
+}
+
+/// What a row is, taken out of the conversation.
+enum Drawn {
+    /// Without a text it is the line over a thought. With whether the agent is at it now.
+    Message(Voice, Option<Markdown>, bool),
+    Tool {
+        title: String,
+        state: (&'static str, Icon),
+        is_failed: bool,
+        is_refused: bool,
+    },
+}

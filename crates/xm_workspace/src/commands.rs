@@ -209,6 +209,7 @@ impl Workspace {
         let root = on::<ToggleSecondarySideDock>(root, secondary, toggle, cx);
         let outline: Act = |it, _, cx| it.show_outline(cx);
         let root = on::<ShowOutline>(root, true, outline, cx);
+        let root = on::<ShowAgents>(root, true, |it, w, cx| it.show_agents(w, cx), cx);
 
         // Breakpoints, which are on a line of a text: not while the keyboard is in the old
         // version of a comparison, whose cursor is on another.

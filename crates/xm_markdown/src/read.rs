@@ -1,6 +1,7 @@
 //! Reads markdown into what is drawn of it (decision-42): a flat list of blocks of text, each
 //! with the lists and quotes it is in. [`crate::draw`] draws them.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -176,7 +177,7 @@ impl Reader {
         // Text without a block of its own is that of an item of a tight list.
         self.kind.get_or_insert(BlockKind::Tight);
         let start = self.text.len();
-        self.text.push_str(text);
+        self.text.push_str(&harmless(text));
         let end = self.text.len();
         match self.pieces.last_mut() {
             Some((range, last)) if *last == style => range.end = end,
@@ -298,11 +299,67 @@ impl Reader {
     }
 }
 
-pub(crate) fn read(source: &str) -> Vec<Block> {
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+/// `text` with a sign for each character that is not drawn but does something: the controls, as
+/// those a terminal obeys when the text is pasted there, and those that turn the direction of
+/// what follows, with which a text reads as another one. The text may come from anywhere.
+pub fn harmless(text: &str) -> Cow<'_, str> {
+    let does = |it: char| {
+        (it.is_control() && it != '\n' && it != '\t')
+            || matches!(it, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    match text.contains(does) {
+        true => text.replace("\r\n", "\n").replace(does, "\u{fffd}").into(),
+        false => text.into(),
+    }
+}
+
+/// Whether `it` is not seen, or changes how the characters around it are. As the check of
+/// manifests has it (`is_hidden` in `xm_plugin_api`), with the controls and an empty Braille
+/// sign.
+pub fn is_hidden(it: char) -> bool {
+    it.is_control()
+        || matches!(
+            it,
+            // Joiners, fillers and the soft hyphen.
+            '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+            // Zero width, and those of Mongolian and Khmer.
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200d}'
+            | '\u{2060}'..='\u{2065}' | '\u{feff}'
+            // The direction of the text.
+            | '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{206f}'
+            // The separators of lines and paragraphs, and those of notes in a text.
+            | '\u{2028}'..='\u{2029}' | '\u{fff9}'..='\u{fffb}'
+            // Variants of the character before, and tags.
+            | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// A text that is not Markdown, as one block.
+pub(crate) fn read_plain(text: &str) -> Vec<Block> {
     let mut reader = Reader::default();
-    for event in Parser::new_ext(source, options) {
+    reader.start_block(BlockKind::Paragraph);
+    reader.add(text, Style::default());
+    reader.end_block();
+    reader.blocks
+}
+
+/// What is read beside what every Markdown has.
+pub(crate) fn options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES
+}
+
+pub(crate) fn read(source: &str) -> Vec<Block> {
+    read_up_to(source, usize::MAX).unwrap_or_default()
+}
+
+/// The same, or `None` as soon as there are more than `most` blocks.
+pub(crate) fn read_up_to(source: &str, most: usize) -> Option<Vec<Block>> {
+    let mut reader = Reader::default();
+    for event in Parser::new_ext(source, options()) {
+        if reader.blocks.len() > most {
+            return None;
+        }
         match event {
             Event::Start(tag) => reader.start(tag),
             Event::End(tag) => reader.end(tag),
@@ -332,7 +389,7 @@ pub(crate) fn read(source: &str) -> Vec<Block> {
         }
     }
     reader.end_block();
-    reader.blocks
+    (reader.blocks.len() <= most).then_some(reader.blocks)
 }
 
 /// The text between two places, the first one first, as it is copied: plain, with the bullets
@@ -501,6 +558,31 @@ mod tests {
             ]
         );
         assert_eq!(read(""), []);
+    }
+
+    #[test]
+    fn what_does_something_without_being_drawn_is_a_sign() {
+        // Also when it is written as an entity.
+        let source = "a\u{1b}[2J &#x202e;b `c\0`\n\n```\n\td\u{7}\n```";
+        assert_eq!(
+            outline(source),
+            [
+                "Paragraph a\u{fffd}[2J \u{fffd}b c\u{fffd}",
+                "Code \td\u{fffd}"
+            ]
+        );
+        // What is written with several characters stays.
+        let whole = "e\u{301} \u{1f469}\u{200d}\u{1f4bb} \u{5e9}\u{200f}";
+        assert_eq!(harmless(whole), whole);
+    }
+
+    #[test]
+    fn a_text_that_is_not_markdown_is_one_block_as_it_is() {
+        let blocks = read_plain("# a\r\n\n- `b`\u{202e}\n");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text.as_ref(), "# a\n\n- `b`\u{fffd}");
+        assert_eq!(blocks[0].pieces, [(0..13, Style::default())]);
+        assert_eq!(read_plain("").len(), 1);
     }
 
     #[test]

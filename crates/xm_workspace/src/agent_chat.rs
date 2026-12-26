@@ -1,0 +1,670 @@
+//! The chat of a window with a coding agent: who starts the agent, hears it, and ends it.
+//!
+//! [`AgentChat`] owns the `Sessions` of the agent. What the agent says is taken in on this
+//! thread, many pieces at a time but never for long, and whoever draws the chat
+//! (`agents_panel.rs`) observes the entity.
+//!
+//! - The user is asked whether agents may work in the folder before the agent is started
+//!   ([`Workspace::ask_agent_trust`], decision-123). Whether they still may is looked at before
+//!   the agent is told of the folder, before each prompt, and when an answer about a folder
+//!   changes: an agent at work is then ended.
+//! - Each chat has an agent process of its own. Decision-121 has one for all the sessions of an
+//!   agent: that comes with more than one chat (TASK-180, TASK-181).
+//! - What the agent asks permission for is refused, as there is no way to ask the user yet
+//!   (TASK-169).
+//! - An agent that is left is told to end, and kept until it has. When the window closes or the
+//!   application quits, those that are left are ended by force: none outlives them.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use async_channel::Receiver;
+use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
+use xm_agents::{
+    AgentEvent, Content, Exit, Failure, News, Session, SessionKey, SessionState, Sessions,
+    StopReason,
+};
+use xm_markdown::harmless;
+
+use crate::agent_trust::AgentsAsked;
+use crate::shown_folder::{folder_name, shortened};
+use crate::{AgentKey, AgentTrust, Agents, Workspace};
+
+/// How long what the agent says is taken in before others have their turn on this thread.
+const TURN: Duration = Duration::from_millis(5);
+
+/// How much is kept of what the agent printed last, in bytes.
+const PRINTED: usize = 4 * 1024;
+
+/// How long an agent may take to be ready before the user is told that it does not answer.
+const LATE: Duration = Duration::from_secs(10);
+
+/// How much is shown of what an agent says of what went wrong, in letters.
+const SAID: usize = 600;
+
+/// The code an agent refuses a session with when the user has to sign in to it first.
+const SIGN_IN_FIRST: i64 = -32000;
+
+/// How the chat is going.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatState {
+    /// The user is asked whether agents may work in the folder.
+    Asking,
+    Starting,
+    /// It takes a prompt.
+    Ready,
+    Working,
+    /// It was told to stop what it does, and has not yet.
+    Stopping,
+    /// The agent failed or ended: [`Chat::problem`] says why.
+    Over,
+}
+
+/// What went wrong, or is to be known.
+pub(crate) struct Problem {
+    /// In the words of xmide.
+    pub text: String,
+    /// In those of the agent, if it said something. They can read as ours, so they are drawn
+    /// apart.
+    pub said: Option<String>,
+}
+
+impl Problem {
+    /// With what the agent `said`, in one line and not all of it if it is long.
+    fn said(text: String, said: &str) -> Self {
+        // As much as is looked at: it can be of megabytes.
+        let start: String = said.chars().take(4 * SAID).collect();
+        let words: Vec<&str> = start.split_whitespace().collect();
+        let said = shortened(&harmless(&words.join(" ")), SAID);
+        Self {
+            text,
+            said: (!said.is_empty()).then_some(said),
+        }
+    }
+}
+
+impl From<String> for Problem {
+    fn from(text: String) -> Self {
+        Self { text, said: None }
+    }
+}
+
+/// An agent that was started.
+struct Running {
+    /// That of its chat.
+    number: u64,
+    sessions: Sessions,
+    /// `None` until the agent is ready and the folder was looked at again.
+    key: Option<SessionKey>,
+    has_exited: bool,
+}
+
+/// The conversation with one agent, from when it is chosen until the user leaves it.
+pub(crate) struct Chat {
+    /// Its own among those of the window.
+    pub number: u64,
+    pub agent: AgentKey,
+    pub name: SharedString,
+    /// Where the agent works. From when it is trusted, where the folder really is.
+    pub folder: PathBuf,
+    running: Option<Running>,
+    /// Whether the agent takes long to be ready.
+    is_late: bool,
+    /// Whether a prompt waits for the folder to be looked at.
+    is_sending: bool,
+    /// What went wrong that the session does not know.
+    problem: Option<String>,
+    /// The end of what the agent printed.
+    printed: String,
+    /// The tool calls, by their entry, that were refused a permission.
+    pub refused: HashSet<usize>,
+    /// The entries before this one are of a prompt that failed: what is unfinished in them
+    /// stays so.
+    failed_before: usize,
+}
+
+/// The chat of a window, if it has one.
+pub(crate) struct AgentChat {
+    workspace: WeakEntity<Workspace>,
+    chat: Option<Chat>,
+    /// Agents that were told to end and have not yet.
+    leaving: Vec<Running>,
+    last_number: u64,
+    /// Why there is no chat, if the user should know.
+    pub notice: Option<String>,
+}
+
+impl Chat {
+    pub fn session(&self) -> Option<&Session> {
+        let running = self.running.as_ref()?;
+        running.sessions.get(running.key?)
+    }
+
+    pub fn state(&self) -> ChatState {
+        if self.problem.is_some() {
+            return ChatState::Over;
+        }
+        if self.running.is_none() {
+            return ChatState::Asking;
+        }
+        let Some(session) = self.session() else {
+            return ChatState::Starting;
+        };
+        match session.state() {
+            SessionState::Starting => ChatState::Starting,
+            SessionState::Failed | SessionState::Ended => ChatState::Over,
+            _ if session.is_cancelling() => ChatState::Stopping,
+            SessionState::Working | SessionState::WaitingForUser => ChatState::Working,
+            SessionState::Idle => ChatState::Ready,
+        }
+    }
+
+    /// Why it is over, how the last prompt ended if not as it should, or that the agent does not
+    /// answer.
+    pub fn problem(&self) -> Option<Problem> {
+        if let Some(problem) = &self.problem {
+            return Some(problem.clone().into());
+        }
+        if self.is_late && self.state() == ChatState::Starting {
+            let late = format!(
+                "{} has not answered in {} seconds. It is still waited for, and you can leave it \
+                 with the cross above.",
+                self.name,
+                LATE.as_secs()
+            );
+            return Some(late.into());
+        }
+        let session = self.session()?;
+        if let Some(failure) = session.failure() {
+            return Some(self.failed(failure));
+        }
+        if session.state() == SessionState::Ended {
+            return Some(format!("{} has ended.", self.name).into());
+        }
+        if session.conversation().is_full() {
+            let full = "This chat is full, and what comes is not kept: start another.";
+            return Some(full.to_owned().into());
+        }
+        let ended = match session.last_answer()? {
+            Err(error) => {
+                let text = format!("{} did not answer the prompt.", self.name);
+                return Some(Problem::said(text, &error.to_string()));
+            }
+            Ok(StopReason::Other(reason)) => {
+                let text = "It stopped, for a reason that xmide does not know.";
+                return Some(Problem::said(text.into(), reason));
+            }
+            Ok(StopReason::EndTurn) => return None,
+            Ok(StopReason::Cancelled) => "Stopped.",
+            Ok(StopReason::MaxTokens) => "It stopped: the answer is as long as it may be.",
+            Ok(StopReason::MaxTurnRequests) => {
+                "It stopped: it did as many steps as it may for one prompt."
+            }
+            Ok(StopReason::Refusal) => {
+                "The agent refuses to go on, and will not remember this prompt."
+            }
+        };
+        Some(ended.to_owned().into())
+    }
+
+    fn failed(&self, failure: &Failure) -> Problem {
+        let name = &self.name;
+        match failure {
+            Failure::Refused(error) => {
+                let mut text = format!("{name} did not start a session.");
+                if error.code == SIGN_IN_FIRST {
+                    text +=
+                        " Sign in to it with its own command in a terminal, and start it again.";
+                }
+                Problem::said(text, &error.to_string())
+            }
+            // The error has what the agent answered to the greeting, if that is what it was.
+            Failure::AgentEnded(exit) => {
+                let how = Exit {
+                    error: None,
+                    ..exit.clone()
+                };
+                let error = exit.error.as_deref().unwrap_or_default();
+                Problem::said(format!("{name}: the agent {how}."), error)
+            }
+            Failure::Broken(_) | Failure::Disconnected => format!("{name}: {failure}.").into(),
+        }
+    }
+
+    /// Whether [`Self::problem`] is one, and not only something to know.
+    pub fn is_wrong(&self) -> bool {
+        let answer = self.session().and_then(Session::last_answer);
+        self.state() == ChatState::Over || matches!(answer, Some(Err(_)))
+    }
+
+    /// The end of what the agent printed, without what gives it colours.
+    pub fn printed(&self) -> String {
+        without_escapes(&self.printed).trim().to_owned()
+    }
+
+    #[cfg(test)]
+    pub fn process_id(&self) -> Option<u32> {
+        let running = self.running.as_ref()?;
+        Some(running.sessions.agent().process_id())
+    }
+
+    /// Whether what is unfinished in this entry will stay so.
+    pub fn is_given_up(&self, entry: usize) -> bool {
+        entry < self.failed_before
+    }
+
+    fn print(&mut self, text: &str) {
+        self.printed.push_str(text);
+        if self.printed.len() > 2 * PRINTED {
+            let mut from = self.printed.len() - PRINTED;
+            while !self.printed.is_char_boundary(from) {
+                from += 1;
+            }
+            self.printed.drain(..from);
+        }
+    }
+
+    /// What is done as soon as the agent said something.
+    fn react(&mut self) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        // One that ends before it has a session: made now, it says why and nothing is sent.
+        if running.key.is_none() && running.has_exited && self.problem.is_none() {
+            running.key = Some(running.sessions.create(&self.folder));
+        }
+        let Some(key) = running.key else {
+            return;
+        };
+        let sessions = &mut running.sessions;
+        let asked = sessions.get(key).into_iter().flat_map(Session::permissions);
+        let asked: Vec<_> = asked.map(|it| (it.id, it.entry)).collect();
+        for (id, entry) in asked {
+            sessions.refuse(key, id);
+            self.refused.insert(entry);
+        }
+        if let Some(session) = sessions.get(key)
+            && matches!(session.last_answer(), Some(Err(_)))
+        {
+            self.failed_before = session.conversation().entries().len();
+        }
+    }
+}
+
+/// `text` without the sequences that a terminal takes for colours and the like (`ESC [ 1 m`).
+fn without_escapes(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part.find(|it: char| ('@'..='~').contains(&it));
+        plain.push_str(end.map_or("", |end| &part[end + 1..]));
+    }
+    plain
+}
+
+impl AgentChat {
+    pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
+        // An answer about a folder is another.
+        cx.observe_global::<AgentsAsked>(Self::look_at_trust)
+            .detach();
+        // Quitting drops nothing.
+        cx.on_app_quit(|this, _| {
+            this.end();
+            async {}
+        })
+        .detach();
+        Self {
+            workspace,
+            chat: None,
+            leaving: Vec::new(),
+            last_number: 0,
+            notice: None,
+        }
+    }
+
+    pub fn chat(&self) -> Option<&Chat> {
+        self.chat.as_ref()
+    }
+
+    /// Whether every agent that was left has ended.
+    #[cfg(test)]
+    pub fn is_alone(&self) -> bool {
+        self.leaving.is_empty()
+    }
+
+    /// Leaves the chat there is, and starts one with `agent` in the folder of the window, once
+    /// the user lets agents work there.
+    pub fn start(&mut self, agent: AgentKey, cx: &mut Context<Self>) {
+        self.leave(cx);
+        let agents = Agents::global(cx);
+        let name = agents.read(cx).agent(&agent).map(|it| it.name.clone());
+        let workspace = self.workspace.upgrade();
+        let folder = workspace.as_ref().and_then(|it| {
+            let project = it.read(cx).project()?;
+            Some(project.entry(project.root()).path().to_path_buf())
+        });
+        let (Some(name), Some(workspace), Some(folder)) = (name, workspace, folder) else {
+            return;
+        };
+        let asked = workspace.update(cx, |it, cx| it.ask_agent_trust(&folder, cx));
+        self.last_number += 1;
+        let number = self.last_number;
+        self.chat = Some(Chat {
+            number,
+            agent,
+            name,
+            folder,
+            running: None,
+            is_late: false,
+            is_sending: false,
+            problem: None,
+            printed: String::new(),
+            refused: HashSet::new(),
+            failed_before: 0,
+        });
+        cx.spawn(async move |this, cx| {
+            let trust = asked.recv().await.unwrap_or(AgentTrust::NotAsked);
+            let _ = this.update(cx, |this, cx| this.answered(number, trust, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The same agent again, in a new conversation.
+    pub fn start_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(agent) = self.chat.as_ref().map(|it| it.agent.clone()) {
+            self.start(agent, cx);
+        }
+    }
+
+    /// The chat with this number, if it was not left.
+    fn chat_mut(&mut self, number: u64) -> Option<&mut Chat> {
+        self.chat.as_mut().filter(|it| it.number == number)
+    }
+
+    /// The user answered whether agents may work in the folder.
+    fn answered(&mut self, number: u64, trust: AgentTrust, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat_mut(number) else {
+            return;
+        };
+        match trust {
+            AgentTrust::Yes(folder) => {
+                chat.folder = folder;
+                self.run(cx);
+            }
+            AgentTrust::No | AgentTrust::NotAsked => {
+                self.notice = (trust == AgentTrust::No).then(|| {
+                    let name = folder_name(&chat.folder);
+                    format!("You did not let agents work in {name}. Choose one to be asked again.")
+                });
+                self.chat = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Starts the agent of the chat, whose folder is trusted. It is told of the folder when it is
+    /// ready ([`Self::make_session`]). Here and not on another thread,
+    /// as a language server is: it takes some milliseconds, and an agent is so never on its
+    /// way when the application quits.
+    fn run(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let agents = Agents::global(cx);
+        let (send, news) = async_channel::unbounded();
+        let spec = agents.read(cx).launch(&chat.agent, &chat.folder);
+        let spec = spec.map_err(|error| format!("{}: {error}.", chat.name));
+        let started = spec.and_then(|spec| {
+            let send = move |news| drop(send.try_send(news));
+            Sessions::start(&spec, send).map_err(|error| error.to_string())
+        });
+        let sessions = match started {
+            Ok(sessions) => sessions,
+            Err(problem) => return chat.problem = Some(problem),
+        };
+        let number = chat.number;
+        chat.running = Some(Running {
+            number,
+            key: None,
+            sessions,
+            has_exited: false,
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LATE).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(chat) = this.chat_mut(number) {
+                    chat.is_late = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(first) = news.recv().await {
+                let heard = this.update(cx, |this, cx| this.hear(number, first, &news, cx));
+                if heard.is_err() {
+                    return;
+                }
+                // Back in the queue of this thread, behind what waits there, as a frame.
+                cx.background_spawn(async {}).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Takes in what the agent of the chat with this number said, `first` and what is there
+    /// after it.
+    fn hear(&mut self, number: u64, first: News, news: &Receiver<News>, cx: &mut Context<Self>) {
+        let mut chat = self.chat.as_mut().filter(|it| it.number == number);
+        let running = match &mut chat {
+            Some(chat) => chat.running.as_mut(),
+            None => self.leaving.iter_mut().find(|it| it.number == number),
+        };
+        let Some(running) = running else {
+            return;
+        };
+        let started = Instant::now();
+        let (mut printed, mut is_ready) = (String::new(), false);
+        let mut next = Some(first);
+        while let Some(it) = next {
+            match running.sessions.receive(it) {
+                Some(AgentEvent::Stderr(text)) => printed.push_str(&text),
+                Some(AgentEvent::BrokenLine { line, .. }) => printed.extend([&*line, "\n"]),
+                Some(AgentEvent::Ready) => is_ready = true,
+                Some(AgentEvent::Exited(_)) => running.has_exited = true,
+                _ => {}
+            }
+            next = match started.elapsed() < TURN {
+                true => news.try_recv().ok(),
+                false => None,
+            };
+        }
+        match chat {
+            Some(chat) => {
+                chat.print(&printed);
+                chat.react();
+                // What the agent asked of the tools it was lent (decision-127).
+                if let Some(running) = &mut chat.running {
+                    let sessions = &mut running.sessions;
+                    let _ = self
+                        .workspace
+                        .update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
+                }
+                let changes = chat.running.as_mut().map(|it| it.sessions.take_changes());
+                if changes.is_some_and(|it| !it.is_empty()) || !printed.is_empty() {
+                    cx.notify();
+                }
+                if is_ready {
+                    self.make_session(number, cx);
+                }
+            }
+            None => self.leaving.retain(|it| !it.has_exited),
+        }
+    }
+
+    /// Asks the agent for its session once it is ready, if the folder is still trusted: it may
+    /// have taken long since the user was asked.
+    fn make_session(&mut self, number: u64, cx: &mut Context<Self>) {
+        let Some(folder) = self.chat_mut(number).map(|it| it.folder.clone()) else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
+            let Ok(looked) = looked else {
+                return;
+            };
+            let trust = looked.await;
+            let _ = this.update(cx, |this, cx| {
+                this.keep_if_trusted(number, &trust, cx);
+                let chat = this.chat_mut(number).filter(|it| it.problem.is_none());
+                if let Some(running) = chat.and_then(|it| it.running.as_mut())
+                    && running.key.is_none()
+                {
+                    let tools = Workspace::agent_tool_sets();
+                    running.key = Some(running.sessions.create_with_tools(&folder, tools));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Sends what the user says to the agent, if it takes a prompt now and the folder is still
+    /// trusted. Whether it was sent.
+    pub fn send(&mut self, text: String, cx: &mut Context<Self>) -> Task<bool> {
+        let can = |it: &&mut Chat| it.state() == ChatState::Ready && !it.is_sending;
+        let Some(chat) = self.chat.as_mut().filter(can) else {
+            return Task::ready(false);
+        };
+        chat.is_sending = true;
+        let (number, folder) = (chat.number, chat.folder.clone());
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
+            let trust = match looked {
+                Ok(looked) => looked.await,
+                Err(_) => return false,
+            };
+            let sent = this.update(cx, |this, cx| {
+                this.keep_if_trusted(number, &trust, cx);
+                let Some(chat) = this.chat_mut(number) else {
+                    return false;
+                };
+                chat.is_sending = false;
+                let Some(running) = chat.running.as_mut().filter(|_| chat.problem.is_none()) else {
+                    return false;
+                };
+                cx.notify();
+                let content = vec![Content::Text(text)];
+                running
+                    .key
+                    .is_some_and(|key| running.sessions.prompt(key, content))
+            });
+            sent.unwrap_or(false)
+        })
+    }
+
+    /// Tells the agent to stop what it does.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(running) = self.chat.as_mut().and_then(|it| it.running.as_mut())
+            && let Some(key) = running.key
+        {
+            running.sessions.cancel(key);
+            cx.notify();
+        }
+    }
+
+    /// Leaves the chat. Its agent is told to end, and has a moment to.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        let running = self.chat.take().and_then(|it| it.running);
+        if let Some(mut running) = running.filter(|it| !it.has_exited) {
+            if let Some(key) = running.key {
+                running.sessions.cancel(key);
+            }
+            running.sessions.agent().close();
+            self.leaving.push(running);
+        }
+        cx.notify();
+    }
+
+    /// Ends every agent now: the window closes, or the application quits.
+    pub fn end(&mut self) {
+        let current = self.chat.iter().filter_map(|it| it.running.as_ref());
+        for running in current.chain(&self.leaving).filter(|it| !it.has_exited) {
+            running.sessions.agent().end();
+        }
+    }
+
+    /// Looks whether the agent may still work in its folder.
+    fn look_at_trust(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat.as_ref().filter(|it| it.running.is_some()) else {
+            return;
+        };
+        let (number, folder) = (chat.number, chat.folder.clone());
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
+            if let Ok(looked) = looked {
+                let trust = looked.await;
+                let _ = this.update(cx, |this, cx| this.keep_if_trusted(number, &trust, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Ends the agent of the chat with this number, unless it may work where it does.
+    fn keep_if_trusted(&mut self, number: u64, trust: &AgentTrust, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat_mut(number) else {
+            return;
+        };
+        let is_trusted = matches!(trust, AgentTrust::Yes(folder) if *folder == chat.folder);
+        let Some(running) = chat.running.as_ref().filter(|it| !it.has_exited) else {
+            return;
+        };
+        if is_trusted || chat.problem.is_some() {
+            return;
+        }
+        running.sessions.agent().end();
+        let folder = folder_name(&chat.folder);
+        chat.problem = Some(format!(
+            "Agents may not work in {folder} any more, so {} was stopped.",
+            chat.name
+        ));
+        cx.notify();
+    }
+}
+
+impl Workspace {
+    /// The folder is left: so is the chat in it.
+    pub(crate) fn leave_agent_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.agent_chat {
+            chat.update(cx, |it, cx| it.leave(cx));
+        }
+    }
+
+    /// The window closes. What is not there cannot start an agent either, as an answer that
+    /// comes now would.
+    pub(crate) fn end_agents(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.agent_chat {
+            chat.update(cx, |it, _| {
+                it.end();
+                (it.chat, it.leaving) = (None, Vec::new());
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_gives_colours_is_taken_out_of_what_is_printed() {
+        let printed = "\u{1b}[1;31merror\u{1b}[0m: no\u{1b}[";
+        assert_eq!(without_escapes(printed), "error: no");
+    }
+}

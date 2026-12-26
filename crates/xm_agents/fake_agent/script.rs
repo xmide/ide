@@ -6,13 +6,16 @@
 //! - `update <json>`: sends this `session/update`, whatever it is: tool calls, plans, messages
 //!   with an id, and what no client knows.
 //! - `ask <json>`: asks for permission for this tool call, and says the outcome.
+//! - `use <name>`: uses this tool of the first server the session was lent, and says the answer.
 //! - `folder`: says the folder of the session.
 //! - `answer`: answers the prompt, and goes on with the lines that follow.
 //! - `hold`: does nothing until the work is cancelled, or another session says `go`.
 //! - `go <n>`: the session made as number n, which holds, goes on until it holds again.
 //! - `stubborn`: from here on, being cancelled only ends a `hold`: the lines that follow are done.
 //! - `stop <reason>`: answers the prompt with this reason and does nothing more.
-//! - `fail <message>`: answers the prompt with an error, and does nothing more.
+//! - `fail <message>`: answers the prompt with an error, in which `\n` is a line break, and does
+//!   nothing more.
+//! - `print <n>`: prints a line of so many letters on its standard error.
 //! - `exit`: the agent ends, with code 3.
 //!
 //! After the last line the prompt is answered, if it was not.
@@ -165,6 +168,7 @@ impl Sessions {
                 }
                 "update" => session.update(&json(rest)),
                 "ask" => session.ask(&json(rest)),
+                "use" => session.use_tool(rest),
                 "folder" => session.say("agent_message_chunk", &session.folder.to_string()),
                 "answer" => session.answer(None),
                 "hold" => session.holds = true,
@@ -180,10 +184,11 @@ impl Sessions {
                 }
                 "fail" => {
                     if let Some(prompt) = session.prompt.take() {
-                        refuse(&prompt, -32603, rest);
+                        refuse(&prompt, -32603, &rest.replace("\\n", "\n"));
                     }
                     session.lines.clear();
                 }
+                "print" => eprintln!("{}", "x".repeat(rest.parse().expect("a number"))),
                 "exit" => process::exit(3),
                 _ => session.say("agent_message_chunk", &line),
             }
@@ -216,6 +221,17 @@ impl Session {
             &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
             "params": params}),
         );
+        self.asked = Some(id);
+    }
+
+    fn use_tool(&mut self, name: &str) {
+        let id = format!("{}-{}", self.id, self.lines.len());
+        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}});
+        let server = &self.params["mcpServers"][0]["serverId"];
+        let params = json!({"serverId": server, "requestId": id, "method": "tools/call",
+            "params": {"name": name, "arguments": {}, "_meta": meta}});
+        send(&json!({"jsonrpc": "2.0", "id": id, "method": "mcp/message", "params": params}));
         self.asked = Some(id);
     }
 

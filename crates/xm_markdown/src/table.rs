@@ -91,8 +91,10 @@ impl RenderOnce for Table {
         }
         div()
             .debug_selector(|| "markdown-table".into())
-            .w(all)
-            .max_w_full()
+            // Not `all` and at most the whole: in a column it was laid out as high as its rows
+            // are at `all`, and those that take more lines were cut.
+            .w_full()
+            .max_w(all)
             .overflow_hidden()
             .rounded_sm()
             .border_1()
