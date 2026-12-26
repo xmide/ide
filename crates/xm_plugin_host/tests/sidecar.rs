@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 use std::{
+    process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
     time::Duration,
 };
@@ -240,4 +241,34 @@ fn a_write_to_a_sidecar_that_is_not_reading_returns_and_is_delivered_later() {
     }
     sidecars.kill(id);
     assert_eq!(run_to_end(id, &events).2, None);
+}
+
+#[test]
+fn a_sidecar_has_no_terminal_also_if_the_ide_was_started_from_one() {
+    // `script` runs a program in a terminal: here the test below.
+    let mut inside = vec![std::env::current_exe().unwrap().display().to_string()];
+    inside.extend(["--ignored", "--exact", "inside_a_terminal"].map(String::from));
+    let mut script = Command::new("script");
+    if cfg!(target_os = "macos") {
+        script.args(["-q", "/dev/null"]).args(inside);
+    } else {
+        script.args(["-qec", &inside.join(" "), "/dev/null"]);
+    }
+    let output = script.stdin(Stdio::null()).output().unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("1 passed"), "{printed}");
+}
+
+#[test]
+#[ignore = "run by the test above, in a terminal"]
+fn inside_a_terminal() {
+    std::fs::File::open("/dev/tty").expect("this test is run in a terminal");
+    let (mut sidecars, events) = sidecars();
+    // Neither it nor one that it starts.
+    let look = "(: </dev/tty) 2>/dev/null && echo a terminal || echo none";
+    let id = sidecars
+        .start(&shell(&format!("{look}; sh -c '{look}'")))
+        .unwrap();
+    let (out, ..) = run_to_end(id, &events);
+    assert_eq!(out, "none\nnone\n");
 }

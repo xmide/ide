@@ -561,7 +561,9 @@ and cut the lines or messages yourself. `handle_process_exit(id, exit_code)` is 
 for a process; `exit_code` is `None` if it was killed. `process::close_stdin(id)` tells the
 process its input is over, `process::interrupt(id)` asks it to end, as Ctrl-C does in a
 terminal, so that it can write what it has first, and `process::kill(id)` stops it, with the
-processes it started. The IDE stops the processes of a plugin when the plugin stops.
+processes it started. The IDE stops the processes of a plugin when the plugin stops. None of them
+has a terminal: to open `/dev/tty` fails. One that asks at its standard input then waits until you
+close that.
 
 The user can read what a process prints in a channel of its own in the Output panel. For one
 that is of no use to them, such as a tool the plugin asks what is in the project, start it with

@@ -196,7 +196,7 @@ impl Sidecars {
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
-        xm_process::own_group(&mut command);
+        xm_process::own_session(&mut command);
         let mut child = command.spawn().map_err(|error| SidecarError::Start {
             program: spec.program.clone(),
             reason: error.to_string(),

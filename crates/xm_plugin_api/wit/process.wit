@@ -31,7 +31,9 @@ interface process {
 
     /// Starts a process. Returns at once; an error says why it could not be started (the
     /// capability is missing, the program was not found...). The user can read what it prints
-    /// in a channel of the Output panel.
+    /// in a channel of the Output panel. It has no terminal, nor have the processes it starts:
+    /// to open `/dev/tty` fails. One that asks at its standard input then waits, until that is
+    /// closed with `close-stdin`.
     spawn: func(options: spawn-options) -> result<process-id, string>;
 
     /// Starts a process as `spawn` does, without a channel in the Output panel (decision-48):

@@ -4,8 +4,8 @@
 //! For everything the IDE runs: language servers, debug adapters, the sidecars of plugins and
 //! the user's own programs. How a process is ended depends on the operating system; nothing
 //! outside this crate does. How many files this process may have open is asked for here too
-//! ([`raise_open_files`]). A process is started after [`own_group`], asked to end with
-//! [`interrupt_tree`] and ended with [`kill_tree`].
+//! ([`raise_open_files`]). A process is started after [`own_group`] or [`own_session`], asked to
+//! end with [`interrupt_tree`] and ended with [`kill_tree`].
 //!
 //! Language servers and debug adapters are talked to in different protocols, but alike:
 //!
@@ -34,6 +34,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub fn own_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
+}
+
+/// As [`own_group`], and in a session of its own: it and those it starts have no terminal, also
+/// if the IDE was started from one. To open `/dev/tty`, to ask where nobody sees it, fails.
+#[cfg(unix)]
+pub fn own_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    #[expect(
+        unsafe_code,
+        reason = "the closure runs between fork and exec, where only calls such as this one are safe"
+    )]
+    // The leader of a session is that of a group too: `own_group` before it would make it fail.
+    // It has the process forked, which takes about a millisecond more than without it, and what
+    // the IDE writes next in its memory is copied.
+    unsafe {
+        command.pre_exec(|| Ok(rustix::process::setsid().map(drop)?));
+    }
 }
 
 /// Asks a process started after [`own_group`], and those it started that are still in its
@@ -143,6 +160,10 @@ pub fn raise_open_files() -> Option<u64> {
 /// Not done on this system yet: the processes it starts are not tied to it.
 #[cfg(not(unix))]
 pub fn own_group(_command: &mut Command) {}
+
+/// Not done on this system yet, as [`own_group`].
+#[cfg(not(unix))]
+pub fn own_session(_command: &mut Command) {}
 
 /// Not done on this system yet: the process goes on until it is ended with [`kill_tree`].
 #[cfg(not(unix))]
