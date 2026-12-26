@@ -56,6 +56,9 @@ lsp-types = "0.97"
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Already built for wasmtime; signals a
 # process group without unsafe code (xm_process, Unix only).
 rustix = { version = "1", features = ["process"] }
+# MIT OR Apache-2.0. Already built for most of what is here; how a signal is handled, which rustix
+# leaves out (xm_process, Unix only).
+libc = "0.2"
 # MIT. Already built for GPUI; used directly to move files to the Trash on macOS.
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",

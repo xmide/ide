@@ -9067,6 +9067,7 @@ dependencies = [
 name = "xm_process"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rustix 1.1.6",
 ]
 

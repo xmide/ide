@@ -29,27 +29,49 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Makes a process about to be started the leader of a process group of its own, so that it
 /// and the processes it starts (a server's build tools, the program being debugged) can be
-/// ended together with [`kill_tree`].
+/// ended together with [`kill_tree`]. It can be interrupted, also if the IDE cannot be.
 #[cfg(unix)]
 pub fn own_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
+    before_exec(command, false);
 }
 
 /// As [`own_group`], and in a session of its own: it and those it starts have no terminal, also
 /// if the IDE was started from one. To open `/dev/tty`, to ask where nobody sees it, fails.
 #[cfg(unix)]
 pub fn own_session(command: &mut Command) {
+    // The leader of a session is that of a group too: `own_group` before it would make it fail.
+    before_exec(command, true);
+}
+
+/// Has the process forked, which takes about a millisecond more than without it, and what the
+/// IDE writes next in its memory is copied.
+///
+/// The signals that ask a process to end are as by default in it. An IDE that was started with
+/// `&` from a script, or with `nohup`, ignores some, and what it starts would too: a shell
+/// cannot even trap one that was ignored when it began.
+#[cfg(unix)]
+fn before_exec(command: &mut Command, own_session: bool) {
     use std::os::unix::process::CommandExt;
     #[expect(
         unsafe_code,
-        reason = "the closure runs between fork and exec, where only calls such as this one are safe"
+        reason = "the closure runs between fork and exec, where only calls such as these are safe"
     )]
-    // The leader of a session is that of a group too: `own_group` before it would make it fail.
-    // It has the process forked, which takes about a millisecond more than without it, and what
-    // the IDE writes next in its memory is copied.
     unsafe {
-        command.pre_exec(|| Ok(rustix::process::setsid().map(drop)?));
+        command.pre_exec(move || {
+            if own_session {
+                rustix::process::setsid()?;
+            }
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            // None waits: the threads of macOS that work in the background hold SIGINT back.
+            let mut none = std::mem::MaybeUninit::uninit();
+            libc::sigemptyset(none.as_mut_ptr());
+            libc::pthread_sigmask(libc::SIG_SETMASK, none.as_ptr(), std::ptr::null_mut());
+            Ok(())
+        });
     }
 }
 
@@ -205,10 +227,10 @@ mod tests {
     #[test]
     fn it_and_those_it_started_are_asked_to_end_and_can_do_something_first() {
         let mut command = Command::new("sh");
-        // The one it starts says so too, and is in its group. It starts nothing once it is
-        // ready: the shell of macOS may lose a signal in that moment. The `sleep` outlives it
-        // a little.
-        let one = "trap 'echo one; exit 0' INT; sleep 5 >/dev/null & echo ready; wait";
+        // The one it starts says so too, and is in its group. The `sleep` outlives it a little.
+        // If the signal were ignored when the shells begin, they could not trap it and this
+        // would wait for the `sleep`.
+        let one = "trap 'echo one; exit 0' INT; sleep 5 >/dev/null 2>&1 & echo ready; wait";
         let script = format!("trap 'wait; echo both; exit 3' INT; sh -c \"{one}\"");
         command.args(["-c", &script]);
         own_group(&mut command);
@@ -220,6 +242,50 @@ mod tests {
         output.read_to_string(&mut line).unwrap();
         assert_eq!(line, "ready\none\nboth\n");
         assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
+
+    #[test]
+    fn it_has_the_signals_that_ask_it_to_end_as_by_default() {
+        for own in [own_group, own_session] {
+            let mut command = Command::new("sh");
+            let script = "for it in INT QUIT HUP; do trap \"echo $it\" $it; kill -$it $$; done";
+            command.args(["-c", script]);
+            own(&mut command);
+            let output = command.output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "INT\nQUIT\nHUP\n");
+        }
+    }
+
+    #[test]
+    fn it_can_be_interrupted_also_if_this_thread_holds_that_back() {
+        #[expect(
+            unsafe_code,
+            reason = "only of this thread, which a test has to itself"
+        )]
+        unsafe {
+            let mut held = std::mem::MaybeUninit::uninit();
+            libc::sigemptyset(held.as_mut_ptr());
+            libc::sigaddset(held.as_mut_ptr(), libc::SIGINT);
+            libc::pthread_sigmask(libc::SIG_BLOCK, held.as_ptr(), std::ptr::null_mut());
+        }
+        let mut command = Command::new("sh");
+        command.args(["-c", "kill -INT $$; echo it goes on"]);
+        own_group(&mut command);
+        assert_eq!(command.output().unwrap().stdout, b"");
+    }
+
+    #[test]
+    fn it_can_be_interrupted_also_if_this_process_ignores_it() {
+        // The two tests above, in a process that was started so.
+        let mut command = Command::new("sh");
+        command.args(["-c", "trap '' INT QUIT HUP; exec \"$0\" --exact \"$@\""]);
+        command.arg(std::env::current_exe().unwrap()).args([
+            "tests::it_has_the_signals_that_ask_it_to_end_as_by_default",
+            "tests::it_and_those_it_started_are_asked_to_end_and_can_do_something_first",
+        ]);
+        let output = command.output().unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(printed.contains("2 passed"), "{printed}");
     }
 
     #[test]
