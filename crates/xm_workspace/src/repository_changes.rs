@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::Context;
-use xm_project::PlaceWatcher;
+use xm_project::{PlaceWatcher, Quiet};
 use xm_scm::{Repository, RepositoryId, repository_of};
 
 use crate::{SourceControl, SourceControlRequest, Workspace};
@@ -68,8 +68,13 @@ impl Watching {
         }
     }
 
-    /// Watches these places from now on, and notes what changed in them.
-    fn look(&self, places: HashMap<u64, Vec<PathBuf>>, now: Instant) {
+    /// Watches these places from now on, but for what is quiet, and notes what changed in them.
+    fn look(
+        &self,
+        places: HashMap<u64, Vec<PathBuf>>,
+        quiet: impl FnOnce() -> HashMap<u64, Quiet>,
+        now: Instant,
+    ) {
         let mut state = self.0.borrow_mut();
         if places != state.places {
             if state.watcher.is_none() {
@@ -79,7 +84,7 @@ impl Watching {
                 }
             }
             if let Some(watcher) = &state.watcher {
-                watcher.set(places.clone());
+                watcher.set(places.clone(), quiet());
             }
             state.places = places;
         }
@@ -213,7 +218,13 @@ impl Workspace {
             return;
         };
         let here = all.repositories_here().map(|it| (it.id.0, places_of(it)));
-        all.watching().look(here.collect(), now);
+        // A provider that is another one has its repositories opened again, with other ids.
+        let quiet = || {
+            let here = all.repositories_here().map(|it| it.id);
+            here.filter_map(|it| Some((it.0, all.quiet_of(it)?)))
+                .collect()
+        };
+        all.watching().look(here.collect(), quiet, now);
         let due = all.watching().due(now).into_iter();
         let told = due.filter_map(|(repository, files, kept)| {
             let ask = all.asker_of(repository)?;

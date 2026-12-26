@@ -3,7 +3,8 @@
 //!
 //! Each set of folders has a number, and what is told is only which numbers changed: nobody
 //! here knows what the files in them mean. A folder counts whole, with those in it. A place
-//! may also be a file, which is looked at every few seconds.
+//! may also be a file, which is looked at every few seconds. What a tool writes there also
+//! while it only looks is left out: see [`Quiet`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,9 @@ const REFUSED_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The folders and files of each number.
 type Places = HashMap<u64, Vec<PathBuf>>;
+
+/// Whether nothing is told of what is there: a path from the place it is in.
+pub type Quiet = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// Those that are there, by their real paths, which are those the system tells of.
 type Seens = HashMap<u64, Vec<(PathBuf, Seen)>>;
@@ -50,6 +54,7 @@ struct State {
     /// The numbers of those that have a folder that the system refused.
     refused: HashSet<u64>,
     changed: HashSet<u64>,
+    quiet: HashMap<u64, Quiet>,
 }
 
 impl PlaceWatcher {
@@ -70,8 +75,9 @@ impl PlaceWatcher {
     /// Watches these places from now on, and no others. One that is not there, or that the
     /// system refuses to watch, is tried again now and then. Does not wait for the system:
     /// the beginning of a watch is told as a change of its number, so that whoever looks
-    /// then misses nothing.
-    pub fn set(&self, places: HashMap<u64, Vec<PathBuf>>) {
+    /// then misses nothing. `quiet` has what is not told in the folders of a number.
+    pub fn set(&self, places: HashMap<u64, Vec<PathBuf>>, quiet: HashMap<u64, Quiet>) {
+        lock(&self.state).quiet = quiet;
         // The thread is there for as long as the watcher is.
         let _ = self.wanted.send(places);
     }
@@ -104,13 +110,25 @@ impl State {
             // Some were lost: any may have changed.
             _ => Vec::new(),
         };
-        let is_in = |places: &[(PathBuf, Seen)]| {
-            let mut inside = paths.iter();
-            paths.is_empty()
-                || inside.any(|it| places.iter().any(|(place, _)| it.starts_with(place)))
+        let is_told = |number: &u64, places: &[(PathBuf, Seen)]| {
+            let quiet = self.quiet.get(number);
+            let is_quiet = |inside: &Path| quiet.is_some_and(|quiet| quiet(inside));
+            // One place may be in another, and was named by itself: the inner one says it.
+            let is_told = |path: &PathBuf| {
+                let its = places
+                    .iter()
+                    .filter_map(|(it, _)| path.strip_prefix(it).ok());
+                let inner = its.min_by_key(|inside| inside.as_os_str().len());
+                inner.is_some_and(|inside| !is_quiet(inside))
+            };
+            paths.is_empty() || paths.iter().any(is_told)
         };
-        let changed = self.watched.iter().filter(|(_, folders)| is_in(folders));
-        self.changed.extend(changed.map(|(number, _)| *number));
+        let changed = self
+            .watched
+            .iter()
+            .filter(|(it, places)| is_told(it, places));
+        let changed: Vec<u64> = changed.map(|(number, _)| *number).collect();
+        self.changed.extend(changed);
     }
 }
 
@@ -207,6 +225,27 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn a_place_in_a_quiet_one_is_told() {
+        let folder = Seen {
+            is_folder: true,
+            made: None,
+            written: None,
+        };
+        let mut state = State::default();
+        let places = ["/a", "/a/quiet/in"].map(|it| (PathBuf::from(it), folder));
+        state.watched.insert(1, places.to_vec());
+        let quiet: Quiet = Arc::new(|it| it.starts_with("quiet"));
+        state.quiet.insert(1, quiet);
+        let mut is_told = |path: &str| {
+            let event = notify::Event::new(EventKind::Any).add_path(path.into());
+            state.told(Ok(event));
+            !std::mem::take(&mut state.changed).is_empty()
+        };
+        assert!(is_told("/a/x") && is_told("/a/quiet/in/x") && is_told("/a/quiet/in"));
+        assert!(!is_told("/a/quiet/x") && !is_told("/a/quiet/in/quiet") && !is_told("/b"));
+    }
+
     /// The numbers of the folders that are only written in to know what was told before.
     const MARKS: [u64; 2] = [10, 11];
 
@@ -263,12 +302,21 @@ mod tests {
         ]);
         places.extend(MARKS.map(|it| (it, vec![mark(it)])));
         // The watch of those there are has begun.
-        watcher.set(places.clone());
+        let quiet: Quiet = Arc::new(|it| it.starts_with("deep/quiet"));
+        let quiet = || HashMap::from([(1, quiet.clone())]);
+        watcher.set(places.clone(), quiet());
         told_until(&MARKS);
         fs::write(root.join("a/deep/er/x"), "").unwrap();
         until(&[1]);
         fs::write(root.join("both/x"), "").unwrap();
         until(&[1, 2]);
+        // What is quiet there is not told, unless something else is written with it.
+        fs::create_dir_all(root.join("a/deep/quiet/er")).unwrap();
+        fs::write(root.join("a/deep/quiet/er/x"), "").unwrap();
+        until(&[]);
+        fs::write(root.join("a/deep/quiet/er/x"), "other").unwrap();
+        fs::write(root.join("a/deep/quieter"), "").unwrap();
+        until(&[1]);
         // Reading changes nothing, and neither does what is beside them.
         fs::read(root.join("both/x")).unwrap();
         fs::write(root.join("beside"), "").unwrap();
@@ -287,7 +335,7 @@ mod tests {
         places.remove(&1);
         places.remove(&3);
         places.insert(4, of(&["later"]));
-        watcher.set(places);
+        watcher.set(places, quiet());
         // They are watched from when the one that begins is told of.
         until(&[4]);
         fs::write(root.join("a/y"), "").unwrap();

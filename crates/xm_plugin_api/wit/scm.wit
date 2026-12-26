@@ -60,7 +60,7 @@ interface scm {
         /// Other places, as absolute paths, where something of the repository is kept: folders,
         /// which count with all that is in them, or files. The head of a worktree may be in the folder of its main one. The plugin is told of
         /// what changes in them as of what changes under the marker, which need not be
-        /// named. A path that is not absolute and a folder the repository is in are left
+        /// named, but for what the manifest calls `quiet` there. A path that is not absolute and a folder the repository is in are left
         /// out, as are those after the 16th. In a repository on another machine nothing is
         /// watched.
         watch: list<string>,

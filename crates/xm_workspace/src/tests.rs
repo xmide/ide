@@ -32082,7 +32082,10 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
     let (workspace, cx) = open_new_window(cx);
     let asked = cx.update(|_, cx| {
         cx.set_global(ToldOfChanges::default());
-        deck_provider("acme", &home, cx)
+        let asked = deck_provider("acme", &home, cx);
+        let all = cx.default_global::<crate::SourceControl>();
+        all.set_quiet("acme", |it| it.starts_with("tmp"));
+        asked
     });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(home.join("w"), window, cx).unwrap();
@@ -32123,7 +32126,10 @@ fn a_provider_is_told_what_changed_in_its_repositories(cx: &mut TestAppContext) 
     // What the tool keeps under the marker.
     std::fs::write(home.join("w/blue/.deck/cards"), "changed").unwrap();
     assert_eq!(told(&[blue], cx), [blue]);
-    // What is ignored, or in no repository of the window, is told to nobody.
+    // What is ignored, or in no repository of the window, is told to nobody. Nor what the
+    // provider does not want to hear of.
+    std::fs::create_dir(home.join("w/blue/.deck/tmp")).unwrap();
+    std::fs::write(home.join("w/blue/.deck/tmp/one"), "").unwrap();
     std::fs::write(home.join("w/red/out/b.card"), "changed").unwrap();
     std::fs::write(home.join("box/cards"), "changed").unwrap();
     assert_eq!(told(&[], cx), []);

@@ -2129,6 +2129,8 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
     let registry = cx.default_global::<SourceControl>();
     let (name, patterns) = (scm.name.clone(), scm.markers.clone());
     let actions = scm.actions.iter().map(convert::provider_action).collect();
+    let scm = Arc::new(scm);
+    let quiet = scm.clone();
     let marks = move |name: &str| scm.marks(name);
     if let Err(error) = registry.register(&manifest.id, &name, patterns, marks, ask) {
         eprintln!(
@@ -2138,6 +2140,7 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
         return;
     }
     registry.set_actions(&manifest.id, actions);
+    registry.set_quiet(&manifest.id, move |path| quiet.is_quiet(path));
 }
 
 /// Makes the languages of a plugin that was just activated known to the IDE, under the

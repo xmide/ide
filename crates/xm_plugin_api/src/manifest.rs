@@ -181,6 +181,10 @@
 //! name = "Git"                 # what the user reads
 //! markers = [".git"]           # a folder that holds a file or folder named so is one of
 //!                              # its repositories; patterns as above
+//! quiet = ["lfs/tmp", "*.tmp"] # optional: what the tool writes under the marker, or in a
+//!                              # folder that the plugin has watched, also when it only looks:
+//!                              # the plugin is not told that it changed (decision-113). Paths
+//!                              # from there, each name a pattern; a folder is quiet whole
 //!
 //! [[contributes.scm.actions]]  # optional, any number: what it can do (decision-97)
 //! id = "stage"                 # unique among those with the same `on`
@@ -828,6 +832,9 @@ pub struct ScmContribution {
     /// The names, or patterns of names, of the files and folders that mark the folder they
     /// are in as a repository; at least one.
     pub markers: Vec<String>,
+    /// What is not told when it changes, with all that is in it: patterns of paths with `/`,
+    /// from the marker or from a folder that the plugin has watched.
+    pub quiet: Vec<String>,
     /// What it can do, in the order of the menu.
     pub actions: Vec<ScmAction>,
 }
@@ -898,6 +905,19 @@ impl ScmContribution {
     pub fn marks(&self, name: &str) -> bool {
         let mut markers = self.markers.iter();
         markers.any(|marker| pattern_matches(marker, name))
+    }
+
+    /// Whether the plugin is not told of a change in `path`, from the marker of a repository
+    /// or from a folder that it has watched.
+    #[must_use]
+    pub fn is_quiet(&self, path: &Path) -> bool {
+        self.quiet.iter().any(|pattern| {
+            let mut names = path.iter();
+            pattern.split('/').all(|pattern| {
+                let name = names.next();
+                name.is_some_and(|name| pattern_matches(pattern, &name.to_string_lossy()))
+            })
+        })
     }
 }
 
@@ -1544,6 +1564,8 @@ struct RawScm {
     name: String,
     #[serde(default)]
     markers: Vec<String>,
+    #[serde(default)]
+    quiet: Vec<String>,
     #[serde(default)]
     actions: Vec<RawScmAction>,
 }
@@ -2467,9 +2489,20 @@ impl Manifest {
                     return Err(invalid("contributes.scm.name", "must not be empty"));
                 }
                 check_patterns("contributes.scm.markers", &raw.markers)?;
+                for (at, path) in raw.quiet.iter().enumerate() {
+                    let field = format!("contributes.scm.quiet[{at}]");
+                    // The first are all that is there.
+                    let is_all = path.chars().all(|it| matches!(it, '*' | '?'));
+                    let is_odd = path.split('/').any(|it| matches!(it, "" | "." | ".."));
+                    if is_all || is_odd || path.contains('\\') {
+                        let message = format!("'{path}' must be a path from the marker, with '/'");
+                        return Err(invalid(field, message));
+                    }
+                }
                 Some(ScmContribution {
                     name: raw.name,
                     markers: raw.markers,
+                    quiet: raw.quiet,
                     actions: check_scm_actions(raw.actions)?,
                 })
             }
@@ -2763,6 +2796,7 @@ projects = ["cargo"]
 [contributes.scm]
 name = "Git"
 markers = [".git", "*.repo"]
+quiet = ["lfs/tmp", "shared.*", "modules/*/tmp"]
 
 [contributes.excludes]
 files = ["target/", "*.orig"]
@@ -2813,7 +2847,7 @@ description = "Where the checker is."
     const RUN: &str = "[contributes.run]\nprojects = [\"cargo\"]";
 
     /// The table of `FULL` that says the plugin is a provider of source control.
-    const SCM: &str = "[contributes.scm]\nname = \"Git\"\nmarkers = [\".git\", \"*.repo\"]";
+    const SCM: &str = "[contributes.scm]\nname = \"Git\"\nmarkers = [\".git\", \"*.repo\"]\nquiet = [\"lfs/tmp\", \"shared.*\", \"modules/*/tmp\"]";
 
     /// The line of `FULL` that says which projects a view is for.
     const VIEW_PROJECTS: &str = "projects = [\"cargo\", \"dotnet\"]";
@@ -3606,6 +3640,11 @@ entry = "tiny.wasm"
                 "contributes.scm.markers[0]",
             ),
             (
+                changed("\"lfs/tmp\"", "\"lfs//tmp\""),
+                "contributes.scm.quiet[0]",
+            ),
+            (changed("\"shared.*\"", "\"*\""), "contributes.scm.quiet[1]"),
+            (
                 changed("name = \"Attach\"", "name = \"Debug file\""),
                 "contributes.debuggers[0].configurations[1].name",
             ),
@@ -4254,6 +4293,13 @@ name = "Debug"
         assert_eq!(scm.name, "Git");
         assert!(scm.marks(".git") && scm.marks("old.repo"));
         assert!(!scm.marks(".gitignore") && !scm.marks("git"));
+        let is_quiet = |path: &str| scm.is_quiet(Path::new(path));
+        assert!(is_quiet("lfs/tmp") && is_quiet("lfs/tmp/a/b") && is_quiet("shared.ab12"));
+        assert!(is_quiet("modules/one/tmp/a"));
+        assert!(
+            !is_quiet("") && !is_quiet("lfs") && !is_quiet("lfs/tmps") && !is_quiet("a/shared.1")
+        );
+        assert!(!is_quiet("modules/one/two/tmp"));
 
         // The table is there once, with a name, and nothing but the two.
         let twice = format!("{FULL}\n{SCM}\n");

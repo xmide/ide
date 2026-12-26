@@ -45,7 +45,7 @@ pub use history::{
 };
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use names::{FileNames, is_in_folder, is_of_added};
-pub use place_watch::PlaceWatcher;
+pub use place_watch::{PlaceWatcher, Quiet};
 pub use platform::{has_trash, move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;
 pub use recent::{RecentFolder, RecentFolders};

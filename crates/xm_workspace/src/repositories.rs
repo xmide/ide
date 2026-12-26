@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, EntityId, Global, Task};
-use xm_project::{Excludes, FolderElsewhere};
+use xm_project::{Excludes, FolderElsewhere, Quiet};
 use xm_scm::find::{find_from, find_inside};
 use xm_scm::{
     Found, HistoryPage, HistoryQuery, Markers, Repositories, Repository, RepositoryId, SetEvent,
@@ -140,6 +140,8 @@ pub(crate) struct Provider {
     /// The patterns `markers` goes by, for `find` on another machine.
     patterns: Vec<String>,
     markers: Markers,
+    /// What it keeps of a repository and says nothing when it changes.
+    quiet: Option<Quiet>,
     ask: Ask,
     pub(crate) actions: Vec<ProviderAction>,
 }
@@ -222,11 +224,25 @@ impl SourceControl {
                 owner: owner.into(),
                 marks: Arc::new(marks),
             },
+            quiet: None,
             ask: Rc::new(ask),
             actions: Vec::new(),
         });
         self.version += 1;
         Ok(())
+    }
+
+    /// `owner` is not told of changes in what `is_quiet` says yes to: a path from the marker of
+    /// a repository or from a folder that the provider has watched. To be said before its
+    /// first repository is opened; it is asked away from the main thread.
+    pub fn set_quiet(
+        &mut self,
+        owner: &str,
+        is_quiet: impl Fn(&Path) -> bool + Send + Sync + 'static,
+    ) {
+        if let Some(provider) = self.provider_mut(owner) {
+            provider.quiet = Some(Arc::new(is_quiet));
+        }
     }
 
     /// `owner` looks after nothing any more, as when a plugin is unloaded: its repositories
@@ -288,6 +304,11 @@ impl SourceControl {
     pub(crate) fn asker_of(&self, repository: RepositoryId) -> Option<Ask> {
         let owner = &self.repositories.get(repository)?.owner;
         self.provider(owner).map(|it| it.ask.clone())
+    }
+
+    pub(crate) fn quiet_of(&self, repository: RepositoryId) -> Option<Quiet> {
+        let owner = &self.repositories.get(repository)?.owner;
+        self.provider(owner)?.quiet.clone()
     }
 
     /// What is written in the message box of a repository.

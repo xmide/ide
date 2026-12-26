@@ -1601,7 +1601,10 @@ The IDE cannot tell who changed something, so a plugin is told of what it does i
 After an action that is what it needs. But to *look* must change nothing under the marker, nor
 name other places in `watch` each time, or each look brings the next, for ever: `git status`
 writes its index unless it is started with the variable `GIT_OPTIONAL_LOCKS=0`, and writes for
-its file system monitor unless with `-c core.fsmonitor=false`. A plugin that is told again while its tool still runs
+its file system monitor unless with `-c core.fsmonitor=false`. What cannot be avoided, or says
+nothing, is named in the manifest: `quiet = ["lfs/tmp", "objects"]` in `[contributes.scm]`, paths
+from the marker, or from a folder in `watch`, whose names are patterns. A change there alone is
+not told as one of `state` (decision-113). A plugin that is told again while its tool still runs
 starts it once more when that is done, not another beside it.
 
 ## Problems in the output of what is run
