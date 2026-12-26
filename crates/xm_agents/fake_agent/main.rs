@@ -17,6 +17,15 @@
 //!   server of a new session for its tools before it answers that the session is made.
 //! - `--eager`: with `--tools`, also uses the tool that has the name of the server before that.
 //! - `--signed-out`: answers `session/new` with the error of one who has to sign in.
+//! - `--account=<file>`: the user is signed in while this file is there. Without it a session is
+//!   refused as with `--signed-out`. `authenticate` makes the file.
+//! - `--late-refusal`: with `--account`, sessions are made anyway, and prompts are refused.
+//! - `--authenticate=<how>`: what `authenticate` does before that. `refuse`: it is refused.
+//!   `ask`: it asks the user to open a page, and is refused if they do not. `form`: it asks for
+//!   a `team`, and is refused if that is not `red`. `wait`: it does
+//!   nothing, until it is cancelled. `deaf`: nor then, until `_go_on`.
+//! - `login`: is the program that signs in, in a terminal: it waits for a line, and with `ok`
+//!   makes the file of `--account`. With another it exits with code 3.
 //! - `--same-id`: gives each session the same id.
 //! - `--no-close`: does not know `session/close`.
 //! - `--stay`: goes on when its input is closed. Without this it exits with code 0.
@@ -33,6 +42,7 @@
 //!   that is there, and with `cancel` cancels it at once. The whole answer to it is given back
 //!   in a notification `_answer`.
 //! - `_tell`: sends the client the notification `method` with `params` of the parameters.
+//! - `_go_on`: once each `authenticate` that waits has signed the user in.
 //! - `_sessions`: with what each session that is open was asked for with.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
@@ -45,7 +55,7 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::process::{self, Command, Stdio};
 use std::time::{Duration, Instant};
-use std::{env, thread};
+use std::{env, fs, thread};
 
 use serde_json::{Value, json};
 use xm_process::{MAX_LINE_SIZE, read_line, write_line};
@@ -58,6 +68,9 @@ struct Agent {
     last_id: u64,
     /// The ids of the requests `_wait` that were not cancelled yet.
     waiting: Vec<Value>,
+    /// The ids of the requests `authenticate` that wait, and that of the question of one.
+    signing_in: Vec<Value>,
+    asked: Option<String>,
     sessions: script::Sessions,
 }
 
@@ -106,9 +119,66 @@ impl Agent {
         id
     }
 
+    fn is_signed_out(&self) -> bool {
+        let account = self.value("--account=");
+        self.told("--signed-out") || account.is_some_and(|it| !Path::new(it).exists())
+    }
+
+    fn sign_in(&self) {
+        let file = self.value("--account=").expect("it has an account");
+        fs::write(file, "").expect("the file can be made");
+    }
+
+    fn authenticate(&mut self, id: &Value, params: &Value) {
+        if params["methodId"] != "browser" {
+            return refuse(id, -32602, "no such way");
+        }
+        match self.value("--authenticate=") {
+            Some("refuse") => refuse(id, -32603, "no\u{202e} browser"),
+            Some(how) => {
+                let asks = match how {
+                    "ask" => json!({"mode": "url", "message": "Sign in", "requestId": id,
+                        "elicitationId": "in", "url": "https://example.com/in"}),
+                    "form" => json!({"mode": "form", "message": "Whose account is it?",
+                        "requestId": id, "requestedSchema": {"type": "object",
+                            "properties": {"team": {"type": "string", "title": "Your team"}},
+                            "required": ["team"]}}),
+                    _ => Value::Null,
+                };
+                if !asks.is_null() {
+                    self.asked = Some(self.ask(&"elicitation/create".into(), &asks));
+                }
+                self.signing_in.push(id.clone());
+            }
+            None => {
+                self.sign_in();
+                respond(id, json!({}));
+            }
+        }
+    }
+
+    /// Answers each `authenticate` that waits: that the user is signed in, or not.
+    fn go_on(&mut self, is_in: bool) {
+        for id in std::mem::take(&mut self.signing_in) {
+            if is_in {
+                self.sign_in();
+                respond(&id, json!({}));
+            } else {
+                refuse(&id, -32603, "not opened");
+            }
+        }
+    }
+
     fn receive(&mut self, message: Value) {
         let (id, params) = (&message["id"], &message["params"]);
         match message["method"].as_str() {
+            None if message["id"].as_str() == self.asked.as_deref() && !id.is_null() => {
+                self.asked = None;
+                let result = &message["result"];
+                let is_right = self.value("--authenticate=") != Some("form")
+                    || result["content"] == json!({"team": "red"});
+                self.go_on(result["action"] == "accept" && is_right);
+            }
             None if self.sessions.answered(&message) => {}
             None => notify("_answer", message),
             Some("initialize") => self.greet(id, params.clone()),
@@ -117,6 +187,11 @@ impl Agent {
                 if let Some(at) = self.waiting.iter().position(|id| id == cancelled) {
                     self.waiting.remove(at);
                     refuse(cancelled, -32800, "Request cancelled");
+                }
+                if self.value("--authenticate=") != Some("deaf") {
+                    for id in self.signing_in.extract_if(.., |id| id == cancelled) {
+                        refuse(&id, -32800, "Request cancelled");
+                    }
                 }
             }
             Some("session/new") => {
@@ -136,13 +211,21 @@ impl Agent {
                         self.ask(&"mcp/message".into(), &used);
                     }
                 }
-                if self.told("--signed-out") {
+                if self.is_signed_out() && !self.told("--late-refusal") {
                     return refuse(id, -32000, "Authentication required");
                 }
                 let (early, same_id) = (self.told("--early"), self.told("--same-id"));
                 self.sessions.create(id, params, early, same_id);
             }
+            Some("session/prompt") if self.is_signed_out() => {
+                refuse(id, -32000, "Authentication required");
+            }
             Some("session/prompt") => self.sessions.prompt(id, params),
+            Some("authenticate") => self.authenticate(id, params),
+            Some("_go_on") => {
+                self.go_on(true);
+                respond(id, Value::Null);
+            }
             Some("session/cancel") => self.sessions.cancel(params),
             Some("session/close") if !self.told("--no-close") => self.sessions.close(id, params),
             Some("_sessions") => respond(id, self.sessions.open()),
@@ -260,12 +343,24 @@ fn main() {
         greeting: Value::Null,
         last_id: 0,
         waiting: Vec::new(),
+        signing_in: Vec::new(),
+        asked: None,
         sessions: script::Sessions::default(),
     };
     if let Some(address) = agent.value("--hold=") {
         let mut held = TcpStream::connect(address).expect("the test listens");
         let _ = held.read(&mut [0]);
         return;
+    }
+    if agent.told("login") {
+        println!("the fake agent signs in");
+        let mut line = String::new();
+        // It ends also when its terminal does.
+        io::stdin().read_line(&mut line).expect("a terminal");
+        if line.trim() != "ok" {
+            process::exit(3);
+        }
+        return agent.sign_in();
     }
     if let Some(address) = agent.value("--child=") {
         // With pipes of its own, as an agent runs its commands: it does not hold ours open.

@@ -103,7 +103,7 @@ pub enum AgentEvent {
 
 /// A request sent to an agent, to cancel it by ([`Agent::cancel`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Call(u64);
+pub struct Call(pub(crate) u64);
 
 /// A running agent. Dropping it ends the agent by force, unless it was told to end: then it is
 /// given its time, if the IDE runs for that long (see [`Agent::end`]).
@@ -201,9 +201,14 @@ impl Agent {
     /// which it may.
     pub fn cancel(&self, call: Call) {
         let connection = self.inner.connection();
-        if connection.is_waiting(call.0) {
+        if self.is_waiting(call) {
             connection.notify(CANCEL, json!({"requestId": call.0}));
         }
+    }
+
+    /// Whether a request was not answered yet.
+    pub(crate) fn is_waiting(&self, call: Call) -> bool {
+        self.inner.connection().is_waiting(call.0)
     }
 
     /// Sends the agent a notification. Only once it is ready.

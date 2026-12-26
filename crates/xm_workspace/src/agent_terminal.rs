@@ -56,16 +56,20 @@ impl OwnInterface {
     /// The command, as the user reads it.
     fn shown(&self) -> String {
         let program = self.program.display().to_string();
-        let parts = std::iter::once(&program).chain(&self.args);
-        let shown = parts.map(|part| {
-            let part = seen(part);
-            match part.is_empty() || part.contains([' ', '"', '\u{2423}']) {
-                true => format!("{part:?}"),
-                false => part,
-            }
-        });
-        shown.collect::<Vec<_>>().join(" ")
+        shown_command(std::iter::once(&program).chain(&self.args))
     }
+}
+
+/// A command with its arguments, as the user reads it: it is seen where each starts and ends.
+pub(crate) fn shown_command<'a>(parts: impl Iterator<Item = &'a String>) -> String {
+    let shown = parts.map(|part| {
+        let part = seen(part);
+        match part.is_empty() || part.contains([' ', '"', '\u{2423}']) {
+            true => format!("{part:?}"),
+            false => part,
+        }
+    });
+    shown.collect::<Vec<_>>().join(" ")
 }
 
 /// Looks for the agents. The task ends when it is known of each, or only of the one with `key`,

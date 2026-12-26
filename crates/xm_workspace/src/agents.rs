@@ -22,7 +22,7 @@
 //! is known of does not wait for the versions of others: these can take seconds. What is learnt
 //! arrives piece by piece: whoever shows it observes the entity.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -209,6 +209,9 @@ pub struct Agents {
     are_plugins_loading: bool,
     /// Those that are being installed, or whose user is asked about it (`agent_install.rs`).
     pub(crate) installing: HashMap<AgentKey, Installing>,
+    /// Those whose login program runs, or whose user is asked about it, in any window
+    /// (`agent_chat/account.rs`).
+    pub(crate) signing_in: HashSet<AgentKey>,
     own: own::OwnAgents,
 }
 

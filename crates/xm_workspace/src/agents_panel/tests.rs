@@ -19,6 +19,7 @@ use crate::{
     ShowAgents, TerminalPanel,
 };
 
+mod account;
 mod changes;
 mod forms;
 mod install;

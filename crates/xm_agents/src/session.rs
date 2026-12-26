@@ -140,6 +140,16 @@ pub enum Asked<'a> {
     Elicitation(&'a Elicitation),
 }
 
+impl Asked<'_> {
+    /// Higher than that of what the agent asked before, in any session or outside them.
+    pub fn number(&self) -> u64 {
+        match self {
+            Self::Permission(it) => it.id.0,
+            Self::Elicitation(it) => it.id.0,
+        }
+    }
+}
+
 /// Unique among the sessions of an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PermissionId(pub(crate) u64);

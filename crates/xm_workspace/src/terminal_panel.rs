@@ -13,8 +13,8 @@
 //! clipboard, but not read it.
 //!
 //! A terminal can be of a coding agent, with the agent's own interface in place of a shell
-//! (`agent_terminal.rs`), or of what installs one: a shell takes its place when that is over
-//! (`agent_install.rs`).
+//! (`agent_terminal.rs`), or of what installs one or signs the user in to it: a shell takes its
+//! place when that is over (`agent_install.rs`).
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -102,9 +102,9 @@ impl Session {
     }
 
     /// It is over: whoever waits for that is told.
-    fn tell_over(&self) {
+    fn tell_over(&self, code: Option<i32>) {
         if let Some(agent) = &self.agent {
-            agent.purpose.over();
+            agent.purpose.over(code);
         }
     }
 }
@@ -283,6 +283,7 @@ impl TerminalPanel {
                     {
                         session.problem = Some(agent.not_trusted("stopped"));
                         session.terminal = None;
+                        session.tell_over(None);
                         cx.notify();
                     }
                 });
@@ -457,7 +458,7 @@ impl TerminalPanel {
             }
             Err(error) => {
                 session.problem = Some(format!("{program} could not be started: {error}"));
-                session.tell_over();
+                session.tell_over(None);
             }
         }
         // This runs while a frame is drawn, when a notify is not heard.
@@ -474,7 +475,7 @@ impl TerminalPanel {
             TerminalEvent::Changed => {}
             TerminalEvent::Exited(code) => {
                 session.ended = Some(code);
-                session.tell_over();
+                session.tell_over(code);
             }
             TerminalEvent::Title(title) => session.title = title,
             // Taken back at the next frame, if this terminal is being looked at.
@@ -526,7 +527,7 @@ impl TerminalPanel {
             // Enter starts another shell, at the next frame.
             if keystroke.key == "enter" {
                 (session.terminal, session.ended, session.title) = (None, None, None);
-                // What installed an agent is not run twice.
+                // What installed an agent, or signed in to it, is not run twice.
                 session.agent = None;
                 cx.stop_propagation();
                 cx.notify();

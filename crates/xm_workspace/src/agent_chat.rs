@@ -12,6 +12,7 @@
 //!   agent: that comes with more than one chat (TASK-180, TASK-181).
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
+//! - Signing in to it is in `agent_chat/account.rs`.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force: none outlives them.
 
@@ -24,9 +25,9 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AgentEvent, Asked, Change, Content, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure,
-    Filled, News, Permission, PermissionId, Session, SessionKey, SessionState, Sessions,
-    StopReason, ToolCall, ToolContent,
+    AUTH_REQUIRED, AgentEvent, AgentSpec, Asked, Change, Content, Elicitation, ElicitationAnswer,
+    ElicitationId, EntryKind, Exit, Failure, Filled, News, Permission, PermissionId, Session,
+    SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent,
 };
 use xm_markdown::harmless;
 
@@ -35,6 +36,10 @@ use crate::agent_messages::words;
 use crate::agent_trust::AgentsAsked;
 use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, AgentTrust, Agents, Workspace};
+
+mod account;
+
+pub(crate) use account::Login;
 
 /// How long what the agent says is taken in before others have their turn on this thread.
 const TURN: Duration = Duration::from_millis(5);
@@ -50,9 +55,6 @@ const SAID: usize = 600;
 
 /// How much of an answer is kept to be shown with the tool call, in letters.
 const ANSWER: usize = 200;
-
-/// The code an agent refuses a session with when the user has to sign in to it first.
-const SIGN_IN_FIRST: i64 = -32000;
 
 /// How the chat is going.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +82,7 @@ pub(crate) struct Problem {
 
 impl Problem {
     /// With what the agent `said`, in one line and not all of it if it is long.
-    fn said(text: String, said: &str) -> Self {
+    pub fn said(text: String, said: &str) -> Self {
         // As much as is looked at: it can be of megabytes.
         let start: String = said.chars().take(4 * SAID).collect();
         let words: Vec<&str> = start.split_whitespace().collect();
@@ -103,6 +105,8 @@ struct Running {
     /// That of its chat.
     number: u64,
     sessions: Sessions,
+    /// What was started.
+    spec: AgentSpec,
     /// `None` until the agent is ready and the folder was looked at again.
     key: Option<SessionKey>,
     has_exited: bool,
@@ -131,6 +135,7 @@ pub(crate) struct Chat {
     /// The entries before this one are of a prompt that failed: what is unfinished in them
     /// stays so.
     failed_before: usize,
+    login: Login,
 }
 
 /// What the user answered to a request.
@@ -166,6 +171,8 @@ pub(crate) struct AgentChat {
     /// Agents that were told to end and have not yet.
     leaving: Vec<Running>,
     last_number: u64,
+    /// See [`Self::take_unsent`].
+    unsent: Option<String>,
     /// Why there is no chat, if the user should know.
     pub notice: Option<String>,
 }
@@ -206,14 +213,22 @@ impl Chat {
         self.asking().map_or(&[], Session::permissions)
     }
 
+    /// What the agent asks outside the session, as while it signs the user in.
+    fn asked_outside(&self) -> impl Iterator<Item = &Elicitation> {
+        let running = self.running.iter().filter(|_| self.problem.is_none());
+        running.flat_map(|it| it.sessions.asked_outside())
+    }
+
     /// What it asks first, of any kind.
     pub fn asked_first(&self) -> Option<Asked<'_>> {
-        self.asking()?.asked_first()
+        let outside = self.asked_outside().next().map(Asked::Elicitation);
+        let first = self.asking().and_then(Session::asked_first);
+        outside.into_iter().chain(first).min_by_key(Asked::number)
     }
 
     /// How many answers it waits for.
     pub fn waiting(&self) -> usize {
-        self.asking().map_or(0, Session::waiting)
+        self.asking().map_or(0, Session::waiting) + self.asked_outside().count()
     }
 
     /// Why it is over, how the last prompt ended if not as it should, or that the agent does not
@@ -222,7 +237,8 @@ impl Chat {
         if let Some(problem) = &self.problem {
             return Some(problem.clone().into());
         }
-        if self.is_late && self.state() == ChatState::Starting {
+        // It may wait for the user.
+        if self.is_late && self.state() == ChatState::Starting && self.waiting() == 0 {
             let late = format!(
                 "{} has not answered in {} seconds. It is still waited for, and you can leave it \
                  with the cross above.",
@@ -269,9 +285,13 @@ impl Chat {
         match failure {
             Failure::Refused(error) => {
                 let mut text = format!("{name} did not start a session.");
-                if error.code == SIGN_IN_FIRST {
-                    text +=
-                        " Sign in to it with its own command in a terminal, and start it again.";
+                if error.code == AUTH_REQUIRED {
+                    text += match self.ways_in().is_empty() {
+                        true => {
+                            " Sign in to it with its own command in a terminal, and start it again."
+                        }
+                        false => " Sign in to it first.",
+                    };
                 }
                 Problem::said(text, &error.to_string())
             }
@@ -385,6 +405,7 @@ impl AgentChat {
             chat: None,
             leaving: Vec::new(),
             last_number: 0,
+            unsent: None,
             notice: None,
         }
     }
@@ -428,6 +449,7 @@ impl AgentChat {
             printed: String::new(),
             answers: HashMap::new(),
             failed_before: 0,
+            login: Login::None,
         });
         cx.spawn(async move |this, cx| {
             let trust = asked.recv().await.unwrap_or(AgentTrust::NotAsked);
@@ -484,10 +506,11 @@ impl AgentChat {
         let spec = spec.map_err(|error| format!("{}: {error}.", chat.name));
         let started = spec.and_then(|spec| {
             let send = move |news| drop(send.try_send(news));
-            Sessions::start(&spec, send).map_err(|error| error.to_string())
+            let sessions = Sessions::start(&spec, send).map_err(|error| error.to_string())?;
+            Ok((spec, sessions))
         });
-        let sessions = match started {
-            Ok(sessions) => sessions,
+        let (spec, sessions) = match started {
+            Ok(started) => started,
             Err(problem) => return chat.problem = Some(problem),
         };
         let number = chat.number;
@@ -495,6 +518,7 @@ impl AgentChat {
             number,
             key: None,
             sessions,
+            spec,
             has_exited: false,
         });
         cx.spawn(async move |this, cx| {
@@ -558,8 +582,10 @@ impl AgentChat {
                         .workspace
                         .update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
                 }
-                let changes = chat.running.as_mut().map(|it| it.sessions.take_changes());
-                let changes = changes.unwrap_or_default();
+                let sessions = chat.running.as_mut().map(|it| &mut it.sessions);
+                let (changes, is_signed_in) = sessions
+                    .map(|it| (it.take_changes(), it.take_signed_in()))
+                    .unwrap_or_default();
                 for change in &changes {
                     if let Change::Entry(_, entry) = change {
                         chat.check_answer(*entry);
@@ -567,6 +593,9 @@ impl AgentChat {
                 }
                 if !changes.is_empty() || !printed.is_empty() {
                     cx.notify();
+                }
+                if is_signed_in {
+                    self.signed_in(cx);
                 }
                 if is_ready {
                     self.make_session(number, cx);
@@ -682,12 +711,12 @@ impl AgentChat {
         }
     }
 
-    /// The session that waits for an answer, to be given one.
-    fn asking_in(&mut self, cx: &mut Context<Self>) -> Option<(&mut Sessions, SessionKey)> {
+    /// Where an answer is waited for, to be given one. Without a session it is outside them.
+    fn asking_in(&mut self, cx: &mut Context<Self>) -> Option<(&mut Sessions, Option<SessionKey>)> {
         let chat = self.chat.as_mut().filter(|it| it.waiting() > 0)?;
         let running = chat.running.as_mut()?;
         cx.notify();
-        Some((&mut running.sessions, running.key?))
+        Some((&mut running.sessions, running.key))
     }
 
     /// Tells the agent to stop what it does.
@@ -708,6 +737,7 @@ impl AgentChat {
             if let Some(key) = running.key {
                 running.sessions.cancel(key);
             }
+            running.sessions.leave_outside();
             running.sessions.agent().close();
             self.leaving.push(running);
         }
@@ -760,6 +790,7 @@ impl AgentChat {
         if let Some(key) = running.key {
             running.sessions.cancel(key);
         }
+        running.sessions.leave_outside();
         running.sessions.agent().end();
         let folder = folder_name(&chat.folder);
         chat.problem = Some(format!(

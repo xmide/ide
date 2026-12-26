@@ -2,7 +2,8 @@
 //! plugin gives.
 //!
 //! The command is somebody else's, and runs with all the rights of the user. So it is shown
-//! whole, with who gives it, and only a yes to that runs it ([`ask_to_run`]). It runs in a
+//! whole, with who gives it, and only a yes to that runs it: [`ask_to_run`], which is also for
+//! the program that an agent signs the user in with (`agent_chat/account.rs`). It runs in a
 //! terminal of the Terminal panel, in the shell of the user as if they had typed it, in their
 //! home folder and not in the project. When it ends the agents are looked for again, whatever
 //! came out of it: what went wrong is seen in the terminal.
@@ -25,16 +26,19 @@ use crate::{AgentKey, Agents, NotificationLevel, Workspace};
 pub(crate) enum Purpose {
     /// The user works with it there.
     Interface,
+    /// To sign in to it, in the folder of a chat. Told whether that ended well; the terminal
+    /// may be closed before.
+    SignIn(Sender<bool>),
     /// To install it: it is not the agent that runs, and it is in no folder of a project. Told
-    /// when that is over; the terminal may be closed before.
-    Install(Sender<()>),
+    /// as the other.
+    Install(Sender<bool>),
 }
 
 impl Purpose {
-    /// Tells who waits for it that it ended.
-    pub fn over(&self) {
-        if let Self::Install(tell) = self {
-            let _ = tell.try_send(());
+    /// Tells who waits for it how it ended: with this code, or by a signal or not at all.
+    pub fn over(&self, code: Option<i32>) {
+        if let Self::SignIn(tell) | Self::Install(tell) = self {
+            let _ = tell.try_send(code == Some(0));
         }
     }
 }
@@ -63,7 +67,7 @@ impl Installing {
 
 /// Asks the user, over the window of `workspace`, whether to run a command that somebody else
 /// wrote, in one `line`. They see all of it, or it is not run.
-async fn ask_to_run(
+pub(crate) async fn ask_to_run(
     workspace: &WeakEntity<Workspace>,
     title: String,
     line: &str,

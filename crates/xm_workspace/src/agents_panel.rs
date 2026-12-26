@@ -6,10 +6,10 @@
 //!
 //! Without a chat it lists the agents to choose one, those that can be started first
 //! (`agents_panel/offered.rs`), and has the way to the Agents screen for the others. With one it
-//! has the conversation (`agent_messages.rs`), what went wrong if something did, what the agent
-//! asks (`agent_question.rs`), and the box the user writes in:
-//! Enter sends what is there, Shift-Enter makes a line. The chat itself is that of the window
-//! (`agent_chat.rs`) and goes on while the panel is not in view.
+//! has the conversation (`agent_messages.rs`), what went wrong if something did, the ways to sign
+//! in when the user has to (`agents_panel/account.rs`), what the agent asks (`agent_question.rs`),
+//! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. The chat
+//! itself is that of the window (`agent_chat.rs`) and goes on while the panel is not in view.
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
@@ -23,7 +23,7 @@ use xm_markdown::{CodeHighlighter, harmless};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{AgentChat, ChatState};
+use crate::agent_chat::{AgentChat, Chat, ChatState};
 use crate::agent_install::{install_button, install_line};
 use crate::agent_messages::Messages;
 use crate::agent_question::Question;
@@ -34,6 +34,7 @@ use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
 
+mod account;
 mod offered;
 
 /// How many lines of a prompt are shown; with more it scrolls.
@@ -56,6 +57,7 @@ pub struct AgentsPanel {
     pub(crate) prompt: Entity<Editor>,
     pub(crate) unsaved: BeforePrompt,
     offered: offered::Offered,
+    account: account::Account,
     pub(crate) focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
     pub(crate) question: Option<Question>,
@@ -118,7 +120,10 @@ impl AgentsPanel {
             question_focus: cx.focus_handle(),
             code_font: SharedString::default(),
             _changed: [
-                cx.observe(&chat, |_, _, cx| cx.notify()),
+                cx.observe(&chat, |this: &mut Self, _, cx| {
+                    this.write_unsent(cx);
+                    cx.notify();
+                }),
                 cx.observe(&agents, |_, _, cx| cx.notify()),
                 // It may be higher now.
                 cx.observe(&prompt, |_, _, cx| cx.notify()),
@@ -131,6 +136,7 @@ impl AgentsPanel {
             prompt,
             unsaved: BeforePrompt::default(),
             offered: offered::Offered::default(),
+            account: account::Account::default(),
         }
     }
 
@@ -424,6 +430,7 @@ impl AgentsPanel {
             .border_color(colors.border)
             .child(render_icon(icon, &name, px(16.0), colors.text, cx))
             .child(div().flex_1().min_w_0().one_line(name.clone()))
+            .children(self.render_account_button(cx))
             .children(terminal)
             .child(
                 row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx).on_click(
@@ -441,6 +448,7 @@ impl AgentsPanel {
             .child(header)
             .child(messages)
             .children(self.render_problem(colors, cx))
+            .children(self.render_account(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx))
@@ -449,7 +457,9 @@ impl AgentsPanel {
     /// What went wrong, with what the agent said of it, and printed last if it failed or does
     /// not answer. No higher than it may be: what is under it stays in view.
     fn render_problem(&self, colors: &ThemeColors, cx: &App) -> Option<Stateful<Div>> {
-        let chat = self.chat.read(cx).chat()?;
+        // What is asked to sign the user in needs the room, and is about that.
+        let is_asked = |it: &&Chat| it.is_signing_in() && it.waiting() > 0;
+        let chat = self.chat.read(cx).chat().filter(|it| !is_asked(it))?;
         let problem = chat.problem()?;
         // The path of a program can be in it.
         let text = shortened(&harmless(&problem.text), PROBLEM_LENGTH);

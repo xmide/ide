@@ -1,5 +1,8 @@
 //! The greeting (`initialize`): what this client says of itself, and what the agent answers.
 
+use std::collections::HashSet;
+use std::fmt;
+
 use serde_json::{Value, json};
 
 /// The version of the protocol this client speaks.
@@ -41,7 +44,7 @@ pub struct AuthMethod {
 }
 
 /// Who does the work of signing in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AuthKind {
     /// The agent, when it is asked to (`authenticate`).
     Agent,
@@ -53,6 +56,21 @@ pub enum AuthKind {
     },
     /// One that this client does not know, by its name in the protocol.
     Unknown(String),
+}
+
+/// The values of the variables can be secrets, so they are not in what is printed.
+impl fmt::Debug for AuthKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent => f.write_str("Agent"),
+            Self::Terminal { args, env } => {
+                let names: Vec<_> = env.iter().map(|(name, _)| name).collect();
+                let mut all = f.debug_struct("Terminal");
+                all.field("args", args).field("env", &names).finish()
+            }
+            Self::Unknown(kind) => f.debug_tuple("Unknown").field(kind).finish(),
+        }
+    }
 }
 
 impl AgentDetails {
@@ -69,10 +87,14 @@ impl AgentDetails {
             None => return Err("its answer to initialize names no protocol version".into()),
         }
         let methods = answer["authMethods"].as_array().into_iter().flatten();
+        // One is asked for by its id: another with the same would be the first in disguise.
+        let mut ids = HashSet::new();
+        let methods = methods.filter_map(AuthMethod::read);
+        let methods = methods.filter(|it| ids.insert(it.id.clone()));
         Ok(Self {
             capabilities: answer["agentCapabilities"].clone(),
             info: Implementation::read(&answer["agentInfo"]),
-            auth_methods: methods.filter_map(AuthMethod::read).collect(),
+            auth_methods: methods.collect(),
             meta: answer["_meta"].clone(),
         })
     }
@@ -137,11 +159,15 @@ fn text(value: &Value, field: &str) -> Option<String> {
 }
 
 /// What `initialize` is asked with. A capability is declared when xmide does something with it
-/// (decision-121).
+/// (decision-121): the program of the agent is run in a terminal, to sign in, and the user is asked
+/// what an agent wants of them, with a page or a form.
 pub(crate) fn params() -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
-        "clientCapabilities": {"elicitation": {"form": {}, "url": {}}},
+        "clientCapabilities": {
+            "auth": {"terminal": true},
+            "elicitation": {"form": {}, "url": {}},
+        },
         "clientInfo": {
             "name": "xmide",
             "title": "xmide",
@@ -161,10 +187,11 @@ mod tests {
                 "_meta": {"theirs": 1}},
             {"id": "own", "type": "agent", "name": "Own"},
             {"id": "shell", "type": "terminal", "name": "In a terminal",
-                "args": ["login", "--now"], "env": {"LOGIN": "1"}},
+                "args": ["login", "--now"], "env": {"LOGIN": "hush"}},
             {"id": "plain", "type": "terminal", "description": null},
             {"id": "new", "type": "passkey", "name": "Passkey"},
             {"name": "it has no id"},
+            {"id": "own", "type": "terminal", "name": "Another", "args": ["other"]},
         ]});
         let details = AgentDetails::read(&answer).unwrap();
         let method = |id: &str, name: &str, kind| AuthMethod {
@@ -179,7 +206,7 @@ mod tests {
         browser.meta = json!({"theirs": 1});
         let shell = AuthKind::Terminal {
             args: vec!["login".into(), "--now".into()],
-            env: vec![("LOGIN".into(), "1".into())],
+            env: vec![("LOGIN".into(), "hush".into())],
         };
         let plain = AuthKind::Terminal {
             args: Vec::new(),
@@ -193,6 +220,10 @@ mod tests {
             method("new", "Passkey", AuthKind::Unknown("passkey".into())),
         ];
         assert_eq!(details.auth_methods, expected);
+        // What a variable has can be a secret.
+        let printed = format!("{details:?}");
+        assert!(printed.contains("[\"LOGIN\"]"), "{printed}");
+        assert!(!printed.contains("hush"), "{printed}");
         let offered = details.auth_methods.iter().map(AuthMethod::is_offered);
         assert_eq!(offered.collect::<Vec<_>>(), [true, true, true, true, false]);
     }

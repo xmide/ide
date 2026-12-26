@@ -28,6 +28,9 @@
 //! too, but for using one: whoever owns the model does that. It takes what is asked after each
 //! [`Sessions::receive`], or after several ([`Sessions::take_tool_requests`]), and answers now or
 //! later ([`Sessions::answer_tool`]).
+//!
+//! The account of the user is of the agent and not of a session ([`Sessions::auth`]), and so is
+//! what the agent asks while it signs them in ([`Sessions::asked_outside`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -37,12 +40,14 @@ use serde_json::{Value, json};
 use xm_process::rpc::{RequestError, RequestId, ResponseError};
 use xm_process::{Exit, LocalPrograms, Programs, StartError};
 
-use crate::agent::{Agent, AgentEvent, AgentSpec, ELICIT, REQUEST_PERMISSION};
+use crate::agent::{Agent, AgentEvent, AgentSpec, Call, ELICIT, REQUEST_PERMISSION};
+use crate::auth::{Attempt, Auth};
 use crate::content::{Content, take, take_list, take_text};
 use crate::conversation::EntryKind;
 use crate::early::EarlyUpdates;
 use crate::elicitation::{Elicitation, ElicitationAnswer, ElicitationId, Wanted};
 use crate::form::Filled;
+use crate::greeting::AuthKind;
 use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
 use crate::served::Served;
@@ -58,6 +63,9 @@ const INVALID_PARAMS: i64 = -32602;
 
 /// How many things a session asks may wait for the user. The rest are answered as cancelled.
 const MAX_ASKED: usize = 100;
+
+/// How much what is asked outside the sessions may take in bytes, as nothing else limits that.
+const MAX_OUTSIDE_SIZE: usize = 1024 * 1024;
 
 /// How many answers a question may have, and how much they may take in bytes. One with more is
 /// answered as cancelled: with some of them left out, the one the user wants may be missing.
@@ -75,6 +83,8 @@ enum Kind {
     Created(SessionKey, Result<Value, RequestError>),
     /// The answer to `session/prompt`.
     Answered(SessionKey, Result<Value, RequestError>),
+    /// The answer to `authenticate`, with the number of the attempt.
+    SignedIn(u64, Result<Value, RequestError>),
 }
 
 /// Names a session here, from before the agent has made it. Never given twice by one
@@ -96,6 +106,9 @@ pub enum Change {
     Session(SessionKey),
     /// The entry with this index, which may be a new one: they come at the end, in order.
     Entry(SessionKey, usize),
+    /// Whether the user is signed in, what is done about it, or what is asked outside the
+    /// sessions.
+    Auth,
 }
 
 /// An agent and its sessions. Dropping it ends the agent by force, unless it was told to end.
@@ -105,11 +118,14 @@ pub struct Sessions {
     ready: bool,
     exit: Option<Exit>,
     sessions: BTreeMap<SessionKey, Session>,
-    /// The number of the last session, question or request for a tool.
+    /// The number of the last session, question, request for a tool or attempt to sign in.
     last_number: u64,
     /// The updates of sessions that are not known, while one is being made: they may be of that
     /// one.
     early: EarlyUpdates,
+    auth: Auth,
+    /// What the agent asks for a request that is of no session, with that request, in order.
+    outside: Vec<(Call, Elicitation)>,
     changes: BTreeSet<Change>,
 }
 
@@ -149,6 +165,8 @@ impl Sessions {
             sessions: BTreeMap::new(),
             last_number: 0,
             early: EarlyUpdates::default(),
+            auth: Auth::default(),
+            outside: Vec::new(),
             changes: BTreeSet::new(),
         })
     }
@@ -299,9 +317,9 @@ impl Sessions {
         }
         self.forget_early();
         // Nobody can draw what is not here.
-        self.changes.retain(|change| {
-            let (Change::Session(of) | Change::Entry(of, _)) = change;
-            *of != key
+        self.changes.retain(|change| match change {
+            Change::Session(of) | Change::Entry(of, _) => *of != key,
+            Change::Auth => true,
         });
         Some(session)
     }
@@ -345,45 +363,106 @@ impl Sessions {
         self.answer(key, id, no.as_deref());
     }
 
-    /// Answers what else the agent asked. Returns whether it still waited for that: only then is
-    /// the page to be opened.
+    /// Answers what else the agent asked, in this session or outside them. Returns whether it
+    /// still waited for that: only then is the page to be opened.
     pub fn answer_elicitation(
         &mut self,
-        key: SessionKey,
+        key: impl Into<Option<SessionKey>>,
         id: ElicitationId,
         answer: ElicitationAnswer,
     ) -> bool {
-        self.answer_asked(key, id, |wanted| match (wanted, answer) {
+        self.answer_asked(key.into(), id, |wanted| match (wanted, answer) {
             // Nobody filled it in.
             (Wanted::Form(_), ElicitationAnswer::Accept) => ElicitationAnswer::Cancel.write(),
             _ => answer.write(),
         })
     }
 
-    /// Sends the agent a form that it asked for, `filled` in. Returns whether it still waited for
-    /// that. Nothing of it is kept.
-    pub fn fill(&mut self, key: SessionKey, id: ElicitationId, filled: Filled) -> bool {
-        self.answer_asked(
-            key,
-            id,
-            |_| json!({"action": "accept", "content": filled.0}),
-        )
+    /// Sends the agent a form that it asked for, in this session or outside them, `filled` in.
+    /// Returns whether it still waited for that. Nothing of it is kept.
+    pub fn fill(
+        &mut self,
+        key: impl Into<Option<SessionKey>>,
+        id: ElicitationId,
+        filled: Filled,
+    ) -> bool {
+        let answer = |_: &Wanted| json!({"action": "accept", "content": filled.0});
+        self.answer_asked(key.into(), id, answer)
     }
 
     fn answer_asked(
         &mut self,
-        key: SessionKey,
+        key: Option<SessionKey>,
         id: ElicitationId,
         answer: impl FnOnce(&Wanted) -> Value,
     ) -> bool {
-        let session = self.sessions.get_mut(&key);
-        let Some(asked) = session.and_then(|it| it.take_elicitation(id)) else {
-            return false;
+        let of_session = key.and_then(|it| self.sessions.get_mut(&it)?.take_elicitation(id));
+        let (asked, change) = match (of_session, key) {
+            (Some(asked), Some(key)) => (asked, Change::Session(key)),
+            _ => {
+                let Some(at) = self.outside.iter().position(|(_, it)| it.id == id) else {
+                    return false;
+                };
+                (self.outside.remove(at).1, Change::Auth)
+            }
         };
         self.agent
             .respond(&asked.request, Ok(answer(&asked.wanted)));
-        self.changes.insert(Change::Session(key));
+        self.changes.insert(change);
         true
+    }
+
+    /// Whether the user is signed in to the agent, and what it does about that.
+    pub fn auth(&self) -> &Auth {
+        &self.auth
+    }
+
+    /// Whether the agent has signed the user in since this was last asked: what it refused
+    /// before can be asked for again.
+    pub fn take_signed_in(&mut self) -> bool {
+        self.auth.take_done()
+    }
+
+    /// Asks the agent to sign the user in, by the way that it calls `method`. Returns whether it
+    /// was asked: only for one that it does itself, and one at a time.
+    pub fn sign_in(&mut self, method: &str) -> bool {
+        let details = self.agent.details();
+        let mut methods = details.iter().flat_map(|it| &it.auth_methods);
+        let is_its = methods.any(|it| it.id == method && it.kind == AuthKind::Agent);
+        if !is_its || self.exit.is_some() || self.auth.is_signing_in() {
+            return false;
+        }
+        self.last_number += 1;
+        let (number, send) = (self.last_number, self.send.clone());
+        let params = json!({"methodId": method});
+        let call = self.agent.request("authenticate", params, move |answer| {
+            send(News(Kind::SignedIn(number, answer)));
+        });
+        self.auth.start(Attempt { number, call });
+        self.changes.insert(Change::Auth);
+        true
+    }
+
+    /// Does not wait any more for the agent to sign the user in, and answers what it asks for
+    /// that as cancelled. The agent is told, and may have done it all the same: that is heard.
+    pub fn stop_sign_in(&mut self) {
+        if let Some(call) = self.auth.give_up() {
+            self.agent.cancel(call);
+            self.put_away_outside(|of, _| of == call);
+            self.changes.insert(Change::Auth);
+        }
+    }
+
+    /// What the agent asks for a request that is of no session, as while it signs the user in, in
+    /// order.
+    pub fn asked_outside(&self) -> impl ExactSizeIterator<Item = &Elicitation> {
+        self.outside.iter().map(|(_, it)| it)
+    }
+
+    /// Answers all of that as cancelled, and stops signing in: nobody is there to answer.
+    pub fn leave_outside(&mut self) {
+        self.stop_sign_in();
+        self.put_away_outside(|_, _| true);
     }
 
     /// What the agent asked of the tools it was lent since this was last asked, in the order it
@@ -410,9 +489,19 @@ impl Sessions {
     /// whoever shows the agent: when it is ready, what it printed, how it ended. The sessions
     /// know that already.
     pub fn receive(&mut self, news: News) -> Option<AgentEvent> {
+        // What was asked for a request that is answered now is not wanted any more.
+        if !self.outside.is_empty() {
+            let over = self.outside.iter().map(|(of, _)| *of);
+            let over: Vec<_> = over.filter(|of| !self.agent.is_waiting(*of)).collect();
+            self.put_away_outside(|of, _| over.contains(&of));
+        }
         match news.0 {
             Kind::Created(key, answer) => self.created(key, answer),
             Kind::Answered(key, answer) => self.answered(key, answer),
+            Kind::SignedIn(number, answer) => {
+                self.auth.finish(number, answer);
+                self.changes.insert(Change::Auth);
+            }
             Kind::Agent(AgentEvent::Notification { method, params })
                 if method == "session/update" =>
             {
@@ -471,7 +560,12 @@ impl Sessions {
                 None => Err("the agent did not name the session it made"),
             }
             .map_err(|reason| Failure::Broken(reason.into())),
-            Err(RequestError::Response(error)) => Err(Failure::Refused(error)),
+            Err(RequestError::Response(error)) => {
+                if self.auth.refused(&error) {
+                    self.changes.insert(Change::Auth);
+                }
+                Err(Failure::Refused(error))
+            }
             Err(RequestError::Closed) => return self.disconnected(),
         };
         let Some(session) = self.sessions.get_mut(&key) else {
@@ -509,6 +603,14 @@ impl Sessions {
             Err(RequestError::Response(error)) => Err(error),
             Err(RequestError::Closed) => return self.disconnected(),
         };
+        let is_news = match &answer {
+            Ok(StopReason::Cancelled) => false,
+            Ok(_) => self.auth.answered(),
+            Err(error) => self.auth.refused(error),
+        };
+        if is_news {
+            self.changes.insert(Change::Auth);
+        }
         // It may have gone on for a while after it was told to stop.
         let was_cancelled = answer == Ok(StopReason::Cancelled);
         let entries = match was_cancelled {
@@ -600,6 +702,7 @@ impl Sessions {
         mut params: Value,
     ) -> Option<Result<Value, ResponseError>> {
         let id = take_text(&mut params, "sessionId");
+        let of = params["requestId"].as_u64().map(Call);
         let is_of_request = id.is_none() && !params["requestId"].is_null();
         self.last_number += 1;
         let number = ElicitationId(self.last_number);
@@ -608,9 +711,18 @@ impl Sessions {
             Err(message) => return Some(Err(wrong(message))),
         };
         let cancel = Some(Ok(ElicitationAnswer::Cancel.write()));
-        // Of no session, as while signing in: there is no place to ask that yet (TASK-731).
+        // Of no session, as while signing in. Not of one that was answered or given up.
         if is_of_request {
-            return cancel;
+            let of = of.filter(|it| self.agent.is_waiting(*it) && !self.auth.is_given_up(*it));
+            let sizes = self.outside.iter().map(|(_, it)| it.size());
+            let size = asked.size() + sizes.sum::<usize>();
+            let has_room = self.outside.len() < MAX_ASKED && size <= MAX_OUTSIDE_SIZE;
+            let Some(of) = of.filter(|_| has_room) else {
+                return cancel;
+            };
+            self.outside.push((of, asked));
+            self.changes.insert(Change::Auth);
+            return None;
         }
         let key = id.and_then(|id| self.key_of(&id));
         let Some((key, session)) = key.and_then(|it| Some((it, self.sessions.get_mut(&it)?)))
@@ -645,6 +757,16 @@ impl Sessions {
         let asked: Vec<_> = asked.map(|(key, it)| (key, it.id)).collect();
         for (key, id) in asked {
             self.answer_elicitation(key, id, ElicitationAnswer::Cancel);
+        }
+        self.put_away_outside(|_, asked| is_it(asked));
+    }
+
+    /// The same of what is of no session, by the request that it is of too.
+    fn put_away_outside(&mut self, is_it: impl Fn(Call, &Elicitation) -> bool) {
+        let asked = self.outside.iter().filter(|(of, asked)| is_it(*of, asked));
+        let asked: Vec<_> = asked.map(|(_, asked)| asked.id).collect();
+        for id in asked {
+            self.answer_elicitation(None, id, ElicitationAnswer::Cancel);
         }
     }
 
