@@ -721,6 +721,13 @@ impl Plugin for Hello {
                 });
                 Ok(())
             }
+            // Not in the manifest: the folders of the window, and another that the user chooses.
+            "ask-folder" => {
+                let open = guest::open_folders();
+                guest::show_message(MessageLevel::Info, &format!("{open:?}"));
+                questions::ask_folder("Deal Here");
+                Ok(())
+            }
             // The name of a deck, which may not have a space.
             "ask-name" => {
                 questions::ask_text(&questions::TextQuestion {
@@ -829,10 +836,12 @@ echo "${#name} and ${#word}""#;
                 let options = options("sh", &["-c", script]);
                 process::spawn_asking(&options, &["CARDS_ASKPASS".into()]).map(|_| ())
             }
-            // A process in the folder of the last project its tests were asked of.
+            // A process in the folder of the window, or of the last project its tests were asked
+            // of.
             "run-in-project" => {
                 let mut options = options("echo", &["hello from the project"]);
-                options.cwd = Some(PROJECT.lock().unwrap().clone());
+                let open = guest::open_folders().into_iter().next();
+                options.cwd = open.or_else(|| Some(PROJECT.lock().unwrap().clone()));
                 process::spawn_background(&options).map(|_| ())
             }
             // A program that is in that folder, by its path, run in it.

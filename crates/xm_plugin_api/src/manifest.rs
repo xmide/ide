@@ -186,6 +186,11 @@
 //!                              # the plugin is not told that it changed (decision-113). Paths
 //!                              # from there, each name a pattern; a folder is quiet whole
 //!
+//! [[contributes.scm.start]]    # optional, at most 4: what it offers where the folder that is
+//!                              # open has no repository (decision-118)
+//! command = "init"             # one of contributes.commands; its title is on the button
+//! without_folder = false       # true: also where no folder is open
+//!
 //! [[contributes.scm.actions]]  # optional, any number: what it can do (decision-97)
 //! id = "stage"                 # unique among those with the same `on`
 //! title = "Stage Changes"      # what the user reads
@@ -849,6 +854,19 @@ pub struct ScmContribution {
     pub quiet: Vec<String>,
     /// What it can do, in the order of the menu.
     pub actions: Vec<ScmAction>,
+    /// What it offers where there is no repository (decision-118).
+    pub start: Vec<ScmStart>,
+}
+
+/// A command that a provider of source control offers where there is no repository.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScmStart {
+    /// One of the commands of the plugin, by its id.
+    pub command: String,
+    /// Also where no folder is open.
+    #[serde(default)]
+    pub without_folder: bool,
 }
 
 /// What an action of a provider of source control is done to.
@@ -1601,6 +1619,8 @@ struct RawScm {
     quiet: Vec<String>,
     #[serde(default)]
     actions: Vec<RawScmAction>,
+    #[serde(default)]
+    start: Vec<ScmStart>,
 }
 
 #[derive(Deserialize)]
@@ -1622,6 +1642,32 @@ struct RawScmAction {
 
 /// The most buttons a row has for the actions of a provider.
 const MAX_ACTION_BUTTONS: usize = 4;
+
+/// The most commands a provider offers where there is no repository.
+const MAX_SCM_STARTS: usize = 4;
+
+/// Checks what a provider of source control offers where there is no repository.
+fn check_scm_start(
+    start: Vec<ScmStart>,
+    commands: &[CommandContribution],
+) -> Result<Vec<ScmStart>, ManifestError> {
+    let list = "contributes.scm.start";
+    if start.len() > MAX_SCM_STARTS {
+        let message = format!("must be at most {MAX_SCM_STARTS} commands");
+        return Err(invalid(list, message));
+    }
+    for (index, ScmStart { command, .. }) in start.iter().enumerate() {
+        let field = format!("{list}[{index}].command");
+        if !commands.iter().any(|it| it.id == *command) {
+            let message = format!("'{command}' is not in contributes.commands");
+            return Err(invalid(field, message));
+        }
+        if start[..index].iter().any(|it| it.command == *command) {
+            return Err(invalid(field, format!("'{command}' is there twice")));
+        }
+    }
+    Ok(start)
+}
 
 /// Checks what a provider of source control can do.
 fn check_scm_actions(actions: Vec<RawScmAction>) -> Result<Vec<ScmAction>, ManifestError> {
@@ -2541,6 +2587,7 @@ impl Manifest {
                     markers: raw.markers,
                     quiet: raw.quiet,
                     actions: check_scm_actions(raw.actions)?,
+                    start: check_scm_start(raw.start, &commands)?,
                 })
             }
             None => None,
@@ -4324,6 +4371,28 @@ name = "Debug"
         many.push(button(5, ""));
         let all: Vec<&str> = many.iter().map(String::as_str).collect();
         assert_eq!(wrong(&all), "contributes.scm.actions");
+    }
+
+    #[test]
+    fn a_provider_offers_commands_where_there_is_no_repository() {
+        let with = |start: &str| Manifest::parse(&changed(SCM, &format!("{SCM}\n{start}")));
+        let start = "[[contributes.scm.start]]\ncommand = \"say-hello\"\n";
+        let manifest = with(&format!("{start}without_folder = true")).unwrap();
+        let expected = ScmStart {
+            command: "say-hello".into(),
+            without_folder: true,
+        };
+        assert_eq!(manifest.scm.unwrap().start, [expected]);
+        assert!(!with(start).unwrap().scm.unwrap().start[0].without_folder);
+        let wrong = |start: &str| match with(start) {
+            Err(ManifestError::Invalid { field, .. }) => field,
+            other => panic!("{other:?}"),
+        };
+        let twice = wrong(&start.repeat(2));
+        assert_eq!(twice, "contributes.scm.start[1].command");
+        let unknown = wrong(&start.replace("hello", "nothing"));
+        assert_eq!(unknown, "contributes.scm.start[0].command");
+        assert_eq!(wrong(&start.repeat(5)), "contributes.scm.start");
     }
 
     #[test]

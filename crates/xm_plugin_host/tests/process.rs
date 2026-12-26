@@ -21,7 +21,9 @@ use common::{WASM, fixture_folder, folder_with_manifest};
 
 use xm_plugin_api::MANIFEST_FILE;
 use xm_plugin_host::{
-    HostHandler, LogLevel, MessageLevel, Plugin, PluginError, PluginHost, SidecarEvent, view,
+    HostHandler, LogLevel, MessageLevel, OpenFolder, Plugin, PluginError, PluginHost, SidecarEvent,
+    questions::{Answer, QuestionChange},
+    view,
 };
 
 /// Hands over the plugin's messages and what its sidecars do.
@@ -35,6 +37,10 @@ impl HostHandler for Handler {
 
     fn show_message(&mut self, _: &str, _: MessageLevel, message: &str) {
         let _ = self.messages.send(message.into());
+    }
+
+    fn question(&mut self, _: &str, id: u64, _: QuestionChange) {
+        let _ = self.messages.send(format!("question {id}"));
     }
 
     fn update_view(&mut self, _: &str, _: &str, _: Vec<view::Patch>) {}
@@ -213,7 +219,7 @@ fn a_process_in_a_project_of_another_machine_runs_there() {
         ..Elsewhere::default()
     };
     let started = there.started.clone();
-    let (mut plugin, _shown, events) = load(true);
+    let (mut plugin, shown, events) = load(true);
     let root = server.folder.join("project");
     fs::create_dir_all(&root).unwrap();
     plugin.set_root_elsewhere(&root, Some(std::sync::Arc::new(there)));
@@ -234,6 +240,50 @@ fn a_process_in_a_project_of_another_machine_runs_there() {
         "hello from the project\n"
     );
     assert_eq!(code, Some(0));
+
+    // In the folder of the window a command is run in too, which it was not asked about.
+    let there = Elsewhere {
+        programs: Some(programs.clone()),
+        ..Elsewhere::default()
+    };
+    let in_window = there.started.clone();
+    let other = server.folder.join("other");
+    fs::create_dir_all(&other).unwrap();
+    plugin.set_open_folders(vec![OpenFolder {
+        path: other,
+        there: Some(std::sync::Arc::new(there)),
+    }]);
+    plugin.run_command("run-in-project").unwrap();
+    assert_eq!(in_window.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let over = |event| matches!(event, SidecarEvent::Exited { code: Some(0), .. });
+    while !over(events.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+    plugin.set_open_folders(Vec::new());
+
+    // A folder that the user chooses with the dialog is of this machine, also if a project of
+    // the other one has its path around it. If it has the very same it cannot be told.
+    let mut choose = |folder: &Path| {
+        plugin.run_command("ask-folder").unwrap();
+        let said = shown.try_iter().last().unwrap();
+        let id = said.strip_prefix("question ").unwrap().parse().unwrap();
+        let answer = Answer::Text(folder.to_string_lossy().into_owned());
+        plugin.question_answered(id, &answer).unwrap();
+        plugin.discover_tests(folder, "cards").unwrap();
+        plugin.run_command("run-in-project").unwrap();
+        while !over(events.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+        shown.try_iter().collect::<Vec<_>>()
+    };
+    let inside = root.join("inside");
+    fs::create_dir_all(&inside).unwrap();
+    let said = choose(&inside);
+    assert!(said[0].starts_with("Answered: Answer::Text("), "{said:?}");
+    assert_eq!(started.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let said = choose(&root);
+    assert!(
+        said[0].contains("is open on another machine too"),
+        "{said:?}"
+    );
+    assert_eq!(said[1], "Answered: Answer::None");
+    assert_eq!(started.load(std::sync::atomic::Ordering::Relaxed), 2);
 
     // A program that comes with the plugin is of this machine: not started there, nor
     // here. The folder of the plugin stands for a project of the other machine.

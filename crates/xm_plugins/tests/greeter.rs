@@ -343,8 +343,7 @@ fn the_greeter_panel_shows_the_plugins_tree_and_greets(cx: &mut TestAppContext) 
     };
     let run = |command: &str, cx: &mut TestAppContext| {
         cx.update(|cx| {
-            let plugins = cx.global::<Plugins>();
-            plugins.run_command("xmide.hello", command);
+            Plugins::run_command("xmide.hello", command, cx);
         });
     };
     run("count-badges", cx);
@@ -698,7 +697,7 @@ fn a_plugin_opens_retitles_focuses_and_closes_a_view_tab(cx: &mut TestAppContext
         workspace.toggle_bottom_dock(cx);
     });
     let run = |command: &str, cx: &mut VisualTestContext| {
-        cx.update(|_, cx| cx.global::<Plugins>().run_command("xmide.hello", command));
+        cx.update(|_, cx| Plugins::run_command("xmide.hello", command, cx));
     };
     // The tabs of the only pane: the active one's index, and every title with a star if
     // the tab is marked as modified.
@@ -960,10 +959,7 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
 
     // Signed, the card has a state: it is in the folder's session, with its plugin.
     let (first, window) = open(cx);
-    cx.update(|cx| {
-        cx.global::<Plugins>()
-            .run_command("xmide.hello", "open-card")
-    });
+    cx.update(|cx| Plugins::run_command("xmide.hello", "open-card", cx));
     wait_for("the tab", cx, |cx| {
         shown(&first, cx).0 == "Untitled-1, [Card]"
     });
@@ -995,10 +991,7 @@ fn a_view_tab_with_a_state_comes_back_when_its_folder_is_opened_again(cx: &mut T
     assert_eq!(shown(&third, cx).0, "[Untitled-1]");
 
     // Closed, the card leaves the session.
-    cx.update(|cx| {
-        cx.global::<Plugins>()
-            .run_command("xmide.hello", "close-card")
-    });
+    cx.update(|cx| Plugins::run_command("xmide.hello", "close-card", cx));
     wait_for("the close", cx, |cx| shown(&again, cx).0 == "[Untitled-1]");
     wait_for("the session", cx, |_| {
         session().is_some_and(|session| !session.contains("owner"))
@@ -1874,7 +1867,7 @@ fn a_plugin_writes_a_setting_in_the_file_of_the_user(cx: &mut TestAppContext) {
         is_said("greeting = Hi / Hi"),
     );
     let shout = |cx: &mut TestAppContext| {
-        cx.update(|cx| cx.global::<Plugins>().run_command("xmide.hello", "shout"));
+        cx.update(|cx| Plugins::run_command("xmide.hello", "shout", cx));
     };
     // It cannot be written in a file that is not TOML, which is told once.
     fs::write(&file, "not = = toml").unwrap();

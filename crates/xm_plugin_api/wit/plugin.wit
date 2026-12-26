@@ -144,6 +144,12 @@ interface host {
     /// plugin was not asked about `root`, or not any more. If it cannot be opened, as when it
     /// is not there, the user is told, and not the plugin.
     open-folder: func(folder: string, root: option<string>, window: folder-window) -> result<_, string>;
+
+    /// The folders that were open in the window in use when the user ran the last command of
+    /// the plugin, as absolute paths, the first one first; empty if none was, or before any
+    /// command (decision-118). A process that is started in one of them, or in a folder in it,
+    /// runs on the machine it is on. It gives no right to read files there.
+    open-folders: func() -> list<string>;
 }
 
 /// What every plugin implements.

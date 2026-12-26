@@ -17,9 +17,9 @@ use xm_plugin_api::{MANIFEST_FILE, Manifest};
 
 use crate::{
     EditorInstanceId, EditorRequest, FolderElsewhere, FolderWindow, HostHandler, LogLevel,
-    MessageLevel, NotificationId, OutputStream, Plugin, PluginError, PluginHost, PluginIcon,
-    PluginSettings, ProfileResult, ProgressChange, SidecarAsks, SidecarEvent, SidecarId,
-    SidecarQuestion, SidecarSpec, TextEdit,
+    MessageLevel, NotificationId, OpenFolder, OutputStream, Plugin, PluginError, PluginHost,
+    PluginIcon, PluginSettings, ProfileResult, ProgressChange, SidecarAsks, SidecarEvent,
+    SidecarId, SidecarQuestion, SidecarSpec, TextEdit,
     decorations::{DecorationSet, DocumentId},
     platform,
     profiling::{Measure, ProfileId},
@@ -1016,6 +1016,10 @@ enum Request {
         /// The server, the folder it runs in, the command and its arguments.
         given: [String; 4],
     },
+    OpenFolders {
+        plugin_id: String,
+        folders: Vec<OpenFolder>,
+    },
     RunCommand {
         plugin_id: String,
         command_id: String,
@@ -1402,6 +1406,14 @@ impl PluginRuntime {
             plugin_id: plugin_id.into(),
             token,
             given,
+        });
+    }
+
+    /// As [`Plugin::set_open_folders`]: before each command, since requests are served in order.
+    pub fn set_open_folders(&self, plugin_id: &str, folders: Vec<OpenFolder>) {
+        let _ = self.requests.send(Request::OpenFolders {
+            plugin_id: plugin_id.into(),
+            folders,
         });
     }
 
@@ -2590,6 +2602,11 @@ impl Plugins {
                     token,
                     result,
                 });
+            }
+            Request::OpenFolders { plugin_id, folders } => {
+                if let Some(running) = self.running.get_mut(&plugin_id) {
+                    running.plugin.set_open_folders(folders);
+                }
             }
             Request::RunCommand {
                 plugin_id,

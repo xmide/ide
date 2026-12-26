@@ -24,6 +24,7 @@ use crate::commits_tab::has_history;
 use crate::group_page::GroupOf;
 use crate::icon_button::row_button;
 use crate::rail::render_badge;
+use crate::repositories::StartAction;
 use crate::source_control_actions::{OpenOfRow, RunRepositoryAction};
 use crate::source_control_chosen::Chosen;
 use crate::source_control_message::{MessageBoxes, RunMessageAction};
@@ -655,6 +656,21 @@ impl SourceControlPanel {
             .children(mark)
     }
 
+    /// What can be done where there is no repository.
+    fn start_actions(&self, cx: &App) -> Vec<StartAction> {
+        let (Some(workspace), Some(all)) =
+            (self.workspace.upgrade(), cx.try_global::<SourceControl>())
+        else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        if workspace.repositories(cx).next().is_some() {
+            return Vec::new();
+        }
+        let has_folder = workspace.project().is_some();
+        all.start_actions(has_folder).cloned().collect()
+    }
+
     /// What is said where there are no rows.
     pub(crate) fn nothing(&self, cx: &App) -> &'static str {
         let workspace = self.workspace.upgrade();
@@ -876,7 +892,25 @@ impl Render for SourceControlPanel {
         let nothing = (rows.is_empty() && hidden == 0).then(|| {
             let nothing = div().debug_selector(|| "source-control-nothing".into());
             let nothing = nothing.p_2().text_color(colors.text_muted);
-            nothing.child(self.nothing(cx))
+            let start = self.start_actions(cx).into_iter().enumerate();
+            let start = start.map(|(at, action)| {
+                div()
+                    .id(("source-control-start", at))
+                    .debug_selector(move || format!("source-control-start-{at}"))
+                    .mt_2()
+                    .py_1()
+                    .px_2()
+                    .flex()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .bg(colors.button_background)
+                    .text_color(colors.button_foreground)
+                    .cursor_pointer()
+                    .hover(|it| it.opacity(0.9))
+                    .on_click(move |_, _, cx| (action.run)(cx))
+                    .child(action.title)
+            });
+            nothing.child(self.nothing(cx)).children(start)
         });
         // Where they went, and how they come back.
         let hidden = (hidden > 0).then(|| {

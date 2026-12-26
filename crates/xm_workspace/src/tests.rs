@@ -31902,6 +31902,43 @@ fn each_repository_shows_its_changes_and_how_they_are_shown_is_kept(cx: &mut Tes
     assert!(nothing(cx).starts_with("Open a folder"));
 
     let asked = cx.update(|_, cx| deck_provider("acme", &home, cx));
+    // What the provider offers without a repository, and without a folder.
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let offer = |title: &'static str, without_folder| {
+        let ran = ran.clone();
+        crate::StartAction {
+            title: title.into(),
+            without_folder,
+            run: std::rc::Rc::new(move |_| ran.borrow_mut().push(title)),
+        }
+    };
+    let offers = vec![offer("Deal", false), offer("Buy Cards", true)];
+    let click = |at: usize, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let name: &'static str = ["source-control-start-0", "source-control-start-1"][at];
+        let Some(button) = cx.debug_bounds(name) else {
+            return false;
+        };
+        cx.simulate_click(button.center(), Default::default());
+        true
+    };
+    cx.update(|_, cx| {
+        cx.global_mut::<crate::SourceControl>()
+            .set_start("acme", offers)
+    });
+    assert!(click(0, cx) && !click(1, cx));
+    std::fs::create_dir_all(home.join("empty")).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .open_folder(home.join("empty"), window, cx)
+            .unwrap();
+    });
+    assert!(nothing(cx).starts_with("There is no repository"));
+    assert!(click(0, cx) && click(1, cx));
+    assert_eq!(*ran.borrow(), ["Buy Cards", "Deal", "Buy Cards"]);
+    let here = cx.cx.update(|cx| crate::folders_in_use(cx));
+    assert_eq!(here.len(), 1);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(home.join("w"), window, cx).unwrap();
     });

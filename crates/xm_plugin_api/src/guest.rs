@@ -47,8 +47,9 @@ use view::{Event, Node, NodeKind, Tree};
 /// The functions the IDE gives to every plugin: the `host` interface.
 pub use bindings::xmide::plugin::host::{
     FolderWindow, LogLevel, MessageLevel, NotificationId, SettingValue, WakeId, cancel_wake,
-    close_progress, get_setting, log, open_folder, set_setting, set_view_badge, show_message,
-    show_notification, show_progress, update_progress, update_view, wake_after, write_output,
+    close_progress, get_setting, log, open_folder, open_folders, set_setting, set_view_badge,
+    show_message, show_notification, show_progress, update_progress, update_view, wake_after,
+    write_output,
 };
 
 /// What a plugin implements: the exports of the `plugin` world (decision-62).
@@ -572,7 +573,7 @@ pub mod scm {
 pub mod questions {
     pub use super::bindings::xmide::plugin::questions::{
         Answer, Choice, ChoiceQuestion, QuestionId, TextMessage, TextQuestion, ask_choice,
-        ask_text, close_question, set_text_message,
+        ask_folder, ask_text, close_question, set_text_message,
     };
 }
 

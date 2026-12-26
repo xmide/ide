@@ -183,6 +183,13 @@ pub mod scm {
 use scm::{ActionRun, ActionTarget, ChangeGroup, ChangeSet, HistoryPage, HistoryQuery, ItemList};
 use scm::{CommitName, HistoryRequest, NamesRequest, Repository, RepositoryId, VersionRequest};
 
+/// A folder that is open in a window: how it is reached, if it is on another machine.
+#[derive(Clone)]
+pub struct OpenFolder {
+    pub path: PathBuf,
+    pub there: Option<Arc<dyn FolderElsewhere>>,
+}
+
 /// What a plugin asks the user (decision-96): the types of the `questions` interface.
 pub mod questions {
     pub use super::bindings::xmide::plugin::questions::{
@@ -194,6 +201,8 @@ pub mod questions {
     pub enum QuestionChange {
         AskChoice(ChoiceQuestion),
         AskText(TextQuestion),
+        /// With the dialog of the system, whose button says this.
+        AskFolder(String),
         /// Of a text that is being asked.
         Message(Option<TextMessage>),
         Close,
@@ -723,13 +732,17 @@ struct State {
     history_requests: HashMap<HistoryRequest, RepositoryId>,
     /// And of the names of repositories.
     names_requests: HashMap<NamesRequest, RepositoryId>,
-    /// The questions of the plugin that are open, and whether each is for a text.
-    questions: HashMap<QuestionId, bool>,
+    /// The questions of the plugin that are open.
+    questions: HashMap<QuestionId, AskedFor>,
     /// When it wants to be called again.
     wakes: Wakes,
     /// The machine of those roots and folders: how it is reached, or `None` for this one
     /// (decision-73). See [`State::there`].
     machines: HashMap<String, Option<Arc<dyn FolderElsewhere>>>,
+    /// The folders of the window that the last command was run in.
+    open_folders: Vec<String>,
+    /// Those of them whose machine is only known because of that.
+    lent_folders: Vec<String>,
     /// The language servers of the manifest that take settings.
     settable_servers: HashSet<String>,
     /// Those the plugin gave settings to, each with the root.
@@ -826,6 +839,10 @@ impl bindings::xmide::plugin::host::Host for State {
         Ok(())
     }
 
+    fn open_folders(&mut self) -> Vec<String> {
+        self.open_folders.clone()
+    }
+
     fn show_notification(
         &mut self,
         level: MessageLevel,
@@ -918,10 +935,18 @@ impl bindings::xmide::plugin::host::Host for State {
     }
 }
 
+/// What a question is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AskedFor {
+    Choice,
+    Text,
+    Folder,
+}
+
 impl State {
-    fn ask(&mut self, is_text: bool, question: QuestionChange) -> QuestionId {
+    fn ask(&mut self, what: AskedFor, question: QuestionChange) -> QuestionId {
         let id = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
-        self.questions.insert(id, is_text);
+        self.questions.insert(id, what);
         self.handler.question(&self.plugin_id, id, question);
         id
     }
@@ -929,15 +954,19 @@ impl State {
 
 impl bindings::xmide::plugin::questions::Host for State {
     fn ask_choice(&mut self, question: questions::ChoiceQuestion) -> QuestionId {
-        self.ask(false, QuestionChange::AskChoice(question))
+        self.ask(AskedFor::Choice, QuestionChange::AskChoice(question))
     }
 
     fn ask_text(&mut self, question: questions::TextQuestion) -> QuestionId {
-        self.ask(true, QuestionChange::AskText(question))
+        self.ask(AskedFor::Text, QuestionChange::AskText(question))
+    }
+
+    fn ask_folder(&mut self, action: String) -> QuestionId {
+        self.ask(AskedFor::Folder, QuestionChange::AskFolder(action))
     }
 
     fn set_text_message(&mut self, id: QuestionId, message: Option<questions::TextMessage>) {
-        if self.questions.get(&id) == Some(&true) {
+        if self.questions.get(&id) == Some(&AskedFor::Text) {
             let message = QuestionChange::Message(message);
             self.handler.question(&self.plugin_id, id, message);
         }
@@ -1146,6 +1175,33 @@ impl State {
         for run in runs {
             self.end_action(run, Some(reason.to_owned()));
         }
+    }
+
+    /// Has `folder` be on that machine, unless a project or a repository there says it.
+    fn lend(&mut self, folder: &str, there: Option<Arc<dyn FolderElsewhere>>) {
+        let is_lent = self.lent_folders.iter().any(|it| it == folder);
+        if is_lent || !self.machines.contains_key(folder) {
+            self.machines.insert(folder.to_owned(), there);
+        }
+        if !is_lent && !self.is_used(folder) {
+            self.lent_folders.push(folder.to_owned());
+        }
+    }
+
+    /// A folder that the user chose on this machine is of this one, also inside the path of one
+    /// that is open on another. Whether that can be said: not if it is that very path.
+    fn is_lent_here(&mut self, folder: &str) -> bool {
+        if matches!(self.machines.get(folder), Some(Some(_))) {
+            return false;
+        }
+        self.lend(folder, None);
+        true
+    }
+
+    /// Whether it is the folder of a project or a repository that is open.
+    fn is_used(&self, folder: &str) -> bool {
+        self.repositories.values().any(|of| of == folder)
+            || self.projects.iter().any(|(of, _)| of == folder)
     }
 
     /// How `folder` is reached, if it is on another machine: nothing of it is read or run on
@@ -1717,6 +1773,8 @@ impl PluginHost {
             editor_files: HashMap::new(),
             tabs_opened: 0,
             documents: HashSet::new(),
+            open_folders: Vec::new(),
+            lent_folders: Vec::new(),
             test_roots: HashSet::new(),
             run_roots: HashSet::new(),
             repositories: HashMap::new(),
@@ -2204,8 +2262,35 @@ impl Plugin {
     /// reads of that root are then that machine's, and never this one's (decision-73). Of
     /// two roots, one inside the other, the inner one says it for what is in it.
     pub fn set_root_elsewhere(&mut self, root: &Path, there: Option<Arc<dyn FolderElsewhere>>) {
+        let state = self.store.data_mut();
+        // What the user chose before may be of another machine than what is in it now.
+        for chosen in state
+            .lent_folders
+            .extract_if(.., |it| Path::new(it).starts_with(root))
+        {
+            state.machines.remove(&chosen);
+        }
         let root = root.to_string_lossy().into_owned();
-        self.store.data_mut().machines.insert(root, there);
+        state.machines.insert(root, there);
+    }
+
+    /// Says which folders are open in the window in use, and where each is, before the user's
+    /// command is run there (decision-118): the plugin may ask for them until the next one, and
+    /// what it runs in them runs on their machine.
+    pub fn set_open_folders(&mut self, folders: Vec<OpenFolder>) {
+        let state = self.store.data_mut();
+        // What a question is about may be in the last ones.
+        if state.questions.is_empty() {
+            for folder in std::mem::take(&mut state.lent_folders) {
+                state.machines.remove(&folder);
+            }
+        }
+        state.open_folders.clear();
+        for OpenFolder { path, there } in folders {
+            let path = path.to_string_lossy().into_owned();
+            state.lend(&path, there);
+            state.open_folders.push(path);
+        }
     }
 
     /// Tells the plugin that the project at `root`, of the kind `project`, is not open any
@@ -2583,10 +2668,13 @@ impl Plugin {
             return Ok(());
         };
         state.fail_reads(Some(repository), CLOSED);
-        let used = state.repositories.values().any(|of| *of == root)
-            || state.projects.iter().any(|(of, _)| *of == root);
-        if !used {
-            state.machines.remove(&root);
+        if !state.is_used(&root) {
+            // The last command of the user, or a question, may be about it.
+            if state.open_folders.contains(&root) || !state.questions.is_empty() {
+                state.lent_folders.push(root);
+            } else {
+                state.machines.remove(&root);
+            }
         }
         self.call(|exports, store| exports.call_close_repository(store, repository))
     }
@@ -2729,12 +2817,21 @@ impl Plugin {
         id: QuestionId,
         answer: &Answer,
     ) -> Result<(), PluginError> {
-        match self.store.data_mut().questions.remove(&id) {
-            Some(_) => {
-                self.call(|exports, store| exports.call_handle_question_answered(store, id, answer))
+        let state = self.store.data_mut();
+        let Some(what) = state.questions.remove(&id) else {
+            return Ok(());
+        };
+        let answer = match answer {
+            Answer::Text(folder) if what == AskedFor::Folder && !state.is_lent_here(folder) => {
+                let text =
+                    format!("{folder} is open on another machine too: choose another folder");
+                let level = MessageLevel::Warning;
+                state.handler.show_message(&state.plugin_id, level, &text);
+                &Answer::None
             }
-            None => Ok(()),
-        }
+            answer => answer,
+        };
+        self.call(|exports, store| exports.call_handle_question_answered(store, id, answer))
     }
 
     /// How long to wait before calling [`Plugin::wake`]; `None` if it asked for no wake.

@@ -1,5 +1,5 @@
-/// Questions to the user, asked in the place of the command palette (decision-96). None of
-/// this needs a capability.
+/// Questions to the user, asked in the place of the command palette (decision-96), or with
+/// the dialog of the system. None of this needs a capability.
 interface questions {
     use host.{message-level};
 
@@ -70,6 +70,15 @@ interface questions {
     /// `handle-question-text` each time the user changes it. They may answer before the
     /// plugin has said what is wrong, so check the text of the answer too.
     ask-text: func(question: text-question) -> question-id;
+
+    /// Asks the user for a folder with the dialog of the system (decision-118), as
+    /// `ask-choice` does; `action` is what its button says, as "Clone Here". The answer is a
+    /// `text`, the absolute path, or `none` if they cancel. The dialog shows the machine the
+    /// IDE runs on, also in a window that works on another, and what is run in the folder runs
+    /// on that machine. It is also `none` for the very path of a folder that is open on
+    /// another machine, which the user is told. It stays until the user closes it:
+    /// after `close-question` what they choose is not told.
+    ask-folder: func(action: string) -> question-id;
 
     /// Says something under the field of a text, in place of what was said there, or nothing
     /// any more. Ignored for a question that is over or is not one of the plugin's texts.

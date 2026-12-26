@@ -18,7 +18,8 @@ use common::{WASM, fixture_folder, fixture_folder_of, folder_with_manifest};
 use xm_plugin_api::{MANIFEST_FILE, SettingValue};
 use xm_plugin_host::{
     EditorRequest, FIRST_TAB_INSTANCE, FolderWindow, HostHandler, Limits, LogLevel, MessageLevel,
-    OutputStream, Plugin, PluginError, PluginHost, ProfileResult, ProgressChange, TextEdit,
+    OpenFolder, OutputStream, Plugin, PluginError, PluginHost, ProfileResult, ProgressChange,
+    TextEdit,
     decorations::DecorationSet,
     profiling::Measure,
     questions::{Answer, QuestionChange},
@@ -88,6 +89,7 @@ impl HostHandler for Recorder {
             QuestionChange::AskText(asked) => {
                 format!("{}: {} {:?}", asked.title, asked.value, asked.placeholder)
             }
+            QuestionChange::AskFolder(action) => format!("a folder: {action}"),
             QuestionChange::Message(message) => {
                 format!("says {:?}", message.map(|it| (it.level, it.text)))
             }
@@ -648,6 +650,36 @@ fn a_folder_is_opened_on_the_machine_of_a_root_the_plugin_was_asked_about() {
              Err(\"/elsewhere is not a project the plugin was asked about\")",
         ]
     );
+}
+
+#[test]
+fn a_command_knows_the_folders_of_the_window_and_asks_for_another() {
+    let (mut plugin, recorder) = load_fixture();
+    let open = |path: &str| OpenFolder {
+        path: path.into(),
+        there: None,
+    };
+    let mut said = |folders: Vec<OpenFolder>| {
+        recorder.0.lock().unwrap().clear();
+        plugin.set_open_folders(folders);
+        plugin.run_command("ask-folder").unwrap();
+        let mut lines = recorder.calls();
+        let id: u64 = lines.pop().unwrap().parse().unwrap();
+        let answer = Answer::Text("/cards/new".into());
+        plugin.question_answered(id, &answer).unwrap();
+        (lines, recorder.calls().pop().unwrap())
+    };
+    let info = "xmide.hello message MessageLevel::Info:";
+    let asked = "xmide.hello question a folder: Deal Here".to_owned();
+    let (lines, answered) = said(vec![open("/cards"), open("/more")]);
+    let all = format!("{info} [\"/cards\", \"/more\"]");
+    assert_eq!(lines, [all, asked.clone()]);
+    assert_eq!(
+        answered,
+        format!("{info} Answered: Answer::Text(\"/cards/new\")")
+    );
+    // Those of the last command, and no others.
+    assert_eq!(said(Vec::new()).0, [format!("{info} []"), asked]);
 }
 
 #[test]

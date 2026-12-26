@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, EntityId, Global, Task};
+use gpui::{App, AppContext, Context, EntityId, Global, SharedString, Task};
 use xm_project::{Excludes, FolderElsewhere, Quiet};
 use xm_scm::find::{find_from, find_inside};
 use xm_scm::{
@@ -144,6 +144,16 @@ pub(crate) struct Provider {
     quiet: Option<Quiet>,
     ask: Ask,
     pub(crate) actions: Vec<ProviderAction>,
+    start: Vec<StartAction>,
+}
+
+/// What a provider offers where there is no repository.
+#[derive(Clone)]
+pub struct StartAction {
+    pub title: SharedString,
+    /// Also where no folder is open.
+    pub without_folder: bool,
+    pub run: Rc<dyn Fn(&mut App)>,
 }
 
 /// Who looks after repositories, and the repositories that are open in any window.
@@ -227,6 +237,7 @@ impl SourceControl {
             quiet: None,
             ask: Rc::new(ask),
             actions: Vec::new(),
+            start: Vec::new(),
         });
         self.version += 1;
         Ok(())
@@ -243,6 +254,19 @@ impl SourceControl {
         if let Some(provider) = self.provider_mut(owner) {
             provider.quiet = Some(Arc::new(is_quiet));
         }
+    }
+
+    /// What `owner` offers where there is no repository.
+    pub fn set_start(&mut self, owner: &str, start: Vec<StartAction>) {
+        if let Some(provider) = self.provider_mut(owner) {
+            provider.start = start;
+        }
+    }
+
+    /// What the providers offer in a window without a repository.
+    pub(crate) fn start_actions(&self, has_folder: bool) -> impl Iterator<Item = &StartAction> {
+        let all = self.providers.iter().flat_map(|it| &it.start);
+        all.filter(move |it| has_folder || it.without_folder)
     }
 
     /// `owner` looks after nothing any more, as when a plugin is unloaded: its repositories

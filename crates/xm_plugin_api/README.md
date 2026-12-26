@@ -196,6 +196,12 @@ Both return an id at once, and the answer comes later, once. There is one questi
 of all plugins, and a new one takes the place of the last, so ask only in answer to something
 the user did. `questions::close_question` takes one away, which is then not answered.
 
+`ask_folder` asks for a folder with the dialog of the system, whose button says what you give it, as
+"Clone Here" (decision-118). The answer is a `text`, the path, or `None`. It is a folder of the
+machine the IDE runs on, also in a window that works on another, and what the plugin then runs in it
+runs there, also if its path is inside that of a folder that is open on another machine. One with
+the very same path cannot be told apart: the user is told so, and the answer is `None`.
+
 ## Opening a folder
 
 A plugin that made a folder for the user, as a copy of a repository, opens it with
@@ -215,6 +221,10 @@ with a folder of another machine keeps it: what is asked for in it opens in a ne
 Only for what the user just asked for: a window that opens by itself takes the keyboard from
 them. If it was long ago, as at the end of a long copy, say so with `show_notification` and a
 button that opens it. The IDE tells the user if the folder cannot be opened.
+
+`open_folders()` says which folders are open in the window where the user ran the last command of
+the plugin (decision-118), for a command that is about the folder and not about something in it. What
+you start in one of them runs on its machine.
 
 ## Views
 
@@ -1514,6 +1524,20 @@ fn run_repository_action(
 }
 ```
 
+Where the folder has no repository the view offers commands of the plugin, at most four, each a
+button with the title of the command, without the name of the provider before it (decision-118). As all commands they are in the palette too, and
+they get what they are about with `open_folders`, or ask for it:
+
+```toml
+[[contributes.commands]]
+id = "init"
+title = "Git: Initialise Repository"
+
+[[contributes.scm.start]]
+command = "init"
+without_folder = false       # true: also where no folder is open, as to clone one
+```
+
 What is on a repository, a group or a message is in the command palette too, as "Git: Fetch":
 the name in `[contributes.scm]`, then the title. The user can give it a key, by its id:
 `acme.git.scm.repository.fetch`, with the id of the plugin, the `on` and the id of the action. It
@@ -1861,8 +1885,9 @@ away.
 | `set_setting(key, value)` | Writes one of the plugin's own settings in the user's settings file |
 | `wake_after(seconds)`, `cancel_wake(id)` | Has `handle_wake(id)` called once after that time; takes it back |
 | `open_folder(folder, root, window)` | Opens a folder in this window or in a new one, or goes to the window that has it |
+| `open_folders()` | The folders of the window where the user ran the last command of the plugin |
 | `show_notification(level, message, actions)` | A notification with buttons (at most three; the first is the main one, in the accent colour); returns its id, and the answer comes to `handle_notification_closed(id, action)`: the index of the button clicked, or `None` if the user closed it |
-| `questions::ask_choice(question)`, `questions::ask_text(question)` | Asks the user to choose from a list, or for a text; see "Questions to the user" |
+| `questions::ask_choice(question)`, `questions::ask_text(question)`, `questions::ask_folder(action)` | Asks the user to choose from a list, for a text, or for a folder; see "Questions to the user" |
 | `questions::set_text_message(question, message)`, `questions::close_question(question)` | Says something under the text being asked for; takes a question away |
 | `show_progress(title, message, percentage, cancellable)` | A notification with a progress bar (`None` percentage: not known); returns its id. With `cancellable`, a Cancel button that calls `handle_notification_closed(id, None)` |
 | `update_progress(id, message, percentage)` | Changes its message and how far it got |

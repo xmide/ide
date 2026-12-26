@@ -46,11 +46,11 @@ use xm_plugin_api::{
     DebugConfiguration, DebugRequest, EditorPriority, Manifest, ViewButton, ViewContribution,
     ViewLocation,
 };
-use xm_plugin_host::questions::{QuestionChange, QuestionId};
+use xm_plugin_host::questions::{self, QuestionChange, QuestionId};
 use xm_plugin_host::{
     EditorInstanceId, EditorRequest as PluginEditorRequest, FIRST_TAB_INSTANCE, IconImage,
-    MessageLevel, NotificationId, OutputStream, PluginEvent, PluginRuntime, ProgressChange,
-    SidecarId, SidecarQuestion, TextEdit, view,
+    MessageLevel, NotificationId, OpenFolder, OutputStream, PluginEvent, PluginRuntime,
+    ProgressChange, SidecarId, SidecarQuestion, TextEdit, view,
 };
 use xm_scm::RepositoryId;
 use xm_ui_tree::TreeError;
@@ -64,8 +64,8 @@ use xm_workspace::{
     OutputChannels, OwnerIcon, OwnerIcons, PanelButton, PanelIcon, PanelProjects, ProfileId,
     ProfileMeasure, ProfileRequest, Profiler, Profilers, Progress, ProjectKindRegistry,
     RunConfigurations, RunDiscovery, RunId, SavedView, SecondarySidePanelRegistry,
-    SidePanelRegistry, SourceControl, SourceControlRequest, TestRequest, Tests, VersionRequest,
-    ViewTabRestorers, Workspace, finish_profile,
+    SidePanelRegistry, SourceControl, SourceControlRequest, StartAction, TestRequest, Tests,
+    VersionRequest, ViewTabRestorers, Workspace, finish_profile,
 };
 
 mod convert;
@@ -243,10 +243,19 @@ impl Plugins {
 
     /// Asks a plugin to run one of its commands, on the plugin thread. Returns at once; an
     /// error is reported when the command ends.
-    pub fn run_command(&self, plugin_id: &str, command_id: &str) {
-        if let Some(runtime) = &self.runtime {
-            runtime.run_command(plugin_id, command_id);
-        }
+    pub fn run_command(plugin_id: &str, command_id: &str, cx: &mut App) {
+        let (plugin_id, command_id) = (plugin_id.to_owned(), command_id.to_owned());
+        // Later: while a window does something, as run an action, what is in it is not known.
+        cx.defer(move |cx| {
+            let folders = xm_workspace::folders_in_use(cx).into_iter();
+            let folders = folders.map(|(path, there)| OpenFolder { path, there });
+            let folders = folders.collect();
+            let plugins = cx.try_global::<Plugins>();
+            if let Some(runtime) = plugins.and_then(|it| it.runtime.as_ref()) {
+                runtime.set_open_folders(&plugin_id, folders);
+                runtime.run_command(&plugin_id, &command_id);
+            }
+        });
     }
 
     /// A plugin asks the user something, says something about it or takes it away. What the
@@ -261,6 +270,19 @@ impl Plugins {
         let question = match change {
             QuestionChange::AskChoice(asked) => convert::choice_question(asked),
             QuestionChange::AskText(asked) => convert::text_question(asked),
+            QuestionChange::AskFolder(action) => {
+                let answered = move |folder: Option<PathBuf>, cx: &mut App| {
+                    let answer = folder.map_or(questions::Answer::None, |folder| {
+                        questions::Answer::Text(folder.to_string_lossy().into_owned())
+                    });
+                    let plugins = cx.try_global::<Plugins>();
+                    if let Some(runtime) = plugins.and_then(|it| it.runtime.as_ref()) {
+                        runtime.answer_question(&plugin_id, id, answer);
+                    }
+                };
+                xm_workspace::ask_for_folder(action.into(), answered, cx);
+                return;
+            }
             QuestionChange::Message(message) => {
                 let message = message.map(|it| (level_of(it.level), it.text.into()));
                 let shown = self.questions.iter().find(|it| it.id == id);
@@ -1690,7 +1712,7 @@ fn panel_buttons(plugin_id: &str, view: &ViewContribution) -> Vec<PanelButton> {
             // A manifest with a name that is not in the set was refused.
             icon: Icon::named(&button.icon)?,
             on_click: Rc::new(move |_, _, cx| {
-                cx.global::<Plugins>().run_command(&plugin_id, &command);
+                Plugins::run_command(&plugin_id, &command, cx);
             }),
         })
     };
@@ -2208,6 +2230,19 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
     let registry = cx.default_global::<SourceControl>();
     let (name, patterns) = (scm.name.clone(), scm.markers.clone());
     let actions = scm.actions.iter().map(convert::provider_action).collect();
+    let start = scm.start.iter().filter_map(|it| {
+        let command = manifest.commands.iter().find(|of| of.id == it.command)?;
+        let title = command.title.as_str();
+        let title = title.strip_prefix(&format!("{name}: ")).unwrap_or(title);
+        let (plugin_id, id) = (manifest.id.clone(), command.id.clone());
+        Some(StartAction {
+            // The palette has it with the name of the provider, which is known here.
+            title: title.to_owned().into(),
+            without_folder: it.without_folder,
+            run: Rc::new(move |cx| Plugins::run_command(&plugin_id, &id, cx)),
+        })
+    });
+    let start = start.collect();
     let scm = Arc::new(scm);
     let quiet = scm.clone();
     let marks = move |name: &str| scm.marks(name);
@@ -2219,6 +2254,7 @@ fn register_source_control(manifest: &Manifest, cx: &mut App) {
         return;
     }
     registry.set_actions(&manifest.id, actions);
+    registry.set_start(&manifest.id, start);
     registry.set_quiet(&manifest.id, move |path| quiet.is_quiet(path));
     xm_workspace::register_provider_commands(&manifest.id, cx);
     apply_keys(cx);
@@ -2584,8 +2620,7 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
     });
     // A plugin command, from the palette or its key: handed to the plugin thread.
     cx.on_action(|action: &RunPluginCommand, cx| {
-        cx.global::<Plugins>()
-            .run_command(&action.plugin_id, &action.command_id);
+        Plugins::run_command(&action.plugin_id, &action.command_id, cx);
     });
     manage::handle_actions(cx);
     give_settings_when_changed(cx);

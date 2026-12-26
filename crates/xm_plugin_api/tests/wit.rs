@@ -42,6 +42,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
             "get-setting",
             "log",
             "open-folder",
+            "open-folders",
             "set-setting",
             "set-view-badge",
             "show-message",
@@ -145,6 +146,7 @@ fn the_wit_package_resolves_and_has_the_v0_plugin_world() {
         [
             "ask-choice",
             "ask-text",
+            "ask-folder",
             "set-text-message",
             "close-question"
         ]

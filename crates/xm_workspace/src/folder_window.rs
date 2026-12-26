@@ -2,8 +2,10 @@
 //! worktree that it just made.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use gpui::{AnyWindowHandle, App, Entity, SharedString};
+use gpui::{AnyWindowHandle, App, Entity, PathPromptOptions, SharedString};
+use xm_project::FolderElsewhere;
 
 use crate::remote_open::NewWindows;
 use crate::{Notification, NotificationLevel, RecentFolder, Workspace, notify};
@@ -54,6 +56,46 @@ pub(crate) fn workspaces(cx: &App) -> Vec<(Entity<Workspace>, AnyWindowHandle)> 
     found.sort_by_key(|(.., place)| *place);
     let found = found.into_iter().map(|(it, window, _)| (it, window));
     found.collect()
+}
+
+/// The folders of the window in use, and how each is reached if it is on another machine. None
+/// if it works on one that is not connected.
+pub fn folders_in_use(cx: &App) -> Vec<(PathBuf, Option<Arc<dyn FolderElsewhere>>)> {
+    let Some((workspace, _)) = workspaces(cx).into_iter().next() else {
+        return Vec::new();
+    };
+    let workspace = workspace.read(cx);
+    let Some(project) = workspace.project() else {
+        return Vec::new();
+    };
+    let folders = project.folders().iter().filter_map(|folder| {
+        let path = project.entry(*folder).path().to_path_buf();
+        let there = workspace.reach_of(&path);
+        let is_known = there.is_some() || workspace.machine.is_none();
+        is_known.then_some((path, there))
+    });
+    folders.collect()
+}
+
+/// Asks for a folder of this machine with the dialog of the system, whose button says
+/// `action`: `None` is answered if the user cancels.
+pub fn ask_for_folder(
+    action: SharedString,
+    answered: impl FnOnce(Option<PathBuf>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let answer = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(action),
+    });
+    cx.spawn(async move |cx| {
+        let chosen = answer.await.ok().and_then(Result::ok).flatten();
+        let chosen = chosen.and_then(|paths| paths.into_iter().next());
+        cx.update(|cx| answered(chosen, cx)).ok();
+    })
+    .detach();
 }
 
 /// Opens a folder, or brings the window that has it to the front. The user is told if it cannot

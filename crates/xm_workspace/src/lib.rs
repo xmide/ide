@@ -272,7 +272,9 @@ pub use file_moves::register_file_move_settings;
 pub use file_nesting::register_file_nesting_settings;
 pub use file_tab::FileMessage;
 pub use file_versions::{FileContent, VersionRequest, give_file_version, read_file_version};
-pub use folder_window::{FolderToOpen, FolderWindow, open_folder_in};
+pub use folder_window::{
+    FolderToOpen, FolderWindow, ask_for_folder, folders_in_use, open_folder_in,
+};
 pub use go_to_file::{ChosenFile, FileFinder, FinderEvent};
 pub use grammars::{DeclaredGrammar, GrammarRegistry, colour_code_blocks, highlight_code};
 pub use group_page::say_change_set;
@@ -321,7 +323,9 @@ pub use remote_container::register_container_settings;
 pub use remote_ftp::{FtpCertificates, FtpRoots};
 pub use remote_open::{NewWindows, RemoteSsh};
 pub use remote_reach::FoldersElsewhere;
-pub use repositories::{SourceControl, SourceControlRequest, register_source_control_settings};
+pub use repositories::{
+    SourceControl, SourceControlRequest, StartAction, register_source_control_settings,
+};
 pub use run_compounds::{CompoundMember, RunCompound};
 pub use run_configurations::{
     BuildStep, RunConfiguration, RunConfigurations, RunDebug, RunDiscovery,
