@@ -11,10 +11,12 @@
 //! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. The chat
 //! itself is that of the window (`agent_chat.rs`) and goes on while the panel is not in view.
 
+use std::time::Instant;
+
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, Pixels, Render, SharedString, Stateful, Subscription, WeakEntity,
-    Window, div, list, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Render, SharedString, Stateful, Subscription,
+    WeakEntity, Window, div, list, prelude::*, px,
 };
 use xm_agents::SessionState;
 use xm_editor::{Editor, EditorOptions};
@@ -63,9 +65,11 @@ pub struct AgentsPanel {
     pub(crate) question: Option<Question>,
     pub(crate) questions: usize,
     pub(crate) question_focus: FocusHandle,
+    /// When Enter came last to a question, or again since, until it is up or another key is down.
+    pub(crate) enter_down: Option<Instant>,
     /// The font of code, as of this draw.
     pub(crate) code_font: SharedString,
-    _changed: [Subscription; 4],
+    _changed: [Subscription; 5],
 }
 
 impl AgentsPanel {
@@ -111,6 +115,13 @@ impl AgentsPanel {
         let prompt = cx.new(|cx| Editor::text_box(window, cx));
         prompt.update(cx, |it, _| it.set_placeholder("Ask, or say what to do"));
         let agents = Agents::global(cx);
+        let this = cx.weak_entity();
+        // Only the last key that went down is repeated.
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+            if event.keystroke.key != "enter" {
+                let _ = this.update(cx, |it, _| it.enter_down = None);
+            }
+        });
         Self {
             workspace,
             messages: Messages::new(cx),
@@ -118,6 +129,7 @@ impl AgentsPanel {
             question: None,
             questions: 0,
             question_focus: cx.focus_handle(),
+            enter_down: None,
             code_font: SharedString::default(),
             _changed: [
                 cx.observe(&chat, |this: &mut Self, _, cx| {
@@ -131,6 +143,7 @@ impl AgentsPanel {
                     this.messages.read_again();
                     cx.notify();
                 }),
+                keys,
             ],
             chat,
             prompt,
@@ -519,7 +532,11 @@ impl AgentsPanel {
         let field = div()
             .debug_selector(|| "agent-prompt".into())
             .key_context("AgentPrompt")
-            .on_action(cx.listener(|this, _: &SendPrompt, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
+                if !this.is_enter_held(cx) {
+                    this.send(window, cx);
+                }
+            }))
             .px_2()
             .py(px(6.0))
             .rounded(xm_theme::CONTROL_RADIUS)
@@ -631,6 +648,11 @@ impl Render for AgentsPanel {
         };
         div()
             .track_focus(&self.focus_handle)
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    this.enter_down = None;
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

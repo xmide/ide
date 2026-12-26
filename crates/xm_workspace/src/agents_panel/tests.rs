@@ -23,6 +23,7 @@ mod account;
 mod changes;
 mod forms;
 mod install;
+mod keyboard;
 mod links;
 mod offered;
 mod questions;

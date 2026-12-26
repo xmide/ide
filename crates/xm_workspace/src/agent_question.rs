@@ -20,6 +20,9 @@
 //! - It does not take the keyboard. With it, no answer is chosen until the arrows do; Enter gives
 //!   the one that is chosen, and Escape goes back to the prompt and answers nothing. The choice
 //!   is forgotten when the keyboard goes, or the window is not in front any more.
+//! - When it goes without an answer of the user, the keys that come next were for it: the
+//!   keyboard goes to the panel, where none sends or answers something. After an answer it goes
+//!   to the next question or to the prompt, which does not take the Enter that is still held.
 //! - The answers are in the words of the agent, and what each does, by its kind, in those of
 //!   xmide, before them. Those that the agent will remember are apart. Nothing is remembered
 //!   here.
@@ -48,6 +51,8 @@ use crate::agents_panel::AgentsPanel;
 
 /// How long what is asked is there before anything answers it.
 const NOT_YET: Duration = Duration::from_millis(500);
+/// A key that is held comes again sooner than this, however slow the system is set to repeat it.
+const REPEATED: Duration = Duration::from_secs(2);
 /// How high what will be done is at most, and the answers; and at least, in a low panel. What
 /// does not fit scrolls.
 const WHAT_HEIGHT: [Pixels; 2] = [px(260.0), px(44.0)];
@@ -185,14 +190,11 @@ impl AgentsPanel {
         let has_keyboard = self.question_focus.is_focused(window);
         // Also in a field of a form.
         let is_in_it = self.question_focus.contains_focused(window, cx);
-        // In a form that goes by itself, or while something is put in it: the keys that come next
+        // In one that goes by itself, or while something is put in a form: the keys that come next
         // are for what is not there any more. They are for nothing then: neither for the prompt,
         // where Enter sends them, nor for the answers of another question.
-        let is_loose = self.filling().is_some_and(|it| it.is_in_field(window, cx))
-            || self
-                .question
-                .as_ref()
-                .is_some_and(|it| matches!(it.answers_to, AnswersTo::Form(_)) && !it.is_answered);
+        let is_loose = self.question.as_ref().is_some_and(|it| !it.is_answered)
+            || self.filling().is_some_and(|it| it.is_in_field(window, cx));
         let id = window.window_handle().window_id();
         let chat = self.chat.read(cx).chat();
         let Some((chat, asked)) = chat.zip(chat.and_then(Chat::asked_first)) else {
@@ -208,6 +210,7 @@ impl AgentsPanel {
         let (number, (asked_id, revision)) = (chat.number, id_of(asked));
         let known = self.question.as_mut();
         let known = known.filter(|it| (it.chat, it.id) == (number, asked_id));
+        let is_another = known.is_none();
         if let Some(known) = known {
             // What was chosen a while ago is not what Enter is for now.
             if !has_keyboard {
@@ -250,8 +253,8 @@ impl AgentsPanel {
             }
         };
         self.questions += 1;
-        // It is not where the one before was.
-        if is_in_it {
+        // It is not where the one before was. More that is said of the same one leaves it there.
+        if is_in_it && is_another {
             window.focus(match is_loose {
                 true => &self.focus_handle,
                 false => &self.question_focus,
@@ -311,6 +314,7 @@ impl AgentsPanel {
             (AskedId::Permission(id), AnswersTo::Permission(entry, _)) => {
                 self.messages.measure_entry(*entry);
                 self.chat.update(cx, |it, cx| it.answer(id, option, cx));
+                question.is_answered = true;
             }
             (AskedId::Elicitation(id), AnswersTo::Page(page)) => {
                 let answer = agent_link::ANSWERS[option].0;
@@ -321,6 +325,7 @@ impl AgentsPanel {
                 }
                 let chat = self.chat.clone();
                 let was_asked = chat.update(cx, |it, cx| it.answer_elicitation(id, answer, cx));
+                question.is_answered = was_asked;
                 if let Some(address) = address.filter(|_| was_asked) {
                     cx.open_url(&address);
                 }
@@ -339,6 +344,17 @@ impl AgentsPanel {
             }
             _ => {}
         }
+    }
+
+    /// Whether the Enter that comes now, to the prompt, was pressed on a question and is held
+    /// since: GPUI does not say that of a key that is an action. The panel hears when it is up,
+    /// unless it was let go elsewhere, as in the browser that an answer opened.
+    pub(crate) fn is_enter_held(&mut self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let last = self.enter_down.take();
+        let is_held = last.is_some_and(|it| now.duration_since(it) < REPEATED);
+        self.enter_down = is_held.then_some(now);
+        is_held
     }
 
     fn question_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,6 +393,7 @@ impl AgentsPanel {
                 window.focus(&self.prompt.focus_handle(cx));
             }
             "enter" => {
+                self.enter_down = Some(cx.background_executor().now());
                 let row = chosen
                     .filter(|_| !event.is_held)
                     .map(|it| question.rows[it]);
