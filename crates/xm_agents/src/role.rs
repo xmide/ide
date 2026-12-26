@@ -10,13 +10,18 @@
 //! its keys mean is said by the plugin of the agent.
 
 mod header;
+mod list;
 mod toml;
 
-use std::fs::File;
+pub use list::{FolderState, Role, RoleDoubt, RoleFolder, RoleId, RoleList, RoleRules, RoleUse};
+
+use std::fs::Metadata;
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
 use std::{fmt, io};
+
+use crate::platform::open_in;
 
 /// How long the file of a role may be, in bytes. The longest instructions an agent takes are
 /// far below.
@@ -86,13 +91,25 @@ impl RoleFile {
     /// # Errors
     /// Why it is not read, for the user.
     pub fn read(path: &Path, format: RoleFormat) -> Result<Self, RoleError> {
-        let cannot = |error: io::Error| RoleError::new(format!("cannot be read: {error}"));
-        // Before it is opened: a pipe would wait for somebody to write in it.
-        if !path.metadata().map_err(cannot)?.is_file() {
-            return Err(RoleError::new("is not a file"));
+        let real = path.canonicalize().map_err(cannot)?;
+        match (real.parent(), real.file_name()) {
+            (Some(folder), Some(name)) => Self::read_in(folder, name.as_ref(), format),
+            _ => Err(RoleError::new("is not a file")),
         }
+    }
+
+    /// The same of the file that is at `inside` in `folder`, if no link is on the way from one to
+    /// the other.
+    fn read_in(folder: &Path, inside: &Path, format: RoleFormat) -> Result<Self, RoleError> {
+        let check = |about: io::Result<Metadata>| match about.map_err(cannot)?.is_file() {
+            true => Ok(()),
+            false => Err(RoleError::new("is not a file")),
+        };
+        // Before it is opened, which is not nothing for a device, and again what was opened.
+        check(folder.join(inside).symlink_metadata())?;
+        let file = open_in(folder, inside).map_err(cannot)?;
+        check(file.metadata())?;
         let mut bytes = Vec::new();
-        let file = File::open(path).map_err(cannot)?;
         // One more than it may have, to know that there is more.
         file.take(LONGEST + 1)
             .read_to_end(&mut bytes)
@@ -185,9 +202,17 @@ fn short(text: &str) -> String {
     }
 }
 
+fn cannot(error: io::Error) -> RoleError {
+    RoleError::new(format!("cannot be read: {error}"))
+}
+
+fn too_long() -> RoleError {
+    RoleError::new("is longer than 1 MB")
+}
+
 fn check_length(bytes: usize) -> Result<(), RoleError> {
     match bytes as u64 > LONGEST {
-        true => Err(RoleError::new("is longer than 1 MB")),
+        true => Err(too_long()),
         false => Ok(()),
     }
 }

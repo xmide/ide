@@ -23,6 +23,7 @@
 //! arrives piece by piece: whoever shows it observes the entity.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -61,6 +62,8 @@ pub struct DeclaredAgent {
     pub args: Vec<String>,
     /// Added to the environment of the command when it speaks the protocol.
     pub env: BTreeMap<String, String>,
+    /// Where the files of its roles are, if it has them.
+    pub roles: Option<xm_agents::RoleRules>,
     /// The command that gets the program.
     pub install: Option<String>,
     pub adapter: Option<DeclaredAdapter>,
@@ -168,10 +171,19 @@ impl Entry {
 const GONE: &str = "there is no such agent any more";
 
 /// Where what the user changed is written.
-fn kept_options(cx: &App) -> Result<KeptAgentOptions, String> {
+pub(crate) fn kept_options(cx: &App) -> Result<KeptAgentOptions, String> {
     let sessions = cx.try_global::<SessionStore>();
     let sessions = sessions.ok_or("there is no folder to keep it in")?;
     Ok(KeptAgentOptions::new(&sessions.0))
+}
+
+/// What an agent finds around it when it is started, and its roles depend on.
+#[derive(Clone, Debug)]
+pub struct AgentSurroundings {
+    /// The user's own folder.
+    pub home: PathBuf,
+    /// What a variable is in the environment of the IDE.
+    pub variable: fn(&str) -> Option<OsString>,
 }
 
 /// The agents that were declared, in that order. One for the application: [`Self::global`].
@@ -182,6 +194,8 @@ pub struct Agents {
     /// The number given last.
     last_number: u64,
     pub(crate) search: Search,
+    /// Where the roles of the user are looked for: see [`Self::set_surroundings`].
+    surroundings: Option<AgentSurroundings>,
     /// The `PATH` of the user's shell, as it was at the last look.
     path: Option<SearchPath>,
     /// Whether something needed to know what is installed.
@@ -208,6 +222,16 @@ impl Agents {
         let agents = cx.new(|_| Self::default());
         cx.set_global(GlobalAgents(agents.clone()));
         agents
+    }
+
+    /// Says where the user's own folder is. Only the application does, with the real one: nothing
+    /// of the user is read without it, so no test of any crate comes to what a developer has.
+    pub fn set_surroundings(&mut self, surroundings: AgentSurroundings) {
+        self.surroundings = Some(surroundings);
+    }
+
+    pub fn surroundings(&self) -> Option<&AgentSurroundings> {
+        self.surroundings.as_ref()
     }
 
     pub fn register(&mut self, agent: DeclaredAgent, cx: &mut Context<Self>) {
@@ -614,6 +638,7 @@ pub(crate) mod tests {
             program: id.into(),
             args: Vec::new(),
             env: BTreeMap::new(),
+            roles: None,
             install: None,
             adapter: None,
             own_interface: Some(DeclaredInterface::default()),

@@ -516,6 +516,9 @@ fn a_wrong_file_says_what_is_wrong_and_where() {
     );
     refused_with("---\na: &a\n  b: 1\n---\n", "line ");
     refused_with("---\na: !!python/object x\n---\n", "line 2: has a tag");
+    // It has a name for some agents.
+    refused_with("---\n<<: {name: x}\n---\n", "line 2: has a table joined");
+    refused_with("---\na:\n  <<: {b: c}\n---\n", "line 3: has a table joined");
 
     let said = refused("name = \"a\"\nmodel = \n", RoleFormat::Toml);
     assert!(said.starts_with("line 2: is not TOML: "), "{said}");

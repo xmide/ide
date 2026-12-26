@@ -1,0 +1,696 @@
+//! The roles an agent has: those in the folder of the user, and in those of each root of the
+//! project (decision-128).
+//!
+//! A look only reads: it runs nothing and writes nothing, so it can be done in a folder that is
+//! not trusted. What is in a project may have been written by somebody else, so a link that leads
+//! out of it is not followed, and there is a limit to how much is looked at. The user's own
+//! folder may have links to anywhere: many keep these files with others of theirs.
+//!
+//! What cannot be read is in the list too, with the reason.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+use std::{fs, io};
+
+use crate::platform;
+
+use super::{LONGEST, RoleError, RoleFile, RoleFormat, RoleValue};
+
+/// How much is looked at in each folder: one with more is not kept for roles, and is somebody's
+/// mistake or a trap. The user's has its own, so that a project cannot use them up.
+const MOST_FILES: usize = 500;
+/// Of anything, also what is no role.
+const MOST_ENTRIES: usize = 5000;
+/// All files together, in bytes: they are kept in memory.
+const MOST_BYTES: u64 = 16 * 1024 * 1024;
+/// How many folders in each other.
+const DEEPEST_FOLDER: usize = 8;
+
+/// Where the roles of an agent are and what they are known by, as its plugin says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleRules {
+    pub format: RoleFormat,
+    /// Their folder in the user's, with `/`, and the last name of a folder of its own.
+    pub user: Option<String>,
+    /// The variable that has what goes before that last name, if it is set.
+    pub user_variable: Option<String>,
+    /// Their folders in a project. Of two with the same role, the first one's is taken for the
+    /// one that is used, which was not tried with the tools yet.
+    pub project: Vec<String>,
+    pub id: RoleId,
+    /// The key of the name.
+    pub name_key: Option<String>,
+    /// What joins the folders and the file in a path that is an id.
+    pub path_separator: String,
+    /// How the names of the files end.
+    pub endings: Vec<String>,
+    /// Whether the user's role is used, and not the project's, when both have it.
+    pub is_user_first: bool,
+}
+
+/// What an agent knows a role by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleId {
+    Name,
+    /// Where its file is in the folder, without its ending.
+    Path,
+    /// The name, or without one the path.
+    NameOrPath,
+}
+
+/// The roles found in a look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleList {
+    /// All that were looked in, the user's first.
+    pub folders: Vec<RoleFolder>,
+    rules: RoleRules,
+}
+
+/// A folder where an agent looks for roles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleFolder {
+    /// The root of the project it is in. `None` for that of the user.
+    pub root: Option<PathBuf>,
+    /// As it is named, before links are followed.
+    pub path: PathBuf,
+    pub state: FolderState,
+    /// Where it really is, if it was looked in.
+    real: Option<PathBuf>,
+    /// In the order of their paths, those directly in the folder first.
+    pub roles: Vec<Role>,
+}
+
+/// What came of looking in a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderState {
+    NotThere,
+    Looked,
+    /// There may be more in it: why, for the user.
+    InPart(String),
+    /// It was not looked in: why.
+    Wrong(String),
+}
+
+/// A role, or a file that is there for one and is wrong.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Role {
+    /// Its file, or a folder that is wrong.
+    pub path: PathBuf,
+    /// What the agent knows it by. `None` if that is not known, so it is not used.
+    pub id: Option<String>,
+    /// `None` if it cannot be read.
+    pub file: Option<Arc<RoleFile>>,
+    /// What is wrong with it.
+    pub problem: Option<RoleError>,
+    /// What the agent may know it by, when it is not known here.
+    may_be: MayBe,
+    /// What was read, to not read the same again.
+    stamp: Option<Stamp>,
+}
+
+/// Which id a role without one may have for its agent, which may read what is wrong here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MayBe {
+    /// None: it was read, and has no name.
+    None,
+    This(String),
+    Any,
+}
+
+/// Whether the agent uses a role, of those that are listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleUse {
+    /// It does, as far as could be read, and no folder that goes before leaves a doubt. Not said:
+    /// a wrong file in the same folder may have the same id, or one beyond the limit there. Nor
+    /// are the folders above the project looked in.
+    Used,
+    /// The one in this file has the same id and goes before. Most agents use only that one. Some
+    /// join both, with its values over those of this one.
+    Hidden(PathBuf),
+    /// It is not known.
+    Unclear(RoleDoubt),
+}
+
+/// Why it is not known whether a role is used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleDoubt {
+    /// The one in this file has the same id, and is in the same folder.
+    Same(PathBuf),
+    /// This goes before, and may be a role with the same id: it is wrong, as is said with it.
+    Wrong(PathBuf),
+    /// This folder goes before, and may have one with the same id: not all of it was looked at.
+    NotWhole(PathBuf),
+}
+
+/// A file as it was when it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp {
+    /// Without links.
+    real: PathBuf,
+    /// Another program can set it to what it was.
+    written: Option<SystemTime>,
+    /// Which no program can, where the system has it.
+    changed: Option<(i64, i64)>,
+    made: Option<SystemTime>,
+    length: u64,
+}
+
+impl Stamp {
+    fn new(real: &Path, about: &fs::Metadata) -> Self {
+        Self {
+            real: real.to_path_buf(),
+            written: about.modified().ok(),
+            changed: platform::changed(about),
+            made: about.created().ok(),
+            length: about.len(),
+        }
+    }
+
+    /// Whether the file is the one that was read when it was as `before`, as far as can be told.
+    fn is_as(&self, before: &Self) -> bool {
+        self.written.is_some() && self == before
+    }
+}
+
+impl RoleRules {
+    /// The folder of the user, if the agent has one: in `home`, or where `variable`, the value
+    /// of [`Self::user_variable`] in the environment of the agent, moves it. One that is empty is
+    /// as one that is not set.
+    ///
+    /// # Errors
+    /// Why it is not known, for the user, with what is known of it.
+    pub fn user_folder(
+        &self,
+        home: Option<&Path>,
+        variable: Option<OsString>,
+    ) -> Option<Result<PathBuf, (PathBuf, String)>> {
+        let user = Path::new(self.user.as_ref()?);
+        let last = user.file_name()?;
+        let moved = variable.filter(|it| !it.is_empty());
+        Some(match (moved, home.filter(|it| it.is_absolute())) {
+            (Some(moved), _) => {
+                let folder = Path::new(&moved).join(last);
+                let name = self.user_variable.as_deref().unwrap_or_default();
+                match folder.is_absolute() {
+                    true => Ok(folder),
+                    // The agent would start from where it runs, or fail: there is no one place.
+                    false => Err((folder, format!("{name} does not have a whole path"))),
+                }
+            }
+            (None, Some(home)) => Ok(home.join(user)),
+            (None, None) => Err((user.into(), "the folder of the user is not known".into())),
+        })
+    }
+}
+
+impl RoleList {
+    /// Looks in the folder of the `user` ([`RoleRules::user_folder`]) and in those of the `roots`
+    /// of the project. What did not change since the look `before` is not read again. It waits for
+    /// the disk: never on the UI thread.
+    pub fn look(
+        rules: &RoleRules,
+        user: Option<Result<PathBuf, (PathBuf, String)>>,
+        roots: &[PathBuf],
+        before: Option<&Self>,
+    ) -> Self {
+        let before = before.filter(|it| it.rules == *rules);
+        let look = |root: Option<&Path>, path: PathBuf| {
+            let same = |it: &&RoleFolder| it.root.as_deref() == root && it.path == path;
+            let before = before.and_then(|it| it.folders.iter().find(same));
+            let known = before.iter().flat_map(|it| &it.roles);
+            let mut walk = Walk {
+                rules,
+                root: None,
+                known: known.map(|it| (&*it.path, it)).collect(),
+                real: None,
+                entries: MOST_ENTRIES,
+                bytes: MOST_BYTES,
+                roles: Vec::new(),
+                more: None,
+            };
+            let state = walk.start(root, &path);
+            RoleFolder {
+                root: root.map(Path::to_path_buf),
+                path,
+                state,
+                real: walk.real,
+                roles: walk.roles,
+            }
+        };
+        let mut folders = Vec::new();
+        folders.extend(user.map(|user| match user {
+            Ok(path) => look(None, path),
+            Err((path, why)) => RoleFolder {
+                root: None,
+                path,
+                state: FolderState::Wrong(why),
+                real: None,
+                roles: Vec::new(),
+            },
+        }));
+        for root in roots {
+            let its = rules.project.iter();
+            folders.extend(its.map(|it| look(Some(root), root.join(it))));
+        }
+        Self {
+            folders,
+            rules: rules.clone(),
+        }
+    }
+
+    /// The roles an agent has that works in `root`, one of those the look was given, or in none of
+    /// them: the user's and those of that root, each with its folder and whether it is used. That
+    /// is `None` for what is wrong.
+    ///
+    /// More is asked about a role of the project than about one of the user, so one is only said to
+    /// be used if nothing that goes before it can be the one.
+    pub fn of_root<'a>(
+        &'a self,
+        root: Option<&Path>,
+    ) -> Vec<(&'a RoleFolder, &'a Role, Option<RoleUse>)> {
+        let is_its = |it: &&RoleFolder| it.root.is_none() || it.root.as_deref() == root;
+        let mut folders: Vec<_> = self.folders.iter().filter(is_its).collect();
+        // One may be two of them, as when the project is the user's own folder. It counts as the
+        // project's then: more is asked about those.
+        folders.sort_by_key(|it| it.root.is_none());
+        let mut seen = HashSet::new();
+        folders.retain(|it| it.real.as_ref().is_none_or(|real| seen.insert(real)));
+        // The first is the one whose roles are used. The others stay as they are.
+        folders.sort_by_key(|it| it.root.is_none() != self.rules.is_user_first);
+        let all = folders.iter().enumerate();
+        let all = all.flat_map(|(rank, folder)| folder.roles.iter().map(move |it| (rank, it)));
+        // The first two of each id.
+        let mut best: HashMap<&str, (usize, &Role, Option<&Role>)> = HashMap::new();
+        for (rank, role) in all {
+            let Some(id) = &role.id else { continue };
+            match best.get_mut(&**id) {
+                None => drop(best.insert(id, (rank, role, None))),
+                Some((first, _, second)) if *first == rank => drop(second.get_or_insert(role)),
+                Some(_) => {}
+            }
+        }
+        // Nothing is known of a project that was not looked at.
+        let is_unknown = |root: &&Path| {
+            let has_some = !self.rules.project.is_empty();
+            has_some
+                && self
+                    .folders
+                    .iter()
+                    .all(|it| it.root.as_deref() != Some(root))
+        };
+        let unknown = root.filter(is_unknown);
+        let unknown = unknown.map(|root| RoleDoubt::NotWhole(root.to_path_buf()));
+        let mut all = Vec::new();
+        for (rank, folder) in folders.iter().enumerate() {
+            for role in &folder.roles {
+                let its = role.id.as_deref().map(|id| {
+                    let (first, one, other) = best[id];
+                    if first != rank {
+                        return RoleUse::Hidden(one.path.clone());
+                    }
+                    let before = &folders[..rank];
+                    let doubt = before.iter().find_map(|it| it.doubt(id));
+                    let doubt = doubt.or_else(|| {
+                        let other = if std::ptr::eq(one, role) { other? } else { one };
+                        Some(RoleDoubt::Same(other.path.clone()))
+                    });
+                    let doubt = doubt.or_else(|| unknown.clone());
+                    doubt.map_or(RoleUse::Used, RoleUse::Unclear)
+                });
+                all.push((*folder, role, its));
+            }
+        }
+        all
+    }
+}
+
+impl RoleFolder {
+    /// Why it may have a role with this `id`, though none is listed.
+    fn doubt(&self, id: &str) -> Option<RoleDoubt> {
+        let may_be = |it: &&Role| match &it.may_be {
+            MayBe::None => false,
+            MayBe::This(its) => its == id,
+            MayBe::Any => true,
+        };
+        match (&self.state, self.roles.iter().find(may_be)) {
+            (_, Some(role)) => Some(RoleDoubt::Wrong(role.path.clone())),
+            (FolderState::InPart(_) | FolderState::Wrong(_), None) => {
+                Some(RoleDoubt::NotWhole(self.path.clone()))
+            }
+            (FolderState::NotThere | FolderState::Looked, None) => None,
+        }
+    }
+}
+
+/// A look in one folder.
+struct Walk<'a> {
+    rules: &'a RoleRules,
+    /// Where it has to stay in, without links. `None` for the user's folder.
+    root: Option<PathBuf>,
+    /// The folder, in the same way.
+    real: Option<PathBuf>,
+    /// What was there the last time.
+    known: HashMap<&'a Path, &'a Role>,
+    /// How many entries and bytes may still be looked at.
+    entries: usize,
+    bytes: u64,
+    roles: Vec<Role>,
+    /// Why there may be more than was found.
+    more: Option<String>,
+}
+
+const LEADS_OUT: &str = "is not read: a link leads out of the project";
+
+impl Walk<'_> {
+    fn start(&mut self, root: Option<&Path>, path: &Path) -> FolderState {
+        let real = |path: &Path| match path.canonicalize() {
+            Ok(real) => Ok(real),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(FolderState::NotThere),
+            Err(error) => Err(FolderState::Wrong(cannot(&error))),
+        };
+        let found = root.map(real).transpose().and_then(|root| {
+            self.root = root;
+            real(path)
+        });
+        let folder = match found {
+            Ok(folder) => folder,
+            Err(state) => return state,
+        };
+        if self.leads_out(&folder) {
+            return FolderState::Wrong(LEADS_OUT.into());
+        }
+        match folder.symlink_metadata() {
+            Ok(about) if about.is_dir() => {}
+            Ok(_) => return FolderState::Wrong("is not a folder".into()),
+            Err(error) => return FolderState::Wrong(cannot(&error)),
+        }
+        self.real = Some(folder.clone());
+        if let Err(error) = self.folder(path, &[], &mut vec![folder]) {
+            return FolderState::Wrong(cannot(&error));
+        }
+        match self.more.take() {
+            Some(why) => FolderState::InPart(why),
+            None => FolderState::Looked,
+        }
+    }
+
+    fn leads_out(&self, real: &Path) -> bool {
+        let root = self.root.as_ref();
+        root.is_some_and(|root| !real.starts_with(root))
+    }
+
+    fn is_full(&self) -> bool {
+        self.entries == 0 || self.roles.len() >= MOST_FILES
+    }
+
+    fn note_more(&mut self, why: String) {
+        self.more.get_or_insert(why);
+    }
+
+    /// Looks in the folder at `path`, the last one of `way`, which has the real path of each that
+    /// was gone through. `names` are those from the first to it.
+    fn folder(&mut self, path: &Path, names: &[String], way: &mut Vec<PathBuf>) -> io::Result<()> {
+        let here = way.last().expect("it is in it").clone();
+        let mut all = Vec::new();
+        for entry in fs::read_dir(&here)? {
+            if self.entries == 0 {
+                self.note_more(format!(
+                    "it has more than {MOST_ENTRIES} files and folders: some were not looked at"
+                ));
+                break;
+            }
+            self.entries -= 1;
+            all.push(entry?.file_name());
+        }
+        all.sort();
+        let mut folders = Vec::new();
+        for name in all {
+            let at = path.join(&name);
+            let shown = name.to_string_lossy();
+            let ending = self.ending_of(&shown);
+            // Without links, unless it is one.
+            let (mut real, mut about) = (here.join(&name), here.join(&name).symlink_metadata());
+            if about.as_ref().is_ok_and(fs::Metadata::is_symlink) {
+                match real.canonicalize() {
+                    Ok(target) if self.leads_out(&target) => {
+                        // What it leads to is not even looked at.
+                        self.wrong(at, RoleError::new(LEADS_OUT), MayBe::Any);
+                        continue;
+                    }
+                    Ok(target) => (about, real) = (target.symlink_metadata(), target),
+                    Err(error) => about = Err(error),
+                }
+            }
+            // An id has no signs in the place of what is not Unicode.
+            let stem = ending.and_then(|it| name.to_str()?.get(..name.len() - it));
+            match about {
+                // What a repository keeps for itself: thousands of files, and no role.
+                Ok(about) if about.is_dir() && name != ".git" => {
+                    folders.push((at, shown.into_owned(), real));
+                }
+                Ok(about) if about.is_file() => {
+                    if ending.is_some() {
+                        self.file(at, &real, &about, names, stem);
+                    }
+                }
+                Ok(about) if about.is_dir() => {}
+                Ok(_) if ending.is_some() => {
+                    let may_be = self.may_be(names, stem);
+                    self.wrong(at, RoleError::new("is not a file"), may_be);
+                }
+                Err(error) if ending.is_some() => {
+                    let may_be = match error.kind() {
+                        // There is nothing for the agent either.
+                        io::ErrorKind::NotFound => MayBe::None,
+                        _ => self.may_be(names, stem),
+                    };
+                    self.wrong(at, RoleError::new(cannot(&error)), may_be);
+                }
+                Ok(_) | Err(_) => {}
+            }
+        }
+        for (at, name, real) in folders {
+            if self.is_full() {
+                self.note_more("it has too many files: some folders were not looked in".into());
+                break;
+            }
+            if way.iter().any(|it| it.starts_with(&real)) {
+                let message = "is not looked in: it is a link to a folder that it is in";
+                self.wrong(at, RoleError::new(message), MayBe::Any);
+                continue;
+            }
+            if way.len() > DEEPEST_FOLDER {
+                self.note_more(format!(
+                    "folders more than {DEEPEST_FOLDER} deep are not looked in"
+                ));
+                continue;
+            }
+            way.push(real);
+            let names = [names, &[name]].concat();
+            if let Err(error) = self.folder(&at, &names, way) {
+                self.wrong(at, RoleError::new(cannot(&error)), MayBe::Any);
+            }
+            way.pop();
+        }
+        Ok(())
+    }
+
+    /// How long the ending is that `name` has, the longest of those of a role. `None` if it has
+    /// none, or nothing before it.
+    fn ending_of(&self, name: &str) -> Option<usize> {
+        let endings = self.rules.endings.iter().map(String::as_str);
+        let its = endings.filter(|it| name.len() > it.len() && name.ends_with(it));
+        its.map(str::len).max()
+    }
+
+    /// Whether one more can be listed. If not, it is noted.
+    fn has_room(&mut self) -> bool {
+        let has_room = self.roles.len() < MOST_FILES;
+        if !has_room {
+            self.note_more(format!(
+                "it has more than {MOST_FILES} files: the others are not listed"
+            ));
+        }
+        has_room
+    }
+
+    /// The id of the file `stem` in the folders `names`, for an agent that goes by its path.
+    fn path_id(&self, names: &[String], stem: &str) -> String {
+        let names: Vec<&str> = names.iter().map(String::as_str).chain([stem]).collect();
+        names.join(&self.rules.path_separator)
+    }
+
+    /// What the agent may know a file by that cannot be read here.
+    fn may_be(&self, names: &[String], stem: Option<&str>) -> MayBe {
+        match (self.rules.id, stem) {
+            (RoleId::Path, Some(stem)) => MayBe::This(self.path_id(names, stem)),
+            _ => MayBe::Any,
+        }
+    }
+
+    fn wrong(&mut self, path: PathBuf, problem: RoleError, may_be: MayBe) {
+        if self.has_room() {
+            self.roles.push(Role {
+                path,
+                id: None,
+                file: None,
+                problem: Some(problem),
+                may_be,
+                stamp: None,
+            });
+        }
+    }
+
+    /// Reads the file at `path`, which is `real`. `stem` is its name without the ending, and
+    /// `names` those of the folders it is in.
+    fn file(
+        &mut self,
+        path: PathBuf,
+        real: &Path,
+        about: &fs::Metadata,
+        names: &[String],
+        stem: Option<&str>,
+    ) {
+        if !self.has_room() {
+            return;
+        }
+        if about.len() > LONGEST {
+            return self.wrong(path, super::too_long(), self.may_be(names, stem));
+        }
+        let Some(left) = self.bytes.checked_sub(about.len()) else {
+            let most = MOST_BYTES / 1024 / 1024;
+            let message = format!("is not read: the files here have more than {most} MB together");
+            return self.wrong(path, RoleError::new(message), self.may_be(names, stem));
+        };
+        self.bytes = left;
+        let stamp = Stamp::new(real, about);
+        let known = self.known.get(&*path);
+        let known = known.filter(|it| it.stamp.as_ref().is_some_and(|it| stamp.is_as(it)));
+        if let Some(known) = known {
+            self.roles.push((*known).clone());
+            return;
+        }
+        // From where links are not to be followed any more: none was left on the way.
+        let from = self.root.as_deref().or(real.parent());
+        let inside = from.and_then(|from| Some((from, real.strip_prefix(from).ok()?)));
+        let Some((from, inside)) = inside else {
+            return self.wrong(path, RoleError::new("is not a file"), MayBe::Any);
+        };
+        let file = RoleFile::read_in(from, inside, self.rules.format);
+        let (id, file, problem, may_be) = match file {
+            Err(problem) => (None, None, Some(problem), self.may_be(names, stem)),
+            Ok(file) => match self.id(&file, names, stem) {
+                Ok(id) => (Some(id), Some(Arc::new(file)), None, MayBe::None),
+                Err((why, may_be)) => (None, Some(Arc::new(file)), Some(why), may_be),
+            },
+        };
+        // One that could not be read is tried again: that can change with nothing in the file.
+        let is_read = file.is_some() || problem.as_ref().is_some_and(|it| it.line.is_some());
+        self.roles.push(Role {
+            path,
+            id,
+            file,
+            problem,
+            may_be,
+            stamp: is_read.then_some(stamp),
+        });
+    }
+
+    fn id(
+        &self,
+        file: &RoleFile,
+        names: &[String],
+        stem: Option<&str>,
+    ) -> Result<String, (RoleError, MayBe)> {
+        let key = self.rules.name_key.as_deref().unwrap_or("name");
+        let line = |file: &RoleFile| {
+            let field = file.fields().iter().find(|it| it.key == key)?;
+            let at = field.at.as_ref()?;
+            Some(super::line_of(file.text().as_bytes(), at.start))
+        };
+        let name = match file.value(key) {
+            Some(RoleValue::Text(name)) => Some(name).filter(|it| !it.trim().is_empty()),
+            // A number is one as it is written.
+            Some(RoleValue::Other(name)) => Some(name),
+            None | Some(RoleValue::Empty) => None,
+            Some(_) if self.rules.id == RoleId::Path => None,
+            Some(_) => {
+                let message = format!("has a {key} that is not a text");
+                let line = line(file);
+                return Err((RoleError { message, line }, MayBe::Any));
+            }
+        };
+        match (self.rules.id, name) {
+            (RoleId::Name | RoleId::NameOrPath, Some(name)) => return Ok(name.clone()),
+            (RoleId::Name, None) => {
+                let message = format!("has no {key}, which the agent knows it by");
+                let line = line(file);
+                return Err((RoleError { message, line }, MayBe::None));
+            }
+            (RoleId::Path | RoleId::NameOrPath, _) => {}
+        }
+        let odd = || (RoleError::new("has a name that is not Unicode"), MayBe::Any);
+        Ok(self.path_id(names, stem.ok_or_else(odd)?))
+    }
+}
+
+fn cannot(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::NotFound => "is not there: a link leads nowhere, or it went".into(),
+        _ => format!("cannot be read: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_file_is_only_the_same_if_nothing_says_otherwise() {
+        let time = |seconds| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+        let before = Stamp {
+            real: "/a".into(),
+            written: time(1),
+            changed: Some((1, 0)),
+            made: time(1),
+            length: 1,
+        };
+        assert!(before.clone().is_as(&before));
+        let others = [
+            Stamp {
+                real: "/b".into(),
+                ..before.clone()
+            },
+            Stamp {
+                written: time(2),
+                ..before.clone()
+            },
+            Stamp {
+                changed: Some((1, 1)),
+                ..before.clone()
+            },
+            Stamp {
+                made: time(2),
+                ..before.clone()
+            },
+            Stamp {
+                length: 2,
+                ..before.clone()
+            },
+        ];
+        for other in others {
+            assert!(!other.is_as(&before), "{other:?}");
+        }
+        // Where the system does not say when it was written, it is always read.
+        let unknown = Stamp {
+            written: None,
+            ..before
+        };
+        assert!(!unknown.clone().is_as(&unknown));
+    }
+}

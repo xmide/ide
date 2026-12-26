@@ -56,7 +56,8 @@ pub(super) fn after(text: &str, at: usize) -> usize {
 ///
 /// # Errors
 /// It is not YAML, is no table, or has what is not read here: references (`&`, `*`), which can
-/// make a short text a very long one, and tags (`!`), which are for programs.
+/// make a short text a very long one, tags (`!`), which are for programs, and tables that are
+/// joined to another (`<<`), as some agents join them and others do not.
 pub(super) fn fields(text: &str, at: Range<usize>) -> Result<Vec<RoleField>, RoleError> {
     let yaml = &text[at.clone()];
     let (parsed, masked) = if is_yaml(yaml) {
@@ -273,6 +274,11 @@ impl<'a> Header<'a> {
             }
             _ => return Err(self.error("a key is a list or a table", span)),
         };
+        // It puts the fields of another table in this one, the name of the role too.
+        if key == "<<" {
+            let message = "has a table joined to another (<<), which xmide does not read";
+            return Err(self.error(message, span));
+        }
         match seen.insert(key.clone()) {
             true => Ok(Some(key)),
             false => {

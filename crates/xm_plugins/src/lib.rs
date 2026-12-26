@@ -71,6 +71,7 @@ use xm_workspace::{
     VersionRequest, ViewTabRestorers, Workspace, finish_profile,
 };
 
+mod agent_roles;
 mod agents;
 mod convert;
 mod manage;

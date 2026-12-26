@@ -33,6 +33,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             program: program.to_string_lossy().into_owned(),
             args: agent.args.clone(),
             env: agent.env.clone(),
+            roles: agent.roles.as_ref().map(crate::agent_roles::rules),
             install: agent.install.clone(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),
@@ -119,6 +120,13 @@ mod tests {
             env = { LOG = "1" }
             command-env = "CLAUDE"
 
+            [contributes.agents.roles]
+            format = "markdown"
+            user = ".claude/agents"
+            id = "name-or-path"
+            first = "user"
+            keys = { name = "title" }
+
             [[contributes.agents]]
             id = "opencode"
             name = "OpenCode"
@@ -180,6 +188,13 @@ mod tests {
             assert_eq!(adapter.args, ["--quiet"]);
             assert_eq!(adapter.env["LOG"], "1");
             assert_eq!(adapter.command_env, "CLAUDE");
+            // Its folders are not of the plugin, and here nobody said where the user's are.
+            assert!(agents.surroundings().is_none());
+            let roles = claude.roles.as_ref().unwrap();
+            assert_eq!(roles.user.as_deref(), Some(".claude/agents"));
+            assert_eq!(roles.endings, [".md"]);
+            assert_eq!(roles.name_key.as_deref(), Some("title"));
+            assert!(roles.is_user_first);
             let open = agents.agent(open).unwrap();
             assert_eq!(open.args, ["acp"]);
             assert!(open.adapter.is_none());

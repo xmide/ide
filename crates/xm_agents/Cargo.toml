@@ -11,6 +11,9 @@ serde_json.workspace = true
 toml_edit.workspace = true
 xm_process.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 # A coding agent that does what the tests tell it to: built for them only, never shipped.
 [[bin]]
 name = "xm-agents-fake-agent"

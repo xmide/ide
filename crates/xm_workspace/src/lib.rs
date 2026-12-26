@@ -36,6 +36,7 @@ mod agent_launch;
 mod agent_messages;
 mod agent_question;
 mod agent_request;
+mod agent_roles;
 mod agent_terminal;
 mod agent_text;
 mod agent_tool_parts;
@@ -246,9 +247,12 @@ mod window_place;
 mod workspace_edit;
 
 pub use agent_launch::NoLaunch;
+pub use agent_roles::{AgentRoles, NoRoles};
 pub use agent_trust::AgentTrust;
 pub use agent_unsaved::register_agent_settings;
-pub use agents::{AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface};
+pub use agents::{
+    AgentKey, AgentSurroundings, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface,
+};
 pub use agents_panel::AgentsPanel;
 pub use auto_save::register_auto_save_settings;
 pub use bottom_dock::{HideBottomPanel, ShowBottomPanel};
@@ -392,6 +396,8 @@ pub use user_snippets::{
     PROJECT_SNIPPETS, SNIPPETS_EXAMPLE, UserSnippet, parse_snippets, user_snippets_folder,
 };
 pub use window_place::saved_window_place;
+// What a plugin says of the roles of its agent.
+pub use xm_agents::{RoleFormat, RoleId, RoleRules};
 pub use xm_tests::{
     FileCoverage, RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState,
     TestSummary,

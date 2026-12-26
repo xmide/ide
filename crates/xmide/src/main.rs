@@ -443,6 +443,13 @@ fn main() {
         let keys = settings.map(|file| file.with_file_name(xm_workspace::USER_KEYS_FILE));
         xm_workspace::init_user_keys(keys, cx);
         init_contributions(cx);
+        // The folders of the user where agents have their roles.
+        if let Some(home) = std::env::home_dir() {
+            let variable = |name: &str| std::env::var_os(name);
+            let surroundings = xm_workspace::AgentSurroundings { home, variable };
+            let agents = xm_workspace::Agents::global(cx);
+            agents.update(cx, |it, _| it.set_surroundings(surroundings));
+        }
         // What is open in a folder is remembered here, to open it again with the folder.
         if let Some(sessions) = xm_workspace::SessionStore::of_user() {
             cx.set_global(sessions);

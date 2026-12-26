@@ -181,6 +181,24 @@
 //!                              # command is; the IDE sets it
 //! install = "npm install -g @agentclientprotocol/codex-acp"  # optional
 //!
+//! [contributes.agents.roles]   # optional: the files that describe the subagents of the agent
+//!                              # (decision-128)
+//! format = "toml"              # or "markdown", with a header of YAML
+//! user = ".codex/agents"       # their folder in the user's: names with /, and the last one
+//!                              # is agents or agent
+//! user-variable = "CODEX_HOME"  # optional: the variable that has what is before /agents
+//! project = [".codex/agents"]  # their folders in a project; one of the two is needed
+//! id = "name"                  # what the agent knows one by: "name", "path" (of the file) or
+//!                              # "name-or-path"
+//! path-separator = "/"         # optional: what joins such a path
+//! endings = [".toml"]          # optional: how the files end
+//! first = "project"            # optional: whose is used when both have it, or "user"
+//! keys = { name = "name", description = "description", instructions = "developer_instructions" }
+//!                              # what the agent calls each part; also tools, model and colour.
+//!                              # instructions only in toml
+//! new = { mode = "subagent" }  # optional: what every new file is given
+//!                              # colours, with keys.colour: "hex" or a list of names
+//!
 //! [contributes.decorations]    # optional, once: the files whose text the plugin decorates
 //!                              # in the text editor (decision-33), by language, by name or both
 //! languages = ["rust"]         # ids of languages, of this plugin or of any other
@@ -289,9 +307,14 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+mod agent_roles;
 mod agents;
 mod suggestions;
 
+pub use agent_roles::{
+    AgentRoleColours, AgentRoleFormat, AgentRoleId, AgentRoleKeys, AgentRoleOwner,
+    AgentRolesContribution,
+};
 pub use agents::{AgentAdapterContribution, AgentContribution};
 pub use suggestions::SuggestionsContribution;
 

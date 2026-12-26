@@ -1239,6 +1239,38 @@ the plugins the user has, and not before something of the IDE needs to know, suc
 agents. A program that does not know `--version`, or fails, has no version there and works the
 same.
 
+Many agents have subagents, or roles: files that say what one is for and how it works. `roles` says
+where they are and how they are written (decision-128); the IDE reads them, and has no screen for
+them yet. It is a table of the agent, so it goes after its `[[contributes.agents]]`, here that of
+Codex:
+
+```toml
+[contributes.agents.roles]
+format = "toml"                # or "markdown", with a header of YAML
+user = ".codex/agents"         # their folder in the user's
+user-variable = "CODEX_HOME"   # optional: if set, it is what goes before /agents
+project = [".codex/agents"]    # their folders in a project; user, project or both are needed
+id = "name"                    # what the agent knows one by; see below
+first = "project"              # optional: whose is used when both have it, or "user"
+keys = { name = "name", description = "description", instructions = "developer_instructions", model = "model" }
+```
+
+A folder is names with `/` between them, of ASCII letters, digits, spaces and `. _ - + @`, at least
+two, and the last one is `agents` or `agent`: the IDE looks in no other. It looks in the folders in
+them too, at the files that end in `.md` or `.toml` as `format` says, or in one of `endings`
+(`[".agent.md", ".md"]`), which end so too. In `project` new files go to the first folder, and of two
+roles with the same id in two of them that of the one named before is taken for the one the agent
+uses. That was not tried with the tools yet, so put first the one that yours prefers.
+
+`id` is `"name"`, the key of the file that `keys.name` says; `"path"`, where the file is in the folder
+without its ending, joined with `path-separator` (`/` if it is not there); or `"name-or-path"`, the
+path for a file with no name.
+
+`keys` has what the agent calls each part of a role: `name`, `description`, `tools` (only if it is a
+list of names), `model`, `colour` and, needed in TOML and only there, `instructions`. Leave out what
+the agent does not have. `colours` goes with `keys.colour`: `"hex"` for any as `#rrggbb`, or the list of
+their names. `new` has the keys and texts that every new file is given, at most 20, each a line of at most 200 characters: `{ mode = "subagent" }`.
+
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.
 

@@ -248,6 +248,7 @@ impl Agents {
                     program: command.map_or_else(String::new, |it| it.display().to_string()),
                     args: Vec::new(),
                     env: Default::default(),
+                    roles: None,
                     install: None,
                     adapter: None,
                     // Nobody said what opens it: the program can be a node or an npx, which

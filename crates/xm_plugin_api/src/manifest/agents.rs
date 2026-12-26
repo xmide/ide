@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
 use super::{
     Capability, ManifestError, check_icon, check_install, check_local_id, check_program,
     check_seen, check_title, invalid, program_path,
@@ -31,6 +32,8 @@ pub struct AgentContribution {
     /// Added to the environment of the program when it speaks the protocol. Empty with an
     /// adapter, which has its own.
     pub env: BTreeMap<String, String>,
+    /// Where the files of its subagents are, if it has them.
+    pub roles: Option<AgentRolesContribution>,
     /// The command that gets the program, one line, shown to the user.
     pub install: Option<String>,
     /// The program that speaks the protocol for an agent whose own does not.
@@ -103,6 +106,7 @@ pub(super) struct RawAgent {
     program: String,
     args: Option<Vec<String>>,
     env: Option<BTreeMap<String, String>>,
+    roles: Option<RawRoles>,
     install: Option<String>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
@@ -170,6 +174,11 @@ fn check_agent(
     check_args(&field("args"), &args)?;
     let env = agent.env.unwrap_or_default();
     check_env(&field("env"), &env)?;
+    let roles = agent.roles.map(|roles| {
+        let field = |key: &str| field(&format!("roles.{key}"));
+        check_roles(&field, roles)
+    });
+    let roles = roles.transpose()?;
     let adapter = agent.adapter.map(|adapter| {
         let field = |key: &str| field(&format!("adapter.{key}"));
         check_adapter(&field, adapter)
@@ -192,6 +201,7 @@ fn check_agent(
         program: agent.program,
         args,
         env,
+        roles,
         install: agent.install,
         adapter,
         own_interface,
@@ -266,7 +276,7 @@ fn check_env(field: &str, env: &BTreeMap<String, String>) -> Result<(), Manifest
 }
 
 /// `name` must be one the environment can have, on any system.
-fn check_variable(field: String, name: &str) -> Result<(), ManifestError> {
+pub(super) fn check_variable(field: String, name: &str) -> Result<(), ManifestError> {
     let is_odd = |it: char| it == '=' || it.is_whitespace() || it.is_control();
     if name.is_empty() || name.contains(is_odd) {
         let message = format!("{name:?} must be the name of a variable, without '=' or spaces");
