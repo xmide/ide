@@ -143,9 +143,13 @@ impl Server {
         Connection::open(&self.ssh(), &destination, &Cancel::default(), None)
     }
 
-    /// The sockets there are now.
+    /// The sockets there are now, without the file that is beside each.
     pub fn sockets(&self) -> usize {
-        fs::read_dir(self.folder.join("s")).map_or(0, Iterator::count)
+        let files = fs::read_dir(self.folder.join("s")).into_iter().flatten();
+        let paths = files.flatten().map(|it| it.path());
+        paths
+            .filter(|it| it.extension().is_none_or(|it| it != "lock"))
+            .count()
     }
 
     /// Ends the ssh of every connection that is still open: one that a test left to a
@@ -153,7 +157,7 @@ impl Server {
     fn close_connections(&self) {
         let sockets = fs::read_dir(self.folder.join("s")).into_iter().flatten();
         for socket in sockets.flatten().map(|it| it.path()) {
-            // Where the questions of an ssh that is connecting arrive: not a connection.
+            // Where the questions of an ssh that is connecting arrive, or a lock.
             if socket.extension().is_some() {
                 continue;
             }

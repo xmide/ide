@@ -16,7 +16,7 @@ fn is_running(process: u32) -> bool {
 }
 
 fn master_of(connection: &Connection) -> u32 {
-    connection.0.master.lock().unwrap().as_ref().unwrap().id()
+    connection.0.master.lock().unwrap().as_ref().unwrap().0.id()
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn a_connection_left_open_ends_with_the_server_of_its_test() {
     let started = std::time::Instant::now();
     let ended = || {
         let mut master = connection.0.master.lock().unwrap();
-        matches!(master.as_mut().unwrap().try_wait(), Ok(Some(_)))
+        matches!(master.as_mut().unwrap().0.try_wait(), Ok(Some(_)))
     };
     while !ended() {
         assert!(

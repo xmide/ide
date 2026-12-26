@@ -321,7 +321,7 @@ pub use recent_folders::{
 pub use references_panel::ReferencesPanel;
 pub use remote_container::register_container_settings;
 pub use remote_ftp::{FtpCertificates, FtpRoots};
-pub use remote_open::{NewWindows, RemoteSsh};
+pub use remote_open::{NewWindows, RemoteSsh, close_left_connections};
 pub use remote_reach::FoldersElsewhere;
 pub use repositories::{
     SourceControl, SourceControlRequest, StartAction, register_source_control_settings,

@@ -45,6 +45,13 @@ pub(crate) fn ssh(cx: &App) -> Ssh {
     set.unwrap_or_else(|| Ssh::new(std::env::temp_dir().join("xmide-ssh")))
 }
 
+/// Closes the connections that an xmide left because it crashed or was ended by force. On a
+/// thread of its own: ssh is asked for each.
+pub fn close_left_connections(cx: &App) {
+    let ssh = ssh(cx);
+    std::thread::spawn(move || xm_ssh::close_left(&ssh));
+}
+
 pub(crate) fn tell(level: NotificationLevel, text: String, cx: &mut App) {
     notify(Notification::new(level, "Remote Folder", text), cx);
 }

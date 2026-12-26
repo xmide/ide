@@ -16,10 +16,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use xm_process::ask::{self, Listener, kind_of};
 
+use crate::left::Owned;
 use crate::platform::{LONGEST_SOCKET_PATH, private_folder};
 use crate::{Asker, Destination, Question};
 
@@ -99,8 +100,8 @@ struct Shared {
     ssh: Ssh,
     destination: Destination,
     socket: PathBuf,
-    /// The ssh that keeps the connection. `None` once it is closed.
-    master: Mutex<Option<Child>>,
+    /// The ssh that keeps the connection, which is ours. `None` once it is closed.
+    master: Mutex<Option<(Child, Owned)>>,
 }
 
 /// Every connection that is open, to close them when the IDE quits.
@@ -128,15 +129,19 @@ impl Connection {
     ) -> Result<Self, ConnectError> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         private_folder(&ssh.sockets).map_err(ConnectError::Sockets)?;
+        // With the time, no process that is given our id later uses these names again.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let name = format!(
-            "{}-{}",
+            "{}-{:x}-{}",
             std::process::id(),
+            now.map_or(0, |now| now.as_secs()),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let socket = ssh.sockets.join(name);
         // Where the questions of ssh arrive, while it connects.
         let questions = socket.with_extension("ask");
-        if questions.as_os_str().len() > LONGEST_SOCKET_PATH {
+        // ssh first makes its socket with 17 characters more, and then gives it this name.
+        if socket.as_os_str().len() + 17 > LONGEST_SOCKET_PATH {
             let message = format!("{} is too long a path for a socket", socket.display());
             return Err(ConnectError::Sockets(io::Error::other(message)));
         }
@@ -145,8 +150,7 @@ impl Connection {
             let message = format!("{} has a '%' in it", socket.display());
             return Err(ConnectError::Sockets(io::Error::other(message)));
         }
-        // One left by a process that had our id before us.
-        let _ = std::fs::remove_file(&socket);
+        let owned = Owned::new(&socket).map_err(ConnectError::Sockets)?;
 
         let shared = Shared {
             ssh: ssh.clone(),
@@ -228,7 +232,7 @@ impl Connection {
             }
             thread::sleep(LOOK_EVERY);
         }
-        *shared.master.lock().unwrap_or_else(|it| it.into_inner()) = Some(master);
+        *shared.master.lock().unwrap_or_else(|it| it.into_inner()) = Some((master, owned));
         let shared = Arc::new(shared);
         let mut open = OPEN.lock().unwrap_or_else(|it| it.into_inner());
         open.retain(|it| it.strong_count() > 0);
@@ -305,7 +309,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(|it| it.into_inner())
             .take();
-        let Some(mut master) = master else {
+        let Some((mut master, _owned)) = master else {
             return;
         };
         // Asked first, so that it ends what runs through it and removes its socket.
