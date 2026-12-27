@@ -332,12 +332,17 @@ impl AgentsPanel {
     /// written by now. Not if that starts with it: it was written there before, and the user goes
     /// on with it.
     pub(super) fn write_unsent(&mut self, cx: &mut Context<Self>) {
-        let Some(mut text) = self.chat.update(cx, |it, _| it.take_unsent()) else {
+        let unsent = self.chat.update(cx, |it, _| it.take_unsent());
+        let Some((mut text, pictures)) = unsent else {
             return;
         };
         let prompt = self.prompt.read(cx);
         let written = prompt.buffer().text();
-        if written.starts_with(&text) {
+        if !text.is_empty() && written.starts_with(&text) {
+            return;
+        }
+        self.attached.put_back(pictures.into_iter().map(Into::into));
+        if text.is_empty() {
             return;
         }
         if !written.is_empty() {

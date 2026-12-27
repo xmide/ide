@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use xm_agents::{AuthWork, SignedIn};
+use xm_agents::{AuthWork, Content, SignedIn};
 
 use super::install::with_terminals;
 use super::*;
@@ -348,16 +348,24 @@ fn the_program_of_the_agent_signs_in_in_a_terminal_and_it_is_connected_again(
 
 #[gpui::test]
 fn a_refused_prompt_is_written_again_also_when_the_chat_holds_more(cx: &mut TestAppContext) {
-    let (mut room, account) = open_signed_out("login-more", &["--late-refusal"], cx);
+    let (mut room, account) = open_signed_out("login-more", &["--late-refusal", "--pictures"], cx);
     room.until(ChatState::Ready);
+    let attached = |room: &mut Room| {
+        room.panel
+            .read_with(room.cx, |it, _| it.attached.made.len())
+    };
     let refuse = |room: &mut Room, count: usize| {
+        let picture = xm_agents::Picture::new("iVBORw0KGgo=".into());
+        room.panel.update(room.cx, |it, _| {
+            it.attached.made = vec![picture.into()];
+        });
         room.send("say hello");
         room.until_chat("the no", |it| {
             let its = it.session().unwrap();
             let entries = its.conversation().entries().len();
             entries == count && matches!(its.last_answer(), Some(Err(_)))
         });
-        assert_eq!(room.written(), "");
+        assert_eq!((room.written(), attached(room)), (String::new(), 0));
     };
     // The login program is of the chat before, and ends while the ways of this one are in view.
     room.click("agent-account");
@@ -380,6 +388,7 @@ fn a_refused_prompt_is_written_again_also_when_the_chat_holds_more(cx: &mut Test
         (room.written(), room.number()),
         ("say hello".into(), number)
     );
+    assert_eq!(attached(&mut room), 1);
     // What starts it again has just come under the pointer.
     room.click("agent-account-again");
     assert_eq!(room.number(), number);
@@ -387,6 +396,7 @@ fn a_refused_prompt_is_written_again_also_when_the_chat_holds_more(cx: &mut Test
     assert_eq!(room.number(), number + 1);
     room.until(ChatState::Ready);
     assert_eq!(room.written(), "say hello");
+    assert_eq!(attached(&mut room), 1);
 
     // After something that was answered.
     room.click("agent-prompt");
@@ -412,6 +422,42 @@ fn a_refused_prompt_is_written_again_also_when_the_chat_holds_more(cx: &mut Test
     room.until_chat("the login", |it| it.login() == Login::Done);
     room.cx.run_until_parked();
     assert_eq!(room.written(), "say helloX");
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn a_refused_prompt_with_a_file_comes_back_whole(cx: &mut TestAppContext) {
+    let (mut room, account) = open_signed_out("login-file", &["--late-refusal", "--pictures"], cx);
+    room.until(ChatState::Ready);
+    let content = vec![
+        Content::Text("say @a.txt".into()),
+        Content::Link {
+            name: "a.txt".into(),
+            uri: "file:///a.txt".into(),
+        },
+        Content::Picture(xm_agents::Picture::new("iVBORw0KGgo=".into())),
+    ];
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    let sent = chat.update(room.cx, |it, cx| it.send(content, cx));
+    room.cx.run_until_parked();
+    drop(sent);
+    room.until_chat("the no", |it| {
+        matches!(it.session().unwrap().last_answer(), Some(Err(_)))
+    });
+    assert_eq!(room.written(), "");
+    let number = room.number();
+    room.log_in("o k enter");
+    // It starts again by itself, as nothing else was said.
+    room.until_chat("the next", |it| {
+        let is_next = it.number > number && it.state() == ChatState::Ready;
+        is_next || it.login() == Login::Done
+    });
+    assert_eq!(room.number(), number + 1);
+    room.cx.run_until_parked();
+    let pictures = room
+        .panel
+        .read_with(room.cx, |it, _| it.attached.made.len());
+    assert_eq!((room.written(), pictures), ("say @a.txt".into(), 1));
     fs::remove_file(&account).unwrap();
 }
 

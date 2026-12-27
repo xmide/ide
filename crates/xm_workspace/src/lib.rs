@@ -42,6 +42,7 @@ mod agent_link;
 mod agent_messages;
 mod agent_options;
 mod agent_pictures;
+mod agent_prompt_pictures;
 mod agent_question;
 mod agent_request;
 mod agent_roles;

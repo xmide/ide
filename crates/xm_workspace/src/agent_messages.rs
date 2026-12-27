@@ -714,7 +714,11 @@ impl AgentsPanel {
                     Drawn::Message(_, Some(text), _) => {
                         self.render_text(row, voice, &text, window, cx)
                     }
-                    Drawn::Picture(_, picture) => self.render_picture(row, &picture, cx),
+                    // Of the user it is where what they wrote is.
+                    Drawn::Picture(_, picture) => div()
+                        .when(voice == Voice::You, |it| it.pl_6())
+                        .child(self.render_picture(row, &picture, cx))
+                        .into_any_element(),
                     _ => return outer.into_any_element(),
                 };
                 let said = (voice == Voice::ToldOfYou && row.1 == 0).then(|| {

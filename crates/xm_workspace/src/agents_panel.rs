@@ -38,6 +38,7 @@ use crate::agent_install::{install_button, install_line};
 use crate::agent_messages::Messages;
 use crate::agent_options::Selectors;
 use crate::agent_pictures::Pictures;
+use crate::agent_prompt_pictures::{PromptPictures, with_text};
 use crate::agent_question::Question;
 use crate::agent_terminal::terminal_button;
 use crate::agent_unsaved::BeforePrompt;
@@ -76,6 +77,8 @@ pub struct AgentsPanel {
     pub(crate) unsaved: BeforePrompt,
     pub(crate) waiting: Waiting,
     pub(crate) pictures: Pictures,
+    /// The pictures that go with what is written.
+    pub(crate) attached: PromptPictures,
     offered: offered::Offered,
     account: account::Account,
     children: children::Children,
@@ -188,6 +191,7 @@ impl AgentsPanel {
             unsaved: BeforePrompt::default(),
             waiting: Waiting::default(),
             pictures: Pictures::default(),
+            attached: PromptPictures::default(),
             offered: offered::Offered::default(),
             account: account::Account::default(),
             children: children::Children::default(),
@@ -195,10 +199,9 @@ impl AgentsPanel {
         }
     }
 
-    /// Sends `text`, which is written there, with links to the files that go with it.
-    pub(crate) fn send_text(&mut self, text: String, links: Vec<Content>, cx: &mut Context<Self>) {
-        let content = std::iter::once(Content::Text(text.clone())).chain(links);
-        let content = content.collect();
+    /// Sends `text`, which is written there, with the files and pictures that go with it.
+    pub(crate) fn send_text(&mut self, text: String, others: Vec<Content>, cx: &mut Context<Self>) {
+        let content = with_text(&text, others.clone());
         let sending = self.chat.update(cx, |chat, cx| chat.send(content, cx));
         self.waiting.is_sending = true;
         let of = self.messages.of();
@@ -209,6 +212,7 @@ impl AgentsPanel {
                 if !is_sent {
                     return;
                 }
+                this.attached.were_sent(&others);
                 // A subagent may be read by now.
                 if let Some(messages) = this.messages_of(of) {
                     messages.go_to_end();
@@ -226,6 +230,8 @@ impl AgentsPanel {
     }
 
     fn start(&mut self, agent: AgentKey, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
+        // It was of the agent before.
+        self.attached.problem = None;
         self.chat.update(cx, |chat, cx| chat.start(agent, aim, cx));
         // The question about the folder takes the keyboard, and gives it back.
         window.focus(&self.focus_handle(cx));
@@ -621,6 +627,15 @@ impl AgentsPanel {
             .relative()
             .children(commands)
             .key_context("AgentPrompt")
+            // Before the box, which knows of text only.
+            .capture_action(cx.listener(|this, _: &xm_editor::Paste, _, cx| {
+                if this.paste_picture(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &xm_editor::DeleteBackward, _, cx| {
+                this.delete_before_text(cx);
+            }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 if !this.is_enter_held(cx) && !this.enter_command(window, cx) {
                     this.send(window, cx);
@@ -648,7 +663,7 @@ impl AgentsPanel {
                     .h(height)
                     .child(self.prompt.clone()),
             );
-        let is_empty = self.prompt.read(cx).buffer().is_empty();
+        let is_empty = self.has_nothing_to_send(cx) || self.attached.is_reading();
         let chat = self.chat.read(cx).chat();
         let (is_of_before, is_full) = (
             chat.is_some_and(Chat::is_of_before),
@@ -751,7 +766,8 @@ impl AgentsPanel {
             .children(stop_subagents)
             .child(button);
         let root = div().flex_none().p_3().pt_2().flex().flex_col().gap_2();
-        root.child(field)
+        root.children(self.render_attached(name, colors, window, cx))
+            .child(field)
             .children(self.render_files(height, colors, window, cx))
             .children(news)
             .children(others)
@@ -801,8 +817,10 @@ impl Render for AgentsPanel {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::reading_key))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
-                if event.keystroke.key == "enter" {
-                    this.enter_down = None;
+                match event.keystroke.key.as_str() {
+                    "enter" => this.enter_down = None,
+                    "backspace" => this.attached.backspace_is_up(),
+                    _ => {}
                 }
             }))
             .size_full()

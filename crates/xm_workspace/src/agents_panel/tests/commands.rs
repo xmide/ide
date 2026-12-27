@@ -213,7 +213,7 @@ fn a_prompt_that_is_no_command_is_sent_as_it_is(cx: &mut TestAppContext) {
     // A prompt that comes back, as it was refused, is to be sent again.
     let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
     chat.update(room.cx, |it, cx| {
-        it.unsent = Some("/re".into());
+        it.unsent = Some(("/re".into(), Vec::new()));
         cx.notify();
     });
     assert_eq!(room.offered(), "");

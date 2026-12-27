@@ -9,7 +9,7 @@ async-channel.workspace = true
 base64.workspace = true
 futures.workspace = true
 gpui.workspace = true
-image = { workspace = true, features = ["gif", "jpeg", "webp"] }
+image = { workspace = true, features = ["gif", "jpeg", "tiff", "webp"] }
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 regex.workspace = true
 serde.workspace = true

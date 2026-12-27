@@ -33,13 +33,16 @@ const MOST_PIXELS: [u32; 2] = [1600, 640];
 /// The place in memory of what was given, which nothing else has while [`Known`] is there.
 type Key = usize;
 
+/// In pixels, or why it is not shown.
+type Size = Result<[u32; 2], String>;
+
 struct Known {
     /// It goes with the conversation.
     data: Weak<String>,
-    /// The row it was drawn in last.
-    row: (Of, Row),
-    /// In pixels, once that was read, or why it is not shown.
-    size: Option<Result<[u32; 2], String>>,
+    /// The row it was drawn in last, if it was in the conversation.
+    row: Option<(Of, Row)>,
+    /// Once that was read.
+    size: Option<Size>,
     shown: Option<Arc<RenderImage>>,
     /// The drawing of the panel it was last in view in.
     seen: u64,
@@ -226,20 +229,60 @@ impl AgentsPanel {
     fn picture_made(&mut self, key: Key, made: Result<Made, String>, cx: &mut Context<Self>) {
         self.pictures.working = None;
         if let Some(known) = self.pictures.known.get_mut(&key) {
-            let (of, row) = known.row;
-            let is_other_height = !matches!(made, Ok(Made::Decoded(_)));
+            let row = known.row.filter(|_| !matches!(made, Ok(Made::Decoded(_))));
             match made {
                 Ok(Made::Decoded(image)) => known.shown = Some(image),
                 Ok(Made::Size(size)) => known.size = Some(Ok(size)),
                 Err(why) => known.size = Some(Err(why)),
             }
-            if let Some(messages) = self.messages_of(of).filter(|_| is_other_height) {
+            if let Some((of, row)) = row
+                && let Some(messages) = self.messages_of(of)
+            {
                 messages.measure_row(row);
             }
         }
         self.pictures.let_go(cx);
         cx.notify();
         self.work_on_pictures(cx);
+    }
+
+    /// The size of a picture, once it was read, and what is in its place: that it is seen there,
+    /// and it, once it is decoded. With the row it is in, if it is in the conversation.
+    pub(crate) fn look_at_picture(
+        &mut self,
+        data: &Arc<String>,
+        row: Option<(Of, Row)>,
+        cx: &mut Context<Self>,
+    ) -> (Option<Size>, [Option<AnyElement>; 2]) {
+        let key = key_of(data);
+        let known = self.pictures.known.entry(key).or_insert_with(|| Known {
+            data: Arc::downgrade(data),
+            row,
+            size: None,
+            shown: None,
+            seen: 0,
+        });
+        known.row = row.or(known.row);
+        let (size, shown) = (known.size.clone(), known.shown.clone());
+        if size.is_none() {
+            self.work_on_pictures(cx);
+        }
+        let this = cx.weak_entity();
+        // Only what is in view gets that far.
+        let see = canvas(
+            move |_, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(known) = this.pictures.known.get_mut(&key) {
+                        known.seen = this.pictures.drawn;
+                    }
+                    this.work_on_pictures(cx);
+                });
+            },
+            |_, (), _, _| {},
+        );
+        let shown = shown.map(|it| img(it).size_full().object_fit(ObjectFit::Contain));
+        let see = see.absolute().size_0().into_any_element();
+        (size, [Some(see), shown.map(IntoElement::into_any_element)])
     }
 
     /// A picture in the row it has, or what is said in its place.
@@ -259,38 +302,13 @@ impl AgentsPanel {
         if let Some(text) = instead_of(picture) {
             return said(text);
         }
-        let key = key_of(&picture.data);
         let row = (self.messages.of(), row);
-        let known = self.pictures.known.entry(key).or_insert_with(|| Known {
-            data: Arc::downgrade(&picture.data),
-            row,
-            size: None,
-            shown: None,
-            seen: 0,
-        });
-        known.row = row;
-        let shown = known.shown.clone();
-        let (width, height) = match &known.size {
-            None => {
-                self.work_on_pictures(cx);
-                return said("A picture\u{2026}".into());
-            }
-            Some(Err(why)) => return said(not_shown(why)),
+        let (size, inside) = self.look_at_picture(&picture.data, Some(row), cx);
+        let (width, height) = match size {
+            None => return said("A picture\u{2026}".into()),
+            Some(Err(why)) => return said(not_shown(&why)),
             Some(Ok(size)) => (size[0] as f32, size[1] as f32),
         };
-        let this = cx.weak_entity();
-        // Only what is in view gets that far.
-        let see = canvas(
-            move |_, _, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(known) = this.pictures.known.get_mut(&key) {
-                        known.seen = this.pictures.drawn;
-                    }
-                    this.work_on_pictures(cx);
-                });
-            },
-            |_, (), _, _| {},
-        );
         // Small ones are not made larger. With its frame, which is on both sides.
         let width = (width * (MOST_HEIGHT / height).min(1.0)).max(LEAST_SIDE);
         let height = height.clamp(LEAST_SIDE, MOST_HEIGHT);
@@ -303,8 +321,7 @@ impl AgentsPanel {
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
-            .child(see.absolute().size_0())
-            .children(shown.map(|it| img(it).size_full().object_fit(ObjectFit::Contain)));
+            .children(inside.into_iter().flatten());
         // In a row: what is in a column is as wide as that.
         div().flex().py_1().child(place).into_any_element()
     }

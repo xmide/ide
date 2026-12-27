@@ -52,6 +52,24 @@ impl Picture {
             uri,
         })
     }
+
+    /// One that is sent, in base64.
+    pub fn new(data: String) -> Self {
+        Self {
+            data: Arc::new(data),
+            is_too_large: false,
+            uri: None,
+        }
+    }
+
+    /// The content block it is in a prompt, with its kind by what its bytes are: these start each
+    /// of those that agents take. `None` for any other.
+    fn write(&self) -> Option<Value> {
+        let kinds = [("iVBORw0KGgo", "png"), ("/9j/", "jpeg")];
+        let kind = kinds.iter().find(|it| self.data.starts_with(it.0))?.1;
+        let mime = format!("image/{kind}");
+        Some(json!({"type": "image", "mimeType": mime, "data": *self.data}))
+    }
 }
 
 impl Content {
@@ -82,7 +100,8 @@ impl Content {
             Self::Link { name, uri } => {
                 Some(json!({"type": "resource_link", "name": name, "uri": uri}))
             }
-            Self::Picture(_) | Self::Unsupported(_) => None,
+            Self::Picture(it) => it.write(),
+            Self::Unsupported(_) => None,
         }
     }
 
@@ -165,5 +184,15 @@ mod tests {
         let large = |letters| read(json!({"type": "image", "data": "A".repeat(letters)}));
         assert_eq!(large(most), of("", true, None));
         assert_eq!(large(most - 4).size(), HELD + most - 4, "it takes room");
+    }
+
+    #[test]
+    fn a_picture_is_sent_with_its_kind_by_its_bytes() {
+        let write = |data: &str| Content::Picture(Picture::new(data.into())).write();
+        for (data, mime) in [("iVBORw0KGgoAAA", "image/png"), ("/9j/4AAQ", "image/jpeg")] {
+            let expected = json!({"type": "image", "mimeType": mime, "data": data});
+            assert_eq!(write(data), Some(expected));
+        }
+        assert_eq!((write(""), write("aGk=")), (None, None));
     }
 }

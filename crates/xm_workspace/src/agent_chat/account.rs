@@ -8,7 +8,9 @@
 //! the folder is trusted, as the agent does.
 
 use gpui::{AsyncApp, Context, Window};
-use xm_agents::{AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, Content, EntryKind};
+use xm_agents::{
+    AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, Content, EntryKind, Picture,
+};
 use xm_agents::{Failure, MessageKind, ResponseError, SignedIn};
 use xm_ssh::QuestionKind;
 
@@ -74,7 +76,7 @@ impl Chat {
     }
 
     /// The prompt that the agent refused last because of that.
-    fn refused_prompt(&self) -> Option<String> {
+    fn refused_prompt(&self) -> Option<(String, Vec<Picture>)> {
         let session = self.session()?;
         session
             .last_answer()?
@@ -82,10 +84,18 @@ impl Chat {
             .err()
             .filter(|it| is_for_it(it))?;
         match session.conversation().entries().last()?.kind() {
-            EntryKind::Message(it) if it.kind == MessageKind::User => match &it.content[..] {
-                [Content::Text(text)] => Some(text.clone()),
-                _ => None,
-            },
+            // The files that went with it are named in the text.
+            EntryKind::Message(it) if it.kind == MessageKind::User => {
+                let (mut text, mut pictures) = (String::new(), Vec::new());
+                for it in &it.content {
+                    match it {
+                        Content::Text(it) => text.push_str(it),
+                        Content::Picture(it) => pictures.push(it.clone()),
+                        Content::Link { .. } | Content::Unsupported(_) => {}
+                    }
+                }
+                Some((text, pictures))
+            }
             _ => None,
         }
     }
@@ -331,7 +341,7 @@ impl AgentChat {
     }
 
     /// The prompt that was refused before the user signed in, to be written again.
-    pub fn take_unsent(&mut self) -> Option<String> {
+    pub fn take_unsent(&mut self) -> Option<(String, Vec<Picture>)> {
         self.unsent.take()
     }
 }

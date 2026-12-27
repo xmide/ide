@@ -51,6 +51,7 @@
 //! - `--same-id`: gives each session the same id.
 //! - `--no-close`: does not know `session/close`.
 //! - `--stay`: goes on when its input is closed. Without this it exits with code 0.
+//! - `--pictures`: takes pictures in a prompt.
 //! - `--child=<address>`: starts a process that connects to this address and stays until that is
 //!   closed.
 //! - `--keep-output`: that process holds the output of the agent open.
@@ -393,6 +394,7 @@ impl Agent {
         let answer = json!({
             "protocolVersion": version.parse::<u64>().expect("a number"),
             "agentCapabilities": {"loadSession": loads, "mcpCapabilities": mcp,
+                "promptCapabilities": {"image": self.told("--pictures")},
                 "sessionCapabilities": can, "auth": auth},
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "0.1"},
             "authMethods": [

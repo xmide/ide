@@ -13,43 +13,110 @@ use std::sync::Arc;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use gpui::RenderImage;
+use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+
+/// Those that are drawn.
+const KINDS: [ImageFormat; 4] = [
+    ImageFormat::Png,
+    ImageFormat::Jpeg,
+    ImageFormat::Gif,
+    ImageFormat::WebP,
+];
 
 /// How many pixels a side it may have, and in all: the screenshot of a screen of 6016 by 3384
 /// has 20 million.
 const MAX_SIDE: u32 = 16_384;
 const MAX_PIXELS: u64 = 32_000_000;
 
+/// How large one of the user's is sent at most, in pixels a side and in bytes. Larger ones are
+/// made smaller by who runs the model, or refused, the more so when there are many in a chat.
+pub(crate) const SENT_SIDE: u32 = 2000;
+const SENT_BYTES: usize = 3_750_000;
+
 const BROKEN: &str = "it is broken";
 
 /// Its width and height as it is seen, in pixels, or why it is not shown.
 pub(crate) fn size_of(base64: &str) -> Result<[u32; 2], String> {
-    guarded(|| Ok(open(&bytes_of(base64)?)?.2))
+    guarded(|| Ok(open(&bytes_of(base64)?, &KINDS)?.2))
 }
 
 /// The picture, no larger than `most`: only what is drawn is kept.
 pub(crate) fn decode(base64: &str, most: [u32; 2]) -> Result<Arc<RenderImage>, String> {
     guarded(|| {
-        let bytes = bytes_of(base64)?;
-        let (decoder, turned, size) = open(&bytes)?;
-        let is_on_its_side = decoder.dimensions() != (size[0], size[1]);
-        let most = if is_on_its_side {
-            [most[1], most[0]]
-        } else {
-            most
-        };
-        let mut pixels = DynamicImage::from_decoder(decoder).map_err(|_| BROKEN)?;
-        // Before there is a copy of it in any other way.
-        if pixels.width() > most[0] || pixels.height() > most[1] {
-            pixels = pixels.thumbnail(most[0], most[1]);
-        }
-        pixels.apply_orientation(turned);
+        let (pixels, _) = pixels_of(&bytes_of(base64)?, &KINDS, most)?;
         let mut pixels = pixels.into_rgba8();
         // GPUI wants blue first.
         pixels.pixels_mut().for_each(|it| it.0.swap(0, 2));
         Ok(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
     })
+}
+
+/// One of the user's as it is sent, in base64, and whether it was made smaller. It is always
+/// written anew, with what is seen of it and nothing else: a photo says where it was taken, with
+/// what and when. A photo is a JPEG again, and so is what is too large as a PNG.
+pub(crate) fn to_send(bytes: &[u8]) -> Result<(String, bool), String> {
+    guarded(|| {
+        // What some programs copy.
+        let kinds = [&KINDS[..], &[ImageFormat::Tiff]].concat();
+        let (pixels, size) = pixels_of(bytes, &kinds, [SENT_SIDE; 2])?;
+        let mut written = Vec::new();
+        let is_photo = image::guess_format(bytes).ok() == Some(ImageFormat::Jpeg);
+        if !is_photo {
+            let eight_bits = match pixels.color().has_alpha() {
+                true => {
+                    let mut pixels = pixels.to_rgba8();
+                    // Where nothing is seen there can be what was cut out.
+                    let unseen = pixels.pixels_mut().filter(|it| it.0[3] == 0);
+                    unseen.for_each(|it| it.0 = [0; 4]);
+                    DynamicImage::from(pixels)
+                }
+                false => pixels.to_rgb8().into(),
+            };
+            let png = eight_bits.write_to(&mut Cursor::new(&mut written), ImageFormat::Png);
+            png.map_err(|_| BROKEN)?;
+        }
+        if is_photo || written.len() > SENT_BYTES {
+            written.clear();
+            // On white, as it would have been seen in most places.
+            let mut pixels = pixels.into_rgba8();
+            for pixel in pixels.pixels_mut() {
+                let alpha = u32::from(pixel.0[3]);
+                let on_white = |it: u8| ((u32::from(it) * alpha + 255 * (255 - alpha)) / 255) as u8;
+                pixel.0 = pixel.0.map(on_white);
+            }
+            let pixels = DynamicImage::from(pixels).into_rgb8();
+            let jpeg = JpegEncoder::new_with_quality(&mut written, 85).encode_image(&pixels);
+            jpeg.map_err(|_| BROKEN)?;
+        }
+        if written.len() > SENT_BYTES {
+            return Err("it is too large".into());
+        }
+        let is_smaller = size.iter().any(|it| *it > SENT_SIDE);
+        Ok((BASE64_STANDARD.encode(written), is_smaller))
+    })
+}
+
+/// Decodes it, no larger than `most`, as it is to be seen. With the size it has.
+fn pixels_of(
+    bytes: &[u8],
+    kinds: &[ImageFormat],
+    most: [u32; 2],
+) -> Result<(DynamicImage, [u32; 2]), String> {
+    let (decoder, turned, size) = open(bytes, kinds)?;
+    let is_on_its_side = decoder.dimensions() != (size[0], size[1]);
+    let most = match is_on_its_side {
+        true => [most[1], most[0]],
+        false => most,
+    };
+    let mut pixels = DynamicImage::from_decoder(decoder).map_err(|_| BROKEN)?;
+    // Before there is a copy of it in any other way.
+    if pixels.width() > most[0] || pixels.height() > most[1] {
+        pixels = pixels.thumbnail(most[0], most[1]);
+    }
+    pixels.apply_orientation(turned);
+    Ok((pixels, size))
 }
 
 /// A decoder that panics would end the application: on another thread nothing stops that.
@@ -62,16 +129,15 @@ fn bytes_of(base64: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Reads the head: what decodes the rest, how that is to be turned, and its size after that.
-fn open(bytes: &[u8]) -> Result<(impl ImageDecoder, Orientation, [u32; 2]), String> {
+fn open<'a>(
+    bytes: &'a [u8],
+    kinds: &[ImageFormat],
+) -> Result<(impl ImageDecoder + use<'a>, Orientation, [u32; 2]), String> {
     #[cfg(test)]
     assert!(bytes != b"panics");
-    let format = match image::guess_format(bytes) {
-        Ok(ImageFormat::Png) => ImageFormat::Png,
-        Ok(ImageFormat::Jpeg) => ImageFormat::Jpeg,
-        Ok(ImageFormat::Gif) => ImageFormat::Gif,
-        Ok(ImageFormat::WebP) => ImageFormat::WebP,
-        _ => return Err("it is not a PNG, JPEG, GIF or WebP".into()),
-    };
+    let format = image::guess_format(bytes).ok();
+    let format = format.filter(|it| kinds.contains(it));
+    let format = format.ok_or("it is not a PNG, JPEG, GIF or WebP")?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     // What the largest needs, with 16 bits for each of four channels, and not the 512 MB of the
     // library: a colour profile, or a frame larger than its GIF, can be thousands of times what
@@ -214,5 +280,94 @@ pub(crate) mod tests {
         assert_eq!(size_of(&jpeg), Ok([100, 400]));
         assert_eq!(pixels_of(&decode(&jpeg, [200, 200]).unwrap()), [50, 200]);
         assert_eq!(pixels_of(&decode(&jpeg, [900, 20]).unwrap()), [5, 20]);
+    }
+
+    fn sent(bytes: &[u8]) -> (Vec<u8>, bool) {
+        let (data, is_smaller) = to_send(bytes).unwrap();
+        (BASE64_STANDARD.decode(data).unwrap(), is_smaller)
+    }
+
+    fn has(bytes: &[u8], what: &[u8]) -> bool {
+        bytes.windows(what.len()).any(|it| it == what)
+    }
+
+    #[test]
+    fn what_is_sent_has_nothing_that_is_not_seen() {
+        let jpeg = BASE64_STANDARD.decode(encoded([400, 100], ImageFormat::Jpeg));
+        let jpeg = jpeg.unwrap();
+        // It was held upright, and says so where it says more.
+        let more = [
+            &b"\xff\xe1\x00\x2cExif\0\0II*\0\x08\0\0\0"[..],
+            b"\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0at home..\0",
+        ];
+        let photo = [&jpeg[..2], &more.concat(), &jpeg[2..]].concat();
+        assert!(has(&photo, b"at home"));
+        let (written, is_smaller) = sent(&photo);
+        assert!(!has(&written, b"Exif") && !has(&written, b"at home"));
+        assert_eq!(image::guess_format(&written).unwrap(), ImageFormat::Jpeg);
+        let again = BASE64_STANDARD.encode(&written);
+        assert_eq!((size_of(&again), is_smaller), (Ok([100, 400]), false));
+
+        // What is after a PNG goes too.
+        let png = BASE64_STANDARD.decode(encoded([40, 20], ImageFormat::Png));
+        let (written, _) = sent(&[&png.unwrap()[..], b"at home"].concat());
+        assert_eq!(image::guess_format(&written).unwrap(), ImageFormat::Png);
+        assert!(!has(&written, b"at home"));
+
+        // Nor what is under a pixel that is not seen.
+        let cut_out = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([7, 8, 9, 255 * x as u8]));
+        let mut png = Cursor::new(Vec::new());
+        cut_out.write_to(&mut png, ImageFormat::Png).unwrap();
+        let (written, _) = sent(png.get_ref());
+        let written = image::load_from_memory(&written).unwrap().into_rgba8();
+        assert_eq!(written.into_raw(), [0, 0, 0, 0, 7, 8, 9, 255]);
+    }
+
+    #[test]
+    fn what_is_sent_is_not_too_large() {
+        let png = |size| {
+            BASE64_STANDARD
+                .decode(encoded(size, ImageFormat::Png))
+                .unwrap()
+        };
+        let size = |it: &[u8]| size_of(&BASE64_STANDARD.encode(it)).unwrap();
+        let (written, is_smaller) = sent(&png([4000, 1000]));
+        assert_eq!((size(&written), is_smaller), ([2000, 500], true));
+        assert_eq!(image::guess_format(&written).unwrap(), ImageFormat::Png);
+        let (written, is_smaller) = sent(&png([2000, 10]));
+        assert_eq!((size(&written), is_smaller), ([2000, 10], false));
+
+        // As a PNG it would be some 7 MB. What is not there is white.
+        let mut random = 7u32;
+        let noise = image::RgbaImage::from_fn(1500, 1500, |x, _| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let [_, red, green, blue] = random.to_le_bytes();
+            image::Rgba([red, green, blue, if x < 100 { 0 } else { 255 }])
+        });
+        let mut bytes = Cursor::new(Vec::new());
+        noise.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        assert!(bytes.get_ref().len() > SENT_BYTES);
+        let (written, _) = sent(bytes.get_ref());
+        assert!(written.len() <= SENT_BYTES, "{}", written.len());
+        let written = image::load_from_memory_with_format(&written, ImageFormat::Jpeg);
+        let first = written.unwrap().into_rgb8().get_pixel(0, 0).0;
+        assert!(first.iter().all(|it| *it > 250), "{first:?}");
+    }
+
+    #[test]
+    fn what_the_user_gives_has_the_same_limits_and_can_be_a_tiff() {
+        let tiff = BASE64_STANDARD.decode(encoded([40, 20], ImageFormat::Tiff));
+        let tiff = tiff.unwrap();
+        let (written, _) = sent(&tiff);
+        assert_eq!(image::guess_format(&written).unwrap(), ImageFormat::Png);
+        assert!(
+            size_of(&BASE64_STANDARD.encode(&tiff)).is_err(),
+            "of an agent"
+        );
+        let refused = |bytes: &[u8]| to_send(bytes).unwrap_err();
+        let huge = BASE64_STANDARD.decode(head_of([50_000, 50_000])).unwrap();
+        assert!(refused(&huge).contains("too many"));
+        assert_eq!(refused(b"<svg/>"), "it is not a PNG, JPEG, GIF or WebP");
+        assert_eq!(refused(b"panics"), BROKEN);
     }
 }

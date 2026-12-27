@@ -28,8 +28,8 @@ use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
     AUTH_REQUIRED, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Content, Elicitation,
     ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, OptionId, Options,
-    Permission, PermissionId, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall,
-    ToolContent, Usage,
+    Permission, PermissionId, Picture, Session, SessionKey, SessionState, Sessions, StopReason,
+    ToolCall, ToolContent, Usage,
 };
 use xm_markdown::harmless;
 
@@ -197,7 +197,7 @@ pub(crate) struct AgentChat {
     leaving: Vec<Running>,
     last_number: u64,
     /// See [`Self::take_unsent`].
-    pub(crate) unsent: Option<String>,
+    pub(crate) unsent: Option<(String, Vec<Picture>)>,
     /// Whether the user is asked something before what waited for the agent is sent
     /// (`agent_waiting.rs`).
     pub(crate) is_message_asked: bool,
@@ -248,6 +248,12 @@ impl Chat {
     /// What the agent does for a prompt that starts with `/`, while there is a session.
     pub fn commands(&self) -> Option<&AgentCommands> {
         self.going().map(Session::commands)
+    }
+
+    /// Whether the agent takes pictures, once it said what it takes.
+    pub fn takes_pictures(&self) -> Option<bool> {
+        let details = self.running.as_ref()?.sessions.agent().details()?;
+        Some(details.supports("promptCapabilities.image"))
     }
 
     /// How full the context of the session is and what it cost, while there is one.

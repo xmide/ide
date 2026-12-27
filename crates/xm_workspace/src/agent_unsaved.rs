@@ -16,12 +16,14 @@ use gpui::{
     App, AsyncApp, Context, Div, EntityId, Focusable, SharedString, Task, WeakEntity, Window, div,
     prelude::*, px,
 };
+use xm_agents::Content;
 use xm_markdown::harmless;
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::agent_chat::{Chat, ChatState};
 use crate::agent_files::links_to;
+use crate::agent_prompt_pictures::Attached;
 use crate::disk_changes::Differs;
 use crate::folder_window::workspaces;
 use crate::go_to_file::check_box;
@@ -174,28 +176,39 @@ impl AgentsPanel {
         // What waits goes first: nothing in the box is sent while something does.
         let is_waiting = self.waiting.message.is_some();
         let offered = self.offered_files(cx);
-        let (text, names) = if let Some(message) = &mut self.waiting.message {
+        let (text, names, pictures) = if let Some(message) = &mut self.waiting.message {
             message.files.follow(message.text.clone(), offered);
-            (message.text.clone(), message.files.names.clone())
+            let names = message.files.names.clone();
+            (message.text.clone(), names, message.pictures.clone())
         } else {
             // Those that are shown with it.
             self.follow_files(cx);
             let text = self.prompt.read(cx).buffer().text();
-            (text, self.files.names.clone())
+            // One that is being read would be left behind.
+            if self.attached.is_reading() {
+                return;
+            }
+            (text, self.files.names.clone(), self.attached.made.clone())
         };
         let Some((number, folder)) = self.chat_ready(cx) else {
             return;
         };
-        if text.trim().is_empty() || self.unsaved.busy.is_some_and(|it| it.0 == number) {
+        let is_empty = text.trim().is_empty() && pictures.is_empty();
+        if is_empty || self.unsaved.busy.is_some_and(|it| it.0 == number) {
             return;
         }
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        if let Some(why) = self.takes_no_pictures(cx).filter(|_| !pictures.is_empty()) {
+            let why = format!("Not sent: {why}. Remove them to send.");
+            return self.is_not_sent(number, why, cx);
+        }
         let on_disk = workspace.read(cx).files.clone();
         self.unsaved.prompts += 1;
         let its = (number, self.unsaved.prompts);
         (self.unsaved.busy, self.unsaved.not_sent) = (Some(its), None);
+        self.attached.problem = None;
         self.unsaved.is_long = false;
         self.unsaved.waiting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LONG).await;
@@ -236,15 +249,22 @@ impl AgentsPanel {
                 if !this.done_looking(its) {
                     return;
                 }
-                let links = match links {
+                let mut others = match links {
                     Ok(links) => links,
                     Err(why) => return this.is_not_sent(number, why, cx),
                 };
+                // One that was removed since the user sent it does not go.
+                let still = |it: &Attached| is_waiting || this.attached.has(it);
+                let pictures = pictures.into_iter().filter(still);
+                others.extend(pictures.map(|it| Content::Picture(it.picture)));
+                if text.trim().is_empty() && others.is_empty() {
+                    return;
+                }
                 // It may have been left meanwhile, for another.
                 if this.chat_ready(cx).is_some_and(|(it, _)| it == number) {
                     match is_waiting {
-                        true => this.send_waiting(links, cx),
-                        false => this.send_text(text, links, cx),
+                        true => this.send_waiting(others, cx),
+                        false => this.send_text(text, others, cx),
                     }
                 }
             });

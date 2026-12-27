@@ -23,6 +23,7 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::agent_chat::{Chat, ChatState};
 use crate::agent_files::PromptFiles;
+use crate::agent_prompt_pictures::{Attached, in_words, with_text};
 use crate::agents_panel::AgentsPanel;
 use crate::shown_folder::shortened;
 
@@ -42,6 +43,7 @@ pub(crate) struct Message {
     /// What is seen of it: it can be very long, and is drawn often.
     shown: SharedString,
     pub(crate) files: PromptFiles,
+    pub(crate) pictures: Vec<Attached>,
 }
 
 #[derive(Default)]
@@ -69,7 +71,8 @@ impl AgentsPanel {
         let now = cx.background_executor().now();
         // Enter may have been for what the agent did until now.
         let is_new = |it: Instant| now.duration_since(it) < NOT_YET;
-        if self.waiting.is_sending || self.waiting.came_back.is_some_and(is_new) {
+        let is_early = self.waiting.is_sending || self.attached.is_reading();
+        if is_early || self.waiting.came_back.is_some_and(is_new) {
             return;
         }
         let state = self.chat.read(cx).chat().map(Chat::state);
@@ -95,7 +98,7 @@ impl AgentsPanel {
         let Some(chat) = self.chat.read(cx).chat().map(|it| it.number) else {
             return;
         };
-        if text.trim().is_empty() {
+        if self.has_nothing_to_send(cx) {
             return;
         }
         cx.notify();
@@ -106,7 +109,9 @@ impl AgentsPanel {
                 self.unsaved.not_sent = Some((chat, why.into()));
                 return;
             }
-            text = format!("{}\n\n{text}", before.text);
+            let is_one_empty = before.text.is_empty() || text.trim().is_empty();
+            let joint = if is_one_empty { "" } else { "\n\n" };
+            text = format!("{}{joint}{text}", before.text);
             named.clone_from(&before.files.names);
         }
         let mut files = PromptFiles::default();
@@ -115,11 +120,15 @@ impl AgentsPanel {
         named.retain(|it| !files.names.contains(it));
         files.names.append(&mut named);
         let shown = shortened(&harmless(&text), SHOWN).into();
+        let before = self.waiting.message.take();
+        let mut pictures = before.map(|it| it.pictures).unwrap_or_default();
+        pictures.append(&mut self.attached.take());
         self.waiting.message = Some(Message {
             chat,
             text,
             shown,
             files,
+            pictures,
         });
         // Asked again, or looked at again, with all of it.
         self.forget_looking();
@@ -167,14 +176,13 @@ impl AgentsPanel {
         self.tell_asked(cx);
     }
 
-    /// Sends what waits, with links to the files that go with it.
-    pub(crate) fn send_waiting(&mut self, links: Vec<Content>, cx: &mut Context<Self>) {
+    /// Sends what waits, with the files and pictures that go with it.
+    pub(crate) fn send_waiting(&mut self, others: Vec<Content>, cx: &mut Context<Self>) {
         // Taken, so that nothing else is done with it.
         let Some(message) = self.waiting.message.take() else {
             return;
         };
-        let content = std::iter::once(Content::Text(message.text.clone())).chain(links);
-        let content = content.collect();
+        let content = with_text(&message.text, others);
         let sending = self.chat.update(cx, |chat, cx| chat.send(content, cx));
         cx.spawn(async move |this, cx| {
             if !sending.await {
@@ -190,13 +198,17 @@ impl AgentsPanel {
     /// Writes what waits in the box again, before what is there, and says why if it is not the
     /// user who wants that.
     pub(crate) fn put_back(&mut self, why: Option<String>, cx: &mut Context<Self>) {
-        let Some(message) = self.waiting.message.take() else {
+        let Some(mut message) = self.waiting.message.take() else {
             return;
         };
+        self.attached.put_back(message.pictures.drain(..));
         self.waiting.came_back = Some(cx.background_executor().now());
         self.forget_looking();
         self.unsaved.not_sent = why.map(|it| (message.chat, it));
         self.prompt.update(cx, |prompt, cx| {
+            if message.text.is_empty() {
+                return;
+            }
             if prompt.buffer().is_empty() {
                 // The cursor is at its end.
                 return prompt.replace_selection(&message.text, cx);
@@ -300,7 +312,11 @@ impl AgentsPanel {
             .border_dashed()
             .border_color(colors.border)
             .child(head)
-            .child(text);
+            .children((!message.shown.is_empty()).then_some(text))
+            .children(in_words(message.pictures.len()).map(|it| {
+                let line = div().debug_selector(|| "agent-waiting-pictures".into());
+                line.text_color(colors.text_muted).child(it)
+            }));
         Some(div().flex_none().px_3().pt_2().child(message))
     }
 }

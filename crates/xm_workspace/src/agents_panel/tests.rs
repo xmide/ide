@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod account;
+mod attached;
 mod changes;
 mod children;
 mod commands;
