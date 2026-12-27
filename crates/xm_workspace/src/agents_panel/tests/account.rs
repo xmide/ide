@@ -658,7 +658,7 @@ fn a_chat_that_the_agent_signed_in_is_not_to_be_started_again_for_a_login_progra
 
 #[gpui::test]
 fn a_try_that_comes_to_nothing_says_nothing_on_the_screen(cx: &mut TestAppContext) {
-    let (mut room, _) = open_signed_out("nothing", &["--authenticate=wait"], cx);
+    let (mut room, _) = open_signed_out("account-nothing", &["--authenticate=wait"], cx);
     room.until(ChatState::Over);
     assert_eq!(on_screen(&mut room), SignedIn::No);
     // They signed in in another window.

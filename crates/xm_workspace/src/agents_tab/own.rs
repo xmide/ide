@@ -145,7 +145,6 @@ impl AgentsTab {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::fs;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use xm_project::KeptOwnAgents;
@@ -153,7 +152,7 @@ mod tests {
     use super::super::tests::{chosen, click, open, refused, write};
     use super::*;
     use crate::agent_launch::Part;
-    use crate::agents::tests::{agent, machine, wait_for_the_look, write_program};
+    use crate::agents::tests::{agent, machine, remove_machine, wait_for_the_look, write_program};
 
     fn names(tab: &Entity<AgentsTab>, cx: &mut VisualTestContext) -> Vec<String> {
         tab.read_with(cx, |tab, cx| {
@@ -179,7 +178,7 @@ mod tests {
             state.base_handle.offset().y
         });
         assert!(last < px(-1000.0), "{last}");
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -245,7 +244,7 @@ mod tests {
         cx.run_until_parked();
         tab.read_with(cx, |tab, _| assert_eq!(tab.chosen, None));
         assert_eq!(kept.all(), []);
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -271,6 +270,6 @@ mod tests {
         assert!(cx.debug_bounds("agent-unusable").is_some());
         click("agents-row-acme-one", cx);
         assert_eq!(chosen(&tab, cx), "one");
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 }

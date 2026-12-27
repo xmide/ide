@@ -906,7 +906,9 @@ pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 
     use super::*;
-    use crate::agents::tests::{agent, agents_of, key, machine, wait_for_the_look, write_program};
+    use crate::agents::tests::{
+        agent, agents_of, key, machine, remove_machine, wait_for_the_look, write_program,
+    };
     use crate::tests::open_workspace;
     use crate::{OpenAgents, SessionStore};
 
@@ -1025,7 +1027,7 @@ pub(crate) mod tests {
         wait_for_the_look(&agents, cx);
         let rows = tab.read_with(cx, |tab, cx| tab.rows(cx));
         assert_eq!(rows[0], Row::Heading("Installed", 1));
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -1046,7 +1048,7 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(agents.read_with(cx, |it, _| it.installing.is_empty()));
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -1128,7 +1130,7 @@ pub(crate) mod tests {
         assert_eq!(kept(&tab, "one", cx), AgentOptions::default());
         let files = fs::read_dir(folder.join("sessions/agents")).unwrap();
         assert_eq!(files.count(), 0);
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -1161,7 +1163,7 @@ pub(crate) mod tests {
             }
             assert_eq!(chosen(&tab, cx), last);
         }
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -1200,7 +1202,7 @@ pub(crate) mod tests {
         assert_eq!(kept(&tab, "one", cx), both);
         click("agent-forget-others", cx);
         assert_eq!(kept(&tab, "one", cx), AgentOptions::default());
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -1223,6 +1225,6 @@ pub(crate) mod tests {
         assert_eq!(kept(&tab, "one", cx), AgentOptions::default());
         assert!(cx.debug_bounds("agent-field-Command").is_some());
         assert_eq!(store.read("acme", "one"), Ok(AgentOptions::default()));
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 }

@@ -514,7 +514,8 @@ mod tests {
 
     use super::*;
     use crate::agents::tests::{
-        agent, agents_of, key, machine, times_asked, wait_for_the_look, write_program,
+        agent, agents_of, key, machine, remove_machine, times_asked, wait_for_the_look,
+        write_program,
     };
     use crate::{DeclaredAdapter, SessionStore};
 
@@ -627,7 +628,7 @@ mod tests {
             assert_eq!(why("absent"), "absent is not found");
             assert_eq!(it.own_interface(&key("acme", "x")), Err(NoLaunch::Gone));
         });
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[test]
@@ -913,7 +914,7 @@ mod tests {
         agents.update(cx, |it, cx| it.look_again(cx));
         wait_for_the_look(&agents, cx);
         assert!(matches!(launch(cx), Err(NoLaunch::Options(_))));
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -966,7 +967,7 @@ mod tests {
         let spec = launch(cx).unwrap();
         assert_eq!(spec.program, folder.join("mine").display().to_string());
         assert_eq!(spec.args, ["--mine"]);
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -994,6 +995,6 @@ mod tests {
             assert_eq!(command.path(), Some(&*mine));
             assert_eq!(command.version(), Some("2.0.0"));
         });
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 }

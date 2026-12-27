@@ -1696,6 +1696,7 @@ pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
 impl TestFolder {
     pub(crate) fn new(name: &str, files: &[&str]) -> Self {
         let folder = std::env::temp_dir().join(format!("xmide-{name}-{}", std::process::id()));
+        assert_no_other_has(&folder);
         for file in files {
             let path = folder.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1709,6 +1710,17 @@ impl Drop for TestFolder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Of two tests with one folder, the first that ends removes that of the other.
+pub(crate) fn assert_no_other_has(folder: &std::path::Path) {
+    static HAD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut had = HAD.lock().unwrap_or_else(|it| it.into_inner());
+    assert!(
+        !had.iter().any(|it| it == folder),
+        "another test has {folder:?}"
+    );
+    had.push(folder.to_owned());
 }
 
 /// The Explorer of a workspace, once the window has drawn it.
@@ -2521,9 +2533,9 @@ fn tabs_that_come_back(folder: &std::path::Path, cx: &mut TestAppContext) -> (Ve
 #[gpui::test]
 fn the_tabs_with_changes_come_back_after_quitting_or_closing_the_window(cx: &mut TestAppContext) {
     for quits in [true, false] {
-        let sessions = TestFolder::new("quit-sessions", &[]);
+        let sessions = TestFolder::new(&format!("quit-sessions-{quits}"), &[]);
         let names = ["a.txt", "b.txt", "c.txt", "d.txt"];
-        let folder = TestFolder::new("quit-tabs", &names);
+        let folder = TestFolder::new(&format!("quit-tabs-{quits}"), &names);
         let root = folder.0.canonicalize().unwrap();
         cx.update(|cx| cx.set_global(SessionStore(sessions.0.clone())));
         let (workspace, main) = open_new_window(cx);
@@ -3285,7 +3297,7 @@ fn new_files_go_in_the_folder_that_is_open_also_with_the_explorer_hidden(cx: &mu
 
 #[gpui::test]
 fn the_files_chosen_are_opened_with_or_without_a_folder(cx: &mut TestAppContext) {
-    let folder = TestFolder::new("open-files", &["a.txt", "b.txt", "in/c.txt"]);
+    let folder = TestFolder::new("files-chosen", &["a.txt", "b.txt", "in/c.txt"]);
     let (workspace, cx) = open_new_window(cx);
     let open = |names: &[&str], cx: &mut gpui::VisualTestContext| {
         let paths: Vec<_> = names.iter().map(|name| folder.0.join(name)).collect();
@@ -8287,7 +8299,7 @@ fn a_language_server_is_told_its_settings_and_answered_when_it_asks(cx: &mut Tes
     use serde_json::json;
 
     let settings = json!({"cards": {"size": 3}, "other": true});
-    let (answers, told) = settings_log("settings", Some(settings.clone()), 2, cx);
+    let (answers, told) = settings_log("settings-asked", Some(settings.clone()), 2, cx);
     let answer = json!([3, {"size": 3}, null, settings]);
     let answer = json!({"answered": answer, "offered": true});
     assert_eq!(answers, [answer.clone(), answer]);

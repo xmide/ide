@@ -448,7 +448,8 @@ mod tests {
     use xm_agents::{AgentSpec, SignedIn};
 
     use super::super::tests::{
-        agent, agents_of, key, machine, times_asked, wait_for_the_look, write_program,
+        agent, agents_of, key, machine, remove_machine, times_asked, wait_for_the_look,
+        write_program,
     };
     use super::*;
     use crate::NoLaunch;
@@ -597,7 +598,7 @@ mod tests {
         let spec = launch(&agents, &copy, cx).unwrap();
         assert_eq!(spec.program, folder.join("two").to_str().unwrap());
         assert_eq!(spec.env.len(), 1);
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -680,7 +681,7 @@ mod tests {
         agents.update(cx, |it, cx| it.remove_own(&wrong, cx).unwrap());
         assert_eq!(own_files(&folder), Vec::<PathBuf>::new());
         assert!(!was_run());
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -744,7 +745,7 @@ mod tests {
         wait_for_the_look(&agents, cx);
         assert_eq!(unusable(cx), []);
         assert!(!folder.join("run").exists());
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -806,7 +807,7 @@ mod tests {
             let its = it.icon(&copy).unwrap();
             assert!(std::sync::Arc::ptr_eq(&its.light, &image));
         });
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -865,6 +866,6 @@ mod tests {
             assert_eq!(it.agent(&key("other.agents", "two")).unwrap().name, "two");
         });
         wait_for_the_look(&agents, cx);
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 }

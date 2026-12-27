@@ -363,7 +363,9 @@ mod tests {
 
     use super::*;
     use crate::agent_trust::stop_trusting;
-    use crate::agents::tests::{agent, agents_of, key, machine, wait_for_the_look, write_program};
+    use crate::agents::tests::{
+        agent, agents_of, key, machine, remove_machine, wait_for_the_look, write_program,
+    };
     use crate::agents_panel::AgentsPanel;
     use crate::agents_tab::tests::write;
     use crate::tests::{open_new_window, open_workspace, told, wait_until};
@@ -626,7 +628,7 @@ mod tests {
         assert_eq!(room.started().len(), 2);
         room.answer("ssh-yes");
         room.until_started(3);
-        fs::remove_dir_all(&room.folder).unwrap();
+        remove_machine(&room.folder);
     }
 
     #[gpui::test]
@@ -682,7 +684,7 @@ mod tests {
         room.cx.run_until_parked();
         assert_eq!(room.titles().len(), 1);
         room.workspace.update(room.cx, |it, _| it.machine = None);
-        fs::remove_dir_all(&room.folder).unwrap();
+        remove_machine(&room.folder);
     }
 
     #[gpui::test]
@@ -705,7 +707,7 @@ mod tests {
         wait_until(&room.workspace, "the news", room.cx, &|cx| {
             told(cx).concat().contains("No agent that can be opened")
         });
-        fs::remove_dir_all(&room.folder).unwrap();
+        remove_machine(&room.folder);
     }
 
     #[gpui::test]
@@ -736,7 +738,7 @@ mod tests {
             }
         }
         assert!(not_opened > 0 && stopped > 0, "{not_opened}, {stopped}");
-        fs::remove_dir_all(&room.folder).unwrap();
+        remove_machine(&room.folder);
     }
 
     #[gpui::test]
@@ -780,7 +782,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        fs::remove_dir_all(&room.folder).unwrap();
+        remove_machine(&room.folder);
     }
 
     #[gpui::test]
@@ -807,7 +809,7 @@ mod tests {
             text.is_some_and(|it| it.contains("hello from mine")) || !told(cx).is_empty()
         });
         assert_eq!(told(room.cx), [""; 0]);
-        fs::remove_dir_all(&room.folder).unwrap();
+        remove_machine(&room.folder);
     }
 
     #[gpui::test]
@@ -830,7 +832,7 @@ mod tests {
         });
         room.cx = other_cx;
         assert!(room.cx.update(|_, cx| cx.active_window()) == Some(main));
-        fs::remove_dir_all(&room.folder).unwrap();
+        remove_machine(&room.folder);
     }
 
     #[gpui::test]
@@ -863,6 +865,6 @@ mod tests {
         wait_for_the_look(&agents, cx);
         let path = folder.join("two-ui").display().to_string();
         assert_eq!(shown(cx), path);
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 }

@@ -149,7 +149,7 @@ fn a_click_is_not_taken_by_an_agent_that_came_under_the_pointer(cx: &mut TestApp
     fs::remove_file(machine.join("wait")).unwrap();
     wait_for_the_look(&agents, room.cx);
     assert_eq!(room.listed(), ["early", "one", "two"]);
-    let _ = fs::remove_dir_all(machine);
+    remove_machine(&machine);
 }
 
 #[gpui::test]
@@ -209,7 +209,7 @@ fn the_agents_are_there_before_their_versions(cx: &mut TestAppContext) {
     for id in ["fast", "later", "slow"] {
         assert_eq!(version(id, room.cx).as_deref(), Some("1.0.0"));
     }
-    let _ = fs::remove_dir_all(machine);
+    remove_machine(&machine);
 }
 
 #[test]
@@ -291,5 +291,5 @@ fn without_agents_it_says_where_they_come_from_once_that_is_known(cx: &mut TestA
     wait_for_the_look(&agents, &mut dock);
     assert_eq!(room.listed().len(), 1);
     assert!(!is_nothing(&room, &dock));
-    let _ = fs::remove_dir_all(machine);
+    remove_machine(&machine);
 }

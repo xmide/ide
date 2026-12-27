@@ -1266,7 +1266,7 @@ mod tests {
 
     #[gpui::test]
     fn a_history_is_read_as_it_is_looked_at(cx: &mut TestAppContext) {
-        let (_folder, workspace, asked, cx) = open("history-tab", cx);
+        let (_folder, workspace, asked, cx) = open("commits-history", cx);
         holds(1, Some("one"), cx);
         let at = |id: &str| Some((id.to_owned(), true));
 

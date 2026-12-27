@@ -204,7 +204,7 @@ fn an_adapter_is_installed_in_a_terminal_after_a_yes_and_the_agent_is_ready(
         wait_until(&room.workspace, "it is offered", room.cx, &is_offered);
     }
     assert_eq!(ran().lines().count(), 3);
-    fs::remove_dir_all(&machine).unwrap();
+    remove_machine(&machine);
 }
 
 #[gpui::test]
@@ -330,7 +330,7 @@ fn a_shell_that_cannot_be_started_leaves_the_agent_to_be_tried_again(cx: &mut Te
     let titles = room.terminal(TerminalPanel::titles).unwrap();
     assert_eq!(titles, ["Installing The one"]);
     assert_eq!(room.terminal(TerminalPanel::ended), Some(None));
-    fs::remove_dir_all(&machine).unwrap();
+    remove_machine(&machine);
 }
 
 #[gpui::test]
@@ -352,5 +352,5 @@ fn the_command_of_a_duplicate_is_of_the_plugin_it_was_made_from(cx: &mut TestApp
     let (_, text) = room.asked_over().unwrap();
     assert!(text.contains("The plugin Acme gives this"), "{text}");
     assert!(text.contains("It is meant to get one-acp"), "{text}");
-    fs::remove_dir_all(&machine).unwrap();
+    remove_machine(&machine);
 }

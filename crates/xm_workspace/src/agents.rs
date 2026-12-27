@@ -617,6 +617,7 @@ impl Agents {
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use std::fs;
+    use std::io::ErrorKind;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -639,6 +640,7 @@ pub(crate) mod tests {
     /// not for ever, if the test ended before it took that away.
     pub(crate) fn machine(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("xm-ws-{name}-{}", std::process::id()));
+        crate::tests::assert_no_other_has(&folder);
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         let script = "cd \"${0%/*}\"; echo asked >> asked; PATH=$PWD; for it; do :; done; \
@@ -646,6 +648,39 @@ pub(crate) mod tests {
                       export PATH; eval \"$it\"";
         write_program(&folder.join("shell"), script);
         folder
+    }
+
+    /// Removes the folder of `machine`. Its shell may still write there, for a look that nobody
+    /// waits for any more, and a folder that is given a file meanwhile is not removed.
+    pub(crate) fn remove_machine(folder: &Path) {
+        let started = Instant::now();
+        while let Err(error) = fs::remove_dir_all(folder) {
+            if error.kind() == ErrorKind::NotFound {
+                return;
+            }
+            assert!(started.elapsed() < LONG, "{folder:?}: {error}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_folder_is_removed_also_while_its_shell_writes_there() {
+        let folder = machine("removed-while-written");
+        let shell = folder.clone();
+        let writing = std::thread::spawn(move || {
+            let mut written = 0;
+            // Ends once the folder is gone.
+            while fs::write(shell.join(written.to_string()), "").is_ok() && written < 20_000 {
+                written += 1;
+            }
+        });
+        let started = Instant::now();
+        while !folder.join("50").exists() {
+            assert!(started.elapsed() < LONG, "nothing was written");
+        }
+        remove_machine(&folder);
+        writing.join().unwrap();
+        assert!(!folder.exists());
     }
 
     pub(crate) fn agents_of(folder: &Path, cx: &mut TestAppContext) -> Entity<Agents> {
@@ -749,7 +784,7 @@ pub(crate) mod tests {
         // It is known: asked again, nothing is run.
         agents.update(cx, |it, cx| it.look(cx));
         assert!(!agents.read_with(cx, |it, _| it.is_looking()));
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -784,7 +819,7 @@ pub(crate) mod tests {
         wait_for_the_look(&agents, cx);
         assert_eq!(versions(&agents, &["one", "two"], cx), ["1.1.0", "2.0.0"]);
         assert_eq!(times_asked(&folder), 3);
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 
     #[gpui::test]
@@ -812,6 +847,6 @@ pub(crate) mod tests {
             let other = it.installed(&key("other", "one")).unwrap();
             assert_eq!(other.command.version(), Some("1.0.0"));
         });
-        fs::remove_dir_all(&folder).unwrap();
+        remove_machine(&folder);
     }
 }

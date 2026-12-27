@@ -12,7 +12,7 @@ use xm_project::{AgentOptions, RealFolder, TrustOfRun, TrustedFolders};
 
 use super::*;
 use crate::agent_chat::Chat;
-use crate::agents::tests::{agents_of, machine, times_asked};
+use crate::agents::tests::{agents_of, machine, remove_machine, times_asked};
 use crate::tests::{TestFolder, fake_agent, open_workspace, wait_until};
 use crate::{
     BottomPanelRegistry, DeclaredInterface, OutlinePanel, SecondarySidePanelRegistry, SessionStore,
@@ -503,7 +503,7 @@ fn an_agent_is_not_told_of_a_folder_that_is_not_trusted_once_it_is_ready(cx: &mu
 
 #[gpui::test]
 fn an_agent_that_does_not_answer_is_told_of_and_can_be_left(cx: &mut TestAppContext) {
-    let gate = TestFolder::new("agents-late", &["a"]);
+    let gate = TestFolder::new("agents-late-gate", &["a"]);
     let wait = format!("--wait={}", gate.0.join("go").display());
     let mut room = open("late", &[&wait], cx);
     room.trust();
@@ -1209,7 +1209,7 @@ fn an_agent_that_the_user_chose_and_is_not_there_is_said_with_no_way_to_get_it(
     room.cx.executor().advance_clock(Duration::from_millis(500));
     room.click("agent-acme-absent");
     assert_eq!(room.state(), None);
-    let _ = std::fs::remove_dir_all(machine);
+    remove_machine(&machine);
 }
 
 #[gpui::test]

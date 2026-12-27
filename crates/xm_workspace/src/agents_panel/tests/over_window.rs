@@ -533,5 +533,5 @@ fn the_window_of_a_dock_hears_that_an_enter_is_up(cx: &mut TestAppContext) {
     let_go_of_enter(&mut dock);
     dock.simulate_keystrokes("enter");
     room.until_printed("got");
-    std::fs::remove_dir_all(&machine).unwrap();
+    crate::agents::tests::remove_machine(&machine);
 }
