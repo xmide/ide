@@ -161,6 +161,7 @@ impl Editor {
             let edits = ranges.iter().map(|it| (it.start..it.end + len, &*text));
             self.replace_each(edits.collect(), cx);
         } else {
+            self.step_over_suggested(typed, cx);
             let past = |it: Selection| Selection::new(it.head() + len, it.head() + len);
             self.set_selections(self.selections.map(past), cx);
         }

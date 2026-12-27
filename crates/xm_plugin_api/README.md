@@ -2047,10 +2047,14 @@ fn suggest(request: SuggestionRequest) {
 - **Late answers.** The user writes on meanwhile. The offsets are always those of the text of the
   request: the IDE takes off what was typed since, and drops the suggestion if it does not begin
   that way.
-- **Ranges.** `start..end` is what `text` replaces. Only what is written at the cursor can be shown,
-  so the rest of it must be as it is there: `text` begins with what the range has before the
-  cursor and ends with what it has after it. A whole line again with something new at the cursor
-  is right; one that changes other text is dropped.
+- **Ranges.** `start..end` is what `text` replaces. Only what is written at the cursor, or after it
+  in its line, can be shown, so the rest must be as it is there: `text` begins with what the range
+  has before the cursor, has what the range has after it in the line, and ends with the lines
+  after that. The editor closes brackets by itself: with the cursor in `add(|)`, `a, b);` in place
+  of the `)` is right, and is shown around it. In place of nothing it is all written, and there
+  are two brackets then. One that changes other text is dropped, and so is one that has what is
+  there only inside other words, or in more than eight parts, or that writes only after a word of
+  the rest of the line, away from the cursor.
 - **What became of it.** `handle_suggestion_outcome(id, outcome)` says that it was `Shown`, that a
   part of it was accepted (`AcceptedPart`, with how many bytes of `text` are written, from its
   start), and once how it ended: `Accepted`, `Rejected` or `Gone`, which is nobody's opinion. One

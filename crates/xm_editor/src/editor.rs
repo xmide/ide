@@ -915,6 +915,21 @@ impl Editor {
             }
         }
         insets.values_mut().for_each(|of_line| of_line.sort());
+        // And the parts of the suggestion around what is after the cursor.
+        let others = self.other_parts();
+        let without = others.map(|(line, others)| {
+            let of_line: &mut Vec<_> = insets.entry(line).or_default();
+            let without = of_line.clone();
+            let others = others
+                .iter()
+                .map(|(column, part)| (*column, cells_of(part)));
+            of_line.extend(others);
+            of_line.sort();
+            (line, without)
+        });
+        if let Some(suggested) = &mut self.suggestion {
+            suggested.insets_without = without;
+        }
         let mut after = BTreeMap::new();
         for text in document
             .decorations
@@ -940,6 +955,16 @@ impl Editor {
         self.insets = insets;
         self.insets_version += 1;
         self.remake_rows();
+    }
+
+    /// The suggestion is not drawn, as it does not fit: its parts take no room in their line,
+    /// until it changes.
+    fn leave_out_suggested_insets(&mut self) {
+        let suggested = self.suggestion.as_mut();
+        if let Some((line, without)) = suggested.and_then(|it| it.insets_without.take()) {
+            self.insets.insert(line, without);
+            self.insets_changed.0.insert(line);
+        }
     }
 
     /// The texts put inside `line`, as the rows count them.
@@ -1102,6 +1127,10 @@ impl Editor {
     /// of their lines alone are worked out again, and the line at the top of the editor
     /// stays where it is, whatever happened to the rows above it.
     pub(crate) fn make_rows(&mut self, wrap_width: Option<usize>) -> WrapMap {
+        let mut suggested = self.draw_suggestion(wrap_width);
+        if suggested.is_none() {
+            self.leave_out_suggested_insets();
+        }
         let hidden = self.folds.hidden();
         // A field of one line is that line and nothing else.
         let above: &[usize] = match self.single_line {
@@ -1111,7 +1140,6 @@ impl Editor {
         let tab_size = self.options.tab_size;
         let (changed, any_changed) = std::mem::take(&mut self.insets_changed);
         let lines = self.buffer.line_count();
-        let mut suggested = self.draw_suggestion(wrap_width);
         let rows = match wrap_width {
             Some(width) => {
                 let key = Some((self.document_version, width, tab_size));
@@ -1120,8 +1148,9 @@ impl Editor {
                 // room for it.
                 let no_room = |line: usize, after: usize| {
                     let text = self.buffer.line_text(line).unwrap_or_default();
-                    let breaks = line_breaks_with(&text, width, tab_size, insets(line));
-                    cells_of_last_row(&text, &breaks, tab_size, insets(line)) + after > width
+                    let insets = self.insets_without_suggestion(line);
+                    let breaks = line_breaks_with(&text, width, tab_size, insets);
+                    cells_of_last_row(&text, &breaks, tab_size, insets) + after > width
                 };
                 // In the line of the suggestion, the room is that beside it.
                 let of_suggested = suggested.as_mut().and_then(|drawn| {
@@ -1306,7 +1335,10 @@ impl Editor {
         }
         // What is after the cursor is not in this row, if it is after the suggestion.
         let up_to_cursor = |offset: usize| match self.rest_of(line) {
-            Some(_) => offset.min(self.selection().head()),
+            Some(_) => {
+                let start = self.buffer.point_to_offset(Point::new(line, 0));
+                offset.min(start.unwrap_or(0) + self.rest_from(line).unwrap_or(0))
+            }
             None => offset,
         };
         if self.rows.rows_of(line) == 1 {
@@ -2180,7 +2212,7 @@ impl Render for Editor {
             .map(|(drawn, line)| {
                 let suggested = self.suggested_in(line);
                 // Nothing of a line that is folded away is drawn.
-                if is_hidden(line) || (plain && !decorated && !inlaid && suggested.is_none()) {
+                if is_hidden(line) || (plain && !decorated && !inlaid && suggested.is_empty()) {
                     return (drawn.clone(), Vec::new(), Vec::new());
                 }
                 let text = self.buffer.line_text(line).unwrap_or_default();
@@ -2286,7 +2318,7 @@ impl Render for Editor {
                     (at, inline.text.to_string(), style)
                 });
                 let mut insertions: Vec<_> = insertions.collect();
-                if let Some((column, suggested)) = suggested {
+                for (column, suggested) in suggested {
                     // Before what else is there: it goes on from the cursor.
                     let at = drawn_offset(&text, column, tab_size);
                     let first = insertions.partition_point(|(place, ..)| *place < at);
@@ -2310,7 +2342,8 @@ impl Render for Editor {
             .filter(|line| visible_lines.contains(line));
         let rest = line_of_rest.and_then(|line| {
             let (at, rest) = (line - first_line, self.rest_of(line)?);
-            let inline = usize::from(self.suggested_in(line).is_some());
+            let is_before = |(at, _): &(usize, &str)| Some(*at) == self.rest_from(line);
+            let inline = usize::from(self.suggested_in(line).iter().any(is_before));
             let (text, styled) = (&raw_lines[at], &mut styled_lines[at]);
             let drawn = rest.styled(text, styled, inline, suggested_style(&colors), tab_size);
             Some((rest, drawn))
@@ -2480,7 +2513,7 @@ impl Render for Editor {
                 let after = after.map(|(_, after)| LINE_TEXT_GAP + after.text.chars().count());
                 let after = char_width * after.sum::<usize>() as f32;
                 let has_rest = line_of_rest == Some(line);
-                let suggested = has_rest || self.suggested_in(line).is_some();
+                let suggested = has_rest || !self.suggested_in(line).is_empty();
                 if drawn.is_ascii() && !inlaid && !suggested {
                     return char_width * drawn.len() as f32 + after;
                 }
@@ -3178,23 +3211,26 @@ fn measure_line<'a>(
     let Some(drawn) = drawn else {
         return measured(text).with_insets(insets);
     };
-    let cursor = text.floor_char_boundary(drawn.column.min(text.len()));
+    let main = text.floor_char_boundary(drawn.column.min(text.len()));
+    let width = |part: &str| LineMeasure::new(part, char_width, options, window).width();
+    let (before, after): (Vec<_>, Vec<_>) = suggested_in(suggestion, line)
+        .into_iter()
+        .map(|(column, part)| (column.min(text.len()), width(part)))
+        .partition(|(column, _)| drawn.rest.is_none() || *column <= main);
     let rest = drawn.rest.as_ref().map(|rest| {
-        let after = insets.partition_point(|(column, _)| *column < cursor);
-        let after = insets.split_off(after).into_iter();
-        let after = after.map(|(column, width)| (rest.column(column), width));
-        measured(&rest.text).with_insets(after.collect())
+        let from = insets.partition_point(|(column, _)| *column < main);
+        let texts = insets.split_off(from).into_iter();
+        let texts = texts.map(|(column, width)| (rest.column(column), width));
+        let measure = measured(&rest.text).with_insets(texts.collect());
+        after.iter().fold(measure, |measure, (column, width)| {
+            measure.with_suggestion(rest.column(*column), *width)
+        })
     });
-    let own = if rest.is_some() {
-        &text[..cursor]
-    } else {
-        text
-    };
-    let mut measure = measured(own).with_insets(insets);
-    if let Some((_, suggested)) = suggested_in(suggestion, line) {
-        let width = LineMeasure::new(suggested, char_width, options, window).width();
-        measure = measure.with_suggestion(cursor, width);
-    }
+    let own = if rest.is_some() { &text[..main] } else { text };
+    let measure = measured(own).with_insets(insets);
+    let measure = before.iter().fold(measure, |measure, (column, width)| {
+        measure.with_suggestion(*column, *width)
+    });
     match rest {
         Some(rest) => measure.with_rest(rest),
         None => measure,

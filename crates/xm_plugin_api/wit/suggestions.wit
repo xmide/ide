@@ -43,9 +43,11 @@ interface suggestions {
     /// Bytes `start..end` of the text of the request, as UTF-8, replaced by `text`, of one or
     /// several lines with any line breaks: those of the file are written.
     ///
-    /// Only what is written at the cursor is shown. So the cursor must be in the range, or at
-    /// an end of it, and `text` must begin with what the range has before the cursor and end
-    /// with what it has after it. Any other is dropped.
+    /// Only what is written at the cursor, or after it in its line, is shown. So the cursor must
+    /// be in the range, or at an end of it, and `text` must begin with what the range has before
+    /// the cursor, have what the range has in the rest of the line, in its order and with more
+    /// around it if need be, and end with the lines the range has after that. Any other is
+    /// dropped.
     record suggestion {
         start: u32,
         end: u32,

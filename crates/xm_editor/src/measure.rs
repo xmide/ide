@@ -25,8 +25,8 @@ pub(crate) struct LineMeasure<'a> {
     /// The texts drawn inside the line that are not part of it: the byte column each is
     /// drawn at and how wide it is, sorted by column.
     insets: Vec<(usize, Pixels)>,
-    /// Which of them is the suggestion at the cursor (`suggestion.rs`), if any is.
-    suggested: Option<usize>,
+    /// Which of them are parts of the suggestion at the cursor (`suggestion.rs`), in order.
+    suggested: Vec<usize>,
     /// If that has several lines, `line` is only what is before the cursor, and this is the last
     /// of them with the rest of the line after it (`suggestion_places.rs`).
     rest: Option<Box<LineMeasure<'a>>>,
@@ -61,7 +61,7 @@ impl<'a> LineMeasure<'a> {
             tab_size: options.tab_size,
             shaped,
             insets: Vec::new(),
-            suggested: None,
+            suggested: Vec::new(),
             rest: None,
         }
     }
@@ -73,12 +73,12 @@ impl<'a> LineMeasure<'a> {
         self
     }
 
-    /// The same with the suggestion drawn at byte `column`, so wide: before whatever else is
-    /// drawn there, for it goes on from the cursor.
+    /// The same with a part of the suggestion drawn at byte `column`, so wide: before whatever
+    /// else is drawn there, for it goes on from the cursor. They are given in order.
     pub(crate) fn with_suggestion(mut self, column: usize, width: Pixels) -> Self {
         let at = self.insets.partition_point(|(place, _)| *place < column);
         self.insets.insert(at, (column, width));
-        self.suggested = Some(at);
+        self.suggested.push(at);
         self
     }
 
@@ -100,8 +100,8 @@ impl<'a> LineMeasure<'a> {
     /// How much further right than [`Self::x`] the character at byte `column` is drawn: by
     /// the suggestion, if it is there.
     pub(crate) fn pushed(&self, column: usize) -> Pixels {
-        let suggested = self.suggested.map(|at| self.insets[at]);
-        let here = suggested.filter(|(at, _)| *at == column);
+        let mut suggested = self.suggested.iter().map(|at| self.insets[*at]);
+        let here = suggested.find(|(at, _)| *at == column);
         here.map_or(Pixels::ZERO, |(_, width)| width)
     }
 
@@ -127,10 +127,9 @@ impl<'a> LineMeasure<'a> {
             before += *width;
             start..start + *width
         });
-        let suggested = self.suggested;
         let others = spans
             .enumerate()
-            .filter(move |(at, _)| Some(*at) != suggested);
+            .filter(|(at, _)| !self.suggested.contains(at));
         others.map(|(_, span)| span)
     }
 

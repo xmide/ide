@@ -66,6 +66,7 @@ mod signature;
 mod snippet;
 mod sticky;
 mod suggestion;
+mod suggestion_parts;
 mod suggestion_places;
 mod wrap;
 

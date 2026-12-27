@@ -12,6 +12,12 @@
 //! something selected, while a snippet is being filled in, in a text that is only read or
 //! compared with another, nor in a field.
 //!
+//! It can have in it what the line already has after the cursor, as the bracket the editor
+//! closed: it is written around that, in parts (`suggestion_parts.rs`), and accepting it leaves
+//! the cursor after all of it. Typing over what is there goes on in it too. The one part that
+//! has several lines, or the only one, is drawn as said here, and the others are as the texts
+//! that features put in a line.
+//!
 //! The text does not change until it is accepted. The first line of the suggestion is drawn
 //! after the cursor. The others have rows of their own under it, which the text knows nothing
 //! of (`wrap.rs`), and what the line has after the cursor goes on after the last of them
@@ -28,6 +34,7 @@ use crate::Editor;
 use crate::actions::{AcceptSuggestion, AcceptSuggestionWord};
 use crate::display::expand_tabs;
 use crate::editor::EditorEvent;
+use crate::suggestion_parts::{Part, is_of_word, parts_around};
 use crate::suggestion_places::{Drawn, Rest};
 use crate::wrap::{
     WrapMap, cells_between, cells_of, cells_of_last_row, column_at_cells, columns_of_row,
@@ -48,6 +55,9 @@ pub struct Suggestion {
     pub place: usize,
     /// One or several lines, with any line breaks: those of the file are written.
     pub text: String,
+    /// How many bytes that the line has after the place `text` is in place of. It has them too,
+    /// in their order, and maybe others between them: it is not taken otherwise.
+    pub over: usize,
 }
 
 /// What became of a suggestion the editor took. It ends once, with one of the last three.
@@ -78,6 +88,13 @@ pub(crate) struct Suggested {
     /// line breaks can be longer.
     taken: usize,
     written: usize,
+    /// How many of the bytes after the cursor are of what is left of it, and the parts of that
+    /// to write around them. Worked out when either changes.
+    over: usize,
+    parts: Vec<Part>,
+    /// Its line and the texts of features there, as the rows count them, while the other parts
+    /// of it are counted with them: see [`Editor::insets`].
+    pub(crate) insets_without: Option<(usize, Vec<(usize, usize)>)>,
     /// How many bytes after those are being composed (see `input.rs`): it is not known yet
     /// what is typed, and nothing is shown.
     composing: usize,
@@ -93,13 +110,61 @@ impl Suggested {
         self.given.place + self.written
     }
 
-    /// `written` is now what the text has from its place to the cursor. Whether that is how
-    /// it begins.
-    fn now_has(&mut self, written: &str, version: u64) -> bool {
+    /// `written` is now what `buffer` has from its place to the cursor. Whether that is how
+    /// it begins, and what is left can be written.
+    fn now_has(&mut self, written: &str, buffer: &Buffer, version: u64) -> bool {
         let plain = with_plain_breaks(written);
         (self.written, self.taken) = (written.len(), plain.len());
         (self.composing, self.version) = (0, version);
-        self.text.starts_with(&plain)
+        let is_said = self.text.starts_with(&plain);
+        if !is_said {
+            // It is to end: there is no more of it.
+            self.taken = 0;
+            self.parts.clear();
+        }
+        is_said && self.find_parts(buffer)
+    }
+
+    /// Finds the parts to write around what `buffer` has after the cursor. Whether it can be.
+    fn find_parts(&mut self, buffer: &Buffer) -> bool {
+        let end = self.end();
+        let there = buffer.text_in_range(end..end + self.over);
+        // An accent that is there goes on the character that was just written: they are one.
+        let is_between = buffer.clip_offset(end) == end;
+        let parts = parts_around(&self.text[self.taken..], &there).filter(|_| is_between);
+        let is_found = parts.is_some();
+        self.parts = parts.unwrap_or_default();
+        is_found
+    }
+
+    /// How many of the bytes after the cursor are in the first `length` of what is left.
+    fn stepped_over(&self, length: usize) -> usize {
+        let written = self.parts.iter().map(|Part { text, .. }| {
+            let end = text.end.min(length);
+            end - text.start.min(end)
+        });
+        length - written.sum::<usize>()
+    }
+
+    /// What it says next is there: the cursor goes past `length` bytes of it.
+    fn step(&mut self, length: usize) {
+        self.taken += length;
+        self.written += length;
+        self.over -= length;
+    }
+
+    fn goes_on_with(&self, typed: char) -> bool {
+        self.text[self.taken..].starts_with(typed)
+    }
+
+    /// The part that is drawn as a suggestion always is: the only one, or that of several lines.
+    /// Without either all are drawn as what features put in a line.
+    fn main_part(&self) -> Option<&Part> {
+        let left = &self.text[self.taken..];
+        match self.parts.as_slice() {
+            [part] => Some(part),
+            parts => parts.iter().find(|it| left[it.text.clone()].contains('\n')),
+        }
     }
 
     /// How many bytes of the text that was given are written.
@@ -129,22 +194,43 @@ impl Editor {
     /// cursor's, nor where there can be none (see `suggestion.rs`). What becomes of one that
     /// is taken is told with [`EditorEvent::Suggestion`].
     pub fn show_suggestion(&mut self, suggestion: Suggestion, cx: &mut Context<Self>) -> bool {
-        let suggested = Suggested {
+        let mut suggested = Suggested {
             text: with_plain_breaks(&suggestion.text),
             version: suggestion.version,
             given: suggestion,
             taken: 0,
             written: 0,
+            over: 0,
+            parts: Vec::new(),
+            insets_without: None,
             composing: 0,
             was_shown: false,
             drawn: None,
         };
-        if suggested.text.is_empty() || !self.suits(&suggested) {
+        let (place, over) = (suggested.given.place, suggested.given.over);
+        if !self.suits(&suggested) || !self.is_in_line(place, over) {
+            return false;
+        }
+        suggested.over = over;
+        // Past words it is not where the user looks, and can be out of view: Tab is not its key.
+        let is_found = suggested.find_parts(&self.buffer);
+        let is_near = |part: &Part| !suggested.text[..part.at].contains(is_of_word);
+        if !is_found || !suggested.parts.first().is_some_and(is_near) {
             return false;
         }
         self.clear_suggestion(cx);
         self.set_suggestion(suggested, cx);
         true
+    }
+
+    /// Whether the line of `place` has `length` bytes after it, and whole characters.
+    fn is_in_line(&self, place: usize, length: usize) -> bool {
+        let line = self.line_of(place);
+        let end = self.buffer.point_to_offset(xm_text::Point::new(line, 0));
+        let end = end.unwrap_or(0) + self.buffer.line_len(line).unwrap_or_default();
+        length == 0
+            || length <= end.saturating_sub(place)
+                && self.buffer.clip_offset(place + length) == place + length
     }
 
     /// Where a suggestion can be asked for: the place of the cursor, if the text is as the user
@@ -161,7 +247,8 @@ impl Editor {
         self.end_suggestion(SuggestionFate::Gone, cx);
     }
 
-    /// What is left to write of the suggestion that is shown, with `\n` for every line break.
+    /// What is left of the suggestion that is shown, with `\n` for every line break. What the
+    /// line has after the cursor may be in it.
     pub fn suggested_text(&self) -> Option<&str> {
         self.shown_suggestion().map(|it| &it.text[it.taken..])
     }
@@ -195,13 +282,14 @@ impl Editor {
         (suggested.composing == 0 && self.suits(suggested)).then_some(suggested)
     }
 
-    /// Whether Escape has a suggestion to take away.
+    /// Whether Escape has a suggestion to take away: not one that has no room to be drawn.
     pub(crate) fn has_suggestion(&self) -> bool {
-        self.shown_suggestion().is_some()
+        self.shown_suggestion().is_some_and(|it| it.drawn.is_some())
     }
 
     fn set_suggestion(&mut self, suggested: Suggested, cx: &mut Context<Self>) {
         self.suggestion = Some(suggested);
+        self.follow_insets(cx);
         self.remake_rows();
         cx.notify();
     }
@@ -218,6 +306,7 @@ impl Editor {
                 SuggestionFate::Rejected if !suggested.was_shown => SuggestionFate::Gone,
                 fate => fate,
             };
+            self.follow_insets(cx);
             self.remake_rows();
             self.tell_fate(suggested.given.id, fate, cx);
             cx.notify();
@@ -264,8 +353,15 @@ impl Editor {
             return;
         };
         let (place, cursor) = (suggested.given.place, suggested.end() + suggested.composing);
+        // A bracket that was composed takes the place of the one that is there.
+        let goes_over = |(range, text): &(Range<usize>, &str)| {
+            let over = range.end.checked_sub(cursor)?;
+            (over <= suggested.over && (over == 0 || !text.is_empty())).then_some(over)
+        };
+        let over = edits.first().and_then(goes_over);
+        suggested.over -= over.unwrap_or(0);
         let written = match edits {
-            [(range, text)] if range.end == cursor => match range.start < place {
+            [(range, text)] if over.is_some() => match range.start < place {
                 true => text
                     .strip_prefix(&*before.text_in_range(range.start..place))
                     .map(str::to_owned),
@@ -273,9 +369,9 @@ impl Editor {
             },
             _ => None,
         };
-        let follows =
-            written.is_some_and(|written| suggested.now_has(&written, self.document_version));
-        let is_whole = suggested.taken == suggested.text.len();
+        let version = self.document_version;
+        let follows = written.is_some_and(|it| suggested.now_has(&it, &self.buffer, version));
+        let is_whole = suggested.parts.is_empty();
         self.set_suggestion(suggested, cx);
         if !follows {
             self.end_suggestion(SuggestionFate::Rejected, cx);
@@ -299,6 +395,25 @@ impl Editor {
         *range == (end..end + suggested.composing)
             && rest.is_some_and(|rest| !rest.is_empty())
             && !is_there
+    }
+
+    /// The cursor is about to go past `typed`, which is after it and was typed again. If the
+    /// suggestion says that next it goes on after it.
+    pub(crate) fn step_over_suggested(&mut self, typed: char, cx: &mut Context<Self>) {
+        let says_it =
+            |it: &Suggested| it.stepped_over(typed.len_utf8()) > 0 && it.goes_on_with(typed);
+        if !self.shown_suggestion().is_some_and(says_it) {
+            return;
+        }
+        let Some(mut suggested) = self.suggestion.take() else {
+            return;
+        };
+        suggested.step(typed.len_utf8());
+        let is_whole = !suggested.find_parts(&self.buffer) || suggested.parts.is_empty();
+        self.set_suggestion(suggested, cx);
+        if is_whole {
+            self.clear_suggestion(cx);
+        }
     }
 
     /// Something is about to be composed in `range`: if that is where the suggestion goes on
@@ -351,22 +466,31 @@ impl Editor {
         let Some(mut suggested) = self.suggestion.take() else {
             return false;
         };
-        let rest = &suggested.text[suggested.taken..];
-        let part = &rest[..length(rest)];
-        let (cursor, text) = (
-            suggested.end(),
-            part.replace('\n', &self.line_break_of_file()),
-        );
+        let length = length(&suggested.text[suggested.taken..]);
+        // What is there before the first part stays as it is, and is only stepped over.
+        let before = suggested.parts.first().map_or(0, |part| part.at);
+        let (before, over) = (before.min(length), suggested.stepped_over(length));
+        suggested.step(before);
+        let start = suggested.end();
+        let part = &suggested.text[suggested.taken..][..length - before];
+        let text = part.replace('\n', &self.line_break_of_file());
         self.hide_completions(cx);
         self.close_undo_group(cx);
-        self.replace_each(vec![(cursor..cursor, &text)], cx);
-        self.close_undo_group(cx);
+        if !text.is_empty() {
+            self.replace_each(vec![(start..start + over - before, &text)], cx);
+            self.close_undo_group(cx);
+        }
         suggested.taken += part.len();
         suggested.written += text.len();
+        suggested.over -= over - before;
         suggested.version = self.document_version;
         let (id, taken) = (suggested.given.id, suggested.taken_of_given());
-        let is_whole = suggested.taken == suggested.text.len();
+        let is_whole = !suggested.find_parts(&self.buffer) || suggested.parts.is_empty();
+        let end = suggested.end();
         self.set_suggestion(suggested, cx);
+        if text.is_empty() {
+            self.set_selection(Selection::cursor(end), cx);
+        }
         match is_whole {
             true => self.end_suggestion(SuggestionFate::Accepted, cx),
             false => self.tell_fate(id, SuggestionFate::AcceptedPart(taken), cx),
@@ -421,6 +545,28 @@ impl Editor {
         })
     }
 
+    /// The line of the suggestion and its parts in it but for the main one, as they are drawn,
+    /// with the byte column each goes before.
+    pub(crate) fn other_parts(&self) -> Option<(usize, Vec<(usize, String)>)> {
+        let suggested = self.suggestion.as_ref();
+        let is_now = |it: &&Suggested| it.composing == 0 && it.version == self.document_version;
+        let suggested = suggested.filter(is_now)?;
+        let at = self.buffer.offset_to_point(suggested.end()).ok()?;
+        let text = self.buffer.line_text(at.line).ok()?;
+        let (left, main) = (&suggested.text[suggested.taken..], suggested.main_part());
+        let others = suggested.parts.iter().filter(|it| main != Some(*it));
+        let others = others.map(|it| {
+            let column = at.column + it.at;
+            let part = part_in_line(
+                &left[it.text.clone()],
+                &text[..column],
+                self.options.tab_size,
+            );
+            (column, part)
+        });
+        Some((at.line, others.collect())).filter(|(_, others): &(_, Vec<_>)| !others.is_empty())
+    }
+
     /// The suggestion is drawn as `drawn` says, as [`Self::draw_suggestion`] made it: gives
     /// `rows` with those it needs.
     pub(crate) fn rows_with_suggestion(&mut self, rows: WrapMap, drawn: Option<Drawn>) -> WrapMap {
@@ -438,15 +584,23 @@ impl Editor {
     /// cells if at any.
     pub(crate) fn draw_suggestion(&self, wrap_width: Option<usize>) -> Option<Drawn> {
         let suggested = self.shown_suggestion()?;
-        let at = self.buffer.offset_to_point(suggested.end()).ok()?;
+        let main = suggested.main_part();
+        let at = suggested.end() + main.map_or(0, |part| part.at);
+        let at = self.buffer.offset_to_point(at).ok()?;
         let (line, column) = (at.line, at.column);
         let text = self.buffer.line_text(line).ok()?;
         let tab_size = self.options.tab_size;
-        let mut lines = suggested.text[suggested.taken..].split('\n');
-        // A tab goes to the next stop from where the line is.
-        let before = &text[..column];
-        let mut inline = expand_tabs(&format!("{before}{}", lines.next()?), tab_size);
-        inline.drain(..expand_tabs(before, tab_size).len());
+        let left = &suggested.text[suggested.taken..];
+        let main = main.map_or("", |part| &left[part.text.clone()]);
+        let mut lines = main.split('\n');
+        let mut inline = part_in_line(lines.next()?, &text[..column], tab_size);
+        let others = self.other_parts().map_or(Vec::new(), |(_, others)| others);
+        // What is put in a line is cut where it is wider than a row: it would not be all seen.
+        let is_cut = |width: usize| others.iter().any(|(_, it)| cells_of(it) > width);
+        let is_counted = others.is_empty() || suggested.insets_without.is_some();
+        if wrap_width.is_some_and(is_cut) || !is_counted {
+            return None;
+        }
         let mut lines: Vec<&str> = lines.collect();
         let has_rest = column < text.len() && !lines.is_empty();
         let last = lines.pop_if(|_| has_rest);
@@ -485,7 +639,8 @@ impl Editor {
                 rows.map(of_row).collect::<Vec<_>>()
             });
             rows = wrapped.collect();
-            without = breaks.len() + 1;
+            let texts = self.insets_without_suggestion(line);
+            without = line_breaks_with(&text, width, tab_size, texts).len() + 1;
             (own, last_row) = match &mut rest {
                 Some(rest) => {
                     let insets = rest.wrap(width, tab_size, insets);
@@ -503,6 +658,7 @@ impl Editor {
             line,
             column,
             inline,
+            others,
             rows,
             rest,
             own,
@@ -511,17 +667,30 @@ impl Editor {
         })
     }
 
-    /// What of the suggestion is drawn inside `line`, and before which byte column.
-    pub(crate) fn suggested_in(&self, line: usize) -> Option<(usize, &str)> {
+    /// What of the suggestion is drawn inside `line`, and before which byte columns, in order.
+    pub(crate) fn suggested_in(&self, line: usize) -> Vec<(usize, &str)> {
         suggested_in(self.suggestion.as_ref(), line)
     }
 }
 
+/// `part` as it is drawn after `before`: a tab goes to the next stop from where the line is.
+fn part_in_line(part: &str, before: &str, tab_size: usize) -> String {
+    let mut part = expand_tabs(&format!("{before}{part}"), tab_size);
+    part.drain(..expand_tabs(before, tab_size).len());
+    part
+}
+
 /// [`Editor::suggested_in`], for an editor with this suggestion.
-pub(crate) fn suggested_in(suggested: Option<&Suggested>, line: usize) -> Option<(usize, &str)> {
-    let drawn = suggested?.drawn.as_ref()?;
-    let is_here = drawn.line == line && !drawn.inline.is_empty();
-    is_here.then_some((drawn.column, drawn.inline.as_str()))
+pub(crate) fn suggested_in(suggested: Option<&Suggested>, line: usize) -> Vec<(usize, &str)> {
+    let drawn = suggested.and_then(|it| it.drawn.as_ref());
+    let Some(drawn) = drawn.filter(|it| it.line == line) else {
+        return Vec::new();
+    };
+    let others = drawn.others.iter().map(|(at, part)| (*at, part.as_str()));
+    let main = (drawn.column, drawn.inline.as_str());
+    let mut all: Vec<_> = others.chain([main]).filter(|it| !it.1.is_empty()).collect();
+    all.sort_by_key(|(at, _)| *at);
+    all
 }
 
 /// The look of a suggestion: that of the text, weaker.
@@ -591,12 +760,24 @@ pub(crate) mod tests {
         text: &str,
         cx: &mut VisualTestContext,
     ) -> bool {
+        suggest_over(editor, id, text, 0, cx)
+    }
+
+    /// The same, in place of the `over` bytes after the cursor.
+    pub(crate) fn suggest_over(
+        editor: &Entity<Editor>,
+        id: u64,
+        text: &str,
+        over: usize,
+        cx: &mut VisualTestContext,
+    ) -> bool {
         let taken = editor.update(cx, |editor, cx| {
             let suggestion = Suggestion {
                 id,
                 version: editor.document_version,
                 place: editor.selection().head(),
                 text: text.to_owned(),
+                over,
             };
             editor.show_suggestion(suggestion, cx)
         });
@@ -862,6 +1043,7 @@ pub(crate) mod tests {
                 version,
                 place,
                 text: "x".to_owned(),
+                over: 0,
             };
             assert!(!editor.update(cx, |editor, cx| editor.show_suggestion(late, cx)));
         }
@@ -927,6 +1109,200 @@ pub(crate) mod tests {
         cx.simulate_input("x");
         cx.simulate_keystrokes("enter");
         assert_eq!(left(&editor, cx).as_deref(), Some("y"));
+    }
+
+    #[gpui::test]
+    fn it_is_written_around_the_bracket_that_is_there(cx: &mut TestAppContext) {
+        let (editor, fates, cx) = open("add()\nend", cx);
+        // As the user has it: typed, with its closing half.
+        select(&editor, &[(3, 5)], cx);
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("(");
+        assert_eq!(state(&editor, cx), "add(|)\nend");
+        let show = |id: u64, text: &str, cx: &mut VisualTestContext| {
+            assert!(suggest_over(&editor, id, text, 1, cx), "{text}");
+        };
+        show(1, "a, b);", cx);
+        assert_eq!(rows(&editor, cx), ["add(a, b);", "end"]);
+        assert_eq!(state(&editor, cx), "add(|)\nend");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(state(&editor, cx), "add(a, b);|\nend");
+        assert_eq!(*fates.borrow(), [(1, Shown), (1, Accepted)]);
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(state(&editor, cx), "add(|)\nend");
+        cx.simulate_keystrokes("cmd-shift-z");
+        assert_eq!(state(&editor, cx), "add(a, b);|\nend");
+        cx.simulate_keystrokes("cmd-z");
+
+        // Its lines go after the bracket, which is drawn where it is, or before it.
+        show(2, ") {\n  a\n}", cx);
+        assert_eq!(rows(&editor, cx), ["add() {", "~   a", "~ }", "end"]);
+        show(3, "x) {\n  a\n}", cx);
+        assert_eq!(rows(&editor, cx), ["add(x) {", "~   a", "~ }", "end"]);
+        show(4, "\n  a,\n);", cx);
+        assert_eq!(rows(&editor, cx), ["add(", "~   a,", "~ );", "end"]);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(state(&editor, cx), "add(\n  a,\n);|\nend");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(state(&editor, cx), "add(|)\nend");
+
+        // Without what is there, or with nothing more, there is none; nor past the line.
+        fates.borrow_mut().clear();
+        for (text, over) in [("a, b", 1), (")", 1), (")\nend", 5), ("a)\n", 2), ("", 0)] {
+            assert!(!suggest_over(&editor, 5, text, over, cx), "{text}");
+        }
+        // Nor if all of it is after words: at the start of the line Tab is to indent.
+        select(&editor, &[(0, 0)], cx);
+        assert!(!suggest_over(&editor, 5, "add();", 5, cx));
+        assert_eq!(*fates.borrow(), []);
+    }
+
+    #[gpui::test]
+    fn typing_goes_on_around_what_is_there(cx: &mut TestAppContext) {
+        let (editor, fates, cx) = open("", cx);
+        cx.simulate_input("f(");
+        assert!(suggest_over(&editor, 1, "a) + (b);", 1, cx));
+        cx.simulate_input("a");
+        assert_eq!(left(&editor, cx).as_deref(), Some(") + (b);"));
+        assert_eq!(state(&editor, cx), "f(a|)");
+        assert_eq!(rows(&editor, cx), ["f(a) + (b);"]);
+        // The bracket that is there is typed over, and it goes on after it.
+        cx.simulate_input(")");
+        assert_eq!(state(&editor, cx), "f(a)|");
+        assert_eq!(left(&editor, cx).as_deref(), Some(" + (b);"));
+        // Deleting it brings it back in the suggestion.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(state(&editor, cx), "f(a|");
+        assert_eq!(rows(&editor, cx), ["f(a) + (b);"]);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(state(&editor, cx), "f(a) + (b);|");
+        assert_eq!(*fates.borrow(), [(1, Shown), (1, Accepted)]);
+
+        // Something else, as long as it or longer.
+        for other in ["z", "a longer text than it is"] {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_input("e(");
+            assert!(suggest_over(&editor, 6, "a, b);", 1, cx));
+            cx.simulate_input("a");
+            cx.simulate_input(other);
+            assert_eq!(left(&editor, cx), None);
+            assert_eq!(fates.borrow().last(), Some(&(6, Rejected)));
+            editor.update(cx, |editor, cx| {
+                let cursor = editor.selection().head();
+                editor.replace_each(vec![(11..cursor + 1, "")], cx);
+            });
+        }
+        assert_eq!(state(&editor, cx), "f(a) + (b);|");
+
+        // Typed over where it says something else, it is over.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("g(");
+        fates.borrow_mut().clear();
+        assert!(suggest_over(&editor, 2, "a, b);", 1, cx));
+        cx.simulate_input(")");
+        assert_eq!(state(&editor, cx), "f(a) + (b);\ng()|");
+        assert_eq!(left(&editor, cx), None);
+        // So is one that writes a bracket of its own, for it does not know of the one there.
+        cx.simulate_input("(");
+        assert!(suggest_over(&editor, 7, ")x", 0, cx));
+        cx.simulate_input(")");
+        assert!(state(&editor, cx).ends_with("\ng()()|"));
+        assert_eq!(left(&editor, cx), None);
+        // And when nothing more is to be written, though the bracket is not typed.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("h(");
+        fates.borrow_mut().clear();
+        assert!(suggest_over(&editor, 3, "ab)", 1, cx));
+        cx.simulate_input("ab");
+        assert_eq!(*fates.borrow(), [(3, Shown), (3, Gone)]);
+        // A quote that is composed takes the place of the one that is there.
+        cx.simulate_keystrokes("right enter enter up");
+        cx.simulate_input("\"");
+        fates.borrow_mut().clear();
+        assert!(suggest_over(&editor, 4, "\" + c", 1, cx));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, "\"", None, window, cx);
+        });
+        assert_eq!(left(&editor, cx), None);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_text_in_range(None, "\"", window, cx)
+        });
+        assert!(state(&editor, cx).ends_with("\n\"\"|\n"));
+        assert_eq!(left(&editor, cx).as_deref(), Some(" + c"));
+        // Deleting what is there after the cursor is something else.
+        cx.simulate_input("(");
+        assert!(suggest_over(&editor, 5, "a);", 1, cx));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(fates.borrow().last(), Some(&(5, Rejected)));
+    }
+
+    #[gpui::test]
+    fn an_accent_beside_the_cursor_ends_it(cx: &mut TestAppContext) {
+        // The one that is there goes on the space that is typed.
+        let (editor, fates, cx) = open("\u{301} ", cx);
+        select(&editor, &[(0, 0)], cx);
+        assert!(suggest_over(&editor, 1, " \n\u{301} \u{301}  )", 3, cx));
+        cx.simulate_input(" ");
+        assert_eq!(editor.read_with(cx, |it, _| it.buffer.text()), " \u{301} ");
+        assert_eq!(*fates.borrow(), [(1, Shown), (1, Rejected)]);
+        // The one that is typed went on the character before, and is deleted with it.
+        editor.update(cx, |editor, cx| {
+            editor.replace_each(vec![(0..4, "f(en\u{303})")], cx);
+        });
+        select(&editor, &[(3, 3)], cx);
+        assert!(suggest_over(&editor, 2, "\u{301}, n\u{303});", 4, cx));
+        cx.simulate_input("\u{301}");
+        assert_eq!(left(&editor, cx).as_deref(), Some(", n\u{303});"));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(state(&editor, cx), "f(|n\u{303})");
+        assert_eq!(left(&editor, cx), None);
+        // Nor is there one in place of a letter without its accent.
+        assert!(!suggest_over(&editor, 3, "a, n", 1, cx));
+    }
+
+    #[gpui::test]
+    fn its_words_are_accepted_past_what_is_there(cx: &mut TestAppContext) {
+        let (editor, fates, cx) = open("f(\"\")\r\n", cx);
+        select(&editor, &[(3, 3)], cx);
+        assert!(suggest_over(&editor, 1, "añe\u{301}\", b)\n  .c", 2, cx));
+        assert_eq!(rows(&editor, cx), ["f(\"añe\u{301}\", b)", "~   .c", ""]);
+        let mut seen = Vec::new();
+        while left(&editor, cx).is_some() && seen.len() < 20 {
+            cx.simulate_keystrokes("cmd-right");
+            seen.push(state(&editor, cx));
+            // What is there and what is left are the whole text, always.
+            let whole = editor.read_with(cx, |editor, _| {
+                let suggested = editor.suggestion.as_ref()?;
+                let text = editor.buffer.text();
+                let after = suggested.end() + suggested.over;
+                let left = &suggested.text[suggested.taken..];
+                Some(text[..suggested.end()].to_owned() + left + &text[after..])
+            });
+            if let Some(whole) = whole {
+                let whole = whole.replace("\r\n", "\n");
+                assert_eq!(whole, "f(\"añe\u{301}\", b)\n  .c\n");
+            }
+        }
+        assert_eq!(seen[0], "f(\"añe\u{301}|\")\r\n");
+        assert_eq!(seen.last().unwrap(), "f(\"añe\u{301}\", b)\r\n  .c|\r\n");
+        assert_eq!(fates.borrow().last(), Some(&(1, Accepted)));
+        // A word that is there already is only gone past: there is nothing to take back for it.
+        for _ in 0..seen.len() {
+            cx.simulate_keystrokes("cmd-z");
+        }
+        assert_eq!(state(&editor, cx), "f(\"|\")\r\n");
+        editor.update(cx, |editor, cx| {
+            editor.set_selections(Selection::cursor(3).into(), cx)
+        });
+        assert!(suggest_over(&editor, 2, "\" + b)", 2, cx));
+        let version = editor.read_with(cx, |editor, _| editor.document_version);
+        editor.update(cx, |editor, cx| {
+            assert!(editor.write_suggested(|_| 1, cx));
+            assert_eq!(editor.document_version, version);
+        });
+        assert_eq!(state(&editor, cx), "f(\"\"|)\r\n");
+        assert_eq!(left(&editor, cx).as_deref(), Some(" + b)"));
+        assert_eq!(fates.borrow().last(), Some(&(2, AcceptedPart(1))));
     }
 
     #[gpui::test]

@@ -17,11 +17,13 @@ use crate::wrap::{columns_of_row, line_breaks_with};
 
 /// How a suggestion is drawn, as the rows were last made.
 pub(crate) struct Drawn {
-    /// The line of the cursor and its byte column.
+    /// The line of the cursor, and the byte column its main part goes before.
     pub(crate) line: usize,
     pub(crate) column: usize,
-    /// What is drawn there, in the row of the cursor, with its tabs as spaces.
+    /// What is drawn there, in the row of the line, with its tabs as spaces.
     pub(crate) inline: String,
+    /// The other parts in the line, and their byte columns.
+    pub(crate) others: Vec<(usize, String)>,
     /// What each of the rows under that has, those with the rest of the line left out.
     pub(crate) rows: Vec<String>,
     /// The rows after those.
@@ -157,6 +159,16 @@ impl Editor {
         self.rest_of(line).map(|rest| rest.from)
     }
 
+    /// The texts of features in `line`, as the rows would count them without the suggestion.
+    pub(crate) fn insets_without_suggestion(&self, line: usize) -> &[(usize, usize)] {
+        let suggested = self.suggestion.as_ref();
+        let without = suggested.and_then(|it| it.insets_without.as_ref());
+        match without.filter(|(of, _)| *of == line) {
+            Some((_, without)) => without,
+            None => self.insets_of(line),
+        }
+    }
+
     /// The first row of the text that has some of the rest of the line of the cursor.
     pub(crate) fn first_row_of_rest(&self) -> usize {
         self.drawn_suggestion().map_or(0, |drawn| {
@@ -218,18 +230,44 @@ impl Editor {
         window: &Window,
         cx: &App,
     ) -> bool {
+        self.suggested_at(position, window, cx).is_some()
+    }
+
+    /// The byte column of the line that the part of the suggestion at a point goes before.
+    fn suggested_at(
+        &self,
+        position: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<usize> {
         let (row, x) = self.row_at(position);
-        let Some(drawn) = self.drawn_suggestion() else {
-            return false;
-        };
-        if self.rows.inserted_at(row).is_some() {
-            return self.column_on_rest(row, x, false, window, cx).is_none();
-        }
+        let (drawn, x_of) = (self.drawn_suggestion()?, px(x));
         let text = self.buffer.line_text(drawn.line).unwrap_or_default();
         let measure = self.measure_line(drawn.line, &text, self.char_width, window, cx);
-        let (of, start) = self.row_place(drawn.line, drawn.column, &text, &measure);
-        let end = start + measure.pushed(drawn.column);
-        of == row && px(x) >= start && (px(x) < end || drawn.rest.is_some())
+        let is_on = |column: usize| {
+            // Without its character: where that part begins.
+            let spans = self.row_spans(drawn.line, column..column, &text, &measure);
+            let (of, start, _) = spans[0];
+            let pushed = match (self.rest_of(drawn.line), measure.rest()) {
+                (Some(rest), Some(measure)) if column > drawn.column => {
+                    measure.pushed(rest.column(column))
+                }
+                _ => measure.pushed(column),
+            };
+            of == row && x_of >= start && x_of < start + pushed
+        };
+        let mut others = drawn.others.iter().map(|(column, _)| *column);
+        if let Some(column) = others.find(|column| is_on(*column)) {
+            return Some(column);
+        }
+        let is_main = match self.rows.inserted_at(row) {
+            Some(_) => self.column_on_rest(row, x, false, window, cx).is_none(),
+            None => {
+                let (of, start) = self.row_place(drawn.line, drawn.column, &text, &measure);
+                is_on(drawn.column) || drawn.rest.is_some() && of == row && x_of >= start
+            }
+        };
+        is_main.then_some(drawn.column)
     }
 
     /// Where what is at a point of the window goes when the suggestion ends: `None` without one.
@@ -259,13 +297,12 @@ impl Editor {
             return shift(now.saturating_sub(drawn.without), px(0.0));
         }
         let text = self.buffer.line_text(line).unwrap_or_default();
-        let (column, now) = match self.is_on_suggestion(position, window, cx) {
-            true => (drawn.column, px(x)),
+        let is_before = drawn.rest.is_some() && self.rest_in_row(row).is_none();
+        let (column, now) = match self.suggested_at(position, window, cx) {
+            Some(column) => (column, px(x)),
             // What is before the cursor stays where it is.
-            false if drawn.rest.is_some() && self.rest_in_row(row).is_none() => {
-                return shift(0, px(0.0));
-            }
-            false => {
+            None if is_before && drawn.others.is_empty() => return shift(0, px(0.0)),
+            None => {
                 let start = self.buffer.point_to_offset(xm_text::Point::new(line, 0));
                 let offset = self.offset_at(position, false, window, cx);
                 let column = offset.saturating_sub(start.unwrap_or(0));
@@ -274,7 +311,12 @@ impl Editor {
             }
         };
         let measure = self.measure_without_suggestion(line, &text, window, cx);
-        let breaks = self.breaks_of(line, &text);
+        let insets = self.insets_without_suggestion(line);
+        let breaks = self.wrap_width.map(|width| {
+            let tab_size = self.options.tab_size;
+            line_breaks_with(&text, width, tab_size, insets)
+        });
+        let breaks = breaks.unwrap_or_default();
         let of_line = breaks.partition_point(|at| *at <= column);
         let start = columns_of_row(&breaks, text.len(), of_line).start;
         let then = measure.x(column) - measure.x(start);
@@ -292,8 +334,8 @@ mod tests {
     use super::*;
     use crate::editor::EditorEvent;
     use crate::indent::tests::state;
-    use crate::suggestion::tests::{on_row, open, rows, suggest};
-    use crate::{DecorationOwner, InlineText, LineText, ShownAt};
+    use crate::suggestion::tests::{on_row, open, rows, suggest, suggest_over};
+    use crate::{DecorationOwner, InlineText, LineText, ShownAt, SuggestionFate};
 
     const BUTTON: MouseButton = MouseButton::Left;
 
@@ -372,6 +414,20 @@ mod tests {
         places.collect()
     }
 
+    /// How many rows up and cells to the left what is at a point goes when the suggestion ends.
+    fn shift(
+        row: usize,
+        cell: f32,
+        editor: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (usize, f32) {
+        let at = on_row(row, cell, editor, cx);
+        editor.update_in(cx, |editor, window, cx| {
+            let shift = editor.shift_at(at, window, cx).unwrap();
+            (shift.rows, (shift.sideways / editor.char_width).round())
+        })
+    }
+
     fn drawn_under(
         row: usize,
         cells: f32,
@@ -410,6 +466,157 @@ mod tests {
         assert_eq!(runs, [(0..3, dim), (3..4, a), (5..6, b)]);
         assert_eq!(inside, texts(&[(3, "2"), (6, "3")]));
         assert_eq!(line.2, texts(&[(0, "1"), (1, "s")]));
+    }
+
+    #[gpui::test]
+    fn what_is_there_is_found_between_the_parts(cx: &mut TestAppContext) {
+        let (editor, _, cx) = open("f(\"ñ\"); x\nend", cx);
+        // Before the second quote, with a hint before the bracket after it.
+        decorate(&editor, vec![hint(6, "<h>")], Vec::new(), cx);
+        crate::indent::tests::select(&editor, &[(5, 5)], cx);
+        assert!(suggest_over(&editor, 1, "a\", b)", 2, cx));
+        assert_eq!(rows(&editor, cx), ["f(\"ña\", b<h>); x", "end"]);
+        let at = Some;
+        let on = under(0, 0..17, &editor, cx);
+        let before = [at(0), at(1), at(2), at(3), None, at(5), None, None, None];
+        assert_eq!(on[..9], before);
+        // After the hint, which is before the bracket.
+        assert_eq!(on[12..], [at(6), at(7), at(8), at(9), at(10)]);
+        let hover = |cell: f32, cx: &mut VisualTestContext| drawn_under(0, cell, &editor, cx);
+        assert_eq!(hover(10.5, cx).as_deref(), Some("<h>"));
+        assert_eq!((hover(8.5, cx), hover(12.5, cx)), (None, None));
+        // Pressed there, that is what it is on when the parts go: no drag.
+        let press = |cell: f32, cx: &mut VisualTestContext| {
+            let there = on_row(0, cell, &editor, cx);
+            cx.simulate_mouse_down(there, BUTTON, Modifiers::default());
+            cx.simulate_mouse_move(
+                there + point(px(1.0), px(0.0)),
+                BUTTON,
+                Modifiers::default(),
+            );
+            cx.simulate_mouse_up(there, BUTTON, Modifiers::default());
+            assert_eq!(editor.read_with(cx, |it, _| it.selected_text()), None);
+            state(&editor, cx).find('|')
+        };
+        assert_eq!(press(15.1, cx), Some(9));
+        assert_eq!(rows(&editor, cx)[0], "f(\"ñ\"<h>); x");
+
+        // With lines after it, one part before the cursor's end of the row, and one after them.
+        crate::indent::tests::select(&editor, &[(5, 5)], cx);
+        assert!(suggest_over(&editor, 2, "a\",\n  b);", 3, cx));
+        assert_eq!(rows(&editor, cx), ["f(\"ña\",", "~   b<h>); x", "end"]);
+        let on = under(0, 3..8, &editor, cx);
+        assert_eq!(on, [at(3), None, at(5), None, None]);
+        assert_eq!(under(1, 2..9, &editor, cx)[..1], [None]);
+        assert_eq!(under(1, 6..9, &editor, cx), [at(6), at(7), at(8)]);
+        assert_eq!(press(5.1, cx), Some(5));
+        // What is between two of them is in the row of the cursor.
+        crate::indent::tests::select(&editor, &[(5, 5)], cx);
+        let block = "a\") {\n  b\n}";
+        assert!(suggest_over(&editor, 4, block, 2, cx));
+        assert_eq!(rows(&editor, cx)[..2], ["f(\"ña\"<h>) {", "~   b"]);
+        assert_eq!(under(0, 9..11, &editor, cx), [at(6), None]);
+        assert_eq!(shift(0, 9.1, &editor, cx), (0, 1.0));
+        assert_eq!(press(9.1, cx), Some(6));
+        crate::indent::tests::select(&editor, &[(5, 5)], cx);
+        assert!(suggest_over(&editor, 3, "\n  \", b) + 1;", 3, cx));
+        assert_eq!(rows(&editor, cx), ["f(\"ñ", "~   \", b<h>) + 1; x", "end"]);
+        let on = under(1, 1..15, &editor, cx);
+        let first = [None, at(5), None, None, None, at(6), at(6), at(6), at(6)];
+        assert_eq!(on[..9], first);
+        assert_eq!(on[9..], [None, None, None, None, at(7)]);
+    }
+
+    #[gpui::test]
+    fn wrapped_the_parts_are_in_the_rows_of_the_line(cx: &mut TestAppContext) {
+        let (editor, fates, cx) = open("one f() + two three\nend", cx);
+        wrap(&editor, 14, cx);
+        let plain = ["one f() + two ", "three", "end"];
+        assert_eq!(rows(&editor, cx), plain);
+        crate::indent::tests::select(&editor, &[(6, 6)], cx);
+        assert!(suggest_over(&editor, 1, "a, b).c", 1, cx));
+        let drawn = ["one f(a, b).c ", "+ two three", "end"];
+        assert_eq!(rows(&editor, cx), drawn);
+        let on = under(1, 0..4, &editor, cx);
+        assert_eq!(on, [Some(8), Some(9), Some(10), Some(11)]);
+        let press = |row: usize, cell: f32, cx: &mut VisualTestContext| {
+            let there = on_row(row, cell, &editor, cx);
+            cx.simulate_mouse_down(there, BUTTON, Modifiers::default());
+            assert_eq!(rows(&editor, cx), plain);
+            cx.simulate_mouse_move(
+                there + point(px(1.0), px(0.0)),
+                BUTTON,
+                Modifiers::default(),
+            );
+            cx.simulate_mouse_up(there, BUTTON, Modifiers::default());
+            assert_eq!(editor.read_with(cx, |it, _| it.selected_text()), None);
+            state(&editor, cx).find('|')
+        };
+        // Pressed in a word that goes to another row, it is no drag.
+        assert_eq!(shift(1, 7.1, &editor, cx), (0, 6.0));
+        assert_eq!(press(1, 7.1, cx), Some(15));
+        crate::indent::tests::select(&editor, &[(6, 6)], cx);
+        assert!(suggest_over(&editor, 1, "a, b).c", 1, cx));
+        // The rows are those of the text it will be, and the cursor is where it was.
+        cx.simulate_keystrokes("tab");
+        assert_eq!(rows(&editor, cx), drawn);
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(rows(&editor, cx), plain);
+        assert_eq!(state(&editor, cx).find('|'), Some(6));
+        // Nor under its line, which goes back to two rows.
+        assert!(suggest_over(&editor, 4, "a, bcd, ef).gh, ij, kl", 1, cx));
+        let last = rows(&editor, cx).len() - 1;
+        assert!(last > 2);
+        assert_eq!(shift(last, 1.1, &editor, cx), (last - 2, 0.0));
+        assert_eq!(press(last, 1.1, cx), Some(21));
+        crate::indent::tests::select(&editor, &[(6, 6)], cx);
+        // On the first row of what is after it, and with its lines.
+        assert!(suggest_over(&editor, 2, "a) {\n  b\n}", 1, cx));
+        let drawn = ["one f(a) {", "~   b", "~ } + two three", "end"];
+        assert_eq!(rows(&editor, cx)[..2], drawn[..2]);
+        assert_eq!(under(0, 5..8, &editor, cx), [Some(5), None, Some(6)]);
+        // One that is wider than a row would be cut: it is not shown, so nothing accepts it.
+        fates.borrow_mut().clear();
+        assert!(suggest_over(&editor, 3, "a wider one than it).c", 1, cx));
+        assert_eq!(rows(&editor, cx), plain);
+        assert_eq!(*fates.borrow(), [(2, SuggestionFate::Gone)]);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(state(&editor, cx), "one f(\t|) + two three\nend");
+    }
+
+    #[gpui::test]
+    fn its_rows_go_with_it_before_the_next_draw(cx: &mut TestAppContext) {
+        let (editor, _, cx) = open("one f()\nend", cx);
+        decorate(&editor, vec![hint(0, "h:")], Vec::new(), cx);
+        wrap(&editor, 14, cx);
+        crate::indent::tests::select(&editor, &[(6, 6)], cx);
+        assert!(suggest_over(&editor, 1, "a, b).c", 1, cx));
+        assert_eq!(rows(&editor, cx).len(), 3);
+        // All is selected, something else changes the rows, and a key needs them.
+        editor.update(cx, |editor, cx| {
+            editor.select_all(cx);
+            editor.remake_rows();
+            editor.move_page(false, false, cx);
+        });
+        assert_eq!(rows(&editor, cx), ["h:one f()", "end"]);
+        assert_eq!(editor.read_with(cx, |it, _| it.rows.row_count()), 2);
+    }
+
+    #[gpui::test]
+    fn without_room_in_a_narrower_window_it_is_not_accepted(cx: &mut TestAppContext) {
+        let (editor, fates, cx) = open("one f() + two three\nend", cx);
+        wrap(&editor, 14, cx);
+        crate::indent::tests::select(&editor, &[(6, 6)], cx);
+        assert!(suggest_over(&editor, 1, "a, bcd).c", 1, cx));
+        assert!(rows(&editor, cx).concat().contains("f(a, bcd).c"));
+        assert_eq!(*fates.borrow(), [(1, SuggestionFate::Shown)]);
+        wrap(&editor, 5, cx);
+        assert!(!rows(&editor, cx).concat().contains("bcd"));
+        // Its rows are not counted any more: it is not drawn over the others either.
+        wrap(&editor, 40, cx);
+        assert_eq!(rows(&editor, cx), ["one f() + two three", "end"]);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(state(&editor, cx), "one f(\t|) + two three\nend");
     }
 
     #[gpui::test]
@@ -477,6 +684,13 @@ mod tests {
         // Nothing but the text goes away with it.
         cx.simulate_keystrokes("escape");
         assert_eq!(rows(&editor, cx), ["add(b, ñu);", "end"]);
+        // Nor does a tab before the cursor move, up to its end.
+        editor.update(cx, |editor, cx| {
+            editor.replace_each(vec![(0..12, "\tb")], cx);
+        });
+        assert!(suggest(&editor, 1, 3, "x\n  y", cx));
+        assert_eq!(rows(&editor, cx), ["    x", "~   yb", "end"]);
+        assert_eq!(shift(0, 3.1, &editor, cx), (0, 0.0));
     }
 
     #[gpui::test]
@@ -725,6 +939,12 @@ mod tests {
             let shown = rows(&editor, cx);
             assert_eq!(shown[..drawn.len().min(shown.len())], drawn, "{suggested}");
         }
+        // Of one in parts, the row is only for it: without them the message has room.
+        crate::indent::tests::select(&editor, &[(4, 4)], cx);
+        assert!(suggest_over(&editor, 1, "ab).cde;", 2, cx));
+        assert_eq!(rows(&editor, cx), ["add(ab).cde;", "> wrong", "end"]);
+        assert_eq!(shift(2, 1.1, &editor, cx), (1, 0.0));
+        assert!(suggest(&editor, 4, 1, "a\nbbbbxxx", cx));
         // It is found there, and a press beyond moves nothing more than the text does.
         assert_eq!(drawn_under(2, 5.0, &editor, cx).as_deref(), Some("wrong"));
         let drag = |row: usize, cx: &mut VisualTestContext| {

@@ -375,12 +375,14 @@ fn show(
         let place = editor.suggestion_place()?;
         let document = editor.document().read(cx);
         let version = document.version();
-        let left = left_to_write(&given, asked, &document.buffer().text(), place)?;
+        let now = document.buffer().text();
+        let (left, over) = left_to_write(&given, asked, &now, place)?;
         let suggestion = Suggestion {
             id: request,
             version,
             place,
             text: given.text[left.clone()].to_owned(),
+            over,
         };
         editor.show_suggestion(suggestion, cx).then_some(left.start)
     })
@@ -933,6 +935,53 @@ mod tests {
         cx.run_until_parked();
         let ends = [became(ask.request, Shown), became(ask.request, Rejected)];
         assert_eq!(heard.take(), ends);
+    }
+
+    #[gpui::test]
+    fn an_answer_goes_around_the_bracket_that_came_by_itself(cx: &mut TestAppContext) {
+        let (folder, workspace, cx) = open("suggestions-around", &["a.rs"], "", cx);
+        let heard = Heard::default();
+        source("acme.guess", &[], &heard, cx);
+        let editor = type_in(&folder.0.join("a.rs"), "", &workspace, cx);
+        editor.update(cx, |editor, cx| {
+            editor.jump_to(xm_text::Selection::cursor(4), cx)
+        });
+        let became = |request, fate| ("acme.guess", SuggestionNews::Became(request, fate));
+        let text = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |it, cx| it.document().read(cx).buffer().text())
+        };
+        cx.simulate_input("f");
+        pause(cx);
+        // Asked before the bracket, and answered after it: the half that came is said too.
+        let ask = asked(&heard);
+        cx.simulate_input("(");
+        assert_eq!(text(cx), "one\nf()");
+        give("acme.guess", ask.request, 5..5, "(a, b);", cx);
+        assert_eq!(suggested(&editor, cx).as_deref(), Some("a, b);"));
+        cx.simulate_input("a");
+        cx.dispatch_action(AcceptSuggestionWord);
+        assert_eq!(text(cx), "one\nf(a,)");
+        cx.dispatch_action(AcceptSuggestion);
+        cx.run_until_parked();
+        assert_eq!(text(cx), "one\nf(a, b);");
+        let fates = [Shown, AcceptedPart(3), Accepted];
+        assert_eq!(heard.take(), fates.map(|fate| became(ask.request, fate)));
+
+        // In place of the whole line. One that would take the bracket away is not shown.
+        for (given, shown) in [("g(x) {\n}", Some("x) {\n}")), ("g(x", None)] {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_input("g(");
+            pause(cx);
+            let ask = asked(&heard);
+            let line = ask.cursor - 2..ask.cursor + 1;
+            assert_eq!(&ask.text[line.clone()], "g()");
+            give("acme.guess", ask.request, line, given, cx);
+            assert_eq!(suggested(&editor, cx).as_deref(), shown);
+            let fate = if shown.is_some() { Shown } else { Gone };
+            assert_eq!(heard.take(), [became(ask.request, fate)]);
+            cx.dispatch_action(xm_editor::ClosePopup);
+            heard.take();
+        }
     }
 
     #[gpui::test]
