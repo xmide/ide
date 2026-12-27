@@ -121,11 +121,8 @@ impl Work {
                 note: Some(format!("[{}: not shown yet]", words(kind, 40))),
                 ..part
             },
-            // TASK-181.3 links it.
-            ToolContent::Session(_) => Part {
-                note: Some("[session: not shown yet]".into()),
-                ..part
-            },
+            // Which it is can change, so it is looked for as it is drawn.
+            ToolContent::Session(_) => part,
             ToolContent::Content(Content::Link { uri, .. }) => Part {
                 note: Some(format!("[Link to {}]", words(uri, LINK_LENGTH))),
                 ..part
@@ -704,8 +701,7 @@ mod tests {
         assert!(note.contains("40 more"), "{note}");
 
         let session = parts(vec![ToolContent::Session("b".into())], &[], false);
-        let note = session[0].note.as_deref();
-        assert_eq!((session.len(), note), (1, Some("[session: not shown yet]")));
+        assert_eq!((session.len(), &session[0].note), (1, &None));
     }
 
     #[test]

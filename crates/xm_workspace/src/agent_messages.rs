@@ -23,13 +23,11 @@ use gpui::{
     ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString,
     Window, div, prelude::*, px,
 };
-use xm_agents::{
-    Content, Conversation, EntryKind, Message, MessageKind, SessionKey, ToolCall, ToolStatus,
-};
+use xm_agents::{Content, Conversation, EntryKind, MessageKind, SessionKey, ToolCall, ToolStatus};
 use xm_icons::{Icon, icon};
 use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 
-use crate::agent_chat::Chat;
+use crate::agent_chat::{Chat, Heading};
 use crate::agent_text::{Part, cut};
 use crate::agent_tool_parts::{Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
@@ -55,8 +53,20 @@ pub(crate) enum Voice {
     /// The agent, which says that the user wrote it: it can say so of anything. In a subagent
     /// nobody did.
     ToldOfYou,
+    /// A session of the agent, to another.
+    Session,
     Agent,
     Thought,
+}
+
+/// The texts of an entry that has some.
+#[derive(Clone, Copy)]
+struct Said<'a> {
+    kind: MessageKind,
+    content: &'a [Content],
+    sent: bool,
+    /// Whether the first row is a line over them, without a text.
+    has_line: bool,
 }
 
 /// The conversation that some rows are of: that of this chat, or of a subagent of it.
@@ -121,13 +131,35 @@ pub(crate) fn words(text: &str, most: usize) -> String {
     shortened(&seen(&start), most)
 }
 
-/// Who said `message`.
-pub(crate) fn voice_of(message: &Message) -> Voice {
-    match message.kind {
-        MessageKind::User if message.sent => Voice::You,
-        MessageKind::User => Voice::ToldOfYou,
-        MessageKind::Agent => Voice::Agent,
-        MessageKind::Thought => Voice::Thought,
+/// Who said the texts of an entry, if it has some.
+pub(crate) fn voice_of(entry: &EntryKind) -> Option<Voice> {
+    Some(match entry {
+        EntryKind::Message(message) => match message.kind {
+            MessageKind::User if message.sent => Voice::You,
+            MessageKind::User => Voice::ToldOfYou,
+            MessageKind::Agent => Voice::Agent,
+            MessageKind::Thought => Voice::Thought,
+        },
+        EntryKind::SessionMessage(_) => Voice::Session,
+        _ => return None,
+    })
+}
+
+impl<'a> Said<'a> {
+    fn of(entry: &'a EntryKind) -> Option<Self> {
+        let (kind, content, sent) = match entry {
+            EntryKind::Message(it) => (it.kind, &it.content, it.sent),
+            // As the agent writes them.
+            EntryKind::SessionMessage(it) => (MessageKind::Agent, &it.content, false),
+            _ => return None,
+        };
+        let is_between = matches!(entry, EntryKind::SessionMessage(_));
+        Some(Self {
+            kind,
+            content,
+            sent,
+            has_line: is_between || kind == MessageKind::Thought,
+        })
     }
 }
 
@@ -141,7 +173,7 @@ pub(crate) fn who_wrote(of: Of) -> &'static str {
 
 impl Piece {
     /// Its text, read.
-    fn read(&self, message: &Message, cx: &mut App) -> Option<Markdown> {
+    fn read(&self, message: Said, cx: &mut App) -> Option<Markdown> {
         if self.text.is_some() {
             return self.text.clone();
         }
@@ -166,7 +198,7 @@ impl Piece {
 impl Known {
     /// Has the pieces of a message as it is now, after the first `kept`, which are no text. It
     /// only grew: all but the last piece are as they were. Returns the first that is another.
-    fn cut_again(&mut self, message: &Message, kept: usize) -> usize {
+    fn cut_again(&mut self, message: Said, kept: usize) -> usize {
         let last = match self.pieces.len() > kept {
             true => self.pieces.pop().unwrap_or_default(),
             false => Piece::default(),
@@ -248,18 +280,17 @@ impl Messages {
             }
             known.revision = entry.revision();
             let before = known.pieces.len();
-            let reached = match entry.kind() {
-                EntryKind::Message(message) => self.selected_at_the_end(index, message, cx),
-                _ => [None; 2],
-            };
+            let said = Said::of(entry.kind());
+            let reached = said.map(|it| self.selected_at_the_end(index, it, cx));
+            let reached = reached.unwrap_or_default();
             let known = &mut self.entries[index];
-            let first = match entry.kind() {
-                EntryKind::Message(message) if message.kind == MessageKind::Thought => {
-                    // The first says that it is one.
+            let first = match (entry.kind(), said) {
+                (_, Some(message)) if message.has_line => {
+                    // The first says what it is.
                     if known.pieces.is_empty() {
                         known.pieces.push(Piece::default());
                     }
-                    match self.open.contains(&index) {
+                    match message.kind != MessageKind::Thought || self.open.contains(&index) {
                         true => known.cut_again(message, 1),
                         false => {
                             known.pieces.truncate(1);
@@ -267,18 +298,16 @@ impl Messages {
                         }
                     }
                 }
-                EntryKind::Message(message) => known.cut_again(message, 0),
-                EntryKind::ToolCall(call) => {
+                (_, Some(message)) => known.cut_again(message, 0),
+                (EntryKind::ToolCall(call), _) => {
                     let tool = known.tool.get_or_insert_default();
                     tool.follow(call);
                     let count = 1 + tool.row_count();
                     known.pieces = std::iter::repeat_with(Piece::default).take(count).collect();
                     0
                 }
-                // TASK-181.3 draws it: until then no agent is told that it may say one.
-                EntryKind::SessionMessage(_) => 0,
-                // TASK-292 draws it.
-                EntryKind::Plan(_) => 0,
+                // A plan: TASK-292 draws it.
+                _ => 0,
             };
             // A thought has two pieces at once, if it is open.
             let (first, now) = (first.min(before), known.pieces.len());
@@ -295,20 +324,13 @@ impl Messages {
 
     /// How many letters of the last piece of an entry are before each end of the selection, if
     /// that is in it: where it is in the text, however that is cut then.
-    fn selected_at_the_end(
-        &self,
-        entry: usize,
-        message: &Message,
-        cx: &mut App,
-    ) -> [Option<usize>; 2] {
+    fn selected_at_the_end(&self, entry: usize, message: Said, cx: &mut App) -> [Option<usize>; 2] {
         let pieces = &self.entries[entry].pieces;
         let (Some((one, other)), Some(piece)) = (self.selection, pieces.last()) else {
             return [None; 2];
         };
         let row = (entry, pieces.len() - 1);
-        // The line over a thought has no text.
-        if ![one.0, other.0].contains(&row) || (message.kind == MessageKind::Thought && row.1 == 0)
-        {
+        if ![one.0, other.0].contains(&row) || (message.has_line && row.1 == 0) {
             return [None; 2];
         }
         let Some(text) = piece.read(message, cx) else {
@@ -477,10 +499,8 @@ impl Messages {
 
     /// The text of a row, read if it was not. `None` for one that has none.
     fn text(&mut self, row: Row, conversation: &Conversation, cx: &mut App) -> Option<Markdown> {
-        let EntryKind::Message(message) = conversation.entries().get(row.0)?.kind() else {
-            return None;
-        };
-        if message.kind == MessageKind::Thought && row.1 == 0 {
+        let message = Said::of(conversation.entries().get(row.0)?.kind())?;
+        if message.has_line && row.1 == 0 {
             return None;
         }
         let piece = self.entries.get_mut(row.0)?.pieces.get_mut(row.1)?;
@@ -619,8 +639,11 @@ impl AgentsPanel {
                 let conversation = chat.seen()?.conversation();
                 let is_last = row.0 + 1 == conversation.entries().len();
                 Some(match conversation.entries().get(row.0)?.kind() {
-                    EntryKind::Message(message) => {
-                        let voice = voice_of(message);
+                    EntryKind::SessionMessage(message) if row.1 == 0 => {
+                        Drawn::Heading(chat.heading(message)?)
+                    }
+                    entry @ (EntryKind::Message(_) | EntryKind::SessionMessage(_)) => {
+                        let voice = voice_of(entry)?;
                         let text = self.messages.text(row, conversation, cx);
                         let is_going = is_last && chat.is_seen_going();
                         Drawn::Message(voice, text, is_going)
@@ -643,7 +666,7 @@ impl AgentsPanel {
                             answer: now.answer,
                         }
                     }
-                    EntryKind::SessionMessage(_) | EntryKind::Plan(_) => return None,
+                    EntryKind::Plan(_) => return None,
                 })
             })
         });
@@ -658,6 +681,7 @@ impl AgentsPanel {
             Drawn::Message(_, None, is_going) => {
                 outer.child(self.render_thought(row.0, is_going, cx))
             }
+            Drawn::Heading(it) => outer.child(self.render_heading(row.0, it, cx)),
             Drawn::Message(voice, Some(text), _) => {
                 let text = self.render_text(row, voice, &text, window, cx);
                 let said = (voice == Voice::ToldOfYou && row.1 == 0).then(|| {
@@ -839,7 +863,7 @@ impl AgentsPanel {
                     .bg(background)
                     .rounded(xm_theme::CONTROL_RADIUS)
             }
-            Voice::Thought | Voice::ToldOfYou => its
+            Voice::Thought | Voice::ToldOfYou | Voice::Session => its
                 .ml(px(5.0))
                 .pl_3()
                 .pt_1()
@@ -854,6 +878,8 @@ impl AgentsPanel {
 enum Drawn {
     /// Without a text it is the line over a thought. With whether the agent is at it now.
     Message(Voice, Option<Markdown>, bool),
+    /// The line over what a session said to another.
+    Heading(Heading),
     /// Some of what came out of a tool.
     ToolPart,
     Tool {

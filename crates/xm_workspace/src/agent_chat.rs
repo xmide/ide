@@ -43,7 +43,7 @@ mod account;
 mod children;
 
 pub(crate) use account::Login;
-pub(crate) use children::{Name, Subagent};
+pub(crate) use children::{Heading, Name, Subagent};
 
 /// How long what the agent says is taken in before others have their turn on this thread.
 const TURN: Duration = Duration::from_millis(5);

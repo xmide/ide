@@ -3,8 +3,8 @@
 //! One line over the conversation says how many there are, how many need the user and how many run.
 //! It opens the list of them, each under the one that started it, with how it goes in a word.
 //!
-//! One that is chosen there is read in the place of the chat, with
-//! its name over it and whose it is. The box of the prompt is not there then, as nobody writes to a
+//! One that is chosen there, or where the agent speaks of it, is read in the place of the chat,
+//! with its name over it and whose it is. The box of the prompt is not there then, as nobody writes to a
 //! subagent, nor is what the agent asks in the chat: a line says that it waits. Escape and the
 //! button go to the chat, from whichever subagent, to where that was read.
 //!
@@ -13,9 +13,9 @@
 use std::fmt::Display;
 
 use gpui::{
-    AnyElement, App, Context, Corner, Div, FocusHandle, Focusable, KeyDownEvent, Pixels, Render,
-    ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, Window,
-    anchored, deferred, div, point, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Corner, Div, FocusHandle, Focusable, KeyDownEvent,
+    Pixels, Render, ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle,
+    Window, anchored, deferred, div, point, prelude::*, px, uniform_list,
 };
 use xm_agents::{ActivityKind, SessionKey};
 use xm_icons::{Icon, icon};
@@ -24,7 +24,7 @@ use xm_theme::{OneLine, ThemeColors};
 use super::AgentsPanel;
 use crate::Workspace;
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{Chat, Name, Subagent};
+use crate::agent_chat::{Chat, Heading, Name, Subagent};
 use crate::agent_messages::{Messages, Of, SMALL_SIZE};
 use crate::agents::shown_name;
 use crate::icon_button::row_button;
@@ -160,7 +160,7 @@ impl AgentsPanel {
         }
     }
 
-    /// Opens a subagent, or the chat if that is not there.
+    /// Goes to a session of the chat: a subagent, or the chat itself.
     pub(super) fn go_to_session(
         &mut self,
         key: SessionKey,
@@ -212,7 +212,8 @@ impl AgentsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // One that is held closed the list.
+        // One that is held closed the list. On macOS GPUI gives it as new ones: there it goes on,
+        // to the chat.
         if self.is_reading() && event.keystroke.key == "escape" && !event.is_held {
             self.back_to_chat(window, cx);
             cx.stop_propagation();
@@ -556,6 +557,54 @@ impl AgentsPanel {
         let note = note.child("You can only read this. Escape goes back to the chat.");
         let root = div().flex_none().px_3().py_2().flex().flex_col().gap_1();
         Some(root.children(problem).children(asks).child(note))
+    }
+
+    /// The words before the name of a session, which is opened by a click.
+    fn render_link(&self, id: String, it: Heading, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = xm_theme::colors(cx);
+        let line = div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(|| id)
+            .flex()
+            .gap_1()
+            .text_size(SMALL_SIZE)
+            .text_color(colors.text_muted);
+        let Some((to, name)) = it.other else {
+            return line.child(div().min_w_0().child(it.words));
+        };
+        // A long name leaves the words whole.
+        line.child(div().flex_none().child(it.words))
+            .child(self.render_name(name, &colors).text_color(colors.text))
+            .cursor_pointer()
+            .hover(|it| it.underline())
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                // The second of two is not for what the first one brought under the pointer.
+                if click.click_count() == 1 {
+                    this.go_to_session(to, window, cx);
+                }
+            }))
+    }
+
+    /// The line over what a session said to another: whom it is from, or for.
+    pub(crate) fn render_heading(&self, entry: usize, it: Heading, cx: &Context<Self>) -> Div {
+        let nothing = it.is_empty.then(|| {
+            let nothing = div().debug_selector(|| format!("agent-heading-empty-{entry}"));
+            let nothing = nothing.text_color(xm_theme::colors(cx).text_muted);
+            nothing.child("The agent does not say what was told.")
+        });
+        let line = self.render_link(format!("agent-heading-{entry}"), it, cx);
+        div().child(line).children(nothing)
+    }
+
+    /// The session that a content of a tool call is, by the entry and its place there.
+    pub(crate) fn render_linked(
+        &self,
+        [entry, content]: [usize; 2],
+        id: &str,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let it = self.chat.read(cx).chat()?.linked(id);
+        Some(self.render_link(format!("agent-linked-{entry}-{content}"), it, cx))
     }
 }
 

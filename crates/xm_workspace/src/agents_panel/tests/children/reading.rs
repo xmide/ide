@@ -1,9 +1,9 @@
 //! A subagent is read in the place of the chat: how it is opened and left, and who said what.
 
 use super::*;
-use crate::agent_messages::who_wrote;
+use crate::agent_messages::{Voice, voice_of, who_wrote};
 use crate::{ChangeAgentOptions, ShowAgentUsage};
-use xm_agents::ToolContent;
+use xm_agents::{EntryKind, ToolContent};
 use xm_markdown::CodeHighlighter;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -16,6 +16,15 @@ fn says(session: &str, text: &str) -> String {
 
 fn piece(session: &str, kind: &str, text: &str) -> String {
     let said = json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    format!("in {session} {said}\n")
+}
+
+/// The one that says, in the conversation of `session`, what was told from one to another.
+fn between(session: &str, from: Value, to: Value, text: Option<&str>) -> String {
+    let id = format!("{from}{to}{text:?}");
+    let content = text.map(|it| json!([{"type": "text", "text": it}]));
+    let said = json!({"sessionUpdate": "session_message", "messageId": id,
+        "senderSessionId": from, "recipientSessionId": to, "content": content});
     format!("in {session} {said}\n")
 }
 
@@ -32,6 +41,12 @@ fn change(path: &str, line: &str) -> Value {
 
 fn many_lines(word: &str) -> String {
     (0..200).map(|it| format!("{word} {it}\n\n")).collect()
+}
+
+fn in_words(it: crate::agent_chat::Heading) -> String {
+    let name = it.other.map(|it| format!(" {}", it.1.text));
+    let nothing = if it.is_empty { " -" } else { "" };
+    format!("{}{}{nothing}", it.words, name.unwrap_or_default())
 }
 
 impl Room<'_> {
@@ -69,6 +84,19 @@ impl Room<'_> {
             cx.notify();
         });
         self.cx.run_until_parked();
+    }
+
+    /// What is over each message between sessions that is seen.
+    fn headings(&mut self) -> Vec<String> {
+        let read = |chat: &Chat| {
+            let entries = chat.seen().unwrap().conversation().entries().iter();
+            let headings = entries.filter_map(|it| match it.kind() {
+                EntryKind::SessionMessage(it) => chat.heading(it),
+                _ => None,
+            });
+            headings.map(in_words).collect()
+        };
+        self.chat(read).unwrap()
     }
 
     fn problem_of_read(&mut self) -> Option<String> {
@@ -149,6 +177,157 @@ fn what_an_agent_says_it_was_told_is_not_of_the_user(cx: &mut TestAppContext) {
     let of = room.panel.read_with(room.cx, |it, _| it.messages.of());
     assert_eq!(who_wrote(of), "The agent says it was told:");
     assert_eq!(who_wrote((of.0, None)), "The agent says you wrote:");
+}
+
+#[gpui::test]
+fn it_is_said_who_told_what(cx: &mut TestAppContext) {
+    let mut room = open_chat("reading-who", &[], cx);
+    let (chat, a, b) = (json!("fake-1"), json!("a"), json!("b"));
+    let script = [
+        named("a", "One", "running"),
+        told("a", "b", json!({"title": "the chat"})),
+        between("fake-1", chat.clone(), a.clone(), Some("*do* it")),
+        between("fake-1", b.clone(), chat.clone(), Some("done")),
+        between("fake-1", json!("gone"), chat.clone(), Some("hello")),
+        between("fake-1", chat.clone(), json!("gone"), None),
+        between("fake-1", b.clone(), chat.clone(), Some(" \n")),
+        between("a", chat, a.clone(), Some("*do* it")),
+        between("a", a, b.clone(), Some("you do it")),
+        between("a", json!("x"), json!("y"), Some("whose")),
+        piece("a", "user_message_chunk", "The user: yes"),
+    ];
+    room.does(&script.concat());
+    let expected = [
+        "To the subagent One",
+        "From the subagent the chat",
+        "From another session",
+        "To another session -",
+        "From the subagent the chat -",
+    ];
+    assert_eq!(room.headings(), expected);
+    // The prompt is the first, and the texts are under the headings.
+    let all = room.copy_all();
+    assert!(all.ends_with("do it\n\ndone\n\nhello"), "{all}");
+    for drawn in [
+        "agent-heading-1",
+        "agent-message-1-1",
+        "agent-heading-empty-4",
+    ] {
+        assert!(room.is_drawn(drawn), "{drawn}");
+    }
+    assert!(!room.is_drawn("agent-heading-empty-1"));
+
+    // The line leads to the one it names, and one that names none leads nowhere.
+    room.click("agent-heading-3");
+    assert_eq!(room.is_read(), None);
+    room.click("agent-heading-1");
+    assert_eq!(room.is_read().unwrap(), "One");
+    let expected = [
+        "From the agent in the chat",
+        "To the subagent the chat",
+        "Between two sessions",
+    ];
+    assert_eq!(room.headings(), expected);
+    let voices = |chat: &Chat| {
+        let entries = chat.seen().unwrap().conversation().entries().iter();
+        entries.map(|it| voice_of(it.kind())).collect::<Vec<_>>()
+    };
+    let session = Some(Voice::Session);
+    let expected = [session, session, session, Some(Voice::ToldOfYou)];
+    assert_eq!(room.chat(voices).unwrap(), expected);
+    // What is said to be of a user there is of nobody who wrote it here.
+    assert!(room.is_drawn("agent-told-3"));
+    let of = room.panel.read_with(room.cx, |it, _| it.messages.of());
+    assert_eq!(who_wrote(of), "The agent says it was told:");
+    assert_eq!(who_wrote((of.0, None)), "The agent says you wrote:");
+    room.click("agent-heading-1");
+    assert_eq!(room.is_read().unwrap(), "the chat");
+    // To the chat, as it is of all of them.
+    room.go_to(0);
+    room.click("agent-heading-0");
+    assert_eq!(room.is_read(), None);
+    assert!(room.has_prompt_the_keyboard());
+    // One that was let go is not the chat, nor is there a way to it.
+    let agent_chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    agent_chat.update(room.cx, |it, cx| it.let_go_of_subagents(cx));
+    let expected = [
+        "To another session",
+        "From another session",
+        "From another session",
+        "To another session -",
+        "From another session -",
+    ];
+    assert_eq!(room.headings(), expected);
+    let gone = room.chat(|it| in_words(it.linked("a"))).unwrap();
+    assert_eq!(gone, "About a session that is not here");
+}
+
+#[gpui::test]
+fn a_tool_call_leads_to_its_session_if_that_is_there(cx: &mut TestAppContext) {
+    let mut room = open_chat("reading-links", &[], cx);
+    let about = json!([{"type": "session", "sessionId": "a"},
+        {"type": "session", "sessionId": "gone"}]);
+    room.does(&(named("a", "One", "running") + &tool("fake-1", "wait", about)));
+    room.until_drawn("agent-linked-1-1");
+    room.click("agent-linked-1-1");
+    assert_eq!(room.is_read(), None);
+    room.click("agent-linked-1-0");
+    assert_eq!(room.is_read().unwrap(), "One");
+    let linked = |it: &Chat| ["a", "gone", "fake-1"].map(|id| in_words(it.linked(id)));
+    let expected = [
+        "About the subagent One",
+        "About a session that is not here",
+        "About the chat",
+    ];
+    assert_eq!(room.chat(linked).unwrap(), expected);
+}
+
+#[gpui::test]
+fn how_many_are_not_shown_is_no_link(cx: &mut TestAppContext) {
+    let mut room = open_chat("reading-many-links", &[], cx);
+    let about = vec![json!({"type": "session", "sessionId": "a"}); 70];
+    room.does(&(named("a", "One", "running") + &tool("fake-1", "wait", json!(about))));
+    room.until_drawn("agent-linked-1-59");
+    assert!(!room.is_drawn("agent-linked-1-60"));
+}
+
+#[gpui::test]
+fn the_second_of_two_clicks_does_not_go_back(cx: &mut TestAppContext) {
+    let mut room = open_chat("reading-twice", &[], cx);
+    let (chat, a) = (json!("fake-1"), json!("a"));
+    let script = [
+        named("a", "One", "running"),
+        between("fake-1", chat.clone(), a.clone(), Some("do it")),
+        between("a", chat, a, Some("do it")),
+        // So that the line of the one is where that of the other was.
+        says("a", "x"),
+    ];
+    room.does(&script.concat());
+    let there = room.cx.debug_bounds("agent-heading-1").unwrap();
+    room.go_to(0);
+    let back = room.cx.debug_bounds("agent-heading-0").unwrap();
+    room.cx.simulate_keystrokes("escape");
+    room.cx.run_until_parked();
+    let both = there.intersect(&back);
+    assert!(both.size.height > px(4.0), "{there:?} {back:?}");
+    let (position, button) = (both.center(), MouseButton::Left);
+    for click_count in [1, 2] {
+        let modifiers = Modifiers::default();
+        room.cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        room.cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button,
+            modifiers,
+            click_count,
+        });
+        assert_eq!(room.is_read().unwrap(), "One");
+    }
 }
 
 #[gpui::test]
@@ -547,12 +726,16 @@ fn all_of_its_name_is_over_it_in_a_narrow_panel(cx: &mut TestAppContext) {
             )
         })
         .collect();
-    let script = named("s0", &format!("{long}\u{202e}end"), "requires_action") + &deep;
+    let task = between("fake-1", json!("fake-1"), json!("s0"), Some("do it"));
+    let script = named("s0", &format!("{long}\u{202e}end"), "requires_action") + &deep + &task;
     room.does(&script);
     room.workspace.update(room.cx, |it, cx| {
         it.secondary_dock.resize(px(220.0));
         cx.notify();
     });
+    room.cx.run_until_parked();
+    let heading = room.cx.debug_bounds("agent-heading-1").unwrap();
+    assert!(heading.size.height < px(30.0), "{heading:?}");
     room.go_to(0);
     let name = room.is_read().unwrap();
     assert!(name.len() > 100 && name.ends_with("\u{fffd}end"), "{name}");

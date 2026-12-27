@@ -7,12 +7,14 @@
 use std::collections::{BTreeSet, HashMap};
 
 use gpui::{Context, SharedString};
-use xm_agents::{ActivityKind, Change, Session, SessionKey, Sessions, StopReason};
+use xm_agents::{
+    ActivityKind, Change, Session, SessionKey, SessionMessage, Sessions, StopReason, Way,
+};
 use xm_icons::Icon;
 
-use super::{AgentChat, Chat, ChatState, Problem};
 #[cfg(test)]
-use super::{Content, EntryKind};
+use super::EntryKind;
+use super::{AgentChat, Chat, ChatState, Content, Problem};
 use crate::agent_messages::words;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
@@ -56,6 +58,17 @@ pub(crate) struct Name {
     pub is_its: bool,
     /// Which it is of those that read the same.
     pub nth: Option<usize>,
+}
+
+/// Words of xmide's, and the session of the chat that they are of: what is over a message between
+/// two of them, or says which one a tool call is about.
+pub(crate) struct Heading {
+    /// A subagent is said to be one: the agent can call it as the chat is called here, or the user.
+    pub words: &'static str,
+    /// If it is there: it can be opened then.
+    pub other: Option<(SessionKey, Name)>,
+    /// Whether the agent does not say what was told.
+    pub is_empty: bool,
 }
 
 /// What is said here of a tool call beside what the agent said of it.
@@ -206,6 +219,61 @@ impl Chat {
             // Nobody said that it was cancelled.
             is_given_up: open.kind == ActivityKind::Ended || is_cut_off && !open.is_at_work(),
             answer: None,
+        }
+    }
+
+    /// What is over a message between sessions, of the conversation that is seen. Which session it
+    /// is can be known later than the message.
+    pub fn heading(&self, message: &SessionMessage) -> Option<Heading> {
+        let running = self.running.as_ref()?;
+        let key = self.open_subagent().map(|it| it.key).or(running.key)?;
+        let (words, key) = match running.sessions.way_of(key, message) {
+            Way::To(it) => (
+                ["To the agent in", "To the subagent", "To another session"],
+                it,
+            ),
+            Way::From(it) => (
+                [
+                    "From the agent in",
+                    "From the subagent",
+                    "From another session",
+                ],
+                it,
+            ),
+            Way::Unknown => (["Between two sessions"; 3], None),
+        };
+        let mut heading = self.heading_of(words, key);
+        let is_blank = |it: &Content| matches!(it, Content::Text(text) if text.trim().is_empty());
+        heading.is_empty = message.content.iter().all(is_blank);
+        Some(heading)
+    }
+
+    /// The session that the agent calls `id`.
+    pub fn linked(&self, id: &str) -> Heading {
+        let words = [
+            "About",
+            "About the subagent",
+            "About a session that is not here",
+        ];
+        let running = self.running.as_ref();
+        let key = running.and_then(|it| it.sessions.linked(it.key?, id));
+        self.heading_of(words, key)
+    }
+
+    /// With the words for the chat itself, for a subagent, and for one that is not there, or not
+    /// any more.
+    fn heading_of(&self, words: [&'static str; 3], key: Option<SessionKey>) -> Heading {
+        let own = self.running.as_ref().and_then(|it| it.key);
+        let is_there = |key| self.subagents.rows.iter().any(|it| it.key == key);
+        let (words, key) = match key {
+            Some(key) if Some(key) == own => (words[0], Some(key)),
+            Some(key) if is_there(key) => (words[1], Some(key)),
+            _ => (words[2], None),
+        };
+        Heading {
+            words,
+            other: key.map(|it| (it, self.name_of(it))),
+            is_empty: false,
         }
     }
 

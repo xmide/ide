@@ -214,6 +214,13 @@ impl AgentsPanel {
         });
         let muted = |text: String| div().text_color(colors.text_muted).child(text);
         let note = part.note.clone().filter(|_| is_first);
+        let session = match tool.made_of.get(content) {
+            // Not beside how many are not shown, which has the place of the first of them.
+            Some(ToolContent::Session(id)) if part.note.is_none() => {
+                self.render_linked([entry, content], id, cx)
+            }
+            _ => None,
+        };
         // Where the lines that are not shown are, or on both sides of those that were.
         let can_fold = part.all > FEW;
         let fold = |is_top: bool| {
@@ -271,6 +278,7 @@ impl AgentsPanel {
             .when(is_last, |it| it.pb_1())
             .children(file)
             .children(note.map(muted))
+            .children(session)
             .children(is_at_top.then(|| fold(true)))
             .child(code)
             .children((is_last && part.left_out > 0).then(|| muted(same_lines(part.left_out))))

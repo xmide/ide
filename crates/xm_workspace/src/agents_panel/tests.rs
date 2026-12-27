@@ -988,11 +988,9 @@ fn what_the_agent_says_the_user_wrote_is_not_drawn_as_theirs(cx: &mut TestAppCon
     );
     let voices = room.chat(|chat| {
         let entries = chat.session().unwrap().conversation().entries().iter();
-        let voices = entries.map(|it| match it.kind() {
-            xm_agents::EntryKind::Message(message) => voice_of(message),
-            other => panic!("{other:?}"),
-        });
-        voices.collect::<Vec<_>>()
+        entries
+            .map(|it| voice_of(it.kind()).unwrap())
+            .collect::<Vec<_>>()
     });
     let expected = [Voice::You, Voice::Agent, Voice::ToldOfYou, Voice::Agent];
     assert_eq!(voices.unwrap(), expected);
