@@ -537,6 +537,7 @@ impl AgentsPanel {
                 let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
                 note.child(text)
             }))
+            .children(self.render_plan_line(colors, window, cx))
             .child(messages);
         // Nothing there that seems to be for the subagent, or to be asked by it.
         if let Some(reading) = self.render_reading(&name, colors, cx) {

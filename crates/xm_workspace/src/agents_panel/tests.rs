@@ -34,6 +34,7 @@ mod options;
 mod over_window;
 mod past;
 mod pictures;
+mod plans;
 mod printed;
 mod questions;
 mod unsaved;

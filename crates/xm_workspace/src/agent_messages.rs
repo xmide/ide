@@ -31,6 +31,7 @@ use xm_icons::{Icon, icon};
 use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 
 use crate::agent_chat::{Chat, Heading};
+use crate::agent_plan::{PlanRow, rows_of};
 use crate::agent_text::{Part, cut};
 use crate::agent_tool_parts::{Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
@@ -113,7 +114,7 @@ pub(crate) struct Messages {
     /// The link the button went down on, and the one under the pointer.
     pressed: Option<Arc<str>>,
     hovered: Option<(Row, Arc<str>)>,
-    /// The thoughts that the user opened.
+    /// The thoughts and the plans that the user opened.
     open: HashSet<usize>,
     /// Whether the list was just put where it is, also if that is its end.
     is_placed: bool,
@@ -313,7 +314,11 @@ impl Messages {
                     known.pieces = std::iter::repeat_with(Piece::default).take(count).collect();
                     0
                 }
-                // A plan: TASK-292 draws it.
+                (EntryKind::Plan(items), _) => {
+                    let count = rows_of(items.len(), self.open.contains(&index));
+                    known.pieces = std::iter::repeat_with(Piece::default).take(count).collect();
+                    0
+                }
                 _ => 0,
             };
             // A thought has two pieces at once, if it is open.
@@ -409,6 +414,14 @@ impl Messages {
         });
     }
 
+    /// This entry is at the top, as far as there is enough under it.
+    pub fn go_to_entry(&self, entry: usize) {
+        self.list.scroll_to(ListOffset {
+            item_ix: self.rows.partition_point(|row| row.0 < entry),
+            offset_in_item: px(0.0),
+        });
+    }
+
     /// The button is not down any more, wherever it went up.
     pub fn stop_selecting(&mut self) {
         self.selecting = false;
@@ -463,8 +476,8 @@ impl Messages {
         pieces.for_each(|it| it.text = None);
     }
 
-    /// Opens a thought, or closes it. Its line stays where it is.
-    fn toggle(&mut self, entry: usize) {
+    /// Opens a thought or a plan, or closes it. Its line stays where it is.
+    pub fn toggle(&mut self, entry: usize) {
         self.stay();
         if !self.open.remove(&entry) {
             self.open.insert(entry);
@@ -693,7 +706,11 @@ impl AgentsPanel {
                             answer: now.answer,
                         }
                     }
-                    EntryKind::Plan(_) => return None,
+                    EntryKind::Plan(items) => {
+                        let is_left = chat.is_plan_left(row.0);
+                        let is_open = self.messages.open.contains(&row.0);
+                        Drawn::Plan(PlanRow::new(items, row.1, is_open, is_left))
+                    }
                 })
             })
         });
@@ -731,6 +748,7 @@ impl AgentsPanel {
                 let text = div().debug_selector(|| name).child(text);
                 outer.children(said).child(text)
             }
+            Drawn::Plan(plan) => outer.child(self.render_plan(row, plan, cx)),
             Drawn::ToolPart => outer.children(self.render_tool_part(row, cx)),
             Drawn::Tool {
                 title,
@@ -920,6 +938,7 @@ enum Drawn {
     Heading(Heading),
     /// Some of what came out of a tool.
     ToolPart,
+    Plan(PlanRow),
     Tool {
         title: String,
         state: (&'static str, Icon),

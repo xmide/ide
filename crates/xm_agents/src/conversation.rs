@@ -176,6 +176,15 @@ impl Conversation {
         &self.entries
     }
 
+    /// The plan of the last turn, if the agent has said one in it, and the index of its entry.
+    pub fn plan_of_turn(&self) -> Option<(usize, &[PlanItem])> {
+        let index = self.plan.filter(|index| *index >= self.turn)?;
+        match &self.entries[index].kind {
+            EntryKind::Plan(items) => Some((index, items)),
+            _ => None,
+        }
+    }
+
     /// Whether something was left out because there is too much.
     pub fn is_full(&self) -> bool {
         self.full

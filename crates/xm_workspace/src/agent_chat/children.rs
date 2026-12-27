@@ -309,6 +309,25 @@ impl Chat {
         }
     }
 
+    /// Whether what is unfinished in what is seen will stay so, until it is told something else.
+    pub fn is_seen_left(&self) -> bool {
+        match self.open_subagent() {
+            Some(it) => !it.may_go_on(),
+            None => match self.state() {
+                // Nobody goes on then, whatever was known before.
+                ChatState::Over => true,
+                ChatState::Ready => !self.may_go_on() && !self.may_subagents_go_on(),
+                _ => false,
+            },
+        }
+    }
+
+    /// The same of the plan that an entry is: one of a turn before stays as it was left.
+    pub fn is_plan_left(&self, entry: usize) -> bool {
+        let last = self.seen().and_then(|it| it.conversation().plan_of_turn());
+        last.is_none_or(|it| it.0 != entry) || self.is_seen_left()
+    }
+
     pub fn seen_tool(&self, entry: usize) -> ToolNow {
         let Some(open) = self.open_subagent() else {
             return ToolNow {
