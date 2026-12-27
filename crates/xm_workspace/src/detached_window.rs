@@ -80,9 +80,10 @@ impl Render for DetachedWindow {
         let colors = xm_theme::colors(cx);
         let its = window.window_handle();
         let workspace = self.workspace.clone();
-        let (root, panes, title, popup) = workspace.update(cx, |workspace, cx| {
+        let (root, panes, title, popup, nowhere) = workspace.update(cx, |workspace, cx| {
             let root = workspace.handle_usable_commands(div(), window, cx);
             let root = workspace.tab_drag_across_windows(root, cx);
+            let root = Workspace::hear_enter_up(root, cx);
             let root = root
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                     this.drag_in_window(event, window, cx)
@@ -94,7 +95,9 @@ impl Render for DetachedWindow {
             let area = workspace.areas().find(|area| area.window == its);
             let title = area.and_then(|area| area.pane.read(cx).active_title().cloned());
             let popup = workspace.render_palette_overlay(window, cx);
-            (root, workspace.render_panes(its, cx), title, popup)
+            let nowhere = workspace.render_nowhere(window, cx);
+            let panes = workspace.render_panes(its, cx);
+            (root, panes, title, popup, nowhere)
         });
         // The system lists the window by this name.
         if self.title != title {
@@ -115,6 +118,7 @@ impl Render for DetachedWindow {
             .child(strip)
             .child(panes)
             .children(popup)
+            .children(nowhere)
     }
 }
 

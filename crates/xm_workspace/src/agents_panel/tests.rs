@@ -26,6 +26,7 @@ mod install;
 mod keyboard;
 mod links;
 mod offered;
+mod over_window;
 mod questions;
 mod unsaved;
 

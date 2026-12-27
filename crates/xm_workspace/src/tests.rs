@@ -24943,6 +24943,13 @@ pub(crate) fn use_files_elsewhere(
     lost
 }
 
+/// Enter is up. Else what is pressed next is taken for one that is held.
+pub(crate) fn let_go_of_enter(cx: &mut gpui::VisualTestContext) {
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+}
+
 /// Lets `ms` milliseconds go by, in steps short enough for one request to follow another.
 pub(crate) fn pass_time(ms: u64, cx: &mut gpui::VisualTestContext) {
     for _ in 0..ms / 50 {
@@ -25457,6 +25464,9 @@ fn what_processes_of_plugins_ask_waits_for_what_is_asked_and_can_be_withdrawn(
     withdraw(3, cx);
     assert_eq!(shown(cx), None);
     assert_eq!(all[2].try_recv(), Ok(None));
+    // The keyboard is for nobody, until Escape.
+    cx.simulate_input("nobody");
+    cx.simulate_keystrokes("escape");
     cx.simulate_input("?");
     assert_eq!(editors_state(&workspace, cx)[0].0, "text!?");
 
@@ -32425,6 +32435,8 @@ fn the_user_is_asked_to_choose_from_a_long_list(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab enter");
     assert_eq!(take(&answers), ["Chosen([\"id-1\", \"id-2\"])"]);
     drop(popup);
+    // It is let go before the next.
+    let_go_of_enter(cx);
     ask(list(true), &answers, cx);
     cx.simulate_keystrokes("enter");
     assert_eq!(take(&answers), ["Chosen([\"id-4999\"])"]);
@@ -32521,6 +32533,8 @@ fn a_question_is_asked_in_the_window_the_user_is_in_and_stays_there(cx: &mut Tes
     activate(&mut other);
     ask(text(), &answers, &mut other);
     other.simulate_keystrokes("enter");
+    // It is let go before the next.
+    let_go_of_enter(&mut other);
     other.run_until_parked();
     assert_eq!(take(&answers), ["Text(\"a\")"]);
     ask(text(), &answers, &mut other);

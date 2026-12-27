@@ -13,13 +13,15 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, MouseDownEvent, Pixels, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, WeakEntity, WeakFocusHandle, Window, div, prelude::*, px,
+    uniform_list,
 };
 use xm_editor::{Editor, EditorEvent, InsertTab};
 use xm_icons::{Icon, icon};
 use xm_text::Selection;
 
 use crate::fuzzy::fuzzy_filter;
+use crate::nowhere::{ANOTHER, is_keyboard_nowhere};
 use crate::{NotificationLevel, Workspace};
 
 /// The rows shown at once, of one line and of two.
@@ -77,6 +79,10 @@ type Answered = Box<dyn FnOnce(Answer, &mut App)>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuestionOver {
     Closed,
+    /// Answered with Enter, which may be held.
+    Entered,
+    /// Whoever asked took it away.
+    Withdrawn,
     /// The keyboard is elsewhere, and stays there.
     Left,
 }
@@ -89,6 +95,11 @@ pub struct QuestionPopup {
     has_icons: bool,
     is_tall: bool,
     field: Entity<Editor>,
+    /// Has the field in it, and the keyboard itself while what is typed may be for the question
+    /// before this one.
+    focus: FocusHandle,
+    /// What had the keyboard before it, and before those in whose place it came.
+    before: Option<WeakFocusHandle>,
     /// What is in it, as last known.
     text: String,
     /// The choices that match, best first.
@@ -118,6 +129,7 @@ impl QuestionPopup {
         question: Question,
         typed: Typed,
         answered: Answered,
+        is_loose: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -143,8 +155,11 @@ impl QuestionPopup {
                 let _ = field.update(cx, |field, cx| field.jump_to(all, cx));
             });
         }
-        let focus = field.focus_handle(cx);
-        focus.focus(window);
+        let focus = cx.focus_handle();
+        match is_loose {
+            true => focus.focus(window),
+            false => field.focus_handle(cx).focus(window),
+        }
         let subscriptions = [
             cx.subscribe(&field, |this, _, event, cx| {
                 if matches!(event, EditorEvent::Edited) {
@@ -171,6 +186,8 @@ impl QuestionPopup {
         Self {
             matches: (0..choices.len()).collect(),
             looked_in,
+            focus,
+            before: None,
             has_icons: choices.iter().any(|choice| choice.icon.is_some()),
             is_tall: choices.iter().any(|choice| choice.detail.is_some()),
             field,
@@ -246,7 +263,7 @@ impl QuestionPopup {
     }
 
     /// Enter, or a click on `row` where one is chosen.
-    fn take(&mut self, row: usize, cx: &mut Context<Self>) {
+    fn take(&mut self, row: usize, over: QuestionOver, cx: &mut Context<Self>) {
         let answer = match &self.question {
             Question::Choose {
                 choices, several, ..
@@ -270,7 +287,7 @@ impl QuestionPopup {
             }
         };
         self.answer(answer, cx);
-        cx.emit(QuestionOver::Closed);
+        cx.emit(over);
     }
 
     /// Tells whoever asked, the first time, and later: they may ask something else then.
@@ -281,10 +298,14 @@ impl QuestionPopup {
     }
 
     /// The keys the field does not handle.
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(QuestionOver::Closed),
-            "enter" => self.take(self.selected, cx),
+            "tab" if self.focus.is_focused(window) => self.field.focus_handle(cx).focus(window),
+            _ if self.focus.is_focused(window) => {}
+            // It went down for something else, as the question before.
+            "enter" if event.is_held => {}
+            "enter" => self.take(self.selected, QuestionOver::Entered, cx),
             "down" => self.select(self.selected + 1),
             "up" => self.select(self.selected.saturating_sub(1)),
             _ => return,
@@ -341,7 +362,7 @@ impl QuestionPopup {
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     match this.question.is_several() {
                         true => this.tick(row),
-                        false => this.take(row, cx),
+                        false => this.take(row, QuestionOver::Closed, cx),
                     }
                     cx.notify();
                 }),
@@ -404,13 +425,22 @@ impl Question {
 }
 
 impl Render for QuestionPopup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let input = xm_theme::field(cx)
             .mb(px(4.0))
             .child(div().flex_1().min_w_0().child(self.field.clone()));
         let popup = xm_theme::popup(cx)
+            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            // The popup would have it itself.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.field.focus_handle(cx).focus(window);
+                    window.prevent_default();
+                }),
+            )
             .on_action(cx.listener(|this, _: &InsertTab, _, cx| {
                 if this.question.is_several() {
                     this.tick(this.selected);
@@ -421,6 +451,11 @@ impl Render for QuestionPopup {
             .flex()
             .flex_col()
             .p(xm_theme::POPUP_PADDING);
+        let is_loose = self.focus.is_focused(window);
+        let another = is_loose.then(|| {
+            let line = self.render_line(ANOTHER.into(), cx);
+            line.debug_selector(|| "question-another".into())
+        });
         match &self.question {
             Question::Type { title, .. } => {
                 let message = self.message.as_ref().map(|(level, text)| {
@@ -433,7 +468,8 @@ impl Render for QuestionPopup {
                     line.debug_selector(|| "question-message".into())
                 });
                 let title = self.render_line(title.clone(), cx);
-                popup.child(title).child(input).children(message)
+                let popup = popup.child(title).child(input);
+                popup.children(another).children(message)
             }
             Question::Choose { several, .. } => {
                 let keys = several.then(|| {
@@ -442,7 +478,8 @@ impl Render for QuestionPopup {
                     self.render_line(keys.into(), cx)
                 });
                 let rows = self.render_rows(cx);
-                popup.child(input).child(rows).children(keys)
+                let popup = popup.child(input).children(another);
+                popup.child(rows).children(keys)
             }
         }
     }
@@ -484,6 +521,7 @@ fn ask_over(
     cx: &mut App,
 ) -> Option<WeakEntity<QuestionPopup>> {
     let active = cx.active_window();
+    let is_loose = is_keyboard_nowhere(cx);
     // Answered here if there is no popup to do it.
     let answered = Rc::new(Cell::new(Some(answered)));
     let by_popup = answered.clone();
@@ -498,7 +536,8 @@ fn ask_over(
                 window.activate_window();
             }
             workspace.update(cx, |workspace, cx| {
-                workspace.show_question(question, Box::new(typed), Box::new(by_popup), window, cx)
+                let (typed, answered) = (Box::new(typed), Box::new(by_popup));
+                workspace.show_question(question, typed, answered, is_loose, window, cx)
             })
         });
         popup.ok().flatten()
@@ -516,7 +555,7 @@ fn ask_over(
 pub fn close_question(popup: &WeakEntity<QuestionPopup>, cx: &mut App) {
     let _ = popup.update(cx, |popup, cx| {
         popup.answered = None;
-        cx.emit(QuestionOver::Closed);
+        cx.emit(QuestionOver::Withdrawn);
     });
 }
 
@@ -526,6 +565,7 @@ impl Workspace {
         question: Question,
         typed: Typed,
         answered: Answered,
+        is_loose: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<WeakEntity<QuestionPopup>> {
@@ -533,6 +573,11 @@ impl Workspace {
         if self.ssh_question.is_some() {
             return None;
         }
+        let is_loose = is_loose || self.is_question_open(cx);
+        let before = match &self.question {
+            Some((popup, _)) => popup.read(cx).before.clone(),
+            None => self.has_keyboard(window, cx).map(|it| it.downgrade()),
+        };
         // In the place of another it keeps where the keyboard was before that.
         if !self.leave_question(cx) {
             self.keep_focus_inside_tab(window, cx);
@@ -541,7 +586,9 @@ impl Workspace {
         self.palette_from = None;
         self.file_finder = None;
         self.search_everywhere = None;
-        let popup = cx.new(|cx| QuestionPopup::new(question, typed, answered, window, cx));
+        let popup =
+            cx.new(|cx| QuestionPopup::new(question, typed, answered, is_loose, window, cx));
+        popup.update(cx, |popup, _| popup.before = before);
         // It may also go with the workspace, which then does not say so.
         App::observe_release(cx, &popup, |popup, cx| popup.answer(Answer::None, cx)).detach();
         let over = cx.subscribe_in(&popup, window, |this, popup, over, window, cx| {
@@ -549,6 +596,15 @@ impl Workspace {
             match over {
                 _ if !is_shown => {}
                 QuestionOver::Closed => this.close_command_palette(window, cx),
+                QuestionOver::Entered => {
+                    this.close_command_palette(window, cx);
+                    this.wait_for_enter_up(cx);
+                }
+                QuestionOver::Withdrawn => {
+                    this.close_command_palette(window, cx);
+                    let before = popup.read(cx).before.as_ref();
+                    this.leave_keyboard(before.and_then(WeakFocusHandle::upgrade), window);
+                }
                 QuestionOver::Left => {
                     this.leave_question(cx);
                     cx.notify();
@@ -561,19 +617,32 @@ impl Workspace {
         Some(weak)
     }
 
+    /// Whether a question is shown that the user did not answer yet.
+    pub(crate) fn is_question_open(&self, cx: &App) -> bool {
+        let shown = self.question.as_ref();
+        shown.is_some_and(|(popup, _)| popup.read(cx).answered.is_some())
+    }
+
     /// The question that is asked, if there is one, is not any more. Whether there was one.
     pub(crate) fn leave_question(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((popup, _)) = self.question.take() else {
             return false;
         };
         popup.update(cx, |popup, cx| popup.answer(Answer::None, cx));
-        // What would give the keyboard back to it gives it to the tab in front.
-        let focus = popup.focus_handle(cx);
-        if let Some(asked) = &mut self.ssh_question {
-            asked.before.take_if(|before| *before == focus);
+        let its = [popup.focus_handle(cx), popup.read(cx).focus.clone()];
+        // What would give the keyboard back to it gives it to what had it before it.
+        if let Some(asked) = &mut self.ssh_question
+            && asked
+                .before
+                .take_if(|before| its.contains(before))
+                .is_some()
+        {
+            let before = popup.read(cx).before.as_ref();
+            asked.before = before.and_then(WeakFocusHandle::upgrade);
         }
+        // Or to the tab in front.
         if let Some(shown) = &mut self.status_popup {
-            shown.before.take_if(|before| *before == focus);
+            shown.before.take_if(|before| its.contains(before));
         }
         true
     }

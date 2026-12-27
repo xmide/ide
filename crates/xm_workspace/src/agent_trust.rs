@@ -494,6 +494,8 @@ mod tests {
                 cx.simulate_keystrokes("down");
             }
             cx.simulate_keystrokes("enter");
+            // It is let go before the next.
+            crate::tests::let_go_of_enter(cx);
             cx.run_until_parked();
         };
         // It is in another that is trusted, and the user is told.

@@ -19,6 +19,7 @@ use xm_theme::OneLine;
 
 use crate::Workspace;
 use crate::folder_window::workspaces;
+use crate::nowhere::{ANOTHER, is_keyboard_nowhere};
 use crate::shown_folder::ShownFolder;
 
 /// How wide the question is.
@@ -88,6 +89,9 @@ pub(crate) struct SshQuestion {
     since: Instant,
     /// What was typed so far.
     typed: String,
+    /// It came in the place of one that the user did not answer, and may be typing in still:
+    /// what comes is not for this one until the user says so.
+    is_loose: bool,
     focus_handle: FocusHandle,
     /// What had the keyboard, to give it back.
     pub(crate) before: Option<FocusHandle>,
@@ -129,6 +133,7 @@ pub(crate) fn ask_in(
     // It is drawn over the main window, whichever of its windows is in use.
     let main = workspace.read(cx).main_area().window;
     let is_in_use = cx.active_window() == Some(main);
+    let is_nowhere = is_keyboard_nowhere(cx);
     let its = workspace.downgrade();
     let closed = cx.on_window_closed(move |cx| {
         if cx.windows().contains(&main) {
@@ -158,8 +163,10 @@ pub(crate) fn ask_in(
             if !is_in_use {
                 window.activate_window();
             }
-            let before = window.focused(cx);
-            workspace.show_asked(asked, before, window, cx);
+            workspace.show_asked(asked, window, cx);
+            if let Some(shown) = &mut workspace.ssh_question {
+                shown.is_loose |= is_nowhere;
+            }
         });
     });
     answered
@@ -178,7 +185,12 @@ pub fn withdraw_process_question(id: u64, cx: &mut App) {
         });
         if is_shown {
             let _ = main.update(cx, |_, window, cx| {
-                workspace.update(cx, |it, cx| it.answer_ssh(None, window, cx));
+                workspace.update(cx, |it, cx| {
+                    if let Some(shown) = it.leave_shown(window) {
+                        let _ = shown.answer.try_send(None);
+                    }
+                    it.show_next(window, cx);
+                });
             });
         }
     }
@@ -208,17 +220,12 @@ impl Workspace {
     ) -> Receiver<Option<String>> {
         // One at a time: ssh asks the next when it has the answer to this one. That of somebody
         // else waits until this is answered.
-        let waits = |it: &mut SshQuestion| it.asked.by != AskedBy::Connection;
-        let before = match self.ssh_question.take_if(waits) {
-            Some(shown) => {
-                self.waiting_questions.push_front(shown.asked);
-                shown.before
+        if let Some(shown) = self.leave_shown(window) {
+            match shown.by {
+                AskedBy::Connection => drop(shown.answer.try_send(None)),
+                _ => self.waiting_questions.push_front(shown),
             }
-            None => {
-                self.end_question(None, window, cx);
-                window.focused(cx)
-            }
-        };
+        }
         let (answer, answered) = async_channel::bounded(1);
         let asked = Asked {
             words: Words {
@@ -232,17 +239,21 @@ impl Workspace {
             by: AskedBy::Connection,
             _closed: None,
         };
-        self.show_asked(asked, before, window, cx);
+        self.show_asked(asked, window, cx);
         answered
     }
 
-    fn show_asked(
-        &mut self,
-        asked: Asked,
-        before: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Takes away the question that is shown, which the user did not answer. What is typed on is
+    /// for nobody then.
+    fn leave_shown(&mut self, window: &mut Window) -> Option<Asked> {
+        let shown = self.ssh_question.take()?;
+        self.leave_keyboard(shown.before, window);
+        Some(shown.asked)
+    }
+
+    fn show_asked(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let is_nowhere = self.nowhere.has_keyboard(window);
+        let before = self.has_keyboard(window, cx);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window);
         self.ssh_question = Some(SshQuestion {
@@ -250,6 +261,8 @@ impl Workspace {
             number: SHOWN.fetch_add(1, Ordering::Relaxed),
             since: cx.background_executor().now(),
             typed: String::new(),
+            // That of a plugin goes without an answer when this has the keyboard.
+            is_loose: is_nowhere || self.is_question_open(cx),
             focus_handle,
             before,
         });
@@ -301,19 +314,6 @@ impl Workspace {
 
     /// The question that is shown gets its answer, or none, and goes. The next is shown.
     fn answer_ssh(&mut self, answer: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_question(answer, window, cx);
-        if let Some(next) = self.waiting_questions.pop_front() {
-            let before = window.focused(cx);
-            self.show_asked(next, before, window, cx);
-        }
-    }
-
-    fn end_question(
-        &mut self,
-        answer: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let Some(shown) = self.ssh_question.take() else {
             return;
         };
@@ -322,6 +322,13 @@ impl Workspace {
         match shown.before {
             Some(before) => before.focus(window),
             None => self.focus_active_tab(window, cx),
+        }
+        self.show_next(window, cx);
+    }
+
+    fn show_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.waiting_questions.pop_front() {
+            self.show_asked(next, window, cx);
         }
         cx.notify();
     }
@@ -342,9 +349,17 @@ impl Workspace {
         let keystroke = &event.keystroke;
         let command = keystroke.modifiers.platform || keystroke.modifiers.control;
         match keystroke.key.as_str() {
+            // It went down for something else.
+            "escape" | "enter" if event.is_held => {}
             "escape" => self.answer_ssh(None, window, cx),
+            "tab" if shown.is_loose => {
+                shown.is_loose = false;
+                cx.notify();
+            }
+            _ if shown.is_loose => {}
             "enter" if is_typed => {
                 let typed = std::mem::take(&mut shown.typed);
+                self.wait_for_enter_up(cx);
                 self.answer_ssh(Some(typed), window, cx);
             }
             "backspace" if is_typed => {
@@ -436,7 +451,11 @@ impl Workspace {
             .debug_selector(|| "ssh-secret".into())
             .overflow_hidden()
             .child(typed)
-            .child(div().w(px(1.0)).h(px(14.0)).bg(colors.text));
+            .children((!shown.is_loose).then(|| div().w(px(1.0)).h(px(14.0)).bg(colors.text)));
+        let another = div()
+            .debug_selector(|| "ssh-another".into())
+            .text_xs()
+            .child(ANOTHER);
         let title = asked.words.title.clone();
         let folder = asked.words.folder.as_ref();
         let folder = folder.map(|it| it.render(window.window_handle().window_id(), cx));
@@ -460,7 +479,16 @@ impl Workspace {
             .track_focus(&shown.focus_handle)
             .on_key_down(cx.listener(Self::ssh_question_key))
             // A press inside is not one on what is behind.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(shown) = &mut this.ssh_question {
+                        shown.is_loose = false;
+                    }
+                    cx.notify();
+                }),
+            )
             .occlude()
             .w(px(WIDTH))
             .max_h(px(height - from_top - MARGIN))
@@ -492,6 +520,7 @@ impl Workspace {
                     .child(div().debug_selector(|| "ssh-question-end".into())),
             )
             .children(is_typed.then_some(field))
+            .children((is_typed && shown.is_loose).then_some(another))
             .child(div().flex().justify_end().gap(px(8.0)).children(buttons));
         let behind = div()
             .absolute()

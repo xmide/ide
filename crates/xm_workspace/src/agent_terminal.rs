@@ -618,6 +618,8 @@ mod tests {
                 .status
                 .success()
         });
+        // It is let go before the next.
+        crate::tests::let_go_of_enter(room.cx);
         room.click("terminal-panel");
         room.cx.simulate_keystrokes("enter");
         assert!(room.is_asked());

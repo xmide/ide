@@ -151,6 +151,7 @@ mod lsp_symbols;
 mod message_action;
 mod missing_program;
 mod notifications;
+mod nowhere;
 mod output;
 mod owner_icons;
 mod palette_host;
@@ -1246,6 +1247,8 @@ pub struct Workspace {
     status_popup: Option<status_popup::StatusPopup>,
     /// What ssh asks while it connects, while it is shown. See `ssh_question.rs`.
     ssh_question: Option<ssh_question::SshQuestion>,
+    /// Has the keyboard after a question that the user did not answer. See `nowhere.rs`.
+    nowhere: nowhere::Nowhere,
     /// What processes of plugins ask, until what is shown is answered.
     waiting_questions: std::collections::VecDeque<ssh_question::Asked>,
     /// The field a symbol's new name is being typed in. See `lsp_rename.rs`.
@@ -1559,6 +1562,7 @@ impl Workspace {
             breakpoint_menu: None,
             status_popup: None,
             ssh_question: None,
+            nowhere: nowhere::Nowhere::new(cx),
             waiting_questions: std::collections::VecDeque::new(),
             breakpoint_edit: None,
             change_peek: None,
@@ -1920,6 +1924,7 @@ impl Render for Workspace {
         // focus, so key bindings find these handlers.
         div()
             .track_focus(&self.focus_handle)
+            .map(|root| Self::hear_enter_up(root, cx))
             .on_action(
                 cx.listener(|this, _: &ToggleSideDock, _window, cx| this.toggle_side_dock(cx)),
             )
@@ -2094,6 +2099,7 @@ impl Render for Workspace {
             .children(self.render_header_menu(cx))
             .children(self.render_status_popup(window, cx))
             .children(self.render_ssh_question(window, cx))
+            .children(self.render_nowhere(window, cx))
             .children(
                 self.breakpoint_menu
                     .as_ref()

@@ -98,6 +98,7 @@ impl Render for DockWindow {
             let popup = workspace.render_palette_overlay(window, cx);
             // What runs is run and debugged from any window.
             let root = workspace.handle_run_commands(div(), cx);
+            let root = Workspace::hear_enter_up(root, cx);
             let text = read_only_text(window, cx).is_some();
             let root = workspace.handle_go_to_line(root, text, cx);
             let root = workspace.handle_provider_commands(root, cx);
