@@ -50,6 +50,7 @@ mod children;
 mod offered;
 
 pub(crate) use account::signed_in_in_words;
+pub(crate) use children::{in_words, name_in_line, state_in_word};
 
 /// How many lines of a prompt are shown; with more it scrolls.
 const MOST_LINES: usize = 10;
@@ -223,8 +224,12 @@ impl AgentsPanel {
         window.focus(&self.prompt.focus_handle(cx));
     }
 
-    /// Opens the Agents screen, which is in the main window: the panel can be out of it.
-    fn open_screen(&self, cx: &mut Context<Self>) {
+    /// Does `then` in the main window, where the tabs open: the panel can be out of it.
+    fn in_main_window(
+        &self,
+        cx: &mut Context<Self>,
+        then: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -232,7 +237,7 @@ impl AgentsPanel {
         cx.defer(move |cx| {
             let _ = main.update(cx, |_, window, cx| {
                 window.activate_window();
-                workspace.update(cx, |it, cx| it.open_agents(window, cx));
+                workspace.update(cx, |it, cx| then(it, window, cx));
             });
         });
     }
@@ -286,7 +291,9 @@ impl AgentsPanel {
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|it| it.underline())
-                .on_click(cx.listener(|this, _, _, cx| this.open_screen(cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.in_main_window(cx, Workspace::open_agents);
+                }))
                 .child(text)
         };
         if self.offered.is_nothing(agents) {

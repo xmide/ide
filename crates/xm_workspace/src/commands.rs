@@ -222,6 +222,8 @@ impl Workspace {
         let root = on::<ChangeAgentOptions>(root, self.has_agent_options(cx), options, cx);
         let subagents: Act = |it, w, cx| it.show_subagents(w, cx);
         let root = on::<ShowSubagents>(root, self.has_subagents(cx), subagents, cx);
+        let tree: Act = |it, w, cx| it.show_agent_tree(w, cx);
+        let root = on::<ShowAgentTree>(root, self.has_agent_chat(cx), tree, cx);
         let usage: Act = |it, w, cx| it.show_agent_usage(w, cx);
         let root = on::<ShowAgentUsage>(root, self.has_agent_usage(cx), usage, cx);
 

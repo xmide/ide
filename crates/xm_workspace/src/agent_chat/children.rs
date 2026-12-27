@@ -8,13 +8,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use gpui::{Context, SharedString};
 use xm_agents::{
-    ActivityKind, Asked, Change, Session, SessionKey, SessionMessage, Sessions, StopReason, Way,
+    ActivityKind, Asked, Change, Entry, Session, SessionKey, SessionMessage, Sessions, StopReason,
+    Way,
 };
 use xm_icons::Icon;
 
-#[cfg(test)]
-use super::EntryKind;
-use super::{AgentChat, Chat, ChatState, Content, Problem};
+use super::{AgentChat, Chat, ChatState, Content, EntryKind, Problem};
 use crate::agent_messages::words;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
@@ -22,6 +21,8 @@ const NAME_LENGTH: usize = 80;
 const DESCRIPTION_LENGTH: usize = 300;
 /// And of the name of the one that is read.
 const WHOLE_LENGTH: usize = 200;
+/// Among how many of the first entries of a subagent it is looked for what it was given to do.
+const FIRST: usize = 10;
 
 /// The subagents of a chat.
 #[derive(Default)]
@@ -84,10 +85,7 @@ pub(crate) struct ToolNow {
 impl Subagent {
     fn of(key: SessionKey, session: &Session, depth: usize, is_stopped: bool) -> Option<Self> {
         let child = session.child()?;
-        let its = |text: Option<&str>, most| {
-            let shown = words(text.unwrap_or_default(), most);
-            Some(SharedString::from(shown)).filter(|it| !it.trim().is_empty())
-        };
+        let text = words(child.title().unwrap_or_default(), NAME_LENGTH);
         let activity = session.activity();
         // It can say that it needs the user for as long as it goes on.
         let is_refused = (is_stopped || session.is_cancelling())
@@ -123,9 +121,12 @@ impl Subagent {
             key,
             parent: child.parent(),
             depth,
-            text: its(child.title(), NAME_LENGTH).unwrap_or_default(),
+            text: match text.trim().is_empty() {
+                true => SharedString::default(),
+                false => text.into(),
+            },
             nth: None,
-            description: its(child.description(), DESCRIPTION_LENGTH),
+            description: described(child.description().unwrap_or_default()),
             kind,
             state,
             why,
@@ -152,6 +153,15 @@ impl Subagent {
     fn may_go_on(&self) -> bool {
         self.is_at_work() || self.kind == ActivityKind::Unknown
     }
+}
+
+/// The start of what is said of a subagent, or was told to it, which can have many lines. `None` if
+/// there is nothing to read in it.
+fn described(text: &str) -> Option<SharedString> {
+    let start: String = text.chars().take(4 * DESCRIPTION_LENGTH).collect();
+    let start: Vec<_> = start.split_whitespace().collect();
+    let shown = words(&start.join(" "), DESCRIPTION_LENGTH);
+    (!shown.is_empty()).then(|| shown.into())
 }
 
 /// Those under `root`, each followed by its own.
@@ -204,6 +214,43 @@ impl Chat {
             Some(it) => self.running.as_ref()?.sessions.get(it.key),
             None => self.session(),
         }
+    }
+
+    /// How the agent of the chat goes, as it is said of a subagent.
+    pub fn own_state(&self) -> (&'static str, Icon) {
+        let is_asked = self.asking().is_some_and(|it| it.waiting() > 0);
+        let is_asked = is_asked || self.asked_outside().next().is_some();
+        match self.state() {
+            ChatState::Over => ("Ended", Icon::Square),
+            state if is_asked || state == ChatState::Asking => ("Needs you", Icon::TriangleAlert),
+            ChatState::Working => ("Running", Icon::Play),
+            ChatState::Stopping => ("Stopping", Icon::Square),
+            // It went on after its answer, and does not say when it is done.
+            ChatState::Ready if self.may_go_on() => ("Not known", Icon::Ellipsis),
+            ChatState::Ready => ("Idle", Icon::Minus),
+            ChatState::Asking | ChatState::Starting => ("Starting", Icon::Ellipsis),
+        }
+    }
+
+    /// What a subagent was given to do: what is said of it or, without that, what it was told
+    /// first by the one that started it.
+    pub fn given(&self, it: &Subagent) -> Option<SharedString> {
+        let sessions = &self.running.as_ref()?.sessions;
+        let told = |entry: &Entry| match entry.kind() {
+            EntryKind::SessionMessage(said)
+                if sessions.way_of(it.key, said) == Way::From(Some(it.parent)) =>
+            {
+                said.content.iter().find_map(|it| match it {
+                    Content::Text(text) => described(text),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        it.description.clone().or_else(|| {
+            let entries = sessions.get(it.key)?.conversation().entries();
+            entries.iter().take(FIRST).find_map(told)
+        })
     }
 
     /// The name of the one that is read, more of it than fits in a row.
@@ -441,6 +488,13 @@ impl Chat {
         self.session().map_or(0, Session::children_let_go)
     }
 
+    /// Whether this entry is what a subagent was told, which is seen on its card.
+    fn is_told(&self, key: SessionKey, entry: usize) -> bool {
+        let session = self.running.as_ref().and_then(|it| it.sessions.get(key));
+        let entry = session.and_then(|it| it.conversation().entries().get(entry));
+        entry.is_some_and(|it| matches!(it.kind(), EntryKind::SessionMessage(_)))
+    }
+
     /// Takes in that these are others. Whether something that is seen is: nothing is drawn again for
     /// each letter that is written in a conversation that is not.
     pub(super) fn take_changes(&mut self, changes: &BTreeSet<Change>) -> bool {
@@ -458,7 +512,10 @@ impl Chat {
             self.subagents.rows = rows_under(&running.sessions, own);
         }
         let seen = self.open_subagent().map(|it| it.key).or(own);
-        let is_seen = |it: &Change| !matches!(it, Change::Entry(key, _) if Some(*key) != seen);
+        let is_seen = |it: &Change| match it {
+            Change::Entry(key, at) if Some(*key) != seen => *at < FIRST && self.is_told(*key, *at),
+            _ => true,
+        };
         changes.iter().any(is_seen)
     }
 }

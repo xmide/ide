@@ -48,6 +48,7 @@ mod agent_terminal;
 mod agent_text;
 mod agent_tool_parts;
 mod agent_tools;
+mod agent_tree;
 mod agent_trust;
 mod agent_unsaved;
 mod agent_usage;
@@ -448,6 +449,8 @@ actions!(
         ChangeAgentOptions,
         /// Lists the subagents of the chat, to read what one does.
         ShowSubagents,
+        /// The chat and its subagents as a tree of cards, in a tab.
+        ShowAgentTree,
         /// How full the context of the chat is, and what it cost.
         ShowAgentUsage,
         ToggleBottomDock,
@@ -620,6 +623,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_subagents",
         "Agents: Show the Subagents",
         ShowSubagents,
+    )?;
+    registry.register(
+        "workspace.show_agent_tree",
+        "Agents: Show the Tree of the Chat and Its Subagents",
+        ShowAgentTree,
     )?;
     registry.register(
         "workspace.show_agent_usage",
@@ -1228,6 +1236,8 @@ pub struct Workspace {
     pub(crate) show_excluded_files: bool,
     /// The Agents tab, while it is open. See `agents_tab.rs`.
     agents_tab: Option<gpui::WeakEntity<agents_tab::AgentsTab>>,
+    /// The tab with the tree of the chat, while it is open. See `agent_tree.rs`.
+    agent_tree: Option<gpui::WeakEntity<agent_tree::AgentTree>>,
     /// The forms of roles that are open. See `role_tab.rs`.
     role_tabs: Vec<gpui::WeakEntity<role_tab::RoleTab>>,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
@@ -1558,6 +1568,7 @@ impl Workspace {
             settings_project: None,
             show_excluded_files: false,
             agents_tab: None,
+            agent_tree: None,
             role_tabs: Vec::new(),
             keys_tab: None,
             group_pages: Vec::new(),

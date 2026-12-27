@@ -75,8 +75,8 @@ impl Render for Whole {
     }
 }
 
-fn color_of(it: &Subagent, colors: &ThemeColors) -> gpui::Hsla {
-    match it.state.0 {
+fn color_of(state: &str, colors: &ThemeColors) -> gpui::Hsla {
+    match state {
         "Needs you" => colors.notification_warning,
         "Failed" => colors.notification_error,
         "Done" => colors.test_passed,
@@ -84,8 +84,37 @@ fn color_of(it: &Subagent, colors: &ThemeColors) -> gpui::Hsla {
     }
 }
 
+/// A name in one line, as much of it as there is room for, and its number.
+pub(crate) fn name_in_line(name: Name, code_font: &SharedString, colors: &ThemeColors) -> Div {
+    let text = div().min_w_0().one_line(name.text.clone());
+    with_number(text, name, code_font, colors)
+}
+
+fn with_number(text: Div, name: Name, code_font: &SharedString, colors: &ThemeColors) -> Div {
+    let text = text.when(name.is_its, |it| it.font_family(code_font.clone()));
+    let nth = name.nth.map(|nth| {
+        let nth = div().flex_none().child(format!("#{nth}"));
+        nth.text_color(colors.text_muted)
+    });
+    div().min_w_0().flex().gap_1().child(text).children(nth)
+}
+
+/// How one goes, in a word and with a sign. Tests find it as `id`.
+pub(crate) fn state_in_word(
+    id: impl Display,
+    (word, sign): (&'static str, Icon),
+    colors: &ThemeColors,
+) -> Div {
+    let color = color_of(word, colors);
+    let line = div().flex_none().flex().items_center().gap_1();
+    line.debug_selector(|| id.to_string())
+        .text_color(color)
+        .child(icon(sign, px(11.0), color))
+        .child(word)
+}
+
 /// How many there are, how many need the user and how many run: nothing of what there is none of.
-pub(super) fn in_words(chat: &Chat) -> [Option<String>; 3] {
+pub(crate) fn in_words(chat: &Chat) -> [Option<String>; 3] {
     let rows = chat.subagents();
     let count = |kind| rows.iter().filter(|it| it.kind == kind).count();
     let all = match rows.len() + chat.subagents_let_go() {
@@ -326,28 +355,8 @@ impl AgentsPanel {
         cx.notify();
     }
 
-    /// A name in one line, as much of it as there is room for, and its number.
     fn render_name(&self, name: Name, colors: &ThemeColors) -> Div {
-        self.with_number(div().min_w_0().one_line(name.text.clone()), name, colors)
-    }
-
-    fn with_number(&self, text: Div, name: Name, colors: &ThemeColors) -> Div {
-        let text = text.when(name.is_its, |it| it.font_family(self.code_font.clone()));
-        let nth = name.nth.map(|nth| {
-            let nth = div().flex_none().child(format!("#{nth}"));
-            nth.text_color(colors.text_muted)
-        });
-        div().min_w_0().flex().gap_1().child(text).children(nth)
-    }
-
-    fn render_state(at: impl Display, it: &Subagent, colors: &ThemeColors) -> Div {
-        let (word, sign) = it.state;
-        let color = color_of(it, colors);
-        let line = div().flex_none().flex().items_center().gap_1();
-        line.debug_selector(|| format!("agent-subagent-state-{at}"))
-            .text_color(color)
-            .child(icon(sign, px(11.0), color))
-            .child(word)
+        name_in_line(name, &self.code_font, colors)
     }
 
     /// What is over the one that is read: the way back, all of its name, how it goes and whose it
@@ -356,12 +365,12 @@ impl AgentsPanel {
         let chat = self.chat.read(cx).chat()?;
         let (it, name) = (chat.open_subagent()?, chat.whole_name()?);
         let text = div().min_w_0().child(name.text.clone());
-        let name = self.with_number(text, name, colors).flex_1();
+        let name = with_number(text, name, &self.code_font, colors).flex_1();
         let back = "Back to the Chat".to_owned();
         let back = row_button("agent-back".into(), back, Icon::ArrowLeft, cx);
         let back = back.on_click(cx.listener(|this, _, window, cx| this.back_to_chat(window, cx)));
         let line = div().flex().gap_1().child(back).child(name);
-        let state = Self::render_state("read", it, colors);
+        let state = state_in_word("agent-subagent-state-read", it.state, colors);
         let hovered = colors.list_selection_background;
         let stop = chat.can_stop_read().then(|| {
             div()
@@ -455,6 +464,24 @@ impl AgentsPanel {
             let start = div().absolute().bottom_0().left_2();
             start.child(deferred(place.child(list)).with_priority(1))
         });
+        let tree = div()
+            .id("agent-tree-open")
+            .debug_selector(|| "agent-tree-open".into())
+            .flex_none()
+            .px_3()
+            .py_1()
+            .text_color(colors.text_muted)
+            .cursor_pointer()
+            .hover(move |it| it.bg(hovered))
+            .tooltip(|_, cx| {
+                cx.new(|_| Tooltip("Show them as a tree of cards".into()))
+                    .into()
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.in_main_window(cx, Workspace::show_agent_tree);
+            }))
+            .child("Tree");
+        let line = div().flex().child(line.flex_1().min_w_0()).child(tree);
         // In columns: in a block the line was laid out as narrow as its longest part.
         let line = div().relative().flex().flex_col().child(line);
         let line = line.children(list);
@@ -526,8 +553,10 @@ impl AgentsPanel {
             let at = first + at;
             let (key, name) = (it.key, it.name());
             let (whole, said) = (name.text.clone(), it.description.clone());
-            let (state, code_font) = (format!("{}. {}", it.state.0, it.why), &self.code_font);
+            let (how, code_font) = (format!("{}. {}", it.state.0, it.why), &self.code_font);
             let code_font = code_font.clone();
+            let state = format!("agent-subagent-state-{at}");
+            let state = state_in_word(state, it.state, &colors);
             xm_theme::popup_row(chosen == Some(key), cx)
                 .id(SharedString::from(format!("{key:?}")))
                 .debug_selector(|| format!("agent-subagent-{at}"))
@@ -536,12 +565,12 @@ impl AgentsPanel {
                 .gap_2()
                 .pl(px(10.0) + INDENT * it.depth.min(MOST_INDENTS) as f32)
                 .child(self.render_name(name, &colors).flex_1())
-                .child(Self::render_state(at, it, &colors))
+                .child(state)
                 .tooltip(move |_, cx| {
                     let whole = Whole {
                         name: whole.clone(),
                         said: said.clone(),
-                        state: state.clone(),
+                        state: how.clone(),
                         code_font: code_font.clone(),
                     };
                     cx.new(|_| whole).into()
@@ -624,7 +653,10 @@ impl AgentsPanel {
             return line.child(div().min_w_0().child(it.words));
         };
         let name = match is_whole {
-            true => self.with_number(div().min_w_0().child(name.text.clone()), name, &colors),
+            true => {
+                let text = div().min_w_0().child(name.text.clone());
+                with_number(text, name, &self.code_font, &colors)
+            }
             false => self.render_name(name, &colors),
         };
         // A long name leaves the words whole.

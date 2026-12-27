@@ -11,6 +11,7 @@ use crate::ShowSubagents;
 mod asking;
 mod reading;
 mod stopping;
+mod tree;
 
 const LINE: &str = "agent-subagents";
 const LIST: &str = "agent-subagent-list";
