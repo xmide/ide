@@ -31,6 +31,7 @@ mod links;
 mod offered;
 mod options;
 mod over_window;
+mod pictures;
 mod questions;
 mod unsaved;
 mod usage;

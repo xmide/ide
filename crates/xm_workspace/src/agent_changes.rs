@@ -121,8 +121,9 @@ impl Work {
                 note: Some(format!("[{}: not shown yet]", words(kind, 40))),
                 ..part
             },
-            // Which it is can change, so it is looked for as it is drawn.
-            ToolContent::Session(_) => part,
+            // Which it is can change, so it is looked for as it is drawn. A picture is drawn by
+            // `agent_pictures.rs`.
+            ToolContent::Session(_) | ToolContent::Content(Content::Picture(_)) => part,
             ToolContent::Content(Content::Link { uri, .. }) => Part {
                 note: Some(format!("[Link to {}]", words(uri, LINK_LENGTH))),
                 ..part

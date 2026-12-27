@@ -113,6 +113,7 @@ impl Owner {
                     Content::Text(text) => text.clone(),
                     Content::Unsupported(kind) => format!("<{kind}>"),
                     Content::Link { name, uri } => format!("<{name} {uri}>"),
+                    Content::Picture(_) => "<picture>".into(),
                 });
                 let content = content.collect::<String>();
                 match message.kind {

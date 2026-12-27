@@ -336,6 +336,11 @@ impl<'a> Quoting<'a> {
                     self.quote("There is more, that xmide cannot show", kind);
                     self.is_cut = true;
                 }
+                // The tool has it in the conversation.
+                ToolContent::Content(Content::Picture(_)) => {
+                    self.quote("There is more, that is not shown here", "a picture");
+                    self.is_cut = true;
+                }
                 // Only a name: a place or a text that is the same is still said as what it is.
                 ToolContent::Session(id) => {
                     let rest = id.is_empty().then_some("Nothing");
@@ -702,6 +707,17 @@ mod tests {
 
         edit.content = [ToolContent::Content(Content::Unsupported("image".into()))].into();
         assert!(ask(&edit).is_cut);
+        edit.content = [ToolContent::Content(Content::Picture(xm_agents::Picture {
+            data: std::sync::Arc::new("x".into()),
+            is_too_large: false,
+            uri: None,
+        }))]
+        .into();
+        let expected = (
+            "There is more, that is not shown here",
+            quoted(&["a picture"]),
+        );
+        assert!(ask(&edit).is_cut && shown(&ask(&edit)).contains(&expected));
         edit.content = [ToolContent::Session("b\u{202e}".into())].into();
         let expected = ("It is about the session", quoted(&["b\u{fffd}"]));
         assert!(shown(&ask(&edit)).contains(&expected));

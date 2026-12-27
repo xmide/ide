@@ -12,6 +12,8 @@ repository = "https://github.com/xmide/ide"
 alacritty_terminal = { version = "0.26", default-features = false }
 # MIT OR Apache-2.0. Already built for GPUI; carries plugin events to the UI thread (xm_plugins).
 async-channel = "2"
+# MIT OR Apache-2.0. Already built for GPUI; the pictures that agents send (xm_workspace).
+base64 = "0.22"
 # MIT OR Apache-2.0. Already built for GPUI; several requests to a project's files asked
 # at once (xm_project, xm_workspace).
 futures = "0.3"
@@ -49,7 +51,7 @@ unftp-sbe-fs = "0.4"
 gpui = "=0.2.2"
 ignore = "0.4"
 # MIT OR Apache-2.0. Already built for GPUI; the icons of plugins (xm_plugin_host,
-# xm_plugins) and the images in their views (xm_ui_tree).
+# xm_plugins), the images in their views (xm_ui_tree) and those of agents (xm_workspace).
 image = { version = "0.25", default-features = false, features = ["png"] }
 # MIT (and its fluent-uri: MIT). The typed messages of the Language Server Protocol (xm_lsp).
 lsp-types = "0.97"

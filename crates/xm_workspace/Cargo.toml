@@ -6,8 +6,10 @@ publish = false
 
 [dependencies]
 async-channel.workspace = true
+base64.workspace = true
 futures.workspace = true
 gpui.workspace = true
+image = { workspace = true, features = ["gif", "jpeg", "webp"] }
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 regex.workspace = true
 serde.workspace = true
@@ -44,7 +46,6 @@ objc2-app-kit.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-image.workspace = true
 xm_container = { workspace = true, features = ["test-container"] }
 xm_ftp = { workspace = true, features = ["test-server"] }
 xm_ssh = { workspace = true, features = ["test-server"] }

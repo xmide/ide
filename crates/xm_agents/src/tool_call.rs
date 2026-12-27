@@ -133,11 +133,14 @@ impl ToolCall {
         }
     }
 
-    pub(crate) fn update(&mut self, update: ToolCallUpdate) {
+    pub(crate) fn update(&mut self, mut update: ToolCallUpdate) {
         fn set<T>(field: &mut T, value: Option<T>) {
             if let Some(value) = value {
                 *field = value;
             }
+        }
+        if let Some(content) = &mut update.content {
+            keep_pictures(content, &self.content);
         }
         set(&mut self.title, update.title);
         set(&mut self.name, update.name.map(Some));
@@ -226,6 +229,18 @@ impl ToolCallUpdate {
             self.content.as_deref().unwrap_or_default(),
             self.locations.as_deref().unwrap_or_default(),
         )
+    }
+}
+
+/// Has a picture that is said again in the place it had `before` be the one there was: an agent
+/// says all that came out of a tool again when there is more, and one that was decoded is not to be
+/// decoded again for that. Only there: to look for each in all of them takes minutes if a hostile
+/// agent sends tens of thousands.
+fn keep_pictures(content: &mut Arc<[ToolContent]>, before: &[ToolContent]) {
+    for (it, before) in Arc::make_mut(content).iter_mut().zip(before) {
+        if matches!(it, ToolContent::Content(Content::Picture(_))) && it == before {
+            *it = before.clone();
+        }
     }
 }
 
@@ -403,5 +418,31 @@ mod tests {
         let deep = (0..100).fold(json!(vec![1; 10_000]), |it, _| json!([it]));
         let deep = &input(json!({"deep": deep}))[0];
         assert!(!deep.2 && deep.1.len() <= MAX_JSON);
+    }
+
+    #[test]
+    fn a_picture_that_is_said_again_is_the_one_there_was() {
+        let update = |data: &[&str]| {
+            let one =
+                |it: &&str| json!({"type": "content", "content": {"type": "image", "data": it}});
+            let content: Vec<_> = data.iter().map(one).collect();
+            ToolCallUpdate::read(json!({"toolCallId": "1", "content": content})).unwrap()
+        };
+        let mut call = ToolCall::new("1".into());
+        let places = |call: &ToolCall| -> Vec<_> {
+            let all = call.content.iter().map(|it| match it {
+                ToolContent::Content(Content::Picture(it)) => Arc::as_ptr(&it.data),
+                _ => panic!("no picture"),
+            });
+            all.collect()
+        };
+        call.update(update(&["a", "a", "b"]));
+        let before = places(&call);
+        // Two that are the same have a place each in what is drawn.
+        assert_ne!(before[0], before[1]);
+        call.update(update(&["a", "a", "c", "b"]));
+        let after = places(&call);
+        assert_eq!(after[..2], before[..2]);
+        assert!(!before.contains(&after[2]));
     }
 }

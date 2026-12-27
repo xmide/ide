@@ -1,10 +1,16 @@
 //! What a message is made of, and how it is read from the protocol and written to it.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
 /// What something held takes besides its text, more or less. It is counted so that a great many
 /// empty things are not taken for nothing.
 pub(crate) const HELD: usize = 128;
+
+/// How large a picture is kept, in bytes. A conversation has room for some ten of these
+/// (`conversation.rs`), and for hundreds as large as most are.
+const MAX_PICTURE: usize = 16 * 1024 * 1024;
 
 /// A piece of a message, or of what a tool gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,9 +20,38 @@ pub enum Content {
     /// Where something is that can be read, as a file: not what is in it. Every agent takes one
     /// (`resource_link`).
     Link { name: String, uri: String },
-    /// Something that xmide does not show yet, by its name in the protocol: `image`, `audio`,
-    /// `resource`, or one that came later. What it held is not kept.
+    /// `image`.
+    Picture(Picture),
+    /// Something that xmide does not show yet, by its name in the protocol: `audio`, `resource`, or
+    /// one that came later. What it held is not kept.
     Unsupported(String),
+}
+
+/// A picture, as it was given: nothing of it was looked at, and what the agent says that it is
+/// is not kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// In base64. Empty if there was nothing, or too much.
+    pub data: Arc<String>,
+    pub is_too_large: bool,
+    /// Where the agent says that it is too.
+    pub uri: Option<String>,
+}
+
+impl Picture {
+    fn read(block: &mut Value) -> Option<Self> {
+        let (data, uri) = (take_text(block, "data"), take_text(block, "uri"));
+        if data.is_none() && uri.is_none() {
+            return None;
+        }
+        let data = data.unwrap_or_default();
+        let is_too_large = data.len() / 4 * 3 > MAX_PICTURE;
+        Some(Self {
+            data: Arc::new(if is_too_large { String::new() } else { data }),
+            is_too_large,
+            uri,
+        })
+    }
 }
 
 impl Content {
@@ -32,6 +67,10 @@ impl Content {
                 },
                 None => Self::Unsupported(kind),
             },
+            ("image", _) => match Picture::read(block) {
+                Some(picture) => Self::Picture(picture),
+                None => Self::Unsupported(kind),
+            },
             _ => Self::Unsupported(kind),
         })
     }
@@ -43,7 +82,7 @@ impl Content {
             Self::Link { name, uri } => {
                 Some(json!({"type": "resource_link", "name": name, "uri": uri}))
             }
-            Self::Unsupported(_) => None,
+            Self::Picture(_) | Self::Unsupported(_) => None,
         }
     }
 
@@ -51,7 +90,7 @@ impl Content {
     pub(crate) fn text(&self) -> &str {
         match self {
             Self::Text(text) => text,
-            Self::Link { .. } | Self::Unsupported(_) => "",
+            Self::Link { .. } | Self::Picture(_) | Self::Unsupported(_) => "",
         }
     }
 
@@ -59,6 +98,7 @@ impl Content {
         HELD + match self {
             Self::Text(text) | Self::Unsupported(text) => text.len(),
             Self::Link { name, uri } => name.len() + uri.len(),
+            Self::Picture(it) => it.data.len() + it.uri.as_ref().map_or(0, String::len),
         }
     }
 }
@@ -102,5 +142,28 @@ mod tests {
         // One that leads nowhere is nothing that can be shown.
         let none = Content::read(&mut json!({"type": "resource_link", "name": "a"}));
         assert_eq!(none, Some(Content::Unsupported("resource_link".into())));
+    }
+
+    #[test]
+    fn a_picture_is_kept_as_it_was_given_if_it_is_not_too_large() {
+        let read = |mut block: Value| Content::read(&mut block).unwrap();
+        let of = |data: &str, is_too_large, uri: Option<&str>| {
+            Content::Picture(Picture {
+                data: Arc::new(data.into()),
+                is_too_large,
+                uri: uri.map(Into::into),
+            })
+        };
+        let given = json!({"type": "image", "data": "aGk=", "mimeType": "image/png"});
+        assert_eq!(read(given), of("aGk=", false, None));
+        let at = read(json!({"type": "image", "uri": "file:///x"}));
+        assert_eq!(at, of("", false, Some("file:///x")));
+        let none = read(json!({"type": "image"}));
+        assert_eq!(none, Content::Unsupported("image".into()));
+        // Four letters are three bytes.
+        let most = MAX_PICTURE.div_ceil(3) * 4;
+        let large = |letters| read(json!({"type": "image", "data": "A".repeat(letters)}));
+        assert_eq!(large(most), of("", true, None));
+        assert_eq!(large(most - 4).size(), HELD + most - 4, "it takes room");
     }
 }

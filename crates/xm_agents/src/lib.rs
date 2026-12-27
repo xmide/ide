@@ -60,7 +60,7 @@ pub use agent::{Agent, AgentEvent, AgentSpec, Call};
 pub use auth::{AUTH_REQUIRED, Auth, AuthWork, SignedIn};
 pub use child::{Activity, ActivityKind, Child, Work};
 pub use commands::{AgentCommand, AgentCommands};
-pub use content::Content;
+pub use content::{Content, Picture};
 pub use conversation::{
     Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,
     PlanStatus, SessionMessage,

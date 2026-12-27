@@ -565,6 +565,7 @@ mod tests {
         let texts = message.content.iter().map(|it| match it {
             Content::Text(text) => text.clone(),
             Content::Link { name, uri } => format!("<{name} {uri}>"),
+            Content::Picture(it) => format!("<{} letters of a picture>", it.data.len()),
             Content::Unsupported(kind) => format!("<{kind}>"),
         });
         let given = matches!(message.id, MessageId::Given(_));
@@ -725,7 +726,11 @@ mod tests {
                 diff("/b.rs", None, "new"),
                 unsupported("diff"),
                 unsupported("terminal"),
-                unsupported("image"),
+                ToolContent::Content(Content::Picture(crate::Picture {
+                    data: std::sync::Arc::new("x".into()),
+                    is_too_large: false,
+                    uri: None,
+                })),
             ]
             .into(),
             locations: vec![location("/a.rs", Some(3)), location("/b.rs", None)],

@@ -11,7 +11,8 @@
 //! is selected goes from a place in one row to one in another, whatever comes meanwhile.
 //!
 //! What the agent says is drawn, and nothing in it is done: a link is opened by a click only,
-//! if it is one for the system, and says where it leads; an image is its text.
+//! if it is one for the system, and says where it leads; an image in Markdown is its text, and is
+//! never fetched. Those that come with a message are drawn (`agent_pictures.rs`).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -23,7 +24,9 @@ use gpui::{
     ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString,
     Window, div, prelude::*, px,
 };
-use xm_agents::{Content, Conversation, EntryKind, MessageKind, SessionKey, ToolCall, ToolStatus};
+use xm_agents::{
+    Content, Conversation, EntryKind, MessageKind, Picture, SessionKey, ToolCall, ToolStatus,
+};
 use xm_icons::{Icon, icon};
 use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 
@@ -182,6 +185,8 @@ impl Piece {
             Content::Link { name, .. } if message.sent => format!("Sent with it: {}", seen(name)),
             // What the agent names it is not where it leads.
             Content::Link { uri, .. } => format!("[Link to {}]", words(uri, LINK_LENGTH)),
+            // What is copied of it. It is drawn by `agent_pictures.rs`.
+            Content::Picture(_) => "[Picture]".into(),
             Content::Unsupported(kind) => format!("[{}: not shown yet]", words(kind, 40)),
         };
         let is_text = matches!(message.content.get(self.content), Some(Content::Text(_)));
@@ -209,7 +214,9 @@ impl Known {
             let last = std::mem::take(&mut last);
             let parts = match it {
                 Content::Text(text) => cut(text, last, is_markdown),
-                Content::Link { .. } | Content::Unsupported(_) => vec![Part::default()],
+                Content::Link { .. } | Content::Picture(_) | Content::Unsupported(_) => {
+                    vec![Part::default()]
+                }
             };
             self.pieces.extend(parts.into_iter().map(|part| Piece {
                 content,
@@ -490,6 +497,23 @@ impl Messages {
         self.entries.get_mut(entry)?.tool.as_mut()
     }
 
+    /// This row has another height.
+    pub fn measure_row(&self, row: Row) {
+        if let Ok(at) = self.rows.binary_search(&row) {
+            self.measure_again(at..at + 1, 1);
+        }
+    }
+
+    /// The picture that a row of a message is.
+    fn picture(&self, row: Row, message: Said) -> Option<Picture> {
+        let piece = self.entries.get(row.0)?.pieces.get(row.1)?;
+        let is_line = message.has_line && row.1 == 0;
+        match message.content.get(piece.content).filter(|_| !is_line)? {
+            Content::Picture(it) => Some(it.clone()),
+            _ => None,
+        }
+    }
+
     /// The row of an entry says something else that the entry does not know.
     pub fn measure_entry(&mut self, entry: usize) {
         if let Some(known) = self.entries.get_mut(entry) {
@@ -646,7 +670,10 @@ impl AgentsPanel {
                         let voice = voice_of(entry)?;
                         let text = self.messages.text(row, conversation, cx);
                         let is_going = is_last && chat.is_seen_going();
-                        Drawn::Message(voice, text, is_going)
+                        match self.messages.picture(row, Said::of(entry)?) {
+                            Some(picture) => Drawn::Picture(voice, picture),
+                            None => Drawn::Message(voice, text, is_going),
+                        }
                     }
                     EntryKind::ToolCall(_) if row.1 > 0 => Drawn::ToolPart,
                     EntryKind::ToolCall(call) => {
@@ -682,8 +709,14 @@ impl AgentsPanel {
                 outer.child(self.render_thought(row.0, is_going, cx))
             }
             Drawn::Heading(it) => outer.child(self.render_heading(row.0, it, cx)),
-            Drawn::Message(voice, Some(text), _) => {
-                let text = self.render_text(row, voice, &text, window, cx);
+            drawn @ (Drawn::Message(voice, Some(_), _) | Drawn::Picture(voice, _)) => {
+                let text = match drawn {
+                    Drawn::Message(_, Some(text), _) => {
+                        self.render_text(row, voice, &text, window, cx)
+                    }
+                    Drawn::Picture(_, picture) => self.render_picture(row, &picture, cx),
+                    _ => return outer.into_any_element(),
+                };
                 let said = (voice == Voice::ToldOfYou && row.1 == 0).then(|| {
                     div()
                         .debug_selector(|| format!("agent-told-{}", row.0))
@@ -878,6 +911,7 @@ impl AgentsPanel {
 enum Drawn {
     /// Without a text it is the line over a thought. With whether the agent is at it now.
     Message(Voice, Option<Markdown>, bool),
+    Picture(Voice, Picture),
     /// The line over what a session said to another.
     Heading(Heading),
     /// Some of what came out of a tool.

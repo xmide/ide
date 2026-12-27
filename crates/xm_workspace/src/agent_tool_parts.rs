@@ -19,7 +19,7 @@ use gpui::{
     AnyElement, Context, Div, HighlightStyle, SharedString, StyledText, Task, WeakEntity, Window,
     div, prelude::*, px,
 };
-use xm_agents::{ToolCall, ToolContent, ToolKind};
+use xm_agents::{Content, Picture, ToolCall, ToolContent, ToolKind};
 use xm_editor::same_lines;
 use xm_text::Selection;
 use xm_theme::ThemeColors;
@@ -82,6 +82,15 @@ impl Tool {
         })?;
         let first = row * ROW_LINES;
         Some((part, first..(first + ROW_LINES).min(part.lines.len())))
+    }
+
+    /// The picture that the row with this number is.
+    fn picture(&self, row: usize) -> Option<Picture> {
+        let (part, _) = self.row(row).filter(|(part, _)| part.note.is_none())?;
+        match self.made_of.get(part.content)? {
+            ToolContent::Content(Content::Picture(it)) => Some(it.clone()),
+            _ => None,
+        }
     }
 
     /// Opens a part, or closes it.
@@ -181,8 +190,14 @@ impl AgentsPanel {
     }
 
     /// A row of what came out of a tool.
-    pub(crate) fn render_tool_part(&self, row: Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_tool_part(
+        &mut self,
+        row: Row,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (entry, colors) = (row.0, xm_theme::colors(cx));
+        let picture = self.messages.tool(entry)?.picture(row.1 - 1);
+        let picture = picture.map(|it| self.render_picture(row, &it, cx));
         let tool = self.messages.tool(entry)?;
         let (part, range) = tool.row(row.1 - 1)?;
         let (is_first, is_last) = (range.start == 0, range.end == part.lines.len());
@@ -279,6 +294,7 @@ impl AgentsPanel {
             .children(file)
             .children(note.map(muted))
             .children(session)
+            .children(picture)
             .children(is_at_top.then(|| fold(true)))
             .child(code)
             .children((is_last && part.left_out > 0).then(|| muted(same_lines(part.left_out))))

@@ -36,6 +36,7 @@ use crate::agent_files::PromptFiles;
 use crate::agent_install::{install_button, install_line};
 use crate::agent_messages::Messages;
 use crate::agent_options::Selectors;
+use crate::agent_pictures::Pictures;
 use crate::agent_question::Question;
 use crate::agent_terminal::terminal_button;
 use crate::agent_unsaved::BeforePrompt;
@@ -72,6 +73,7 @@ pub struct AgentsPanel {
     pub(crate) prompt: Entity<Editor>,
     pub(crate) unsaved: BeforePrompt,
     pub(crate) waiting: Waiting,
+    pub(crate) pictures: Pictures,
     offered: offered::Offered,
     account: account::Account,
     children: children::Children,
@@ -182,6 +184,7 @@ impl AgentsPanel {
             prompt,
             unsaved: BeforePrompt::default(),
             waiting: Waiting::default(),
+            pictures: Pictures::default(),
             offered: offered::Offered::default(),
             account: account::Account::default(),
             children: children::Children::default(),
@@ -749,6 +752,7 @@ impl Render for AgentsPanel {
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
         self.follow_question(window, cx);
         self.follow_subagents(window, cx);
+        self.follow_pictures(cx);
         self.follow_options(window, cx);
         self.follow_files(cx);
         self.follow_commands(window, cx);
