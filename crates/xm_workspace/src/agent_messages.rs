@@ -31,6 +31,7 @@ use xm_icons::{Icon, icon};
 use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 
 use crate::agent_chat::{Chat, Heading};
+use crate::agent_notices::Told;
 use crate::agent_plan::{PlanRow, rows_of};
 use crate::agent_text::{Part, cut};
 use crate::agent_tool_parts::{Tool, tool_box};
@@ -114,7 +115,7 @@ pub(crate) struct Messages {
     /// The link the button went down on, and the one under the pointer.
     pressed: Option<Arc<str>>,
     hovered: Option<(Row, Arc<str>)>,
-    /// The thoughts and the plans that the user opened.
+    /// The thoughts, plans and compactions that the user opened.
     open: HashSet<usize>,
     /// Whether the list was just put where it is, also if that is its end.
     is_placed: bool,
@@ -145,6 +146,7 @@ pub(crate) fn voice_of(entry: &EntryKind) -> Option<Voice> {
             MessageKind::Thought => Voice::Thought,
         },
         EntryKind::SessionMessage(_) => Voice::Session,
+        EntryKind::Compaction(_) => Voice::Thought,
         _ => return None,
     })
 }
@@ -155,6 +157,8 @@ impl<'a> Said<'a> {
             EntryKind::Message(it) => (it.kind, &it.content, it.sent),
             // As the agent writes them.
             EntryKind::SessionMessage(it) => (MessageKind::Agent, &it.content, false),
+            // It opens as a thought does.
+            EntryKind::Compaction(it) => (MessageKind::Thought, &it.summary, false),
             _ => return None,
         };
         let is_between = matches!(entry, EntryKind::SessionMessage(_));
@@ -289,6 +293,10 @@ impl Messages {
             known.revision = entry.revision();
             let before = known.pieces.len();
             let said = Said::of(entry.kind());
+            // A summary can be replaced by another: nothing is kept of what was made of it.
+            if matches!(entry.kind(), EntryKind::Compaction(_)) {
+                known.pieces.truncate(1);
+            }
             let reached = said.map(|it| self.selected_at_the_end(index, it, cx));
             let reached = reached.unwrap_or_default();
             let known = &mut self.entries[index];
@@ -312,6 +320,10 @@ impl Messages {
                     tool.follow(call);
                     let count = 1 + tool.row_count();
                     known.pieces = std::iter::repeat_with(Piece::default).take(count).collect();
+                    0
+                }
+                (EntryKind::Notice(_), _) => {
+                    known.pieces = vec![Piece::default()];
                     0
                 }
                 (EntryKind::Plan(items), _) => {
@@ -679,7 +691,13 @@ impl AgentsPanel {
                     EntryKind::SessionMessage(message) if row.1 == 0 => {
                         Drawn::Heading(chat.heading(message)?)
                     }
-                    entry @ (EntryKind::Message(_) | EntryKind::SessionMessage(_)) => {
+                    EntryKind::Notice(it) => Drawn::Told(Told::of_notice(it)),
+                    EntryKind::Compaction(it) if row.1 == 0 => {
+                        Drawn::Told(Told::of_compaction(it, chat.is_compaction_left()))
+                    }
+                    entry @ (EntryKind::Message(_)
+                    | EntryKind::SessionMessage(_)
+                    | EntryKind::Compaction(_)) => {
                         let voice = voice_of(entry)?;
                         let text = self.messages.text(row, conversation, cx);
                         let is_going = is_last && chat.is_seen_going();
@@ -747,6 +765,10 @@ impl AgentsPanel {
                 });
                 let text = div().debug_selector(|| name).child(text);
                 outer.children(said).child(text)
+            }
+            Drawn::Told(told) => {
+                let is_open = self.messages.open.contains(&row.0);
+                outer.child(self.render_told(row.0, told, is_open, cx))
             }
             Drawn::Plan(plan) => outer.child(self.render_plan(row, plan, cx)),
             Drawn::ToolPart => outer.children(self.render_tool_part(row, cx)),
@@ -939,6 +961,8 @@ enum Drawn {
     /// Some of what came out of a tool.
     ToolPart,
     Plan(PlanRow),
+    /// A notice, or the line over a compaction.
+    Told(Told),
     Tool {
         title: String,
         state: (&'static str, Icon),

@@ -161,7 +161,8 @@ fn text(value: &Value, field: &str) -> Option<String> {
 /// What `initialize` is asked with. A capability is declared when xmide does something with it
 /// (decision-121): the program of the agent is run in a terminal, to sign in, the user is asked
 /// what an agent wants of them, with a page or a form, an option can be a switch, and what a
-/// command prints is shown (`printed.rs`). xmide runs none for an agent (`terminal`). That
+/// command prints is shown (`printed.rs`), and so are notices and that the context is summed up
+/// (`conversation/notices.rs`). xmide runs none for an agent (`terminal`). That
 /// `subagents` are sessions of their own is said for who follows them.
 pub(crate) fn params(subagents: bool) -> Value {
     let mut params = json!({
@@ -169,7 +170,7 @@ pub(crate) fn params(subagents: bool) -> Value {
         "clientCapabilities": {
             "auth": {"terminal": true},
             "elicitation": {"form": {}, "url": {}},
-            "session": {"configOptions": {"boolean": {}}},
+            "session": {"configOptions": {"boolean": {}}, "notices": {}, "compaction": {}},
             "_meta": {"terminal_output_delta": true},
         },
         "clientInfo": {

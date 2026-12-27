@@ -889,10 +889,10 @@ impl Sessions {
         }
         // It may have gone on for a while after it was told to stop.
         let was_cancelled = answer == Ok(StopReason::Cancelled);
-        let entries = match was_cancelled {
-            true => session.conversation.cancel_tool_calls(false),
-            false => Vec::new(),
-        };
+        let mut entries = session.conversation.leave_compactions();
+        if was_cancelled {
+            entries.extend(session.conversation.cancel_tool_calls(false));
+        }
         session.turn = None;
         session.last_answer = Some(answer);
         self.changed(key, entries);

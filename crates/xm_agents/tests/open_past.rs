@@ -170,6 +170,8 @@ impl Owner {
             EntryKind::ToolCall(call) => format!("{}: {:?}", call.title, call.status),
             EntryKind::Plan(items) => format!("plan: {}", items[0].content),
             EntryKind::SessionMessage(_) => "between".into(),
+            EntryKind::Notice(it) => format!("notice: {}", it.title),
+            EntryKind::Compaction(it) => format!("compaction: {:?}", it.status),
         });
         lines.collect()
     }

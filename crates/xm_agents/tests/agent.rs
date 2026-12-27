@@ -121,7 +121,7 @@ fn an_agent_is_started_in_its_folder_greeted_and_closed() {
     let started = ask(&agent, "_start", Value::Null);
     let client = json!({"name": "xmide", "title": "xmide", "version": env!("CARGO_PKG_VERSION")});
     let can = json!({"auth": {"terminal": true}, "elicitation": {"form": {}, "url": {}},
-        "session": {"configOptions": {"boolean": {}}},
+        "session": {"configOptions": {"boolean": {}}, "notices": {}, "compaction": {}},
         "_meta": {"terminal_output_delta": true}});
     let greeting = json!({"protocolVersion": 1, "clientCapabilities": can, "clientInfo": client});
     let expected = json!({"folder": folder(), "variable": "yes", "greeting": greeting});

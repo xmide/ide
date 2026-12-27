@@ -43,6 +43,8 @@ pub struct Session {
     pub(crate) options: Options,
     pub(crate) commands: AgentCommands,
     pub(crate) usage: Usage,
+    /// Whether nothing was said of the context since the agent began to sum it up.
+    is_usage_old: bool,
     /// What xmide lends to it.
     pub(crate) served: Served,
     pub(crate) over: Option<Over>,
@@ -250,6 +252,7 @@ impl Session {
             options: Options::default(),
             commands: AgentCommands::default(),
             usage: Usage::default(),
+            is_usage_old: false,
             served: Served::default(),
             over: None,
             title: None,
@@ -405,6 +408,7 @@ impl Session {
         }
         // It comes often, and mostly beside something else.
         if let Some(is_other) = self.usage.hear(&update) {
+            self.is_usage_old = false;
             return is_other
                 .then_some(Change::Session(key))
                 .into_iter()
@@ -412,10 +416,18 @@ impl Session {
         }
         let was_full = self.conversation.is_full();
         let of_asked = self.said_of_asked(&update);
+        let status = match update["sessionUpdate"] == "compaction_update" {
+            true => update["status"].as_str().map(str::to_owned),
+            false => None,
+        };
         let entry = self.conversation.apply(update);
+        self.is_usage_old |= status.as_deref() == Some("in_progress");
+        // What was said before the context was summed up is not so any more.
+        let is_less = self.is_usage_old && status.as_deref() == Some("completed");
+        let is_less = is_less && self.usage.context.take().is_some();
         let is_other = of_asked.is_some_and(|update| self.add_to_asked(&update));
         let mut changes: Vec<_> = entry.map(|it| Change::Entry(key, it)).into_iter().collect();
-        if is_other || self.conversation.is_full() != was_full {
+        if is_other || is_less || self.conversation.is_full() != was_full {
             changes.push(Change::Session(key));
         }
         changes
@@ -478,11 +490,12 @@ impl Session {
         self.permissions.clear();
         self.elicitations.clear();
         self.served.stop();
-        match self.child {
-            // How the work of a child ended nobody knows, and the protocol wants no guess.
-            Some(_) => Vec::new(),
-            None => self.conversation.cancel_tool_calls(true),
+        let mut entries = self.conversation.leave_compactions();
+        // How the work of a child ended nobody knows, and the protocol wants no guess.
+        if self.child.is_none() {
+            entries.extend(self.conversation.cancel_tool_calls(true));
         }
+        entries
     }
 }
 
@@ -508,6 +521,34 @@ mod tests {
         assert_eq!(say(1000), [Change::Session(key)]);
         assert_eq!(say(1), []);
         assert!(session.conversation().is_full());
+    }
+
+    #[test]
+    fn how_full_the_context_was_is_not_said_once_it_was_summed_up() {
+        let mut session = Session::new(Path::new("/project"));
+        let key = SessionKey::default();
+        let used = |used: u64| {
+            json!({"sessionUpdate": "usage_update", "used": used, "size": 100,
+                "cost": {"amount": 1.0, "currency": "USD"}})
+        };
+        let compaction = |status: &str| {
+            let id = "a";
+            json!({"sessionUpdate": "compaction_update", "compactionId": id, "status": status})
+        };
+        let mut hear = |all: &[Value]| {
+            let all = all.iter().map(|it| session.apply(key, it.clone()));
+            let last = all.last().unwrap().contains(&Change::Session(key));
+            assert!(session.usage.cost.is_some());
+            (last, session.usage.context.map(|it| it.0))
+        };
+        let (starts, ends) = (compaction("in_progress"), compaction("completed"));
+        assert_eq!(hear(&[used(95), starts.clone()]), (false, Some(95)));
+        // It was not summed up.
+        assert_eq!(hear(&[compaction("failed")]), (false, Some(95)));
+        assert_eq!(hear(&[starts.clone(), ends.clone()]), (true, None));
+        // What it says since is so, also before it says that it is done, or that again.
+        assert_eq!(hear(&[used(20), ends.clone()]), (false, Some(20)));
+        assert_eq!(hear(&[starts, used(10), ends]), (false, Some(10)));
     }
 
     #[test]

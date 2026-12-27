@@ -30,6 +30,7 @@ mod forms;
 mod install;
 mod keyboard;
 mod links;
+mod notices;
 mod offered;
 mod options;
 mod over_window;

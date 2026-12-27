@@ -328,6 +328,12 @@ impl Chat {
         last.is_none_or(|it| it.0 != entry) || self.is_seen_left()
     }
 
+    /// The same of a compaction that goes on in what is seen. That a subagent is over is not told
+    /// to its conversation, which knows it of the chat (`leave_compactions`).
+    pub fn is_compaction_left(&self) -> bool {
+        self.open_subagent().is_some() && self.is_seen_left()
+    }
+
     pub fn seen_tool(&self, entry: usize) -> ToolNow {
         let Some(open) = self.open_subagent() else {
             return ToolNow {

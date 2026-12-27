@@ -164,6 +164,8 @@ impl Owner {
                 });
                 Some(format!("{way}: {}", texts.collect::<String>()))
             }
+            EntryKind::Notice(it) => Some(format!("notice: {}", it.title)),
+            EntryKind::Compaction(it) => Some(format!("compaction: {:?}", it.status)),
             EntryKind::Plan(_) => Some("plan".into()),
         });
         lines.collect()

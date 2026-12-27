@@ -40,6 +40,7 @@ mod agent_install;
 mod agent_launch;
 mod agent_link;
 mod agent_messages;
+mod agent_notices;
 mod agent_options;
 mod agent_picture_files;
 mod agent_pictures;

@@ -19,6 +19,8 @@
 //!   ([`SessionMessage`]).
 //! - A plan is said whole each time. It stays one entry through a turn; in the next turn it is a
 //!   new one, so that it is seen where the work is.
+//! - What the agent tells the user beside its answers is apart from them ([`Notice`],
+//!   [`Compaction`]).
 //! - Contents that are not known are kept by their name ([`Content::Unsupported`]), and updates
 //!   that are not known change nothing.
 //!
@@ -34,8 +36,10 @@ use crate::content::{Content, HELD, take, take_list, take_text};
 use crate::printed::PrintedUpdate;
 use crate::tool_call::{ToolCall, ToolCallUpdate, ToolStatus};
 
+mod notices;
 mod session_message;
 
+pub use notices::{Compaction, CompactionStatus, Notice, Severity};
 pub use session_message::SessionMessage;
 
 /// How much a conversation may hold.
@@ -66,6 +70,8 @@ pub enum EntryKind {
     SessionMessage(SessionMessage),
     ToolCall(ToolCall),
     Plan(Vec<PlanItem>),
+    Notice(Notice),
+    Compaction(Compaction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +143,7 @@ pub struct Conversation {
     /// Where those between sessions are, by their ids.
     session_messages: HashMap<String, usize>,
     tool_calls: HashMap<String, usize>,
+    compactions: HashMap<String, usize>,
     plan: Option<usize>,
     /// Where the last turn starts.
     turn: usize,
@@ -159,6 +166,7 @@ impl Default for Conversation {
             messages: HashMap::new(),
             session_messages: HashMap::new(),
             tool_calls: HashMap::new(),
+            compactions: HashMap::new(),
             plan: None,
             turn: 0,
             replays: false,
@@ -219,11 +227,12 @@ impl Conversation {
         self.replays = true;
     }
 
-    /// All of that has come. No tool of that time is still at work: gives back those that the agent
-    /// did not say had finished, which are cancelled now.
+    /// All of that has come. No tool nor compaction of that time is still at work: gives back those
+    /// that the agent did not say had finished, which are cancelled or left now.
     pub(crate) fn end_replay(&mut self) -> Vec<usize> {
         self.replays = false;
-        self.cancel_tool_calls(true)
+        let left = self.leave_compactions();
+        [left, self.cancel_tool_calls(true)].concat()
     }
 
     /// The user says something to the agent. Returns the index of the entry.
@@ -254,6 +263,9 @@ impl Conversation {
             "session_message" => self.session_message(update),
             "session_message_chunk" => self.session_message_piece(update),
             "tool_call" | "tool_call_update" => self.tool_call(ToolCallUpdate::read(update)?),
+            "notice" => self.notice(update),
+            "compaction_update" => self.compaction(update),
+            "compaction_summary_chunk" => self.compaction_piece(update),
             "plan" => self.plan(take_list(&mut update, "entries")?),
             _ => None,
         }

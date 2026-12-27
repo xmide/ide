@@ -124,6 +124,8 @@ impl Owner {
             }
             EntryKind::ToolCall(call) => Some(format!("{}: {:?}", call.title, call.status)),
             EntryKind::SessionMessage(message) => Some(format!("between: {message:?}")),
+            EntryKind::Notice(it) => Some(format!("notice: {}", it.title)),
+            EntryKind::Compaction(it) => Some(format!("compaction: {:?}", it.status)),
             EntryKind::Plan(items) => {
                 let items = items
                     .iter()

@@ -64,8 +64,8 @@ pub use child::{Activity, ActivityKind, Child, Work};
 pub use commands::{AgentCommand, AgentCommands};
 pub use content::{Content, Picture};
 pub use conversation::{
-    Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,
-    PlanStatus, SessionMessage,
+    Compaction, CompactionStatus, Conversation, Entry, EntryKind, Message, MessageId, MessageKind,
+    Notice, PlanItem, PlanPriority, PlanStatus, SessionMessage, Severity,
 };
 pub use elicitation::{Elicitation, ElicitationAnswer, ElicitationId, Wanted};
 pub use form::{Choice, Field, FieldKind, Filled, Form, Format, Limits, Pattern, Real, Written};
