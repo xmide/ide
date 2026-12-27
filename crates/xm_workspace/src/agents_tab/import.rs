@@ -2,23 +2,38 @@
 //! one runs, and keeps those the user takes, one by one, as custom agents (decision-129). What
 //! of it is the file's is in the font of code, so that it is not taken for words of xmide.
 //! What takes an agent is under all there is to read of it.
+//!
+//! With the keyboard nothing is marked at first, and no key counts in the first half second but
+//! Escape: the Enter that chose the file takes no agent. Enter takes the marked one only when
+//! its end is in the page, and goes on down until then; not in the half second after that, for
+//! what came into the page was not read yet.
+//!
+//! One that was imported can be taken back while the page is there: only as it was kept, so one
+//! that somebody changed since stays, and none that has a chat. xmide does not remember it
+//! after that: then it is removed on its own page.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Focusable, FontWeight, PathPromptOptions,
-    ScrollHandle, SharedString, Stateful, Task, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, KeyDownEvent, PathPromptOptions, Pixels,
+    ScrollHandle, SharedString, Stateful, Task, Window, div, point, prelude::*, px,
 };
 use xm_editor::EditorOptions;
+use xm_project::OwnAgent;
 
 use super::{AgentsTab, button, column, small};
-use crate::agent_import::{AgentsFile, FoundAgent, Importable, read_file};
+use crate::agent_import::{AgentsFile, Importable, read_file};
+use crate::folder_window::workspaces;
 use crate::shown_folder::folder_name;
+use crate::{AgentKey, Agents, Workspace};
 
 /// How long a click takes no agent after they came: it was for what was there before.
 const NOT_YET: Duration = Duration::from_millis(500);
+
+/// What is between an agent and the next one.
+const BETWEEN: Pixels = px(12.0);
 
 /// A file that agents are imported from.
 pub(crate) struct Import {
@@ -26,14 +41,25 @@ pub(crate) struct Import {
     file: String,
     /// Or why there are none. `None` until it was read.
     found: Option<Result<AgentsFile, String>>,
-    /// What became of those the user took, by where they are in the file: what each is called
-    /// now, or why it was not kept.
-    taken: HashMap<usize, Result<SharedString, String>>,
+    /// Those the user took, by where they are in the file, each as it was kept.
+    taken: HashMap<usize, (AgentKey, OwnAgent)>,
+    not_done: Option<NotDone>,
+    /// The one that Enter takes.
+    marked: Option<usize>,
     /// When its agents came.
     since: Option<Instant>,
+    /// When a key last went to another place of the page.
+    moved: Option<Instant>,
     /// Of this file: another one is seen from its start.
     scroll: ScrollHandle,
     _reading: Task<()>,
+}
+
+/// Why an agent of the file was not imported, or not taken back.
+struct NotDone {
+    index: usize,
+    is_undo: bool,
+    why: String,
 }
 
 /// Something to know of what is imported. The names are the file's.
@@ -115,12 +141,15 @@ impl AgentsTab {
         });
         self.drop_fields();
         self.problem = None;
-        self.query.focus_handle(cx).focus(window);
+        self.import_focus.focus(window);
         self.import = Some(Import {
             file: name,
             found: None,
             taken: HashMap::new(),
+            not_done: None,
+            marked: None,
             since: None,
+            moved: None,
             scroll: ScrollHandle::new(),
             _reading: reading,
         });
@@ -129,30 +158,119 @@ impl AgentsTab {
 
     /// Keeps the agent at `index` of the file, as it was shown.
     fn take_one(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(Import {
-            found: Some(Ok(file)),
-            taken,
-            ..
-        }) = &mut self.import
-        else {
+        let Some(import) = &mut self.import else {
             return;
         };
         // A double click is not for two.
-        if matches!(taken.get(&index), Some(Ok(_))) {
+        if import.kept(index, self.agents.read(cx)).is_some() {
             return;
         }
-        let Some(FoundAgent { agent: Ok(its), .. }) = file.agents.get(index) else {
+        let Some(agent) = import.agent(index).map(|it| it.agent.clone()) else {
             return;
         };
         let added = self.agents.update(cx, |agents, cx| {
-            let key = agents.add_own(its.agent.clone(), cx)?;
-            let name = agents.agent(&key).map(|it| it.name.clone());
-            // Where the user goes when this is closed.
-            self.chosen = Some(key);
-            Ok(name.unwrap_or_default())
+            let key = agents.add_own(agent, cx)?;
+            let its = agents.own(&key).cloned().unwrap_or_default();
+            Ok::<_, String>((key, its))
         });
-        taken.insert(index, added);
+        import.not_done = match added {
+            Ok((key, its)) => {
+                // Where the user goes when this is closed, and the list once it was looked for.
+                (self.chosen, self.is_new) = (Some(key.clone()), true);
+                import.taken.insert(index, (key, its));
+                None
+            }
+            Err(why) => Some(NotDone {
+                index,
+                is_undo: false,
+                why: format!("Not imported: {why}."),
+            }),
+        };
         cx.notify();
+    }
+
+    /// Takes back the agent that was made of the one at `index`, if it is still there.
+    fn undo_one(&mut self, index: usize, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        // Later: while a window handles a key or a click its chat cannot be asked for.
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                let Some(import) = &mut this.import else {
+                    return;
+                };
+                let is_there = import.kept(index, this.agents.read(cx)).is_some();
+                let taken = import.taken.get(&index).filter(|_| is_there);
+                let Some((key, its)) = taken else {
+                    return;
+                };
+                let undone = match has_chat(key, cx) {
+                    true => Err("there is a chat with it. Leave that first".into()),
+                    false => this.agents.update(cx, |it, cx| it.undo_add(key, its, cx)),
+                };
+                import.not_done = undone.err().map(|why: String| NotDone {
+                    index,
+                    is_undo: true,
+                    why: format!("Not undone: {why}."),
+                });
+                cx.notify();
+            });
+        });
+    }
+
+    /// A key for the page: see the start of this file.
+    pub(super) fn import_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let is_ours = matches!(key, "up" | "down" | "enter" | "backspace" | "escape");
+        let Some(import) = &mut self.import else {
+            return;
+        };
+        if !is_ours || event.keystroke.modifiers.modified() {
+            return;
+        }
+        cx.notify();
+        if key == "escape" {
+            self.import = None;
+            return;
+        }
+        let Some(Ok(file)) = &import.found else {
+            return;
+        };
+        if import.is_new(cx) {
+            return;
+        }
+        let last = file.agents.len() - 1;
+        let (before, is_still) = (import.scroll.offset(), import.is_still(cx));
+        match (key, import.marked) {
+            ("down", at) => import.mark(at.map_or(0, |at| last.min(at + 1))),
+            ("up", Some(at)) if at > 0 => import.mark(at - 1),
+            // The words over them.
+            ("up", _) => import.scroll.set_offset(point(px(0.0), px(0.0))),
+            (_, None) => {}
+            // One that is held was for something else, or for the one before. macOS says it of
+            // Enter; of Backspace it does not, and a second one finds nothing to undo.
+            _ if event.is_held => {}
+            (_, Some(at)) => {
+                let is_seen = import.goes_to_end(at) && is_still;
+                match key {
+                    _ if !is_seen => {}
+                    "enter" => self.take_one(at, cx),
+                    _ => self.undo_one(at, cx),
+                }
+            }
+        }
+        let now = cx.background_executor().now();
+        if let Some(import) = self
+            .import
+            .as_mut()
+            .filter(|it| it.scroll.offset() != before)
+        {
+            import.moved = Some(now);
+        }
     }
 
     pub(super) fn render_import(
@@ -196,6 +314,10 @@ impl AgentsTab {
                          that are named, into a file of xmide on this computer that is not \
                          encrypted: leave out one that has a key in them.",
                     )
+                    .child(small(cx).child(
+                        "Up and down mark an agent. Enter goes on to its end and then imports \
+                         it, Backspace undoes that, and Escape closes.",
+                    ))
                     .children(
                         not_taken(&file.unknown).map(|it| render_note("head", &it, &font, cx)),
                     );
@@ -215,7 +337,11 @@ impl AgentsTab {
                     .p(px(12.0))
                     .rounded(px(8.0))
                     .border_1()
-                    .border_color(colors.surface_border)
+                    .border_color(match import.marked == Some(index) {
+                        true => colors.accent,
+                        false => colors.surface_border,
+                    })
+                    .debug_selector(move || format!("agents-import-{index}-block"))
                     .child(name);
                 let block = match &it.agent {
                     Ok(agent) => self.render_found(block, index, agent, import, &font, cx),
@@ -226,11 +352,14 @@ impl AgentsTab {
                         block.child(why.debug_selector(selector))
                     }
                 };
-                div().pb(px(12.0)).child(block)
+                div().pb(BETWEEN).child(block)
             })
             .collect();
         div()
             .id("agents-import-page")
+            .debug_selector(|| "agents-import-page".into())
+            .track_focus(&self.import_focus)
+            .on_key_down(cx.listener(Self::import_key))
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -259,49 +388,155 @@ impl AgentsTab {
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = xm_theme::colors(cx);
-        let taken = import.taken.get(&index);
-        let does = match taken {
-            Some(Ok(name)) => div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .debug_selector(move || format!("agents-import-{index}-done"))
-                .child("Imported as")
+        let agents = self.agents.read(cx);
+        let kept = import.kept(index, agents).and_then(|it| agents.agent(it));
+        let does = match kept {
+            Some(kept) => column(6.0)
                 .child(
-                    in_code(font)
-                        .debug_selector(move || format!("agents-import-{index}-done-name"))
-                        .child(name.clone()),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .debug_selector(move || format!("agents-import-{index}-done"))
+                        .child("Imported as")
+                        .child(
+                            in_code(font)
+                                .debug_selector(move || format!("agents-import-{index}-done-name"))
+                                .child(kept.name.clone()),
+                        )
+                        .child(
+                            button("agents-import-undo", "Undo", cx)
+                                .id(("agents-import-undo", index))
+                                .debug_selector(move || format!("agents-import-{index}-undo"))
+                                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                                    if is_meant(click) {
+                                        this.undo_one(index, cx);
+                                    }
+                                })),
+                        ),
+                )
+                .child(
+                    small(cx)
+                        .debug_selector(move || format!("agents-import-{index}-undo-what"))
+                        .child(
+                            "Undo deletes this agent from xmide, with what was copied of it. The \
+                             file you chose and the programs stay.",
+                        ),
                 ),
-            _ => div().flex().child(
+            None => div().flex().child(
                 button("agents-import-one", "Import", cx)
                     .id(("agents-import-one", index))
                     .debug_selector(move || format!("agents-import-{index}"))
                     .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-                        let since = this.import.as_ref().and_then(|it| it.since);
-                        let now = cx.background_executor().now();
-                        let is_new = since.is_none_or(|it| now.duration_since(it) < NOT_YET);
-                        if is_meant(click) && !is_new {
+                        let import = this.import.as_ref();
+                        if is_meant(click) && import.is_some_and(|it| it.is_still(cx)) {
                             this.take_one(index, cx);
                         }
                     })),
             ),
         };
-        let refused = taken.and_then(|it| it.as_ref().err());
-        let refused = refused.map(|why| {
+        let not_done = import.not_done(index, agents).map(|why| {
             div()
-                .debug_selector(move || format!("agents-import-{index}-not-kept"))
+                .debug_selector(move || format!("agents-import-{index}-not-done"))
                 .text_color(colors.notification_error)
-                .child(format!("Not imported: {why}."))
+                .child(why.to_owned())
         });
         let prefix = index.to_string();
-        let notes = notes(agent);
+        let mut notes = notes(agent);
+        notes.extend(import.there_already(index, agents));
         let notes = notes.iter().map(|it| render_note(&prefix, it, font, cx));
         block
             .child(render_command(index, agent, font, cx))
             .children(notes)
-            .children(refused)
+            .children(not_done)
             .child(does)
     }
+}
+
+impl Import {
+    fn agent(&self, index: usize) -> Option<&Importable> {
+        let file = self.found.as_ref()?.as_ref().ok()?;
+        file.agents.get(index)?.agent.as_ref().ok()
+    }
+
+    /// The agent that was made of the one at `index`, if it is still there.
+    fn kept(&self, index: usize, agents: &Agents) -> Option<&AgentKey> {
+        let (key, _) = self.taken.get(&index)?;
+        agents.own(key).map(|_| key)
+    }
+
+    /// Why the last thing asked of the one at `index` was not done. Of an undo only while its
+    /// agent is there: it can be removed elsewhere after that.
+    fn not_done(&self, index: usize, agents: &Agents) -> Option<&str> {
+        let is_kept = self.kept(index, agents).is_some();
+        let last = self.not_done.as_ref();
+        let last = last.filter(|it| it.index == index && it.is_undo == is_kept);
+        last.map(|it| &*it.why)
+    }
+
+    /// Whether what is in the page was there for a moment, for the user to have seen it.
+    fn is_still(&self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let has_moved = self
+            .moved
+            .is_some_and(|it| now.duration_since(it) < NOT_YET);
+        !self.is_new(cx) && !has_moved
+    }
+
+    /// What there is already of the agent at `index`, if it was not imported.
+    fn there_already(&self, index: usize, agents: &Agents) -> Vec<Note> {
+        let agent = self.agent(index).map(|it| &it.agent);
+        let agent = agent.filter(|_| self.kept(index, agents).is_none());
+        agent.map_or_else(Vec::new, |it| there_already(it, agents))
+    }
+
+    /// Whether its agents came just now, or did not yet.
+    fn is_new(&self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let since = self.since;
+        since.is_none_or(|it| now.duration_since(it) < NOT_YET)
+    }
+
+    /// Marks the agent at `index`, and goes to where it starts.
+    fn mark(&mut self, index: usize) {
+        self.marked = Some(index);
+        // After the words over all of them.
+        if let Some(its) = self.scroll.bounds_for_item(index + 1) {
+            let up = self.scroll.bounds().top() - its.top();
+            self.scroll.set_offset(point(px(0.0), up));
+        }
+    }
+
+    /// Whether the end of the marked agent, at `index`, is in the page. If not, goes on down to
+    /// it, or back to its start if the user scrolled past it.
+    fn goes_to_end(&mut self, index: usize) -> bool {
+        let Some(its) = self.scroll.bounds_for_item(index + 1) else {
+            return false;
+        };
+        let (page, offset) = (self.scroll.bounds(), self.scroll.offset());
+        // Without what is between it and the next one.
+        let end = its.bottom() - BETWEEN + offset.y;
+        let below = end - page.bottom();
+        if end <= page.top() {
+            self.mark(index);
+            return false;
+        }
+        if below > px(1.0) {
+            let step = below.min(page.size.height * 0.8);
+            self.scroll.set_offset(point(offset.x, offset.y - step));
+        }
+        below <= px(1.0)
+    }
+}
+
+/// Whether a window has a chat with an agent.
+fn has_chat(key: &AgentKey, cx: &App) -> bool {
+    workspaces(cx).iter().any(|(it, _)| {
+        let chat = it.read(cx).agent_chat.as_ref();
+        let chat = chat.and_then(|it| it.read(cx).chat());
+        chat.is_some_and(|it| it.agent == *key)
+    })
 }
 
 /// Whether a click is for what is there: not the rest of a double click, nor the one that
@@ -396,6 +631,33 @@ fn notes(agent: &Importable) -> Vec<Note> {
     all.into_iter().flatten().collect()
 }
 
+/// What there is already of `agent`, which was not imported.
+fn there_already(agent: &OwnAgent, agents: &Agents) -> Vec<Note> {
+    let (same, free) = (agents.same_as(agent), agents.free_name(&agent.name));
+    let alike = agents.alike(&agent.name);
+    let taken = (free != agent.name).then_some(free);
+    let note = |id, says: &str, names: Vec<String>| {
+        (!names.is_empty()).then(|| Note {
+            id,
+            says: says.into(),
+            names: names.join(", "),
+            is_warning: true,
+        })
+    };
+    let same = note(
+        "same",
+        "Once imported it has the same command, arguments and variables as:",
+        same,
+    );
+    let taken = note(
+        "taken",
+        "An agent of this name is there already. If you import this one, it is called:",
+        taken.into_iter().collect(),
+    );
+    let alike = note("alike", "Its name looks like that of another agent:", alike);
+    [same, taken, alike].into_iter().flatten().collect()
+}
+
 fn not_taken(names: &[String]) -> Option<Note> {
     let is_mcp = names.iter().any(|it| it.to_lowercase().contains("mcp"));
     let says = match is_mcp {
@@ -410,6 +672,16 @@ fn not_taken(names: &[String]) -> Option<Note> {
         names: names.join(", "),
         is_warning: false,
     })
+}
+
+impl Workspace {
+    /// Agents: Import Agents from a File. Goes to the Agents tab, and asks for the file.
+    pub fn import_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agents(window, cx);
+        if let Some(tab) = self.agents_tab.as_ref().and_then(|it| it.upgrade()) {
+            tab.update(cx, |tab, cx| tab.ask_for_file(window, cx));
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

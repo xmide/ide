@@ -37,6 +37,7 @@ use xm_project::{AgentOptions, KeptAgentOptions};
 use crate::agent_install::Installing;
 use crate::{OwnerIcon, SessionStore};
 
+mod alike;
 mod own;
 
 pub(crate) use own::{read_name, shown_name};

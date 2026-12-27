@@ -459,6 +459,8 @@ actions!(
         RemoveFolder,
         /// The coding agents there are, and how each is started.
         OpenAgents,
+        /// The agents of a file that the user chooses.
+        ImportAgents,
         SearchAgentRoles,
         /// The own interface of an agent, which the user chooses.
         OpenAgentInTerminal,
@@ -657,6 +659,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         RemoveFolder,
     )?;
     registry.register("workspace.open_agents", "Agents: Open Agents", OpenAgents)?;
+    registry.register(
+        "workspace.import_agents",
+        "Agents: Import Agents from a File...",
+        ImportAgents,
+    )?;
     registry.register(
         "workspace.search_agent_roles",
         "Agents: Search Roles",

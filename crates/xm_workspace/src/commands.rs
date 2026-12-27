@@ -54,6 +54,8 @@ impl Workspace {
         let root = on::<ClearRecent>(root, recent, |it, _, cx| it.clear_recent(cx), cx);
 
         let root = on::<OpenAgents>(root, true, |it, w, cx| it.open_agents(w, cx), cx);
+        let import: Act = |it, w, cx| it.import_agents(w, cx);
+        let root = on::<ImportAgents>(root, true, import, cx);
         let search: Act = |it, w, cx| it.search_agent_roles(w, cx);
         let root = on::<SearchAgentRoles>(root, true, search, cx);
         let choose: Act = |it, w, cx| it.choose_agent_interface(w, cx);

@@ -81,6 +81,8 @@ pub(crate) struct AgentsTab {
     pub(crate) roles: roles::RolesPart,
     /// The file whose agents are shown in place of the chosen agent.
     import: Option<import::Import>,
+    /// Of its page.
+    import_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,6 +123,7 @@ impl AgentsTab {
             is_narrow: false,
             roles: roles::RolesPart::new(window, cx),
             import: None,
+            import_focus: cx.focus_handle(),
             _subscriptions: vec![edited, learnt],
         };
         this.learn(cx);
@@ -689,13 +692,20 @@ impl AgentsTab {
                     "Some agents may be missing here: your shell {why}."
                 ))
         });
-        let keys = |this: &mut Self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<_>| {
-            match event.keystroke.key.as_str() {
-                "down" => this.step(true, cx),
-                "up" => this.step(false, cx),
-                _ => {}
-            }
-        };
+        let keys =
+            |this: &mut Self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<_>| {
+                match event.keystroke.key.as_str() {
+                    // The search has the keyboard when the user comes back to the tab, and
+                    // choosing an agent closes the page of the import.
+                    "down" | "up" | "escape" if this.import.is_some() => {
+                        this.import_focus.focus(window);
+                        this.import_key(event, window, cx);
+                    }
+                    "down" => this.step(true, cx),
+                    "up" => this.step(false, cx),
+                    _ => {}
+                }
+            };
         let look = xm_theme::button(false, cx)
             .id("agents-look-again")
             .debug_selector(|| "agents-look-again".into())
@@ -829,6 +839,11 @@ pub(crate) fn section(title: &'static str, what: impl Into<SharedString>, cx: &A
 impl Render for AgentsTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
+        // The page that had the keyboard was closed. First: who else asks for it gets it.
+        if self.import.is_none() && self.import_focus.is_focused(window) {
+            let search = self.query.focus_handle(cx);
+            window.defer(cx, move |window, _| search.focus(window));
+        }
         let rows = self.rows(cx);
         let nothing = rows.is_empty().then(|| {
             let nothing = div().px(px(10.0)).py_2().text_color(colors.text_muted);

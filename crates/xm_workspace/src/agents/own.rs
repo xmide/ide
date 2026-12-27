@@ -7,7 +7,7 @@
 //! kept. They are read from this machine before the first look and at each Look Again
 //! ([`xm_project::KeptOwnAgents`]), and its own file again just before a change.
 
-use gpui::{App, AppContext, Context, Task};
+use gpui::{App, AppContext, Context, SharedString, Task};
 use xm_project::{KeptOwnAgents, MadeFrom, OwnAgent};
 
 use super::{AgentKey, Agents, DeclaredAgent, Entry, GONE, kept_options};
@@ -295,12 +295,32 @@ impl Agents {
 
     /// Whether an agent other than `but` is called `name`.
     fn is_name_taken(&self, name: &str, but: Option<&AgentKey>) -> bool {
-        let all = self.agents().filter(|it| Some(&it.key) != but);
+        self.names_but(but).any(|it| is_same_name(&it, name))
+    }
+
+    /// What all of them are called, also the user's own that cannot be used. One can be there
+    /// twice.
+    pub(super) fn names(&self) -> impl Iterator<Item = SharedString> {
+        self.names_but(None)
+    }
+
+    fn names_but(&self, but: Option<&AgentKey>) -> impl Iterator<Item = SharedString> {
+        let all = self.agents().filter(move |it| Some(&it.key) != but);
         let own = self.own.all.iter().flatten();
-        let own = own.filter(|it| Some(&it.key) != but);
-        let mut own = own.filter_map(|it| it.agent.as_ref().ok());
-        all.map(|it| &it.name).any(|it| is_same_name(it, name))
-            || own.any(|it| is_same_name(&it.name, name))
+        let own = own.filter(move |it| Some(&it.key) != but);
+        let own = own.filter_map(|it| it.agent.as_ref().ok());
+        let own = own.map(|it| it.name.clone().into());
+        all.map(|it| it.name.clone()).chain(own)
+    }
+
+    /// What one that is added as `name` is called.
+    pub(crate) fn free_name(&self, name: &str) -> String {
+        distinct(name, |name| self.is_name_taken(name, None))
+    }
+
+    /// One of the user's own, if it is there and can be read.
+    pub(crate) fn own(&self, key: &AgentKey) -> Option<&OwnAgent> {
+        self.own.get(key)?.agent.as_ref().ok()
     }
 
     /// Keeps one more of the user's own. If its name is taken it gets a number.
@@ -312,7 +332,7 @@ impl Agents {
         mut agent: OwnAgent,
         cx: &mut Context<Self>,
     ) -> Result<AgentKey, String> {
-        agent.name = distinct(&agent.name, |name| self.is_name_taken(name, None));
+        agent.name = self.free_name(&agent.name);
         let id = kept(cx)?.add(&agent).map_err(not_written)?;
         let own = Own::new(id, Ok(agent));
         let key = own.key.clone();
@@ -391,6 +411,22 @@ impl Agents {
         }
         self.own_changed(cx);
         Ok(())
+    }
+
+    /// Removes one that was `added`, if it is as it was then, whoever changes it.
+    ///
+    /// # Errors
+    /// Why not, for the user.
+    pub(crate) fn undo_add(
+        &mut self,
+        key: &AgentKey,
+        added: &OwnAgent,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match kept(cx)?.read(&key.id)? == *added {
+            true => self.remove_own(key, cx),
+            false => Err("it was changed since. You can remove it on its page".into()),
+        }
     }
 
     /// Has `change` change one of the user's own, as it is written at this moment.
