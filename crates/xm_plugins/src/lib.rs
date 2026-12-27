@@ -155,8 +155,8 @@ pub struct Plugins {
     /// The settings that plugins write, by their ids and keys, until the next turn of the event
     /// loop writes them all at once, or until the plugin is known to be active.
     settings_to_write: std::collections::BTreeMap<(String, String), xm_plugin_api::SettingValue>,
-    /// Why they could not be written the last time, which the user was told.
-    settings_not_written: Option<String>,
+    /// Why they could not be written the last time, and those of which the user was told.
+    settings_not_written: Option<(String, std::collections::BTreeSet<String>)>,
     /// The processes of plugins that have an output channel, in the order they started.
     processes: Vec<PluginProcess>,
     /// The commands of language servers given to plugins that have not answered yet, each
@@ -1009,10 +1009,17 @@ impl Plugins {
             return;
         }
         let written = settings.update(cx, |it, cx| it.set_values(&values, cx));
-        let why = written.err();
-        // Not again and again for the same.
-        if let Some(why) = why.as_ref().filter(|_| why != self.settings_not_written) {
-            let names: Vec<&str> = values.keys().map(AsRef::as_ref).collect();
+        let last = self.settings_not_written.take();
+        let Err(why) = written else {
+            return;
+        };
+        // Not again and again for the same. What a plugin sets in one call may come here in
+        // parts, as each is an event of its own.
+        let last = last.filter(|(it, _)| *it == why);
+        let mut told = last.map(|(_, told)| told).unwrap_or_default();
+        let names = values.keys().map(AsRef::as_ref);
+        let names: Vec<&str> = names.filter(|it| told.insert((*it).to_owned())).collect();
+        if !names.is_empty() {
             let text = format!(
                 "{} could not be written in the settings: {why}",
                 names.join(", ")
@@ -1020,7 +1027,7 @@ impl Plugins {
             let notification = Notification::new(NotificationLevel::Error, "Plugins", text);
             xm_workspace::notify(notification, cx);
         }
-        self.settings_not_written = why;
+        self.settings_not_written = Some((why, told));
     }
 
     /// The plugin set the badge of one of its views, or took it away.
@@ -3321,6 +3328,87 @@ mod tests {
         apply(unloaded, cx);
         assert_eq!(state(cx), (None, None, 0), "kept in the file, and quiet");
         assert_eq!(excludes(cx), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn each_setting_that_was_not_written_is_told_however_they_come(cx: &mut TestAppContext) {
+        let folder =
+            std::env::temp_dir().join(format!("xm_plugins-not-written-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("settings.toml");
+        cx.update(|cx| {
+            let registry = xm_settings::SettingsRegistry::default();
+            xm_settings::Settings::init(registry, Some(file.clone()), cx);
+            cx.set_global(ActionRegistry::new());
+            cx.set_global(Keymap::new());
+            cx.set_global(Plugins::default());
+        });
+        let settings = ["jobs", "ratio"].map(|key| {
+            format!(
+                "[[contributes.settings]]\nkey = \"{key}\"\ntype = \"integer\"\ndefault = 4\n\
+                 description = \"A number.\"\n"
+            )
+        });
+        let manifest = format!(
+            "id = \"acme.lint\"\nname = \"Lint\"\nversion = \"1.0.0\"\napi_version = \"0.1\"\n\
+             entry = \"lint.wasm\"\n{}",
+            settings.concat()
+        );
+        let activated = PluginEvent::Activated {
+            manifest: Box::new(Manifest::parse(&manifest).unwrap()),
+            folder: PathBuf::from("/plugins/lint"),
+            icon: None,
+        };
+        apply(activated, cx);
+        // One call of the plugin sets both. What it sets is written when the event loop gets to
+        // it: on a busy machine before the second is there.
+        let set = |jobs: i64, ratio: i64, is_apart: bool, cx: &mut TestAppContext| {
+            for (key, value) in [("jobs", jobs), ("ratio", ratio)] {
+                let written = PluginEvent::SettingWritten {
+                    plugin_id: "acme.lint".into(),
+                    key: key.into(),
+                    value: xm_plugin_api::SettingValue::Integer(value),
+                };
+                apply(written, cx);
+                if is_apart {
+                    cx.run_until_parked();
+                }
+            }
+            cx.run_until_parked();
+        };
+        let mut told = Vec::new();
+        for is_apart in [true, false] {
+            // The second time it is known, and another reason is told again. The first one of the
+            // second round is the last one of the first, with a write that went well between.
+            let broken = match is_apart {
+                true => ["not = = toml", "not = = toml", "[not"],
+                false => ["[not", "[not", "not = = toml"],
+            };
+            for (at, broken) in broken.iter().enumerate() {
+                std::fs::write(&file, broken).unwrap();
+                set(1, 2, is_apart != (at == 1), cx);
+                match is_apart {
+                    _ if at == 1 => {}
+                    true => told.extend(["jobs", "ratio"]),
+                    false => told.push("jobs, acme.lint.ratio"),
+                }
+                let texts = notifications(cx);
+                assert_eq!(texts.len(), told.len(), "{texts:?}");
+                for (text, names) in texts.iter().zip(&told) {
+                    let start = format!("Error Plugins: acme.lint.{names} could not be written");
+                    assert!(text.starts_with(&start), "{text}");
+                }
+                assert_eq!(&std::fs::read_to_string(&file).unwrap(), broken);
+            }
+
+            // What is set last holds, and what fails after that is told again.
+            std::fs::write(&file, "").unwrap();
+            set(1, 2, is_apart, cx);
+            set(3, 2, is_apart, cx);
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(text, "[acme.lint]\njobs = 3\nratio = 2\n");
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 

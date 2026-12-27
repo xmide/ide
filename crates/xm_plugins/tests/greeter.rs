@@ -1911,33 +1911,31 @@ fn a_plugin_writes_a_setting_in_the_file_of_the_user(cx: &mut TestAppContext) {
     let shout = |cx: &mut TestAppContext| {
         cx.update(|cx| Plugins::run_command("xmide.hello", "shout", cx));
     };
-    // It cannot be written in a file that is not TOML, which is told once.
+    // It cannot be written in a file that is not TOML, which is told once of each setting:
+    // together or not, as the events come from the thread of the plugin.
     fs::write(&file, "not = = toml").unwrap();
-    let failed = "xmide.hello.greeting, xmide.hello.loud could not be written in the settings";
-    shout(cx);
-    wait_for("the user to be told", cx, is_said(failed));
-    shout(cx);
-    let refused = |cx: &mut TestAppContext| {
+    let count = |texts: [&str; 2], cx: &mut TestAppContext| {
         let all = notifications(cx);
-        all.iter()
-            .filter(|it| it.contains("must be true or false"))
-            .count()
-            == 2
+        let has = |it: &&String| texts.iter().all(|text| it.contains(text));
+        all.iter().filter(has).count()
     };
-    wait_for("the second time", cx, refused);
-    cx.run_until_parked();
-    let told = notifications(cx);
-    assert_eq!(told.iter().filter(|it| it.contains(failed)).count(), 1);
+    shout(cx);
+    shout(cx);
+    // The last thing that each says, once all is set.
+    wait_for("both to end", cx, |cx| count(["greeting: Ok", ""], cx) == 4);
+    for name in ["xmide.hello.greeting", "xmide.hello.loud"] {
+        let failed = [name, "could not be written in the settings"];
+        assert_eq!(count(failed, cx), 1, "{:?}", notifications(cx));
+    }
+    assert_eq!(count(["must be true or false", ""], cx), 2);
     assert_eq!(fs::read_to_string(&file).unwrap(), "not = = toml");
 
-    // The last value of each, at once.
+    // The last value of each. It is told of both, together or not.
     fs::write(&file, before).unwrap();
     shout(cx);
-    wait_for(
-        "the change",
-        cx,
-        is_said("greeting = Two / Two, loud = true / true"),
-    );
+    for change in ["greeting = Two / Two", "loud = true / true"] {
+        wait_for("the change", cx, is_said(change));
+    }
     let text = fs::read_to_string(&file).unwrap();
     assert!(
         text.starts_with("# Mine\nxmide.hello.greeting = \"Two\" # short\n"),
