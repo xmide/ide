@@ -21,6 +21,7 @@ use crate::{
 
 mod account;
 mod changes;
+mod children;
 mod commands;
 mod files;
 mod forms;

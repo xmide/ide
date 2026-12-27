@@ -7,7 +7,8 @@
 //! Without a chat it lists the agents to choose one, those that can be started first
 //! (`agents_panel/offered.rs`), and has the way to the Agents screen for the others. With one it
 //! has the conversation (`agent_messages.rs`), what went wrong if something did, the ways to sign
-//! in when the user has to (`agents_panel/account.rs`), what the agent asks (`agent_question.rs`),
+//! in when the user has to (`agents_panel/account.rs`), its subagents
+//! (`agents_panel/children.rs`), what the agent asks (`agent_question.rs`),
 //! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. Under it
 //! is what can be chosen in the session, as the model (`agent_options.rs`), and over it, while a
 //! `/` is written at its start, the commands of the agent (`agent_commands.rs`), or the files of
@@ -43,6 +44,7 @@ use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
 
 mod account;
+mod children;
 mod offered;
 
 pub(crate) use account::signed_in_in_words;
@@ -68,6 +70,7 @@ pub struct AgentsPanel {
     pub(crate) unsaved: BeforePrompt,
     offered: offered::Offered,
     account: account::Account,
+    children: children::Children,
     pub(crate) focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
     pub(crate) question: Option<Question>,
@@ -172,6 +175,7 @@ impl AgentsPanel {
             unsaved: BeforePrompt::default(),
             offered: offered::Offered::default(),
             account: account::Account::default(),
+            children: children::Children::default(),
         }
     }
 
@@ -483,6 +487,7 @@ impl AgentsPanel {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.render_subagents(colors, window, cx))
             .child(messages)
             .children(self.render_problem(colors, cx))
             .children(self.render_account(colors, cx))
@@ -592,6 +597,7 @@ impl AgentsPanel {
             ChatState::Working if self.question.is_some() => "Waiting for your answer".into(),
             ChatState::Working => "Working\u{2026}".into(),
             ChatState::Stopping => "Stopping\u{2026}".into(),
+            ChatState::Ready if self.has_subagents_at_work(cx) => "Subagents at work".into(),
             ChatState::Ready | ChatState::Over => String::new(),
         };
         let is_empty = self.prompt.read(cx).buffer().is_empty();
@@ -683,6 +689,7 @@ impl Render for AgentsPanel {
         let window_id = window.window_handle().window_id();
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
         self.follow_question(window, cx);
+        self.follow_subagents(window, cx);
         self.follow_options(window, cx);
         self.follow_files(cx);
         self.follow_commands(window, cx);

@@ -1,0 +1,384 @@
+//! The subagents of the chat, in the Agents panel. Without one there is nothing of this.
+//!
+//! One line over the conversation says how many there are, how many need the user and how many run.
+//! It opens the list of them, each under the one that started it, with how it goes in a word.
+//!
+//! The names are the agent's, and in the font of code. Those that read the same have a number.
+
+use gpui::{
+    AnyElement, App, Context, Corner, Div, FocusHandle, Focusable, KeyDownEvent, Pixels, Render,
+    ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, Window,
+    anchored, deferred, div, point, prelude::*, px, uniform_list,
+};
+use xm_agents::{ActivityKind, SessionKey};
+use xm_icons::{Icon, icon};
+use xm_theme::{OneLine, ThemeColors};
+
+use super::AgentsPanel;
+use crate::Workspace;
+use crate::activity_bar::PanelDock;
+use crate::agent_chat::{Chat, Name, Subagent};
+use crate::agent_messages::SMALL_SIZE;
+
+const ROW_HEIGHT: Pixels = px(24.0);
+const LIST_WIDTH: Pixels = px(320.0);
+const LIST_HEIGHT: Pixels = px(340.0);
+/// How far in a row starts for each that is over it, and for how many.
+const INDENT: Pixels = px(12.0);
+const MOST_INDENTS: usize = 5;
+
+/// What the panel has of the subagents of the chat.
+#[derive(Default)]
+pub(super) struct Children {
+    pub(super) list: Option<List>,
+}
+
+/// The list, while it is open.
+pub(super) struct List {
+    pub(super) chosen: Option<SessionKey>,
+    focus: FocusHandle,
+    /// What had the keyboard, and the question that it is of, if it is of one.
+    before: Option<FocusHandle>,
+    question: Option<usize>,
+    scroll: UniformListScrollHandle,
+    _left: [Subscription; 2],
+}
+
+/// The whole of what is said of one, beside the pointer.
+struct Whole {
+    name: SharedString,
+    said: Option<SharedString>,
+    state: String,
+    code_font: SharedString,
+}
+
+impl Render for Whole {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let its = |text: SharedString| div().font_family(self.code_font.clone()).child(text);
+        xm_theme::tooltip(cx)
+            .max_w(LIST_WIDTH)
+            .text_xs()
+            .child(its(self.name.clone()))
+            .children(self.said.clone().map(its))
+            .child(self.state.clone())
+    }
+}
+
+fn color_of(it: &Subagent, colors: &ThemeColors) -> gpui::Hsla {
+    match it.state.0 {
+        "Needs you" => colors.notification_warning,
+        "Failed" => colors.notification_error,
+        "Done" => colors.test_passed,
+        _ => colors.text_muted,
+    }
+}
+
+/// How many there are, how many need the user and how many run: nothing of what there is none of.
+pub(super) fn in_words(chat: &Chat) -> [Option<String>; 3] {
+    let rows = chat.subagents();
+    let count = |kind| rows.iter().filter(|it| it.kind == kind).count();
+    let all = match rows.len() {
+        count if chat.leaves_out_subagents() => format!("More than {count} subagents"),
+        1 => "1 subagent".into(),
+        count => format!("{count} subagents"),
+    };
+    let waiting = match count(ActivityKind::Waiting) {
+        0 => None,
+        1 => Some("1 needs you".into()),
+        count => Some(format!("{count} need you")),
+    };
+    let running = Some(count(ActivityKind::Running)).filter(|it| *it > 0);
+    [
+        (!rows.is_empty()).then_some(all),
+        waiting,
+        running.map(|it| format!("{it} running")),
+    ]
+}
+
+impl AgentsPanel {
+    pub(super) fn rows<'a>(&self, cx: &'a App) -> &'a [Subagent] {
+        self.chat.read(cx).chat().map_or(&[], Chat::subagents)
+    }
+
+    pub(super) fn has_subagents_at_work(&self, cx: &App) -> bool {
+        let chat = self.chat.read(cx).chat();
+        chat.is_some_and(Chat::has_subagents_at_work)
+    }
+
+    /// Closes the list when there is nothing to list any more, as in another chat.
+    pub(super) fn follow_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rows(cx).is_empty()
+            && let Some(list) = self.children.list.take()
+            && list.focus.contains_focused(window, cx)
+        {
+            // The keys that come next are for what is not there any more.
+            window.focus(&self.focus_handle);
+        }
+    }
+
+    /// Opens the list, at the first that needs the user.
+    pub(crate) fn open_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        let needs_user = |it: &Subagent| it.kind == ActivityKind::Waiting;
+        let at = rows.iter().position(needs_user).unwrap_or(0);
+        let Some(chosen) = rows.get(at).map(|it| it.key) else {
+            return;
+        };
+        let (focus, scroll) = (cx.focus_handle(), UniformListScrollHandle::new());
+        scroll.scroll_to_item(at, ScrollStrategy::Top);
+        let before = self.children.list.take().map(|it| (it.before, it.question));
+        let (before, question) = before.unwrap_or_else(|| {
+            let is_in_it = self.question_focus.contains_focused(window, cx);
+            let question = self.question.as_ref().filter(|_| is_in_it);
+            (window.focused(cx), question.map(|it| it.number))
+        });
+        // The keyboard went elsewhere, and stays there. This is heard while the window is drawn.
+        let left = [
+            cx.on_focus_out(&focus, window, |this, _, _, cx| {
+                this.children.list = None;
+                let panel = cx.weak_entity();
+                cx.defer(move |cx| drop(panel.update(cx, |_, cx| cx.notify())));
+            }),
+            // To another window: it stays in the panel, where the shortcuts work, as with the
+            // options (`agent_options.rs`).
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && this.children.list.take().is_some() {
+                    window.focus(&this.focus_handle);
+                    cx.notify();
+                }
+            }),
+        ];
+        self.children.list = Some(List {
+            chosen: Some(chosen),
+            before,
+            question,
+            scroll,
+            _left: left,
+            focus: focus.clone(),
+        });
+        window.focus(&focus);
+        cx.notify();
+    }
+
+    fn close_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = self.children.list.take() {
+            // One that came meanwhile does not get it, nor one that is in the place of another.
+            let now = self.question.as_ref().map(|it| it.number);
+            let is_there = list.question.is_none() || list.question == now;
+            let before = list.before.filter(|_| is_there);
+            window.focus(&before.unwrap_or_else(|| self.prompt.focus_handle(cx)));
+            cx.notify();
+        }
+    }
+
+    fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        let Some(list) = &mut self.children.list else {
+            return;
+        };
+        let last = rows.len().saturating_sub(1);
+        let at = rows.iter().position(|it| Some(it.key) == list.chosen);
+        let to = match event.keystroke.key.as_str() {
+            "down" => at.map_or(0, |it| (it + 1).min(last)),
+            "up" => at.map_or(last, |it| it.saturating_sub(1)),
+            "home" => 0,
+            "end" => last,
+            "escape" => {
+                if !event.is_held {
+                    self.close_subagents(window, cx);
+                }
+                return cx.stop_propagation();
+            }
+            _ => return,
+        };
+        list.chosen = rows.get(to).map(|it| it.key);
+        list.scroll.scroll_to_item(to, ScrollStrategy::Top);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// A name in one line, as much of it as there is room for, and its number.
+    fn render_name(&self, name: Name, colors: &ThemeColors) -> Div {
+        let text = div().min_w_0().one_line(name.text);
+        let text = text.when(name.is_its, |it| it.font_family(self.code_font.clone()));
+        let nth = name.nth.map(|nth| {
+            let nth = div().flex_none().child(format!("#{nth}"));
+            nth.text_color(colors.text_muted)
+        });
+        div().min_w_0().flex().gap_1().child(text).children(nth)
+    }
+
+    fn render_state(at: usize, it: &Subagent, colors: &ThemeColors) -> Div {
+        let (word, sign) = it.state;
+        let color = color_of(it, colors);
+        let line = div().flex_none().flex().items_center().gap_1();
+        line.debug_selector(|| format!("agent-subagent-state-{at}"))
+            .text_color(color)
+            .child(icon(sign, px(11.0), color))
+            .child(word)
+    }
+
+    /// The line that says how many there are.
+    pub(super) fn render_subagents(
+        &self,
+        colors: &ThemeColors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let [all, waiting, running] = in_words(self.chat.read(cx).chat()?);
+        let all = all?;
+        let waiting = waiting.map(|waiting| {
+            let color = colors.notification_warning;
+            let line = div().debug_selector(|| "agent-subagents-waiting".into());
+            let line = line.flex().items_center().gap_1().text_color(color);
+            line.child(icon(Icon::TriangleAlert, px(12.0), color))
+                .child(waiting)
+        });
+        let hovered = colors.list_selection_background;
+        let line = div()
+            .id("agent-subagents")
+            .debug_selector(|| "agent-subagents".into())
+            .px_3()
+            .py_1()
+            .flex()
+            .items_center()
+            .text_color(colors.text_muted)
+            .cursor_pointer()
+            .hover(move |it| it.bg(hovered))
+            // The keyboard goes from where the user is to the list, and back there.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, window, cx| this.open_subagents(window, cx)))
+            .child(
+                // What does not fit goes under it, whole.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .child(all)
+                    .children(waiting)
+                    .children(running.map(|it| {
+                        let line = div().debug_selector(|| "agent-subagents-running".into());
+                        line.child(it)
+                    })),
+            )
+            .child(icon(Icon::ChevronDown, px(12.0), colors.text_muted));
+        let list = self.children.list.as_ref().map(|list| {
+            let list = self.render_subagent_list(list, colors, window, cx);
+            let place = anchored()
+                .anchor(Corner::TopLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .offset(point(px(0.0), px(2.0)));
+            let start = div().absolute().bottom_0().left_2();
+            start.child(deferred(place.child(list)).with_priority(1))
+        });
+        let root = div()
+            .relative()
+            .flex_none()
+            .border_b_1()
+            .border_color(colors.border);
+        Some(root.child(line).children(list))
+    }
+
+    fn render_subagent_list(
+        &self,
+        list: &List,
+        colors: &ThemeColors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let count = self.rows(cx).len();
+        let left_out = self.chat.read(cx).chat();
+        let left_out = left_out.is_some_and(Chat::leaves_out_subagents);
+        let height = (ROW_HEIGHT * count as f32)
+            .min(LIST_HEIGHT)
+            .min(window.viewport_size().height * 0.5);
+        let rows = cx.processor(|this, range, _, cx| this.render_rows(range, cx));
+        let rows = uniform_list("agent-subagent-rows", count, rows);
+        xm_theme::popup(cx)
+            .id("agent-subagent-list")
+            .debug_selector(|| "agent-subagent-list".into())
+            .track_focus(&list.focus)
+            .on_key_down(cx.listener(Self::list_key))
+            .occlude()
+            // It is for closing the list, and for nothing that is there.
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.close_subagents(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .on_any_mouse_down(|_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .w(LIST_WIDTH.min(window.viewport_size().width - px(16.0)))
+            .p(xm_theme::POPUP_PADDING)
+            .text_size(SMALL_SIZE)
+            .child(rows.track_scroll(list.scroll.clone()).h(height))
+            .children(left_out.then(|| {
+                let note = div().debug_selector(|| "agent-subagents-left-out".into());
+                let note = note.px(px(10.0)).text_color(colors.notification_warning);
+                note.child("There are more, which are not followed")
+            }))
+    }
+
+    fn render_rows(&self, range: std::ops::Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
+        let colors = xm_theme::colors(cx);
+        let chosen = self.children.list.as_ref().and_then(|it| it.chosen);
+        let first = range.start;
+        let rows = self.rows(cx).get(range).unwrap_or_default().iter();
+        let rows = rows.enumerate().map(|(at, it)| {
+            let at = first + at;
+            let (key, name) = (it.key, it.name());
+            let (whole, said) = (name.text.clone(), it.description.clone());
+            let (state, code_font) = (format!("{}. {}", it.state.0, it.why), &self.code_font);
+            let code_font = code_font.clone();
+            xm_theme::popup_row(chosen == Some(key), cx)
+                .id(SharedString::from(format!("{key:?}")))
+                .debug_selector(|| format!("agent-subagent-{at}"))
+                .w_full()
+                .cursor_default()
+                .h(ROW_HEIGHT)
+                .gap_2()
+                .pl(px(10.0) + INDENT * it.depth.min(MOST_INDENTS) as f32)
+                .child(self.render_name(name, &colors).flex_1())
+                .child(Self::render_state(at, it, &colors))
+                .tooltip(move |_, cx| {
+                    let whole = Whole {
+                        name: whole.clone(),
+                        said: said.clone(),
+                        state: state.clone(),
+                        code_font: code_font.clone(),
+                    };
+                    cx.new(|_| whole).into()
+                })
+                .into_any_element()
+        });
+        rows.collect()
+    }
+}
+
+impl Workspace {
+    /// Whether the agent of this window has subagents.
+    pub(crate) fn has_subagents(&self, cx: &App) -> bool {
+        let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
+        chat.is_some_and(|it| !it.subagents().is_empty())
+    }
+
+    /// Shows the Agents panel, with the list of the subagents of the chat open.
+    pub fn show_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = PanelDock::Secondary;
+        self.select_secondary_panel(&AgentsPanel::ID.into(), cx);
+        let show = |it: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            it.show_subagents(window, cx);
+        };
+        if self.in_dock_window(dock, window, cx, show) {
+            return;
+        }
+        let view = self.dock_panel_view(dock, window, cx);
+        if let Some(Ok(panel)) = view.map(|it| it.downcast::<AgentsPanel>()) {
+            panel.update(cx, |it, cx| it.open_subagents(window, cx));
+        }
+    }
+}

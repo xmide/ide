@@ -157,8 +157,8 @@ impl Agents {
             args: args.to_vec(),
             env,
             cwd: folder.to_path_buf(),
-            // Until the panel draws them.
-            subagents: false,
+            // Until what they ask is answered in the panel (TASK-181.4). The tests have them.
+            subagents: cfg!(test),
         })
     }
 

@@ -12,7 +12,8 @@
 //!   agent: that comes with more than one chat (TASK-180, TASK-181).
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
-//! - Signing in to it and out is in `agent_chat/account.rs`.
+//! - Signing in to it and out is in `agent_chat/account.rs`, and its subagents are in
+//!   `agent_chat/children.rs`.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force: none outlives them.
 
@@ -25,10 +26,10 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AUTH_REQUIRED, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Change, Content,
-    Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
-    OptionId, Options, Permission, PermissionId, Session, SessionKey, SessionState, Sessions,
-    StopReason, ToolCall, ToolContent,
+    AUTH_REQUIRED, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Content, Elicitation,
+    ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, OptionId, Options,
+    Permission, PermissionId, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall,
+    ToolContent,
 };
 use xm_markdown::harmless;
 
@@ -39,8 +40,10 @@ use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, AgentTrust, Agents, Workspace};
 
 mod account;
+mod children;
 
 pub(crate) use account::Login;
+pub(crate) use children::{Name, Subagent};
 
 /// How long what the agent says is taken in before others have their turn on this thread.
 const TURN: Duration = Duration::from_millis(5);
@@ -139,6 +142,8 @@ pub(crate) struct Chat {
     login: Login,
     /// How many times the agent has signed the user in.
     pub sign_ins: usize,
+    /// Each after the one that started it.
+    subagents: Vec<Subagent>,
 }
 
 /// What the user answered to a request.
@@ -476,6 +481,7 @@ impl AgentChat {
             failed_before: 0,
             login: Login::None,
             sign_ins: 0,
+            subagents: Vec::new(),
         });
         cx.spawn(async move |this, cx| {
             let trust = asked.recv().await.unwrap_or(AgentTrust::NotAsked);
@@ -612,12 +618,7 @@ impl AgentChat {
                 let (changes, done, said) = sessions
                     .map(|it| (it.take_changes(), it.take_auth_done(), it.take_auth_said()))
                     .unwrap_or_default();
-                for change in &changes {
-                    if let Change::Entry(_, entry) = change {
-                        chat.check_answer(*entry);
-                    }
-                }
-                if !changes.is_empty() || !printed.is_empty() {
+                if chat.take_changes(&changes) || !printed.is_empty() {
                     cx.notify();
                 }
                 if let Some(said) = said {

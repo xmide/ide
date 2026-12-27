@@ -442,6 +442,8 @@ actions!(
         SendPrompt,
         /// What can be chosen in the chat with an agent, as its model or its mode.
         ChangeAgentOptions,
+        /// Lists the subagents of the chat, to read what one does.
+        ShowSubagents,
         ToggleBottomDock,
         NewTerminal,
         ToggleCommandPalette,
@@ -607,6 +609,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.change_agent_options",
         "Agents: Change the Model, the Mode or Another Option",
         ChangeAgentOptions,
+    )?;
+    registry.register(
+        "workspace.show_subagents",
+        "Agents: Show the Subagents",
+        ShowSubagents,
     )?;
     registry.register(
         "workspace.toggle_bottom_dock",

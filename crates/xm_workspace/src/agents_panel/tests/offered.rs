@@ -26,7 +26,7 @@ impl Room<'_> {
         self.panel.read_with(self.cx, |it, _| it.offered.others)
     }
 
-    fn is_drawn(&mut self, name: &'static str) -> bool {
+    pub(super) fn is_drawn(&mut self, name: &'static str) -> bool {
         self.cx.run_until_parked();
         self.cx.debug_bounds(name).is_some()
     }
