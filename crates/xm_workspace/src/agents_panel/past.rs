@@ -22,7 +22,7 @@ use xm_theme::ThemeColors;
 use super::AgentsPanel;
 use super::children::Whole;
 use crate::AgentKey;
-use crate::agent_chat::{Aim, Chat, ChatState, PastRow, is_open_elsewhere, title_of};
+use crate::agent_chat::{Aim, Chat, ChatState, Name, PastRow, is_open_elsewhere, title_of};
 use crate::agents::shown_name;
 use crate::shown_folder::folder_name;
 
@@ -216,11 +216,14 @@ impl AgentsPanel {
             let at = first + at;
             let [word, state] = self.past_state(&chat.agent, it, &now, cx);
             let whole = Whole {
-                name: match it.name.is_its {
-                    true => title_of(&it.past, WHOLE_LENGTH),
-                    false => it.name.text.clone(),
+                name: Name {
+                    text: match it.name.is_its {
+                        true => title_of(&it.past, WHOLE_LENGTH),
+                        false => it.name.text.clone(),
+                    },
+                    ..it.name.clone()
                 },
-                said: None,
+                said: [None, None],
                 state,
                 code_font: self.code_font.clone(),
             };

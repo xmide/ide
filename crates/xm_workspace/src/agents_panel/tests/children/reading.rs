@@ -51,7 +51,7 @@ fn in_words(it: crate::agent_chat::Heading) -> String {
 
 impl Room<'_> {
     /// The name of the one that is read.
-    fn is_read(&mut self) -> Option<String> {
+    pub(super) fn is_read(&mut self) -> Option<String> {
         self.cx.run_until_parked();
         let name = |it: &Chat| it.whole_name().map(|it| it.text.to_string());
         let name = self.chat(name).flatten();
@@ -86,7 +86,7 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
-    fn has_messages_the_keyboard(&mut self) -> bool {
+    pub(super) fn has_messages_the_keyboard(&mut self) -> bool {
         self.cx.run_until_parked();
         self.panel.update_in(self.cx, |it, window, _| {
             it.messages.focus().is_focused(window)
@@ -576,7 +576,7 @@ fn what_comes_is_drawn_where_it_is_read_and_the_end_is_followed(cx: &mut TestApp
     });
     let drawn_for = |room: &mut Room, change: gpui::Entity<AgentChat>, own: bool| {
         let before = drawn.get();
-        change.update(room.cx, |it, cx| it.hear_entry(own, cx));
+        change.update(room.cx, |it, cx| it.hear_entry(own, 0, cx));
         room.cx.run_until_parked();
         drawn.get() > before
     };

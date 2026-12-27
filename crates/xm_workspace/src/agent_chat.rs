@@ -44,7 +44,7 @@ mod children;
 mod past;
 
 pub(crate) use account::Login;
-pub(crate) use children::{Heading, Name, Subagent};
+pub(crate) use children::{DESCRIPTION_LENGTH, Heading, Name, Subagent};
 pub(crate) use past::{Aim, PastRow, is_open_elsewhere, title_of};
 
 /// How long what the agent says is taken in before others have their turn on this thread.

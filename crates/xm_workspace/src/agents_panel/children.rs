@@ -31,6 +31,9 @@ use crate::icon_button::{Tooltip, row_button};
 
 const ROW_HEIGHT: Pixels = px(24.0);
 const LIST_WIDTH: Pixels = px(320.0);
+/// How wide what is said of one beside the pointer is at most: two long texts are as high as most
+/// windows then, and not higher.
+const WHOLE_WIDTH: Pixels = px(480.0);
 const LIST_HEIGHT: Pixels = px(340.0);
 /// How far in a row starts for each that is over it, and for how many.
 const INDENT: Pixels = px(12.0);
@@ -57,22 +60,38 @@ pub(super) struct List {
 
 /// The whole of what is said of one, beside the pointer.
 #[derive(Clone)]
-pub(super) struct Whole {
-    pub name: SharedString,
-    pub said: Option<SharedString>,
+pub(crate) struct Whole {
+    pub name: Name,
+    /// What it was given to do, and what it was told last if that is another thing.
+    pub said: [Option<SharedString>; 2],
     pub state: String,
     pub code_font: SharedString,
 }
 
 impl Render for Whole {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let its = |text: SharedString| div().font_family(self.code_font.clone()).child(text);
+        let colors = xm_theme::colors(cx);
+        let name = div().min_w_0().child(self.name.text.clone());
+        let [first, last] = self.said.clone();
+        let last = last.map(|it| {
+            let last = div().debug_selector(|| "agent-whole-last".into());
+            last.child("Told last:").child(its(it))
+        });
         xm_theme::tooltip(cx)
-            .max_w(LIST_WIDTH)
+            .debug_selector(|| "agent-whole".into())
+            .max_w(WHOLE_WIDTH.min(window.viewport_size().width - px(16.0)))
             .text_xs()
-            .child(its(self.name.clone()))
-            .children(self.said.clone().map(its))
+            .child(with_number(
+                name,
+                self.name.clone(),
+                &self.code_font,
+                &colors,
+            ))
+            // Before the texts: in a low window the end of those is not in view.
             .child(self.state.clone())
+            .children(first.map(its))
+            .children(last)
     }
 }
 
@@ -112,6 +131,20 @@ pub(crate) fn state_in_word(
         .text_color(color)
         .child(icon(sign, px(11.0), color))
         .child(word)
+}
+
+/// What there is to know of those that are not there: that some were let go, and that there are
+/// more.
+pub(crate) fn not_there(chat: &Chat) -> [Option<String>; 2] {
+    let let_go = match chat.subagents_let_go() {
+        0 => None,
+        1 => Some("1 older one, with nothing left to do, is not kept".to_owned()),
+        many => Some(format!(
+            "{many} older ones, with nothing left to do, are not kept"
+        )),
+    };
+    let more = "There are more, which are not followed".to_owned();
+    [let_go, chat.leaves_out_subagents().then_some(more)]
 }
 
 /// How many there are, how many need the user and how many run: nothing of what there is none of.
@@ -500,14 +533,7 @@ impl AgentsPanel {
     ) -> Stateful<Div> {
         let count = self.rows(cx).len();
         let chat = self.chat.read(cx).chat();
-        let left_out = chat.is_some_and(Chat::leaves_out_subagents);
-        let let_go = match chat.map_or(0, Chat::subagents_let_go) {
-            0 => None,
-            1 => Some("1 older one, with nothing left to do, is not kept".to_owned()),
-            many => Some(format!(
-                "{many} older ones, with nothing left to do, are not kept"
-            )),
-        };
+        let [let_go, left_out] = chat.map_or([None, None], not_there);
         let height = (ROW_HEIGHT * count as f32)
             .min(LIST_HEIGHT)
             .min(window.viewport_size().height * 0.5);
@@ -538,10 +564,10 @@ impl AgentsPanel {
                 let note = note.px(px(10.0)).text_color(colors.text_muted);
                 note.child(text)
             }))
-            .children(left_out.then(|| {
+            .children(left_out.map(|text| {
                 let note = div().debug_selector(|| "agent-subagents-left-out".into());
                 let note = note.px(px(10.0)).text_color(colors.notification_warning);
-                note.child("There are more, which are not followed")
+                note.child(text)
             }))
     }
 
@@ -553,7 +579,7 @@ impl AgentsPanel {
         let rows = rows.enumerate().map(|(at, it)| {
             let at = first + at;
             let (key, name) = (it.key, it.name());
-            let (whole, said) = (name.text.clone(), it.description.clone());
+            let (whole, said) = (name.clone(), it.description.clone());
             let (how, code_font) = (format!("{}. {}", it.state.0, it.why), &self.code_font);
             let code_font = code_font.clone();
             let state = format!("agent-subagent-state-{at}");
@@ -570,7 +596,7 @@ impl AgentsPanel {
                 .tooltip(move |_, cx| {
                     let whole = Whole {
                         name: whole.clone(),
-                        said: said.clone(),
+                        said: [said.clone(), None],
                         state: how.clone(),
                         code_font: code_font.clone(),
                     };
@@ -723,6 +749,42 @@ impl Workspace {
         let view = self.dock_panel_view(dock, window, cx);
         if let Some(Ok(panel)) = view.map(|it| it.downcast::<AgentsPanel>()) {
             panel.update(cx, |it, cx| it.open_subagents(window, cx));
+        }
+    }
+
+    /// Shows the Agents panel, in the window it is in, with the conversation of a subagent of the
+    /// chat or, without one, with that of the chat.
+    pub(crate) fn show_session(
+        &mut self,
+        key: Option<SessionKey>,
+        by_enter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dock = PanelDock::Secondary;
+        self.select_secondary_panel(&AgentsPanel::ID.into(), cx);
+        let its = self.dock_window(dock).unwrap_or(self.main_window);
+        if its != window.window_handle() {
+            let this = cx.entity();
+            cx.defer(move |cx| {
+                let _ = its.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    this.update(cx, |it, cx| it.show_session(key, by_enter, window, cx));
+                });
+            });
+            return;
+        }
+        let view = self.dock_panel_view(dock, window, cx);
+        if let Some(Ok(panel)) = view.map(|it| it.downcast::<AgentsPanel>()) {
+            panel.update(cx, |it, cx| match key {
+                Some(key) => it.go_to_session(key, window, cx),
+                None => {
+                    it.children.list = None;
+                    it.back_to_chat(window, cx);
+                    // Held on, it does not send what is written there.
+                    it.enter_down = by_enter.then(|| cx.background_executor().now());
+                }
+            });
         }
     }
 }

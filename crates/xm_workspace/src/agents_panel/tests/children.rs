@@ -9,6 +9,7 @@ use super::*;
 use crate::ShowSubagents;
 
 mod asking;
+mod choosing;
 mod reading;
 mod stopping;
 mod tree;

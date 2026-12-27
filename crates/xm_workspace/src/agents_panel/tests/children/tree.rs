@@ -3,6 +3,7 @@
 use super::*;
 use crate::ShowAgentTree;
 use crate::agent_tree::{AgentTree, in_two_lines};
+use crate::agents_panel::not_there;
 
 const CHAT: &str = "agent-card-chat";
 const ASKING: &str = "agent-tree-asking";
@@ -11,7 +12,7 @@ const NONE: &str = "agent-tree-none";
 type Bounds = gpui::Bounds<Pixels>;
 
 /// What `from` says to the subagent `to`, in the conversation of that one.
-fn tells(from: &str, to: &str, text: &str) -> String {
+pub(super) fn tells(from: &str, to: &str, text: &str) -> String {
     let said = json!({"sessionUpdate": "session_message", "messageId": text,
         "senderSessionId": from, "recipientSessionId": to,
         "content": [{"type": "text", "text": text}]});
@@ -19,7 +20,7 @@ fn tells(from: &str, to: &str, text: &str) -> String {
 }
 
 impl Room<'_> {
-    fn tree(&mut self) -> Entity<AgentTree> {
+    pub(super) fn tree(&mut self) -> Entity<AgentTree> {
         self.cx.run_until_parked();
         let tree = self
             .workspace
@@ -27,7 +28,7 @@ impl Room<'_> {
         tree.unwrap().upgrade().unwrap()
     }
 
-    fn card(&mut self, name: &'static str) -> Bounds {
+    pub(super) fn card(&mut self, name: &'static str) -> Bounds {
         self.cx.run_until_parked();
         let bounds = self.cx.debug_bounds(name);
         bounds.unwrap_or_else(|| panic!("no {name}"))
@@ -45,8 +46,10 @@ impl Room<'_> {
     /// What each was given to do.
     fn given(&mut self) -> Vec<String> {
         let read = |it: &Chat| {
-            let given = it.subagents().iter().map(|its| it.given(its));
-            given.map(|it| it.unwrap_or_default().to_string()).collect()
+            let given = it.subagents().iter().map(|its| it.given(its, 300));
+            given
+                .map(|it| it.map(Option::unwrap_or_default).join("|"))
+                .collect()
         };
         self.chat(read).unwrap()
     }
@@ -77,6 +80,7 @@ fn each_card_is_under_who_started_it_and_follows_how_it_goes(cx: &mut TestAppCon
         tells("fake-1", "a", "Find what \u{202e}blocks"),
         tells("fake-1", "a", "And more"),
         tells("fake-1", "b", "Not this, as it is said what it is for"),
+        tells("a", "b", "Not from who started it either"),
     ];
     room.does(&script.concat());
     room.click("agent-tree-open");
@@ -93,7 +97,12 @@ fn each_card_is_under_who_started_it_and_follows_how_it_goes(cx: &mut TestAppCon
     let middle = (a.left() + b.right()) / 2.0;
     assert!((chat.center().x - middle).abs() < px(1.0));
 
-    let expected = ["Find what \u{fffd}blocks", "", "Looks \u{fffd}at it"];
+    // And what each was told last, if that is another thing.
+    let expected = [
+        "Find what \u{fffd}blocks|And more",
+        "|",
+        "Looks \u{fffd}at it|Not this, as it is said what it is for",
+    ];
     assert_eq!(room.given(), expected);
     assert!(room.is_drawn("agent-card-said-0") && !room.is_drawn("agent-card-said-1"));
     assert!(!room.is_drawn(ASKING));
@@ -101,6 +110,7 @@ fn each_card_is_under_who_started_it_and_follows_how_it_goes(cx: &mut TestAppCon
     // What it was told is drawn when it comes, though nothing else changed; and how it goes.
     room.does(&tells("a", "c", "Read all of it"));
     assert!(room.is_drawn("agent-card-said-1"));
+    assert_eq!(room.given()[1], "Read all of it|");
     let [placed, _] = room.made();
     room.does(&asks("c"));
     assert!(room.is_drawn(ASKING));
@@ -145,8 +155,9 @@ fn all_that_does_not_fit_in_the_first_line_is_for_the_second(cx: &mut TestAppCon
 #[gpui::test]
 fn what_one_is_told_is_drawn_without_other_news(cx: &mut TestAppContext) {
     let mut room = open_chat("tree-follows", &[], cx);
-    let told_first = tells("fake-1", "a", "Look");
-    room.does(&(named("a", "One", "idle") + &told_first + &named("b", "Two", "idle")));
+    let all = (0..20).map(|it| tells("fake-1", "a", &format!("Look {it}")));
+    let all: String = all.collect();
+    room.does(&(named("a", "One", "idle") + &all + &named("b", "Two", "idle")));
     room.cx.dispatch_action(ShowAgentTree);
     assert!(room.is_drawn("agent-card-said-0") && !room.is_drawn(ASKING));
 
@@ -159,8 +170,12 @@ fn what_one_is_told_is_drawn_without_other_news(cx: &mut TestAppContext) {
         cx.observe(&tree, move |_, _| count.set(count.get() + 1))
             .detach();
     });
-    chat.update(room.cx, |it, cx| it.hear_entry(false, cx));
+    chat.update(room.cx, |it, cx| it.hear_entry(false, 0, cx));
     assert_eq!(drawn.get(), 1);
+    // However late, as that is what it was told last.
+    chat.update(room.cx, |it, cx| it.hear_entry(false, 19, cx));
+    assert_eq!(drawn.get(), 2);
+    assert_eq!(room.given()[0], "Look 0|Look 19");
 }
 
 #[gpui::test]
@@ -276,9 +291,16 @@ fn of_a_thousand_only_those_in_view_are_made(cx: &mut TestAppContext) {
             .collect()
     };
     let before: Vec<_> = room.chat(names).unwrap();
+    assert_eq!(room.chat(not_there), Some([None, None]));
+    room.cx.simulate_keystrokes("down down");
+    assert_eq!(room.chosen_card().as_deref(), Some("s1"));
     room.does(&named("new", "Three", "running"));
     let after: Vec<_> = room.chat(names).unwrap();
     assert_eq!((&before[1].0[..], &after[1]), ("s1", &before[2]));
+    // It was chosen, and now the one that had started it is. That one is not there is said.
+    assert_eq!(room.chosen_card().as_deref(), Some("One"));
+    assert!(room.is_drawn("agent-tree-not-there"));
+    assert!(room.chat(not_there).unwrap()[0].is_some());
     let branch = room.card("agent-card-0");
     room.does(&under(0, 1));
     let again: Vec<_> = room.chat(names).unwrap();

@@ -8,8 +8,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use gpui::{Context, SharedString};
 use xm_agents::{
-    ActivityKind, Asked, Change, Entry, Session, SessionKey, SessionMessage, Sessions, StopReason,
-    Way,
+    ActivityKind, Asked, Change, Child, Entry, Session, SessionKey, SessionMessage, Sessions,
+    StopReason, Way,
 };
 use xm_icons::Icon;
 
@@ -18,11 +18,13 @@ use crate::agent_messages::words;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
 pub(super) const NAME_LENGTH: usize = 80;
-const DESCRIPTION_LENGTH: usize = 300;
+pub(crate) const DESCRIPTION_LENGTH: usize = 300;
 /// And of the name of the one that is read.
 const WHOLE_LENGTH: usize = 200;
 /// Among how many of the first entries of a subagent it is looked for what it was given to do.
 const FIRST: usize = 10;
+/// And of the last ones for what it was told last: they are looked at for each card that is drawn.
+const LAST: usize = 2000;
 
 /// The subagents of a chat.
 #[derive(Default)]
@@ -146,7 +148,7 @@ impl Subagent {
                 false => text.into(),
             },
             nth: None,
-            description: described(child.description().unwrap_or_default()),
+            description: described(child.description().unwrap_or_default(), DESCRIPTION_LENGTH),
             kind,
             is_history: child.is_history(),
             state,
@@ -170,10 +172,10 @@ impl Subagent {
 
 /// The start of what is said of a subagent, or was told to it, which can have many lines. `None` if
 /// there is nothing to read in it.
-fn described(text: &str) -> Option<SharedString> {
-    let start: String = text.chars().take(4 * DESCRIPTION_LENGTH).collect();
+fn described(text: &str, most: usize) -> Option<SharedString> {
+    let start: String = text.chars().take(4 * most).collect();
     let start: Vec<_> = start.split_whitespace().collect();
-    let shown = words(&start.join(" "), DESCRIPTION_LENGTH);
+    let shown = words(&start.join(" "), most);
     (!shown.is_empty()).then(|| shown.into())
 }
 
@@ -249,35 +251,54 @@ impl Chat {
         }
     }
 
-    /// What a subagent was given to do: what is said of it or, without that, what it was told
-    /// first by the one that started it.
-    pub fn given(&self, it: &Subagent) -> Option<SharedString> {
-        let sessions = &self.running.as_ref()?.sessions;
+    /// What a subagent was given to do, `most` letters of it: what is said of it or, without that,
+    /// what it was told first by the one that started it. And what it was told last, if that is
+    /// another thing.
+    pub fn given(&self, it: &Subagent, most: usize) -> [Option<SharedString>; 2] {
+        let sessions = self.running.as_ref().map(|it| &it.sessions);
+        let Some((sessions, session)) = sessions.and_then(|all| Some((all, all.get(it.key)?)))
+        else {
+            return [None, None];
+        };
         let told = |entry: &Entry| match entry.kind() {
             EntryKind::SessionMessage(said)
                 if sessions.way_of(it.key, said) == Way::From(Some(it.parent)) =>
             {
                 said.content.iter().find_map(|it| match it {
-                    Content::Text(text) => described(text),
+                    Content::Text(text) => described(text, most),
                     _ => None,
                 })
             }
             _ => None,
         };
-        it.description.clone().or_else(|| {
-            let entries = sessions.get(it.key)?.conversation().entries();
-            entries.iter().take(FIRST).find_map(told)
-        })
+        let entries = session.conversation().entries();
+        let description = session.child().and_then(Child::description);
+        let first = description.and_then(|it| described(it, most));
+        let first = first.or_else(|| entries.iter().take(FIRST).find_map(told));
+        let last = entries.iter().rev().take(LAST).find_map(told);
+        match first {
+            Some(first) => [Some(first.clone()), last.filter(|it| *it != first)],
+            None => [last, None],
+        }
     }
 
-    /// The name of the one that is read, more of it than fits in a row.
-    pub fn whole_name(&self) -> Option<Name> {
-        let mut name = self.open_subagent()?.name();
-        let title = self.seen().and_then(|it| it.child()?.title());
+    /// The name of a subagent, more of it than fits in a row.
+    pub fn longer_name(&self, it: &Subagent) -> Name {
+        let mut name = it.name();
+        let session = self
+            .running
+            .as_ref()
+            .and_then(|all| all.sessions.get(it.key));
+        let title = session.and_then(|it| it.child()?.title());
         if let Some(title) = title.filter(|_| name.is_its) {
             name.text = words(title, WHOLE_LENGTH).into();
         }
-        Some(name)
+        name
+    }
+
+    /// The name of the one that is read.
+    pub fn whole_name(&self) -> Option<Name> {
+        self.open_subagent().map(|it| self.longer_name(it))
     }
 
     /// Whether the agent goes on in what is seen.
@@ -531,7 +552,7 @@ impl Chat {
         self.take_past(changes);
         let seen = self.open_subagent().map(|it| it.key).or(own);
         let is_seen = |it: &Change| match it {
-            Change::Entry(key, at) if Some(*key) != seen => *at < FIRST && self.is_told(*key, *at),
+            Change::Entry(key, at) if Some(*key) != seen => self.is_told(*key, *at),
             _ => true,
         };
         changes.iter().any(is_seen)
@@ -583,7 +604,7 @@ impl AgentChat {
 
     /// As when an entry of the chat's own session, or of the first subagent, is another.
     #[cfg(test)]
-    pub fn hear_entry(&mut self, is_own: bool, cx: &mut Context<Self>) {
+    pub fn hear_entry(&mut self, is_own: bool, entry: usize, cx: &mut Context<Self>) {
         let chat = self.chat.as_mut().unwrap();
         let own = chat.running.as_ref().and_then(|it| it.key).unwrap();
         let key = if is_own {
@@ -591,7 +612,7 @@ impl AgentChat {
         } else {
             chat.subagents.rows[0].key
         };
-        if chat.take_changes(&BTreeSet::from([Change::Entry(key, 0)])) {
+        if chat.take_changes(&BTreeSet::from([Change::Entry(key, entry)])) {
             cx.notify();
         }
     }
