@@ -10,6 +10,7 @@ use xm_process::rpc::{RequestId, ResponseError};
 use crate::content::take_text;
 use crate::conversation::Conversation;
 use crate::elicitation::{Elicitation, ElicitationId};
+use crate::options::Options;
 use crate::served::Served;
 use crate::sessions::{Change, SessionKey};
 use crate::tool_call::{ToolCall, ToolCallUpdate};
@@ -25,6 +26,7 @@ pub struct Session {
     pub(crate) last_answer: Option<Result<StopReason, ResponseError>>,
     pub(crate) permissions: Vec<Permission>,
     pub(crate) elicitations: Vec<Elicitation>,
+    pub(crate) options: Options,
     /// What xmide lends to it.
     pub(crate) served: Served,
     pub(crate) over: Option<Over>,
@@ -200,6 +202,7 @@ impl Session {
             last_answer: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
+            options: Options::default(),
             served: Served::default(),
             over: None,
         }
@@ -212,6 +215,11 @@ impl Session {
 
     pub fn conversation(&self) -> &Conversation {
         &self.conversation
+    }
+
+    /// What can be chosen in it. There is nothing before the agent has made it.
+    pub fn options(&self) -> &Options {
+        &self.options
     }
 
     pub fn state(&self) -> SessionState {
@@ -272,7 +280,10 @@ impl Session {
 
     /// Applies an update of the agent's. Returns what is to be drawn again, of the session that
     /// is `key`.
-    pub(crate) fn apply(&mut self, key: SessionKey, update: Value) -> Vec<Change> {
+    pub(crate) fn apply(&mut self, key: SessionKey, mut update: Value) -> Vec<Change> {
+        if self.options.hear(&mut update) {
+            return vec![Change::Session(key)];
+        }
         let was_full = self.conversation.is_full();
         let of_asked = self.said_of_asked(&update);
         let entry = self.conversation.apply(update);

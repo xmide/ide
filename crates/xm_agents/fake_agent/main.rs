@@ -31,6 +31,13 @@
 //! - `--key`: the user is signed in by a key too, which `logout` does not take away.
 //! - `login`: is the program that signs in, in a terminal: it waits for a line, and with `ok`
 //!   makes the file of `--account`. With another it exits with code 3.
+//! - `--options=<json>`: has these fields in its answer to `session/new`, as `configOptions` and
+//!   `modes`, and sets them when it is asked to.
+//! - `--set=<how>`: how it does that. `refuse`: not. `sign-in`: not, as the user has to sign in.
+//!   `tell`: it does, and then tells the mode too. `ignore`: it says that it did, and not. `bare`:
+//!   it does, and only says so. `fallback`: it tells that it took the first value, and says that it
+//!   did what it was asked. `hold`: it does nothing until a script says `settle`.
+//! - `--then=<json>`: after that it has these in place of its options with the same ids.
 //! - `--same-id`: gives each session the same id.
 //! - `--no-close`: does not know `session/close`.
 //! - `--stay`: goes on when its input is closed. Without this it exits with code 0.
@@ -228,6 +235,10 @@ impl Agent {
                 refuse(id, -32000, "Authentication required");
             }
             Some("session/prompt") => self.sessions.prompt(id, params),
+            Some("session/set_config_option" | "session/set_mode") => {
+                let how = self.value("--set=").unwrap_or_default().to_owned();
+                self.sessions.set(id, params, &how);
+            }
             Some("authenticate") => self.authenticate(id, params),
             Some("logout") if self.told("--keep-in") => refuse(id, -32603, "not now"),
             Some("logout") => {
@@ -375,6 +386,12 @@ fn main() {
         asked: None,
         sessions: script::Sessions::default(),
     };
+    let json = |name| -> Value {
+        let value = agent.value(name).unwrap_or("null");
+        serde_json::from_str(value).expect("the argument is JSON")
+    };
+    let (offered, then) = (json("--options="), json("--then="));
+    (agent.sessions.offered, agent.sessions.then) = (offered, then);
     if let Some(address) = agent.value("--hold=") {
         let mut held = TcpStream::connect(address).expect("the test listens");
         let _ = held.read(&mut [0]);

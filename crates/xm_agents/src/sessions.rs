@@ -50,6 +50,7 @@ use crate::form::Filled;
 use crate::greeting::AuthKind;
 use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
+use crate::options::OptionId;
 use crate::served::Served;
 use crate::session::{
     Failure, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
@@ -83,6 +84,8 @@ enum Kind {
     Created(SessionKey, Result<Value, RequestError>),
     /// The answer to `session/prompt`.
     Answered(SessionKey, Result<Value, RequestError>),
+    /// The answer to a request for another value of an option, with the number of that.
+    OptionSet(SessionKey, u64, Result<Value, RequestError>),
     /// The answer to `authenticate` or `logout`, with the number of the attempt.
     AuthDone(u64, Result<Value, RequestError>),
     /// The answer to `auth/status`, or its update. Who the user is was in it, and is left out here
@@ -121,7 +124,8 @@ pub struct Sessions {
     ready: bool,
     exit: Option<Exit>,
     sessions: BTreeMap<SessionKey, Session>,
-    /// The number of the last session, question, request for a tool or attempt to sign in.
+    /// The number of the last session, question, request for a tool, attempt to sign in or option
+    /// that was asked for.
     last_number: u64,
     /// The updates of sessions that are not known, while one is being made: they may be of that
     /// one.
@@ -266,6 +270,7 @@ impl Sessions {
         let params = json!({"sessionId": id, "prompt": blocks});
         session.turn = Some(Turn::default());
         session.last_answer = None;
+        session.options.forget_news();
         session.conversation.start_turn();
         let entry = session.conversation.send(content);
         self.changes
@@ -275,6 +280,38 @@ impl Sessions {
             send(News(Kind::Answered(key, answer)));
         });
         true
+    }
+
+    /// Asks the agent for another value of an option of a session, by its id, whatever the session
+    /// does now. The option is as it was until the agent answers ([`Session::options`]). Returns
+    /// whether it was asked: not for a value that it has or was asked for already, nor for one
+    /// that the agent does not give.
+    pub fn set_option(&mut self, key: SessionKey, id: &OptionId, value: &str) -> bool {
+        let session = self.sessions.get_mut(&key);
+        let Some(session) = session.filter(|it| it.over.is_none()) else {
+            return false;
+        };
+        let number = self.last_number + 1;
+        let asked = session.options.ask(id, value, number);
+        let Some(((method, mut params), its)) = asked.zip(session.id.as_deref()) else {
+            return false;
+        };
+        self.last_number = number;
+        params["sessionId"] = its.into();
+        let send = self.send.clone();
+        self.agent.request(method, params, move |answer| {
+            send(News(Kind::OptionSet(key, number, answer)));
+        });
+        self.changes.insert(Change::Session(key));
+        true
+    }
+
+    /// The user has seen which options changed without having been asked for, or were refused.
+    pub fn forget_option_news(&mut self, key: SessionKey) {
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.options.forget_news();
+            self.changes.insert(Change::Session(key));
+        }
     }
 
     /// Tells the agent to stop what it does in a session, also what goes on after a prompt was
@@ -542,6 +579,7 @@ impl Sessions {
         match news.0 {
             Kind::Created(key, answer) => self.created(key, answer),
             Kind::Answered(key, answer) => self.answered(key, answer),
+            Kind::OptionSet(key, number, answer) => self.option_set(key, number, answer),
             Kind::AuthDone(number, answer) => {
                 self.auth.finish(number, answer);
                 self.changes.insert(Change::Auth);
@@ -601,9 +639,13 @@ impl Sessions {
     }
 
     fn created(&mut self, key: SessionKey, answer: Result<Value, RequestError>) {
+        let mut said = Value::Null;
         let id = match answer {
             Ok(mut answer) => match take_text(&mut answer, "sessionId") {
-                Some(id) if self.key_of(&id).is_none() => Ok(id),
+                Some(id) if self.key_of(&id).is_none() => {
+                    said = answer;
+                    Ok(id)
+                }
                 Some(_) => Err("the agent gave the session the name of another one"),
                 None => Err("the agent did not name the session it made"),
             }
@@ -629,6 +671,7 @@ impl Sessions {
                 for update in self.early.take(&id) {
                     self.changes.extend(session.apply(key, update));
                 }
+                session.options.start(&mut said);
             }
             Err(failure) => {
                 session.over = Some(Over::Failed(failure));
@@ -668,6 +711,23 @@ impl Sessions {
         session.turn = None;
         session.last_answer = Some(answer);
         self.changed(key, entries);
+    }
+
+    fn option_set(&mut self, key: SessionKey, number: u64, answer: Result<Value, RequestError>) {
+        let answer = match answer {
+            Ok(answer) => Ok(answer),
+            Err(RequestError::Response(error)) => {
+                if self.auth.refused(&error) {
+                    self.changes.insert(Change::Auth);
+                }
+                Err(error)
+            }
+            Err(RequestError::Closed) => return self.disconnected(),
+        };
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.options.answered(number, answer);
+            self.changes.insert(Change::Session(key));
+        }
     }
 
     /// A `session/update`.

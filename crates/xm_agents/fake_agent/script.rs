@@ -22,6 +22,8 @@
 //! - `stop <reason>`: answers the prompt with this reason and does nothing more.
 //! - `fail <message>`: answers the prompt with an error, in which `\n` is a line break, and does
 //!   nothing more.
+//! - `settle`: does what it was asked with `session/set_config_option` or `session/set_mode` and
+//!   held, with `--set=hold`.
 //! - `print <n>`: prints a line of so many letters on its standard error.
 //! - `write <name> <text>`: writes this file of the folder of the session, in which `\n` is a line
 //!   break.
@@ -43,6 +45,11 @@ pub struct Sessions {
     made: Vec<Session>,
     /// What the client answered to what they asked.
     outcomes: Vec<Value>,
+    /// The options of a new session, and what takes the place of some after one was set.
+    pub offered: Value,
+    pub then: Value,
+    /// What was asked for and is held.
+    held: Vec<(Value, Value)>,
 }
 
 struct Session {
@@ -50,6 +57,8 @@ struct Session {
     folder: Value,
     /// What it was asked for with.
     params: Value,
+    /// Its options, as in the answer to `session/new`.
+    options: Value,
     is_open: bool,
     lines: VecDeque<String>,
     /// The id of the prompt that was not answered.
@@ -73,6 +82,7 @@ impl Sessions {
             id: format!("fake-{number}"),
             folder: params["cwd"].clone(),
             params,
+            options: self.offered.clone(),
             is_open: true,
             lines: VecDeque::new(),
             prompt: None,
@@ -92,7 +102,11 @@ impl Sessions {
                 json!({"sessionId": "other", "update": update}),
             );
         }
-        respond(id, json!({"sessionId": session.id}));
+        let mut answer = json!({"sessionId": session.id});
+        for (name, value) in session.options.as_object().into_iter().flatten() {
+            answer[name] = value.clone();
+        }
+        respond(id, answer);
         self.made.push(session);
     }
 
@@ -120,6 +134,54 @@ impl Sessions {
         session.prompt = Some(id.clone());
         (session.stubborn, session.cancelled) = (false, false);
         self.run(at);
+    }
+
+    /// Sets an option, or the mode.
+    pub fn set(&mut self, id: &Value, params: &Value, how: &str) {
+        let Some(at) = self.find(params) else {
+            return refuse(id, -32602, "no such session");
+        };
+        let session = &mut self.made[at];
+        let config = params["configId"].as_str();
+        match how {
+            "refuse" => return refuse(id, -32603, "not\u{202e} now"),
+            "sign-in" => return refuse(id, -32000, "Authentication required"),
+            "hold" => return self.held.push((id.clone(), params.clone())),
+            "ignore" => {}
+            "fallback" => {
+                let first = session.options["modes"]["availableModes"][0]["id"].clone();
+                session.update(&json!({"sessionUpdate": "current_mode_update",
+                    "currentModeId": first}));
+                session.options["modes"]["currentModeId"] = first;
+            }
+            _ if config.is_none() => {
+                session.options["modes"]["currentModeId"] = params["modeId"].clone();
+            }
+            _ => {
+                let options = session.options["configOptions"].as_array_mut();
+                let then = self.then.as_array().into_iter().flatten();
+                for option in options.expect("it has options") {
+                    if option["id"] == params["configId"] {
+                        option["currentValue"] = params["value"].clone();
+                    } else if let Some(then) = then.clone().find(|it| it["id"] == option["id"]) {
+                        *option = then.clone();
+                    }
+                }
+            }
+        }
+        let is_whole = config.is_some() && how != "bare";
+        let options = &session.options["configOptions"];
+        respond(
+            id,
+            match is_whole {
+                true => json!({"configOptions": options}),
+                false => json!({}),
+            },
+        );
+        if how == "tell" {
+            let mode = &session.options["modes"]["currentModeId"];
+            session.update(&json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}));
+        }
     }
 
     pub fn cancel(&mut self, params: &Value) {
@@ -201,6 +263,11 @@ impl Sessions {
                 }
                 "use" => session.use_tool(rest),
                 "folder" => session.say("agent_message_chunk", &session.folder.to_string()),
+                "settle" => {
+                    for (id, params) in std::mem::take(&mut self.held) {
+                        self.set(&id, &params, "");
+                    }
+                }
                 "answer" => session.answer(None),
                 "hold" => session.holds = true,
                 "go" => {

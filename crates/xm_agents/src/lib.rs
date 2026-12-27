@@ -11,6 +11,7 @@
 //!   cancelled and closed. How a view follows it is said there.
 //! - `early`: what is said of a session before it is known to be there.
 //! - `session`: one of them: its state, how its last prompt ended, what it asks the user.
+//! - `options`: what can be chosen in one, as its model and its mode.
 //! - `elicitation`: what an agent asks the user beside that: to open a page, or to fill in a form.
 //! - `form`: the fields of a form, and whether what is written in them is right.
 //! - `conversation`: what was said and done in one, in order.
@@ -38,6 +39,7 @@ mod greeting;
 mod installed;
 mod mcp;
 mod mcp_over_acp;
+mod options;
 mod platform;
 mod role;
 mod served;
@@ -59,6 +61,7 @@ pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_
 pub use installed::{
     AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,
 };
+pub use options::{OptionId, OptionNews, OptionRefusal, OptionValue, Options, SessionOption};
 pub use role::{
     EmptyTools, FolderState, Role, RoleDoubt, RoleError, RoleField, RoleFile, RoleFolder,
     RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules, RoleStart, RoleUse,
