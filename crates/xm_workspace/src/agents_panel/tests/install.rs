@@ -63,7 +63,7 @@ impl Room<'_> {
 }
 
 /// An agent with a command that is there and an adapter that is not, which `line` gets.
-fn lacking(id: &str, line: &str) -> DeclaredAgent {
+pub(super) fn lacking(id: &str, line: &str) -> DeclaredAgent {
     let mut agent = agent(id, &[]);
     agent.program = "command".into();
     agent.adapter = Some(DeclaredAdapter {

@@ -6,7 +6,8 @@
 //!
 //! Without a chat it lists the agents to choose one, those that can be started first
 //! (`agents_panel/offered.rs`), each with the way to its past chats (`agents_panel/past.rs`), and
-//! has the way to the Agents screen for the others. With one it
+//! has the way to the Agents screen for the others; the keyboard goes through all of that
+//! (`agents_panel/choice.rs`). With one it
 //! has the conversation (`agent_messages.rs`), what went wrong if something did, the ways to sign
 //! in when the user has to (`agents_panel/account.rs`), its subagents
 //! (`agents_panel/children.rs`), what the agent asks (`agent_question.rs`),
@@ -50,8 +51,11 @@ use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
 
 mod account;
 mod children;
+mod choice;
 mod offered;
 mod past;
+
+use choice::{Choice, link, marked};
 
 pub(crate) use account::signed_in_in_words;
 pub(crate) use children::{Whole, how_they_go, in_words, name_in_line, not_there, state_in_word};
@@ -80,6 +84,7 @@ pub struct AgentsPanel {
     /// The pictures that go with what is written.
     pub(crate) attached: PromptPictures,
     offered: offered::Offered,
+    choices: choice::Choices,
     account: account::Account,
     children: children::Children,
     past: past::Past,
@@ -193,6 +198,7 @@ impl AgentsPanel {
             pictures: Pictures::default(),
             attached: PromptPictures::default(),
             offered: offered::Offered::default(),
+            choices: choice::Choices::default(),
             account: account::Account::default(),
             children: children::Children::default(),
             past: past::Past::new(cx),
@@ -232,9 +238,19 @@ impl AgentsPanel {
     fn start(&mut self, agent: AgentKey, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
         // It was of the agent before.
         self.attached.problem = None;
+        // It is so again when the chat is left.
+        self.choices.last = Some(match aim {
+            Aim::New => Choice::Agent(agent.clone()),
+            _ => Choice::Past(agent.clone()),
+        });
         self.chat.update(cx, |chat, cx| chat.start(agent, aim, cx));
         // The question about the folder takes the keyboard, and gives it back.
         window.focus(&self.focus_handle(cx));
+    }
+
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.update(cx, AgentChat::leave);
+        window.focus(&self.focus_handle);
     }
 
     /// Does `then` in the main window, where the tabs open: the panel can be out of it.
@@ -281,6 +297,14 @@ impl AgentsPanel {
         cx.defer(move |cx| looking.update(cx, |it, cx| it.look(cx)));
         let agents = agents.read(cx);
         self.offered.update(agents, cx);
+        let workspace = self.workspace.upgrade();
+        let folder = workspace.and_then(|it| {
+            let project = it.read(cx).project()?;
+            Some(folder_name(project.entry(project.root()).path()))
+        });
+        let now = cx.background_executor().now();
+        self.choices
+            .update(&self.offered, agents, folder.clone(), now);
         let rows = self.offered.rows.iter().filter_map(|(key, missing)| {
             let (agent, missing) = (agents.agent(key)?, missing.clone());
             let installed = agents.installed(&agent.key);
@@ -298,8 +322,8 @@ impl AgentsPanel {
             false => colors.text_muted,
         };
         let to_screen = |text: String| {
-            div()
-                .id("agents-others")
+            let link = link(self.is_chosen(&Choice::Others), colors);
+            link.id("agents-others")
                 .debug_selector(|| "agents-others".into())
                 .text_color(color)
                 .cursor_pointer()
@@ -319,14 +343,9 @@ impl AgentsPanel {
                 .child(to_screen("Open the Agents screen".into()))
                 .into_any_element();
         }
-        let workspace = self.workspace.upgrade();
-        let folder = workspace.and_then(|it| {
-            let project = it.read(cx).project()?;
-            Some(folder_name(project.entry(project.root()).path()))
-        });
         let notice = self.chat.read(cx).notice.clone();
         let warning = |text: String| div().text_color(colors.notification_warning).child(text);
-        let look = div()
+        let look = link(self.is_chosen(&Choice::Look), colors)
             .id("agents-look-again")
             .debug_selector(|| "agents-look-again".into())
             .text_color(colors.text_muted)
@@ -341,8 +360,13 @@ impl AgentsPanel {
                         Agents::global(cx).update(cx, |it, cx| it.look_again(cx));
                     })
             });
+        let others = others.map(to_screen);
+        let heading = self.offered.heading(folder, is_looking);
+        let before = usize::from(notice.is_some()) + usize::from(heading.is_some());
+        self.choices.show(&self.offered, before);
         root.id("agents-list")
             .overflow_y_scroll()
+            .track_scroll(&self.choices.scroll)
             // Before what is under it hears of the button.
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if this.offered.is_new(cx) {
@@ -350,9 +374,9 @@ impl AgentsPanel {
                 }
             }))
             .children(notice.map(warning))
-            .children(self.offered.heading(folder, is_looking))
+            .children(heading)
             .children(rows)
-            .children(others.map(to_screen))
+            .children(others)
             .children(problem.map(|it| warning(format!("Some may be missing. {it}"))))
             .child(look)
             .into_any_element()
@@ -375,7 +399,9 @@ impl AgentsPanel {
         };
         let name = div().flex_1().min_w_0().one_line(agent.name.clone());
         let icon = agents.icon(&agent.key);
+        let is_chosen = |it: fn(AgentKey) -> Choice| self.is_chosen(&it(agent.key.clone()));
         let terminal = terminal_button(agents, &agent.key, self.workspace.clone(), cx);
+        let terminal = terminal.map(|it| marked(it, is_chosen(Choice::Terminal), colors));
         let line = div()
             .flex()
             .items_center()
@@ -403,13 +429,16 @@ impl AgentsPanel {
                 let line = install_line(&install).font_family(self.code_font.clone());
                 let workspace = self.workspace.clone();
                 let button = install_button(agents, &agent.key, &program, &install, workspace, cx);
+                let its = Choice::Install(agent.key.clone(), program, install);
+                let button = link(self.is_chosen(&its), colors).child(button);
+                let button = div().flex().child(button);
                 div().child("Get it with:").child(line).child(button)
             });
             Some(div().pl(px(24.0)).child(what).children(how))
         });
         let id = format!("agent-{}-{}", agent.key.owner, agent.key.id);
         let key = agent.key.clone();
-        div()
+        marked(div(), is_chosen(Choice::Agent), colors)
             .id(SharedString::from(id.clone()))
             .debug_selector(|| id)
             // The line is as wide as the row then, and its button at the end.
@@ -417,9 +446,11 @@ impl AgentsPanel {
             .flex_col()
             .px_2()
             .py(px(6.0))
-            .rounded(xm_theme::CONTROL_RADIUS)
             .border_1()
-            .border_color(colors.border)
+            .border_color(match is_chosen(Choice::Agent) {
+                true => colors.accent,
+                false => colors.border,
+            })
             .text_color(color)
             .child(line)
             .children(missing)
@@ -505,12 +536,8 @@ impl AgentsPanel {
             .children(terminal)
             // Over a subagent it would seem to close only that.
             .children((!self.is_reading()).then(|| {
-                row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.chat.update(cx, AgentChat::leave);
-                        window.focus(&this.focus_handle);
-                    }),
-                )
+                row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
             }));
         let root = div()
             .flex_1()
@@ -810,6 +837,7 @@ impl Render for AgentsPanel {
         self.follow_question(window, cx);
         self.follow_subagents(window, cx);
         self.follow_past(window, cx);
+        self.follow_choice(window, cx);
         self.follow_pictures(cx);
         self.follow_options(window, cx);
         self.follow_files(cx);
@@ -821,6 +849,7 @@ impl Render for AgentsPanel {
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::reading_key))
+            .on_key_down(cx.listener(Self::choice_key))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 match event.keystroke.key.as_str() {
                     "enter" => this.enter_down = None,

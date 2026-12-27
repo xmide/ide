@@ -26,6 +26,7 @@ use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
 use super::children::Whole;
+use super::choice::{Choice, link};
 use crate::AgentKey;
 use crate::agent_chat::{Aim, Chat, ChatState, Name, PastRow, Problem, title_of};
 use crate::agents::shown_name;
@@ -50,10 +51,14 @@ pub(super) struct Past {
     pub(super) focus: FocusHandle,
     /// The row that Enter opens.
     pub(super) chosen: usize,
+    /// Or what is under them is, which asks for more of them.
+    pub(super) is_more: bool,
     scroll: UniformListScrollHandle,
     /// Those that were drawn last, and when one was in another place than before.
     rows: Vec<u64>,
     moved: Option<Instant>,
+    /// When a row was chosen as what asks for more is gone.
+    fell: Option<Instant>,
     /// The one that is being renamed, and the field with its name.
     pub(super) naming: Option<(PastSession, Entity<Editor>)>,
 }
@@ -63,11 +68,23 @@ impl Past {
         Self {
             focus: cx.focus_handle(),
             chosen: 0,
+            is_more: false,
             scroll: UniformListScrollHandle::new(),
             rows: Vec::new(),
             moved: None,
+            fell: None,
             naming: None,
         }
+    }
+
+    pub(super) fn is_chosen(&self, at: usize) -> bool {
+        self.chosen == at && !self.is_more
+    }
+
+    /// Whether that was so recently that what comes may be meant for what was there before.
+    fn is_new(since: Option<Instant>, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        since.is_some_and(|it| now.duration_since(it) < NOT_YET)
     }
 }
 
@@ -143,6 +160,17 @@ pub(super) fn notes(chat: &Chat) -> Vec<String> {
     [cannot, more, elsewhere].into_iter().flatten().collect()
 }
 
+/// What asks for more of the list, or for it again, and whether it can now.
+fn more(chat: &Chat) -> Option<(&'static str, bool)> {
+    let past = chat.past()?;
+    match (past.is_asking(), past.failure().is_some()) {
+        (true, _) if !chat.past_rows().is_empty() => Some(("Asking for more\u{2026}", false)),
+        (false, true) => Some(("Try Again", true)),
+        (false, false) if past.has_more() => Some(("Show More", true)),
+        _ => None,
+    }
+}
+
 /// What the row of one says of it beside its name.
 pub(super) struct PastState {
     pub(super) word: String,
@@ -171,7 +199,8 @@ impl AgentsPanel {
     pub(super) fn render_past_link(&self, key: &AgentKey, cx: &Context<Self>) -> Div {
         let id = format!("agent-past-{}-{}", key.owner, key.id);
         let key = key.clone();
-        let link = div()
+        let is_chosen = self.is_chosen(&Choice::Past(key.clone()));
+        let link = link(is_chosen, &xm_theme::colors(cx))
             .id(SharedString::from(id.clone()))
             .debug_selector(|| id)
             .text_color(xm_theme::colors(cx).text_muted)
@@ -190,14 +219,23 @@ impl AgentsPanel {
     pub(super) fn follow_past(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.past_rows(cx).iter().map(|it| it.past.number());
         let rows: Vec<_> = rows.collect();
+        let has_more = self.chat.read(cx).chat().and_then(more).is_some();
         let past = &mut self.past;
-        if !rows.starts_with(&past.rows) {
+        let now = cx.background_executor().now();
+        if rows.is_empty() {
+            // Those of a new list are where nothing was. What asks for them is all there is.
+            (past.chosen, past.moved, past.fell) = (0, None, None);
+            past.is_more |= has_more;
+        } else if past.is_more && (!has_more || past.rows.is_empty()) {
+            // The first of those that came.
+            past.chosen = past.rows.len().min(rows.len() - 1);
+            (past.is_more, past.fell) = (false, Some(now));
+        } else if !rows.starts_with(&past.rows) {
             // The chosen one stays so, wherever it is now.
             let chosen = past.rows.get(past.chosen);
             let at = chosen.and_then(|it| rows.iter().position(|its| its == it));
             past.chosen = at.unwrap_or(past.chosen.min(rows.len().saturating_sub(1)));
-            // Those of a new list are where nothing was.
-            past.moved = (!rows.is_empty()).then(|| cx.background_executor().now());
+            past.moved = Some(now);
         }
         if let Some((its, editor)) = &past.naming {
             // A click elsewhere gives up, and a name is not given to one that is gone.
@@ -214,7 +252,7 @@ impl AgentsPanel {
             true => self.prompt.focus_handle(cx),
             false => {
                 // Where the next one starts.
-                self.past.chosen = 0;
+                (self.past.chosen, self.past.is_more) = (0, false);
                 self.past.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 self.past.focus.clone()
             }
@@ -225,7 +263,7 @@ impl AgentsPanel {
     }
 
     fn open_past(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.past.chosen = at;
+        (self.past.chosen, self.past.is_more) = (at, false);
         self.chat.update(cx, |it, cx| it.open_past(at, cx));
         window.focus(&self.focus_handle(cx));
         cx.notify();
@@ -234,9 +272,7 @@ impl AgentsPanel {
     /// The place of the one with this number, if a click on its row is for it: not if rows just
     /// moved, nor the second of two, which was for what was there before.
     fn clicked_past(&self, number: u64, click: &ClickEvent, cx: &App) -> Option<usize> {
-        let now = cx.background_executor().now();
-        let is_new = |it: Instant| now.duration_since(it) < NOT_YET;
-        if self.past.moved.is_some_and(is_new) || click.click_count() > 1 {
+        if Past::is_new(self.past.moved, cx) || click.click_count() > 1 {
             return None;
         }
         let mut rows = self.past_rows(cx).iter();
@@ -245,7 +281,7 @@ impl AgentsPanel {
 
     /// Asks whether to delete the one at this place.
     fn delete_past(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.past.chosen = at;
+        (self.past.chosen, self.past.is_more) = (at, false);
         let now = (Timestamp::now(), TimeZone::system());
         let Some([_, used]) = self.past_rows(cx).get(at).map(|it| used(&it.past, &now)) else {
             return;
@@ -257,7 +293,7 @@ impl AgentsPanel {
 
     /// Shows a field with the name of the one at this place, all of it selected.
     fn name_past(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.past.chosen = at;
+        (self.past.chosen, self.past.is_more) = (at, false);
         cx.notify();
         let can = self.chat.update(cx, |it, cx| it.can_rename_past(at, cx));
         let Some(past) = self.past_rows(cx).get(at).filter(|_| can) else {
@@ -309,8 +345,15 @@ impl AgentsPanel {
         if self.past.naming.is_some() {
             return self.naming_key(event, window, cx);
         }
-        let last = self.past_rows(cx).len().saturating_sub(1);
-        let at = self.past.chosen.min(last);
+        let count = self.past_rows(cx).len();
+        let more = self.chat.read(cx).chat().and_then(more);
+        let last = (count + usize::from(more.is_some())).saturating_sub(1);
+        let at = if self.past.is_more {
+            count
+        } else {
+            self.past.chosen
+        };
+        let at = at.min(last);
         let to = match event.keystroke.key.as_str() {
             "down" => (at + 1).min(last),
             "up" => at.saturating_sub(1),
@@ -319,16 +362,27 @@ impl AgentsPanel {
             "enter" => {
                 // Not the one that is held since it was for something else, and held on it does
                 // not send what is in the box of the chat that is opened.
-                if !event.is_held {
+                if !event.is_held && !Past::is_new(self.past.fell, cx) {
                     self.enter_down = Some(cx.background_executor().now());
-                    self.open_past(at, window, cx);
+                    match more {
+                        Some((_, true)) if at == count => {
+                            self.chat.update(cx, |it, cx| it.list_more(cx));
+                        }
+                        _ if at == count => {}
+                        _ => self.open_past(at, window, cx),
+                    }
                 }
+                return cx.stop_propagation();
+            }
+            // As its cross does.
+            "escape" if !event.is_held => {
+                self.leave(window, cx);
                 return cx.stop_propagation();
             }
             // They ask, and the answer is not a key.
             "delete" | "backspace" | "f2" => {
                 match event.keystroke.key.as_str() {
-                    _ if event.is_held => {}
+                    _ if event.is_held || at == count => {}
                     "f2" => self.name_past(at, window, cx),
                     // Not something that is written: the question has the keyboard then.
                     _ => {
@@ -340,7 +394,8 @@ impl AgentsPanel {
             }
             _ => return,
         };
-        self.past.chosen = to;
+        self.past.is_more = to == count;
+        self.past.chosen = to.min(count.saturating_sub(1));
         self.past.scroll.scroll_to_item(to, ScrollStrategy::Top);
         cx.stop_propagation();
         cx.notify();
@@ -411,7 +466,7 @@ impl AgentsPanel {
         let rows = rows.enumerate().map(|(at, it)| {
             let at = first + at;
             let number = it.past.number();
-            let row = xm_theme::popup_row(self.past.chosen == at, cx)
+            let row = xm_theme::popup_row(self.past.is_chosen(at), cx)
                 .id(("agent-past", number))
                 .debug_selector(|| format!("agent-past-{at}"))
                 .w_full()
@@ -478,7 +533,7 @@ impl AgentsPanel {
     /// The list, in the place of the conversation and of the box.
     pub(super) fn render_past(&self, colors: &ThemeColors, cx: &Context<Self>) -> Option<Div> {
         let chat = self.chat.read(cx).chat()?;
-        let (count, past) = (chat.past_rows().len(), chat.past());
+        let count = chat.past_rows().len();
         let problem = |id: &'static str, it: Problem| {
             let said = it.said.map(|it| self.quoted(colors).child(it));
             let text = div().text_color(colors.notification_error);
@@ -493,14 +548,9 @@ impl AgentsPanel {
         };
         let failed = chat.past_problem();
         let problem = failed.map(|it| problem("agent-past-problem", it));
-        let more = past.and_then(|it| match (it.is_asking(), it.failure().is_some()) {
-            (true, _) if count > 0 => Some(("Asking for more\u{2026}", false)),
-            (false, true) => Some(("Try Again", true)),
-            (false, false) if it.has_more() => Some(("Show More", true)),
-            _ => None,
-        });
-        let more = more.map(|(text, can)| {
-            let more = div().id("agent-past-more").child(text);
+        let more = more(chat).map(|(text, can)| {
+            let more = link(self.past.is_more, colors);
+            let more = more.id("agent-past-more").child(text);
             let more = more.debug_selector(|| "agent-past-more".into());
             let more = more.when(can, |it| {
                 it.text_color(colors.accent)

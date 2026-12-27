@@ -14,7 +14,7 @@ use crate::{AgentKey, Agents, NoLaunch};
 
 /// How long a click on the rows is not taken after they changed: it was meant for what was
 /// there before.
-const NOT_YET: Duration = Duration::from_millis(500);
+pub(super) const NOT_YET: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Offered {

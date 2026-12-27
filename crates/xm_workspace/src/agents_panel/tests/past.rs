@@ -11,6 +11,7 @@ const LINK: &str = "agent-past-acme-fake";
 const LATE: Duration = Duration::from_secs(10);
 
 mod changed;
+mod more;
 
 fn work_of(name: &str) -> PathBuf {
     let folder = format!("xmide-agents-{name}-{}/work", std::process::id());
