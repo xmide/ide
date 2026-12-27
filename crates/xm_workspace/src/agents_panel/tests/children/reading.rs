@@ -60,6 +60,24 @@ impl Room<'_> {
         name
     }
 
+    /// Whether that is drawn, and not only was: GPUI still tells of what it drew before. The panel
+    /// is at the right of the window and moves when that grows, but what is gone stays.
+    fn is_drawn_now(&mut self, name: &'static str) -> bool {
+        const MORE: Pixels = px(40.0);
+        let size = self.cx.update(|window, _| window.viewport_size());
+        let mut left = |more: Pixels| {
+            let (width, height) = (size.width + more, size.height);
+            self.cx.simulate_resize(gpui::size(width, height));
+            self.cx.run_until_parked();
+            self.cx.debug_bounds(name).map(|it| it.left())
+        };
+        let (first, second) = (left(MORE), left(MORE * 2.0));
+        left(px(0.0));
+        first
+            .zip(second)
+            .is_some_and(|(it, then)| then - it == MORE)
+    }
+
     fn go_to(&mut self, at: usize) {
         self.panel.update_in(self.cx, |it, window, cx| {
             let key = it.rows(cx)[at].key;
@@ -334,6 +352,7 @@ fn the_second_of_two_clicks_does_not_go_back(cx: &mut TestAppContext) {
 fn what_the_chat_asks_meanwhile_is_said_and_not_answered_from_there(cx: &mut TestAppContext) {
     let mut room = open_chat("reading-asks", &[], cx);
     room.does(&(named("a", "One", "running") + &asks("a")));
+    assert!(room.is_drawn_now("agent-answer-0"));
     room.go_to(0);
     // What the subagent asks is answered in the chat too.
     assert!(room.is_drawn(ASKS));
@@ -342,7 +361,7 @@ fn what_the_chat_asks_meanwhile_is_said_and_not_answered_from_there(cx: &mut Tes
     room.start_doing(&format!("also {ask}\nhold"));
     room.until_waits_for(2);
     room.let_pass(HALF_SECOND);
-    assert!(!room.is_drawn("agent-answer-0") && room.has_messages_the_keyboard());
+    assert!(!room.is_drawn_now("agent-answer-0") && room.has_messages_the_keyboard());
     room.cx.dispatch_action(ShowAgents);
     assert!(room.has_messages_the_keyboard());
     let can_answer = |room: &mut Room| room.panel.read_with(room.cx, |it, cx| it.can_answer(cx));
@@ -351,7 +370,7 @@ fn what_the_chat_asks_meanwhile_is_said_and_not_answered_from_there(cx: &mut Tes
     room.cx.simulate_keystrokes("escape");
     assert!(room.has_prompt_the_keyboard() && !can_answer(&mut room));
     room.let_pass(HALF_SECOND);
-    assert!(can_answer(&mut room) && room.is_drawn("agent-answer-0"));
+    assert!(can_answer(&mut room) && room.is_drawn_now("agent-answer-0"));
     assert_eq!(room.waiting(), 2);
     room.go_to(0);
     room.click(ASKS);
