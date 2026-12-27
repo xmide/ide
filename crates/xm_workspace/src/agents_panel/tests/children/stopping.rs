@@ -105,7 +105,7 @@ fn who_leaves_or_trusts_no_more_stops_the_subagents(cx: &mut TestAppContext) {
     chat.update(room.cx, |it, cx| {
         it.leave(cx);
         assert!(it.left_nobody_at_work());
-        it.start(room_agent(), cx);
+        it.start(room_agent(), Aim::New, cx);
     });
     room.until(ChatState::Ready);
     room.does(&(stoppable("fake-1", "a") + &asks("a")));

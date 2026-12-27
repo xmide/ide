@@ -5,7 +5,8 @@
 //! is shown when it is asked for (Show Agents), and nothing is looked for or started before.
 //!
 //! Without a chat it lists the agents to choose one, those that can be started first
-//! (`agents_panel/offered.rs`), and has the way to the Agents screen for the others. With one it
+//! (`agents_panel/offered.rs`), each with the way to its past chats (`agents_panel/past.rs`), and
+//! has the way to the Agents screen for the others. With one it
 //! has the conversation (`agent_messages.rs`), what went wrong if something did, the ways to sign
 //! in when the user has to (`agents_panel/account.rs`), its subagents
 //! (`agents_panel/children.rs`), what the agent asks (`agent_question.rs`),
@@ -30,7 +31,7 @@ use xm_markdown::{CodeHighlighter, harmless};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{AgentChat, Chat, ChatState};
+use crate::agent_chat::{AgentChat, Aim, Chat, ChatState};
 use crate::agent_commands::Commands;
 use crate::agent_files::PromptFiles;
 use crate::agent_install::{install_button, install_line};
@@ -49,6 +50,7 @@ use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
 mod account;
 mod children;
 mod offered;
+mod past;
 
 pub(crate) use account::signed_in_in_words;
 pub(crate) use children::{in_words, name_in_line, state_in_word};
@@ -77,6 +79,7 @@ pub struct AgentsPanel {
     offered: offered::Offered,
     account: account::Account,
     children: children::Children,
+    past: past::Past,
     pub(crate) focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
     pub(crate) question: Option<Question>,
@@ -188,6 +191,7 @@ impl AgentsPanel {
             offered: offered::Offered::default(),
             account: account::Account::default(),
             children: children::Children::default(),
+            past: past::Past::new(cx),
         }
     }
 
@@ -221,10 +225,10 @@ impl AgentsPanel {
         .detach();
     }
 
-    fn start(&mut self, agent: AgentKey, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat.update(cx, |chat, cx| chat.start(agent, cx));
+    fn start(&mut self, agent: AgentKey, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.start(agent, aim, cx));
         // The question about the folder takes the keyboard, and gives it back.
-        window.focus(&self.prompt.focus_handle(cx));
+        window.focus(&self.focus_handle(cx));
     }
 
     /// Does `then` in the main window, where the tabs open: the panel can be out of it.
@@ -413,12 +417,13 @@ impl AgentsPanel {
             .text_color(color)
             .child(line)
             .children(missing)
+            .children(is_there.then(|| self.render_past_link(&agent.key, cx)))
             .when(is_there, |it| {
                 let hovered = colors.list_selection_background;
                 it.cursor_pointer()
                     .hover(move |it| it.bg(hovered))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.start(key.clone(), window, cx);
+                        this.start(key.clone(), Aim::New, window, cx);
                     }))
             })
     }
@@ -507,7 +512,25 @@ impl AgentsPanel {
             .flex()
             .flex_col()
             .child(header)
-            .children(self.render_subagents(colors, window, cx))
+            .children(self.render_subagents(colors, window, cx));
+        if self.is_listing(cx) {
+            return root
+                .children(self.render_past(colors, cx))
+                .children(self.render_problem(colors, cx))
+                .children(self.render_account(colors, cx))
+                .children(self.render_question(&name, colors, window, cx));
+        }
+        let lacks_history = self.chat.read(cx).chat().is_some_and(Chat::lacks_history);
+        let root = root
+            .children(lacks_history.then(|| {
+                let text = format!(
+                    "The conversation until now is not shown: {name} knows it, and does not say it \
+                     again."
+                );
+                let note = div().debug_selector(|| "agent-lacks-history".into());
+                let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
+                note.child(text)
+            }))
             .child(messages);
         // Nothing there that seems to be for the subagent, or to be asked by it.
         if let Some(reading) = self.render_reading(&name, colors, cx) {
@@ -626,9 +649,15 @@ impl AgentsPanel {
                     .child(self.prompt.clone()),
             );
         let is_empty = self.prompt.read(cx).buffer().is_empty();
+        let chat = self.chat.read(cx).chat();
+        let (is_of_before, is_full) = (
+            chat.is_some_and(Chat::is_of_before),
+            chat.is_some_and(Chat::is_full),
+        );
         let can_wait = state == ChatState::Working && !is_empty && self.question.is_none();
         let said = match state {
             ChatState::Asking => "Waiting for your answer".into(),
+            ChatState::Starting if is_of_before => "Opening the chat\u{2026}".into(),
             ChatState::Starting => format!("Starting {name}\u{2026}"),
             ChatState::Working if self.question.is_some() => "Waiting for your answer".into(),
             // As Enter does. Stop says that the agent works too.
@@ -667,16 +696,22 @@ impl AgentsPanel {
         let stop_subagents = self.can_stop_subagents(cx).then(|| stop(true));
         let button = match state {
             ChatState::Working | ChatState::Stopping => stop(state == ChatState::Working),
-            ChatState::Over => button("agent-start-again", "Start Again", true).on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.chat.update(cx, AgentChat::start_again);
-                    window.focus(&this.prompt.focus_handle(cx));
-                }),
-            ),
+            ChatState::Over => {
+                let title = match is_of_before {
+                    true => "Past Chats",
+                    false => "Start Again",
+                };
+                button("agent-start-again", title, true).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.chat.update(cx, AgentChat::start_again);
+                        window.focus(&this.focus_handle(cx));
+                    },
+                ))
+            }
             _ if self.is_looking_long(cx) => button("agent-stop-looking", "Stop", true)
                 .on_click(cx.listener(|this, _, _, cx| this.stop_looking(cx))),
             _ => {
-                let is_used = state == ChatState::Ready && !is_empty;
+                let is_used = state == ChatState::Ready && !is_empty && !is_full;
                 button("agent-send", "Send", is_used)
                     .on_click(cx.listener(|this, _, window, cx| this.click_send(window, cx)))
             }
@@ -739,6 +774,7 @@ impl Focusable for AgentsPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.chat.read(cx).chat() {
             Some(chat) if chat.waiting() > 0 => self.question_focus.clone(),
+            Some(chat) if chat.is_listing() => self.past.focus.clone(),
             Some(_) => self.prompt.focus_handle(cx),
             None => self.focus_handle.clone(),
         }
@@ -752,6 +788,7 @@ impl Render for AgentsPanel {
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
         self.follow_question(window, cx);
         self.follow_subagents(window, cx);
+        self.follow_past(window, cx);
         self.follow_pictures(cx);
         self.follow_options(window, cx);
         self.follow_files(cx);

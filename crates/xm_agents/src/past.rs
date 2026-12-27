@@ -233,7 +233,8 @@ impl Page {
     pub fn read(mut answer: Value, folder: &Path) -> Option<Self> {
         let mut page = Self {
             sessions: Vec::new(),
-            next: take_text(&mut answer, "nextCursor"),
+            // An empty one leads nowhere.
+            next: take_text(&mut answer, "nextCursor").filter(|it| !it.is_empty()),
             leaves_out: false,
             elsewhere: 0,
         };
@@ -298,6 +299,9 @@ mod tests {
         }
         take(&mut past, &[], "one more");
         assert!(!past.has_more() && past.leaves_out());
+        let mut past = PastSessions::default();
+        take(&mut past, &[], "");
+        assert!(!past.has_more() && !past.leaves_out());
 
         // Round and round, and a cursor of any length.
         for cursors in [["a", "b", "a"], ["a", "b", &"x".repeat(LONGEST_CURSOR + 1)]] {

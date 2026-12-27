@@ -56,11 +56,12 @@ pub(super) struct List {
 }
 
 /// The whole of what is said of one, beside the pointer.
-struct Whole {
-    name: SharedString,
-    said: Option<SharedString>,
-    state: String,
-    code_font: SharedString,
+#[derive(Clone)]
+pub(super) struct Whole {
+    pub name: SharedString,
+    pub said: Option<SharedString>,
+    pub state: String,
+    pub code_font: SharedString,
 }
 
 impl Render for Whole {
@@ -355,7 +356,7 @@ impl AgentsPanel {
         cx.notify();
     }
 
-    fn render_name(&self, name: Name, colors: &ThemeColors) -> Div {
+    pub(super) fn render_name(&self, name: Name, colors: &ThemeColors) -> Div {
         name_in_line(name, &self.code_font, colors)
     }
 

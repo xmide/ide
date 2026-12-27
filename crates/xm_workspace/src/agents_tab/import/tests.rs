@@ -609,7 +609,11 @@ fn an_agent_with_a_chat_is_not_undone(cx: &mut TestAppContext) {
     });
     // It asks whether agents may work in the folder, and starts nothing.
     let start = |at: usize, key: &AgentKey, cx: &mut VisualTestContext| {
-        cx.update(|_, cx| chats[at].update(cx, |it, cx| it.start(key.clone(), cx)));
+        cx.update(|_, cx| {
+            chats[at].update(cx, |it, cx| {
+                it.start(key.clone(), crate::agent_chat::Aim::New, cx)
+            })
+        });
         cx.run_until_parked();
     };
     let one = crate::agents::tests::key("acme", "one");

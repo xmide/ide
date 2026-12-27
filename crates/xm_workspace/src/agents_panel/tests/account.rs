@@ -61,7 +61,7 @@ impl Room<'_> {
     }
 
     /// Waits until this is so of the chat.
-    fn until_chat(&mut self, what: &str, is_so: impl Fn(&Chat) -> bool) {
+    pub(super) fn until_chat(&mut self, what: &str, is_so: impl Fn(&Chat) -> bool) {
         let panel = self.panel.clone();
         wait_until(&self.workspace, what, self.cx, &|cx| {
             let chat = panel.read_with(cx, |it, _| it.chat.clone());
@@ -78,7 +78,7 @@ impl Room<'_> {
     }
 
     /// Clicks on something of the account, once it was there for a moment.
-    fn choose(&mut self, name: &'static str) {
+    pub(super) fn choose(&mut self, name: &'static str) {
         self.cx.run_until_parked();
         self.cx.executor().advance_clock(HALF_SECOND);
         self.click(name);

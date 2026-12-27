@@ -42,6 +42,8 @@
 //!   script that it does when it is opened again as its `script`. It loads them, and with `--resume`
 //!   does not, and only resumes them. It deletes and renames them, but with `--keeps`.
 //! - `--no-past`: says that it can only list them.
+//! - `--no-list`: says that it cannot list them.
+//! - `--past-signed-in`: with `--account`, lists them and opens one only for a user who is signed in.
 //! - `--page=<n>`: lists so many of them at a time.
 //! - `--list=<how>`: how it does that. `refuse`: not. `wrong`: it answers with no list. `hold`: it
 //!   answers when it is asked again, before that. `never`: only that it was cancelled.
@@ -280,6 +282,11 @@ impl Agent {
                 self.go_on(true);
                 respond(id, Value::Null);
             }
+            Some("session/list" | "session/load")
+                if self.told("--past-signed-in") && self.is_signed_out() =>
+            {
+                refuse(id, -32000, "Authentication required");
+            }
             Some("session/list") if self.told("--list=never") => self.waiting.push(id.clone()),
             Some("session/list") => {
                 let how = self.value("--list=").unwrap_or_default().to_owned();
@@ -368,8 +375,10 @@ impl Agent {
         if self.told("--resume") {
             can["resume"] = json!({});
         }
-        if self.told("--no-close") {
-            can["close"] = Value::Null;
+        for (told, name) in [("--no-close", "close"), ("--no-list", "list")] {
+            if self.told(told) {
+                can[name] = Value::Null;
+            }
         }
         let loads = !self.told("--resume") && !self.told("--no-past");
         let mcp = json!({"http": true, "acp": self.told("--tools")});

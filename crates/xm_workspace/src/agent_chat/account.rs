@@ -315,7 +315,10 @@ impl AgentChat {
         chat.sign_ins += 1;
         chat.login = Login::None;
         self.unsent = chat.refused_prompt();
-        if chat.is_refused()
+        let is_listing = chat.is_listing() && chat.past_problem().is_some();
+        if is_listing {
+            self.list_more(cx);
+        } else if chat.is_refused()
             && let Some(running) = &mut chat.running
             && let Some(refused) = running.key.take()
         {

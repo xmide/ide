@@ -273,7 +273,7 @@ impl AgentsPanel {
     }
 
     /// The font and the ground of what the agent says.
-    fn quoted(&self, colors: &ThemeColors) -> Div {
+    pub(super) fn quoted(&self, colors: &ThemeColors) -> Div {
         div()
             .mt_1()
             .p_1()

@@ -13,7 +13,7 @@
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
 //! - Signing in to it and out is in `agent_chat/account.rs`, and its subagents are in
-//!   `agent_chat/children.rs`.
+//!   `agent_chat/children.rs`. The chats of before that it keeps are in `agent_chat/past.rs`.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force: none outlives them.
 
@@ -41,9 +41,11 @@ use crate::{AgentKey, AgentTrust, Agents, Workspace};
 
 mod account;
 mod children;
+mod past;
 
 pub(crate) use account::Login;
 pub(crate) use children::{Heading, Name, Subagent};
+pub(crate) use past::{Aim, PastRow, is_open_elsewhere, title_of};
 
 /// How long what the agent says is taken in before others have their turn on this thread.
 const TURN: Duration = Duration::from_millis(5);
@@ -124,9 +126,13 @@ pub(crate) struct Chat {
     pub name: SharedString,
     /// Where the agent works. From when it is trusted, where the folder really is.
     pub folder: PathBuf,
+    /// What the agent is asked for.
+    aim: Aim,
     running: Option<Running>,
-    /// Whether the agent takes long to be ready.
+    /// Whether the agent takes long to answer what it was asked last to go on, and how many times
+    /// it was.
     is_late: bool,
+    waits: usize,
     /// Whether a prompt waits for the folder to be looked at.
     is_sending: bool,
     /// What went wrong that the session does not know.
@@ -143,6 +149,10 @@ pub(crate) struct Chat {
     /// How many times the agent has signed the user in.
     pub sign_ins: usize,
     subagents: children::Subagents,
+    past_rows: Vec<PastRow>,
+    /// As if more had been said in it than is kept.
+    #[cfg(test)]
+    pub seems_full: bool,
 }
 
 /// What the user answered to a request.
@@ -283,7 +293,16 @@ impl Chat {
             return Some(problem.clone().into());
         }
         // It may wait for the user.
-        if self.is_late && self.state() == ChatState::Starting && self.waiting() == 0 {
+        let is_late = self.is_late && self.state() == ChatState::Starting;
+        if is_late && self.waiting() == 0 && self.is_waited_for() {
+            // Also while it says all that was said.
+            if self.is_loading() {
+                let late = format!(
+                    "{} is still opening this chat. You can wait, or leave it with the cross above.",
+                    self.name
+                );
+                return Some(late.into());
+            }
             let late = format!(
                 "{} has not answered in {} seconds. It is still waited for, and you can leave it \
                  with the cross above.",
@@ -294,13 +313,23 @@ impl Chat {
         }
         let session = self.session()?;
         if let Some(failure) = session.failure() {
-            return Some(self.failed(failure));
+            let what = match self.is_of_before() {
+                true => "open this chat",
+                false => "start a session",
+            };
+            return Some(self.failed(failure, what));
         }
         if session.state() == SessionState::Ended {
             return Some(format!("{} has ended.", self.name).into());
         }
-        if session.conversation().is_full() {
-            let full = "This chat is full, and what comes is not kept: start another.";
+        if self.is_full() {
+            let full = match self.is_of_before() {
+                true => {
+                    "This chat is longer than what xmide can show: its end is missing, and you \
+                     cannot go on in it here."
+                }
+                false => "This chat is full, and what comes is not kept: start another.",
+            };
             return Some(full.to_owned().into());
         }
         let last = session.last_answer();
@@ -334,11 +363,21 @@ impl Chat {
         Some(ended.to_owned().into())
     }
 
-    fn failed(&self, failure: &Failure) -> Problem {
+    /// Whether there is no room for more, nor for the end of what was said before.
+    pub fn is_full(&self) -> bool {
+        #[cfg(test)]
+        if self.seems_full {
+            return true;
+        }
+        self.session().is_some_and(|it| it.conversation().is_full())
+    }
+
+    /// That the agent did not do `what`.
+    fn failed(&self, failure: &Failure, what: &str) -> Problem {
         let name = &self.name;
         match failure {
             Failure::Refused(error) => {
-                let mut text = format!("{name} did not start a session.");
+                let mut text = format!("{name} did not {what}.");
                 if error.code == AUTH_REQUIRED {
                     text += match self.ways_in().is_empty() {
                         true => {
@@ -445,6 +484,7 @@ impl AgentChat {
         // An answer about a folder is another.
         cx.observe_global::<AgentsAsked>(Self::look_at_trust)
             .detach();
+        Self::join_all(cx);
         // Quitting drops nothing.
         cx.on_app_quit(|this, _| {
             this.end();
@@ -482,8 +522,8 @@ impl AgentChat {
     }
 
     /// Leaves the chat there is, and starts one with `agent` in the folder of the window, once
-    /// the user lets agents work there.
-    pub fn start(&mut self, agent: AgentKey, cx: &mut Context<Self>) {
+    /// the user lets agents work there: a new one, or with the list of those of before.
+    pub fn start(&mut self, agent: AgentKey, aim: Aim, cx: &mut Context<Self>) {
         self.leave(cx);
         let agents = Agents::global(cx);
         let name = agents.read(cx).agent(&agent).map(|it| it.name.clone());
@@ -503,8 +543,10 @@ impl AgentChat {
             agent,
             name,
             folder,
+            aim,
             running: None,
             is_late: false,
+            waits: 0,
             is_sending: false,
             problem: None,
             printed: String::new(),
@@ -513,6 +555,9 @@ impl AgentChat {
             login: Login::None,
             sign_ins: 0,
             subagents: children::Subagents::default(),
+            past_rows: Vec::new(),
+            #[cfg(test)]
+            seems_full: false,
         });
         cx.spawn(async move |this, cx| {
             let trust = asked.recv().await.unwrap_or(AgentTrust::NotAsked);
@@ -522,10 +567,15 @@ impl AgentChat {
         cx.notify();
     }
 
-    /// The same agent again, in a new conversation.
+    /// The same agent again, in a new conversation. One of before is in its list, which is of the
+    /// agent that runs: that is asked for again.
     pub fn start_again(&mut self, cx: &mut Context<Self>) {
-        if let Some(agent) = self.chat.as_ref().map(|it| it.agent.clone()) {
-            self.start(agent, cx);
+        if let Some(chat) = &self.chat {
+            let aim = match chat.is_of_before() {
+                true => Aim::Past,
+                false => Aim::New,
+            };
+            self.start(chat.agent.clone(), aim, cx);
         }
     }
 
@@ -584,16 +634,7 @@ impl AgentChat {
             spec,
             has_exited: false,
         });
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LATE).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(chat) = this.chat_mut(number) {
-                    chat.is_late = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.expect_answer(number, cx);
         cx.spawn(async move |this, cx| {
             while let Ok(first) = news.recv().await {
                 let heard = this.update(cx, |this, cx| this.hear(number, first, &news, cx));
@@ -671,8 +712,8 @@ impl AgentChat {
         }
     }
 
-    /// Asks the agent for its session once it is ready, if the folder is still trusted: it may
-    /// have taken long since the user was asked.
+    /// Asks the agent for its session once it is ready, or for the list of those of before, if the
+    /// folder is still trusted: it may have taken long since the user was asked.
     fn make_session(&mut self, number: u64, cx: &mut Context<Self>) {
         let Some(folder) = self.chat_mut(number).map(|it| it.folder.clone()) else {
             return;
@@ -686,12 +727,11 @@ impl AgentChat {
             let trust = looked.await;
             let _ = this.update(cx, |this, cx| {
                 this.keep_if_trusted(number, &trust, cx);
-                let chat = this.chat_mut(number).filter(|it| it.problem.is_none());
-                if let Some(running) = chat.and_then(|it| it.running.as_mut())
+                if let Some(chat) = this.chat_mut(number).filter(|it| it.problem.is_none())
+                    && let Some(running) = &mut chat.running
                     && running.key.is_none()
                 {
-                    let tools = Workspace::agent_tool_sets();
-                    running.key = Some(running.sessions.create_with_tools(&folder, tools));
+                    running.key = running.ask_for(&chat.aim, &folder);
                     cx.notify();
                 }
             });
@@ -702,7 +742,8 @@ impl AgentChat {
     /// Sends what the user says to the agent, with links to files, if it takes a prompt now and
     /// the folder is still trusted. Whether it was sent.
     pub fn send(&mut self, content: Vec<Content>, cx: &mut Context<Self>) -> Task<bool> {
-        let can = |it: &&mut Chat| it.state() == ChatState::Ready && !it.is_sending;
+        let is_ready = |it: &Chat| it.state() == ChatState::Ready && !it.is_full();
+        let can = |it: &&mut Chat| is_ready(it) && !it.is_sending;
         let Some(chat) = self.chat.as_mut().filter(can) else {
             return Task::ready(false);
         };

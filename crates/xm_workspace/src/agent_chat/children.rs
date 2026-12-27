@@ -17,7 +17,7 @@ use super::{AgentChat, Chat, ChatState, Content, EntryKind, Problem};
 use crate::agent_messages::words;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
-const NAME_LENGTH: usize = 80;
+pub(super) const NAME_LENGTH: usize = 80;
 const DESCRIPTION_LENGTH: usize = 300;
 /// And of the name of the one that is read.
 const WHOLE_LENGTH: usize = 200;
@@ -46,6 +46,9 @@ pub(crate) struct Subagent {
     nth: Option<usize>,
     pub description: Option<SharedString>,
     pub kind: ActivityKind,
+    /// Whether it is of before the chat was opened again: nothing of it is still at work, unless
+    /// the agent says so.
+    is_history: bool,
     /// How it goes in a word, and why that is said.
     pub state: (&'static str, Icon),
     pub why: &'static str,
@@ -82,6 +85,21 @@ pub(crate) struct ToolNow {
     pub answer: Option<SharedString>,
 }
 
+impl Name {
+    /// One of the agent's, or what is said if there is nothing to read in it.
+    pub(super) fn of(text: SharedString, nth: Option<usize>) -> Self {
+        let is_its = !text.is_empty();
+        Self {
+            text: match is_its {
+                true => text,
+                false => "Without a name".into(),
+            },
+            is_its,
+            nth,
+        }
+    }
+}
+
 impl Subagent {
     fn of(key: SessionKey, session: &Session, depth: usize, is_stopped: bool) -> Option<Self> {
         let child = session.child()?;
@@ -101,6 +119,7 @@ impl Subagent {
             (ActivityKind::Running, _) if is_refused => ("Refused", Icon::Square),
             (ActivityKind::Running, _) => ("Running", Icon::Play),
             (ActivityKind::Ended, _) => ("Ended", Icon::Square),
+            (ActivityKind::Unknown, _) if child.is_history() => ("Earlier", Icon::History),
             (ActivityKind::Unknown, _) => ("Not known", Icon::Ellipsis),
             (ActivityKind::Idle, Some(Err(_))) => ("Failed", Icon::CircleX),
             (ActivityKind::Idle, Some(Ok(StopReason::EndTurn))) => ("Done", Icon::Check),
@@ -115,6 +134,7 @@ impl Subagent {
             (_, true) => "The agent says so.",
             (ActivityKind::Waiting, _) => "It asked for something.",
             (ActivityKind::Ended, _) => "The agent of the chat has ended.",
+            _ if child.is_history() => "It is of before the chat was opened again.",
             _ => "The agent does not say what it does.",
         };
         Some(Self {
@@ -128,21 +148,14 @@ impl Subagent {
             nth: None,
             description: described(child.description().unwrap_or_default()),
             kind,
+            is_history: child.is_history(),
             state,
             why,
         })
     }
 
     pub fn name(&self) -> Name {
-        let is_its = !self.text.is_empty();
-        Name {
-            text: match is_its {
-                true => self.text.clone(),
-                false => "Without a name".into(),
-            },
-            is_its,
-            nth: self.nth,
-        }
+        Name::of(self.text.clone(), self.nth)
     }
 
     pub fn is_at_work(&self) -> bool {
@@ -151,7 +164,7 @@ impl Subagent {
 
     /// Whether it may be at work, for all that is known.
     fn may_go_on(&self) -> bool {
-        self.is_at_work() || self.kind == ActivityKind::Unknown
+        self.is_at_work() || self.kind == ActivityKind::Unknown && !self.is_history
     }
 }
 
@@ -228,6 +241,10 @@ impl Chat {
             // It went on after its answer, and does not say when it is done.
             ChatState::Ready if self.may_go_on() => ("Not known", Icon::Ellipsis),
             ChatState::Ready => ("Idle", Icon::Minus),
+            // Its past chats are listed, or it is asked for them.
+            ChatState::Starting if self.is_listing() && self.past_abilities().is_some() => {
+                ("Idle", Icon::Minus)
+            }
             ChatState::Asking | ChatState::Starting => ("Starting", Icon::Ellipsis),
         }
     }
@@ -511,6 +528,7 @@ impl Chat {
         {
             self.subagents.rows = rows_under(&running.sessions, own);
         }
+        self.take_past(changes);
         let seen = self.open_subagent().map(|it| it.key).or(own);
         let is_seen = |it: &Change| match it {
             Change::Entry(key, at) if Some(*key) != seen => *at < FIRST && self.is_told(*key, *at),
