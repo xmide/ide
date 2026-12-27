@@ -62,7 +62,7 @@ impl Room<'_> {
 
     /// Whether that is drawn, and not only was: GPUI still tells of what it drew before. The panel
     /// is at the right of the window and moves when that grows, but what is gone stays.
-    fn is_drawn_now(&mut self, name: &'static str) -> bool {
+    pub(in crate::agents_panel::tests) fn is_drawn_now(&mut self, name: &'static str) -> bool {
         const MORE: Pixels = px(40.0);
         let size = self.cx.update(|window, _| window.viewport_size());
         let mut left = |more: Pixels| {

@@ -41,8 +41,12 @@
 //! - `--kept=<json>`: keeps these sessions from before, each as `session/list` says it, with the
 //!   script that it does when it is opened again as its `script`. It loads them, and with `--resume`
 //!   does not, and only resumes them. It deletes and renames them, but with `--keeps`.
+//! - `--change=<how>`: what it does when it is asked to delete or rename one. `never`: nothing.
+//!   `crash`: it exits with code 3. `close`: it closes its output, and exits once its input is
+//!   closed. `late`: it refuses once it is asked to open one.
 //! - `--no-past`: says that it can only list them.
 //! - `--no-list`: says that it cannot list them.
+//! - `--no-rename`: says that it cannot rename them.
 //! - `--past-signed-in`: with `--account`, lists them and opens one only for a user who is signed in.
 //! - `--page=<n>`: lists so many of them at a time.
 //! - `--list=<how>`: how it does that. `refuse`: not. `wrong`: it answers with no list. `hold`: it
@@ -50,7 +54,7 @@
 //!   `everywhere`: it does not look at the folder.
 //! - `--same-id`: gives each session the same id.
 //! - `--no-close`: does not know `session/close`.
-//! - `--stay`: goes on when its input is closed. Without this it exits with code 0.
+//! - `--stay`: goes on for a minute when its input is closed. Without this it exits with code 0.
 //! - `--pictures`: takes pictures in a prompt.
 //! - `--child=<address>`: starts a process that connects to this address and stays until that is
 //!   closed.
@@ -96,6 +100,8 @@ struct Agent {
     /// The ids of the requests `authenticate` that wait, and that of the question of one.
     signing_in: Vec<Value>,
     asked: Option<String>,
+    /// The ids of the requests that it refuses late.
+    late: Vec<Value>,
     sessions: script::Sessions,
     /// The sessions it was told to cancel, to close or to open, or not to.
     told: Vec<String>,
@@ -296,10 +302,26 @@ impl Agent {
                     .map(|it| it.parse().expect("a number"));
                 self.sessions.list(id, params, &how, size.unwrap_or(100));
             }
-            Some("session/load") if !self.told("--resume") => self.sessions.open_kept(id, params),
+            Some("session/load") if !self.told("--resume") => {
+                for late in self.late.drain(..) {
+                    refuse(&late, -32603, "it is late");
+                }
+                self.sessions.open_kept(id, params);
+            }
             Some("session/resume") if self.told("--resume") => self.sessions.open_kept(id, params),
             Some("session/delete" | "session/set_title") if self.told("--keeps") => {
                 refuse(id, -32603, "it is kept");
+            }
+            Some("session/delete" | "session/set_title") if self.told("--change=never") => {}
+            Some("session/delete" | "session/set_title") if self.told("--change=late") => {
+                self.late.push(id.clone());
+            }
+            #[cfg(unix)]
+            Some("session/delete" | "session/set_title") if self.told("--change=close") => {
+                go_on_silent("cat > /dev/null", "");
+            }
+            Some("session/delete" | "session/set_title") if self.told("--change=crash") => {
+                process::exit(3);
             }
             Some("session/delete") => self.sessions.delete(id, params),
             Some("session/set_title") => self.sessions.rename(id, params),
@@ -376,7 +398,12 @@ impl Agent {
         if self.told("--resume") {
             can["resume"] = json!({});
         }
-        for (told, name) in [("--no-close", "close"), ("--no-list", "list")] {
+        let without = [
+            ("--no-close", "close"),
+            ("--no-list", "list"),
+            ("--no-rename", "title"),
+        ];
+        for (told, name) in without {
             if self.told(told) {
                 can[name] = Value::Null;
             }
@@ -428,10 +455,10 @@ fn go_on_silent(_script: &str, _argument: &str) -> ! {
     panic!("not done on this system");
 }
 
+/// Longer than any test waits, and not for ever: one that fails ends nothing.
 fn stay() -> ! {
-    loop {
-        thread::sleep(Duration::from_secs(60));
-    }
+    thread::sleep(Duration::from_secs(60));
+    process::exit(0);
 }
 
 fn main() {
@@ -442,6 +469,7 @@ fn main() {
         waiting: Vec::new(),
         signing_in: Vec::new(),
         asked: None,
+        late: Vec::new(),
         sessions: script::Sessions::default(),
         told: Vec::new(),
     };

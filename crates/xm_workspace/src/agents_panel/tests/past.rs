@@ -4,11 +4,13 @@ use serde_json::{Value, json};
 
 use super::super::past::{notes, nothing_in_words, when};
 use super::*;
-use crate::agent_chat::{Aim, is_open_elsewhere};
+use crate::agent_chat::Aim;
 use crate::agents::tests::key;
 
 const LINK: &str = "agent-past-acme-fake";
 const LATE: Duration = Duration::from_secs(10);
+
+mod changed;
 
 fn work_of(name: &str) -> PathBuf {
     let folder = format!("xmide-agents-{name}-{}/work", std::process::id());
@@ -520,16 +522,17 @@ fn one_that_is_open_in_another_window_is_not_opened(cx: &mut TestAppContext) {
         // Also before its agent is asked to.
         let is_open = room.cx.update(|_, cx| {
             chat.update(cx, |it, cx| it.open_past(0, cx));
-            let its = room.panel.read(cx).chat.clone();
-            let its = (its.entity_id(), its.read(cx).chat().unwrap());
-            is_open_elsewhere(its.0, &its.1.agent, &its.1.past_rows()[0].past, cx)
+            let panel_chat = room.panel.read(cx).chat.clone();
+            let its = (panel_chat.entity_id(), panel_chat.read(cx).chat().unwrap());
+            let past = &its.1.past_rows()[0].past;
+            panel_chat.read(cx).in_use(its.0, past, cx).is_some()
         });
         assert_eq!(is_open, id == "fake");
         is(&chat, &|it| it.state() == ChatState::Ready, &mut room);
         let word = room.panel.read_with(room.cx, |it, cx| {
             let chat = it.chat.read(cx).chat().unwrap();
             let now = (jiff::Timestamp::now(), jiff::tz::TimeZone::UTC);
-            it.past_state(&chat.agent, &chat.past_rows()[0], &now, cx)[0].clone()
+            it.past_state(&chat.past_rows()[0].past, &now, cx).word
         });
         assert_eq!(word, if id == "fake" { "Open" } else { "2 Jan 2020" });
         room.click("agent-past-0");
@@ -542,6 +545,10 @@ fn one_that_is_open_in_another_window_is_not_opened(cx: &mut TestAppContext) {
     room.until_past(1);
     for chat in elsewhere {
         chat.update(room.cx, AgentChat::leave);
+        // Its agent may write in it until it has ended.
+        wait_until(&room.workspace, "its end", room.cx, &|cx| {
+            chat.read_with(cx, |it, _| !it.has_leaving())
+        });
     }
     room.click("agent-past-0");
     room.until(ChatState::Ready);

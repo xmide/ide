@@ -246,7 +246,7 @@ fn a_session_is_deleted_as_the_agent_says_and_not_one_that_is_open() {
     let a = owner.past(0);
     assert!(owner.sessions.delete_past(&a));
     owner.until(|it| it.past().work(&a) != Some(&PastWork::Deleting));
-    let Some(PastWork::Failed(Failure::Refused(error))) = owner.work(&a) else {
+    let Some(PastWork::NotDeleted(Failure::Refused(error))) = owner.work(&a) else {
         panic!("it was refused");
     };
     assert_eq!(error.message, "it is kept");

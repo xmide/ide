@@ -88,6 +88,7 @@ pub(crate) async fn ask_to_run(
         let words = Words {
             title: title.into(),
             folder: Some(command),
+            is_for_good: false,
             text: format!("{text}{}", if is_turned { turned } else { "" }).into(),
         };
         let (kind, buttons) = (QuestionKind::YesOrNo, ["Don't Run", "Run It"]);

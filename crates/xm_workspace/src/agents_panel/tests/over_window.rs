@@ -1680,6 +1680,7 @@ fn who_answered_goes_on_with_their_work(cx: &mut TestAppContext) {
     let words = crate::ssh_question::Words {
         title: "xmide".into(),
         folder: None,
+        is_for_good: false,
         text: "?".into(),
     };
     let (kind, by) = (QuestionKind::YesOrNo, crate::ssh_question::AskedBy::Xmide);

@@ -9,15 +9,28 @@
 //! process, and goes with its chat.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
 use gpui::{App, Context, EntityId, Global, SharedString, WeakEntity};
-use xm_agents::{Change, PastAbilities, PastSession, PastSessions, Session, SessionKey};
+use xm_agents::{
+    Change, Failure, PastAbilities, PastSession, PastSessions, PastWork, Session, SessionKey,
+};
+use xm_ssh::QuestionKind;
 
 use super::children::NAME_LENGTH;
 use super::{AgentChat, Chat, LATE, Name, Problem, Running};
 use crate::agent_messages::words;
 use crate::agent_terminal::tell;
-use crate::{AgentKey, NotificationLevel, Workspace};
+use crate::agents::shown_name;
+use crate::shown_folder::ShownFolder;
+use crate::ssh_question::{AskedBy, Words, ask_in};
+use crate::{NotificationLevel, Workspace};
+
+/// The word for what an agent was asked, if it ended before it answered.
+const UNKNOWN: &str = "Not known";
+/// As much as is read of a name, in letters: the question cuts it, and has it whole beside the
+/// pointer.
+const NAME_IN_QUESTION: usize = 1000;
 
 /// What the agent of a chat is asked for once it is ready.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,27 +55,19 @@ struct AllChats(Vec<WeakEntity<AgentChat>>);
 
 impl Global for AllChats {}
 
-/// Whether one that `agent` keeps is open in a chat that is not `own`. Only the same agent is
-/// asked: what another calls so is something else.
-pub(crate) fn is_open_elsewhere(
-    own: EntityId,
-    agent: &AgentKey,
-    past: &PastSession,
-    cx: &App,
-) -> bool {
-    let all = cx.try_global::<AllChats>().map_or(&[][..], |it| &it.0);
-    let others = all.iter().filter(|it| it.entity_id() != own);
-    others.filter_map(WeakEntity::upgrade).any(|it| {
-        let chat = it.read(cx).chat().filter(|it| it.agent == *agent);
-        // Also while the folder is looked at, before the agent is asked to open it.
-        let is_next = chat.is_some_and(|it| matches!(&it.aim, Aim::Open(its) if its.is(past)));
-        let running = chat.and_then(|it| it.running.as_ref());
-        running.is_some_and(|it| {
-            let is_next = is_next && it.key.is_none();
-            !it.has_exited && (is_next || it.sessions.opened(past).is_some())
-        })
-    })
-}
+/// Why one that an agent keeps cannot be opened, renamed or deleted now: in a word, for its row, and
+/// whole.
+type InUse = [&'static str; 2];
+
+const OPEN: InUse = [
+    "Open",
+    "It is open in another window: go on there, or leave it there first.",
+];
+const ENDING: InUse = [
+    "Closing",
+    "The agent that had it open is still ending. It can be used in a moment.",
+];
+const CHANGING: InUse = ["Busy", "It is renamed or deleted in another window."];
 
 /// The title in one line: it is often what the user wrote first. Empty if there is none.
 pub(crate) fn title_of(past: &PastSession, most: usize) -> SharedString {
@@ -93,8 +98,18 @@ fn rows_of(found: &[PastSession]) -> Vec<PastRow> {
 }
 
 impl Running {
+    /// What this agent does with one that it keeps, or still may.
+    fn uses(&self, past: &PastSession) -> Option<InUse> {
+        let work = self.sessions.past().work(past);
+        match work.is_some_and(PastWork::is_going) {
+            _ if self.has_exited => None,
+            _ if self.sessions.holds(past) => Some(OPEN),
+            is_changing => is_changing.then_some(CHANGING),
+        }
+    }
+
     /// Asks the agent for what the chat is for. Gives back its session, if there is one now.
-    pub(super) fn ask_for(&mut self, aim: &Aim, folder: &std::path::Path) -> Option<SessionKey> {
+    pub(super) fn ask_for(&mut self, aim: &Aim, folder: &Path) -> Option<SessionKey> {
         let tools = Workspace::agent_tool_sets();
         match aim {
             Aim::New => Some(self.sessions.create_with_tools(folder, tools)),
@@ -152,6 +167,62 @@ impl Chat {
         Some(self.failed(failure, "list its past chats"))
     }
 
+    /// What is done about one, or was not, in a word and whole; and whether that went wrong.
+    pub fn past_work(&self, past: &PastSession) -> Option<(&'static str, Problem, bool)> {
+        let name = shown_name(&self.name);
+        let asked = |what| Problem::from(format!("{name} was asked to {what} it."));
+        let (word, failure, what) = match self.past()?.work(past)? {
+            PastWork::Deleting => return Some(("Deleting\u{2026}", asked("delete"), false)),
+            PastWork::Renaming => return Some(("Renaming\u{2026}", asked("rename"), false)),
+            PastWork::NotDeleted(failure) => ("Not deleted", failure, "delete this chat"),
+            PastWork::NotRenamed(failure) => ("Not renamed", failure, "rename this chat"),
+        };
+        if is_unknown(failure) {
+            let text = format!("{name} ended before it said whether it did: nobody knows.");
+            return Some((UNKNOWN, text.into(), true));
+        }
+        Some((word, self.failed(failure, what), true))
+    }
+
+    /// That nobody knows whether one was deleted or renamed: the agent ended before it said it, or
+    /// it `is_left` before that.
+    pub(super) fn unanswered(&self, is_left: bool) -> Option<String> {
+        let past = self.past()?;
+        let works = self.past_rows.iter().filter_map(|it| past.work(&it.past));
+        let what = works.filter_map(|it| match it {
+            PastWork::Deleting => is_left.then_some("deleted"),
+            PastWork::Renaming => is_left.then_some("renamed"),
+            PastWork::NotDeleted(why) => is_unknown(why).then_some("deleted"),
+            PastWork::NotRenamed(why) => is_unknown(why).then_some("renamed"),
+        });
+        // The first in the alphabet is what cannot be undone.
+        let (what, name) = (what.min()?, shown_name(&self.name));
+        Some(format!(
+            "{name} did not say whether it {what} the chat that you asked it to: see its past chats."
+        ))
+    }
+
+    /// Those that the agent was asked to delete or rename, and has not answered, once the list is
+    /// not there to say what became of it: another was opened.
+    pub(super) fn asked_before(&self) -> Vec<PastSession> {
+        let past = self.past().filter(|_| !self.is_listing());
+        let all = past.into_iter().flat_map(PastSessions::found);
+        let is_going = |it: &&PastSession| past?.work(it).map(PastWork::is_going);
+        all.filter(|it| is_going(it) == Some(true))
+            .cloned()
+            .collect()
+    }
+
+    /// Why one of those is as it was, if the agent says so.
+    pub(super) fn refused(&self, past: &PastSession) -> Option<String> {
+        let (word, why, is_wrong) = self.past_work(past)?;
+        let said = why.said.map_or(String::new(), |it| {
+            format!(" It said: \u{201c}{it}\u{201d}")
+        });
+        // Of an agent that ended the chat says it.
+        (is_wrong && word != UNKNOWN).then(|| format!("Of your past chats: {}{said}", why.text))
+    }
+
     /// Whether what was said before is not shown, as the agent does not say it.
     pub fn lacks_history(&self) -> bool {
         self.session()
@@ -169,6 +240,35 @@ impl Chat {
     }
 }
 
+/// Whether the agent ended before it answered: it may have done it.
+fn is_unknown(failure: &Failure) -> bool {
+    matches!(failure, Failure::Disconnected | Failure::AgentEnded(_))
+}
+
+/// The question whether to delete one: its name is the agent's, and drawn apart.
+fn delete_in_words(chat: &Chat, at: usize, past: &PastSession, used: &str) -> Words {
+    let name = chat.past_rows[at].name.clone();
+    let agent = shown_name(&chat.name);
+    let nth = name
+        .nth
+        .map(|it| format!("It is #{it} of those that read so in the list. "));
+    let which =
+        ["It has no name. ", ""][usize::from(name.is_its)].to_owned() + &nth.unwrap_or_default();
+    let text = format!(
+        "{which}{used}\n\n{agent} is asked to delete it, with all that was said in it. This cannot be \
+         undone, and xmide keeps no copy."
+    );
+    let title = title_of(past, NAME_IN_QUESTION);
+    Words {
+        title: "Delete this past chat?".into(),
+        is_for_good: true,
+        folder: name
+            .is_its
+            .then(|| ShownFolder::new(Path::new::<str>(title.as_ref()))),
+        text: text.into(),
+    }
+}
+
 impl AgentChat {
     /// Has the other chats know that this one is there.
     pub(super) fn join_all(cx: &mut Context<Self>) {
@@ -178,30 +278,149 @@ impl AgentChat {
         all.push(this);
     }
 
-    /// Opens the chat of before at this place in the list, in the place of that. One that is open in
-    /// another window is not: two would write in it. By its place, so that none comes here that
-    /// another agent listed.
+    /// What another chat does with one that the agent of this keeps, if something: two would write
+    /// in it. Also one that was left, here too, until its agent has ended. Only the same agent is
+    /// asked: what another calls so is something else.
+    pub fn in_use(&self, own: EntityId, past: &PastSession, cx: &App) -> Option<InUse> {
+        let agent = &self.chat()?.agent;
+        let uses = |it: &Running| it.uses(past).filter(|_| it.agent == *agent);
+        let is_ending = |it: &Self| it.leaving.iter().any(|it| uses(it).is_some());
+        if is_ending(self) {
+            return Some(ENDING);
+        }
+        let all = cx.try_global::<AllChats>().map_or(&[][..], |it| &it.0);
+        let others = all.iter().filter(|it| it.entity_id() != own);
+        others.filter_map(WeakEntity::upgrade).find_map(|it| {
+            let it = it.read(cx);
+            let running = it.chat().and_then(|it| it.running.as_ref());
+            // Also while the folder is looked at, before the agent is asked to open it.
+            let is_next = it.chat().is_some_and(|it| {
+                matches!(&it.aim, Aim::Open(its) if its.is(past)) && it.agent == *agent
+            });
+            let is_next = is_next && running.is_some_and(|it| it.key.is_none() && !it.has_exited);
+            let used = is_next.then_some(OPEN).or_else(|| running.and_then(uses));
+            used.or_else(|| is_ending(it).then_some(ENDING))
+        })
+    }
+
+    /// The one at this place in the list, if the agent can do `what` and nothing else is done with
+    /// it: that is said. By its place, so that none comes here that another agent listed.
+    fn free_past(
+        &self,
+        at: usize,
+        what: &str,
+        can: impl Fn(PastAbilities) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Option<PastSession> {
+        let chat = self.chat().filter(|it| it.is_listing())?;
+        let past = chat.past_rows.get(at)?.past.clone();
+        let work = chat.past()?.work(&past);
+        let why = if !can(chat.past_abilities()?) {
+            format!("{} cannot {what} its past chats.", shown_name(&chat.name))
+        } else if work.is_some_and(PastWork::is_going) {
+            // Its row says so.
+            return None;
+        } else {
+            match self.in_use(cx.entity_id(), &past, cx) {
+                Some([_, why]) => why.into(),
+                None => return Some(past),
+            }
+        };
+        tell(NotificationLevel::Info, why, cx);
+        None
+    }
+
+    /// Opens the chat of before at this place in the list, in the place of that.
     pub fn open_past(&mut self, at: usize, cx: &mut Context<Self>) {
-        let own = cx.entity_id();
-        let Some(chat) = &self.chat else {
-            return;
-        };
-        let Some(past) = chat.past_rows.get(at).map(|it| it.past.clone()) else {
-            return;
-        };
-        if !chat.past_abilities().is_some_and(|it| it.load || it.resume) {
+        if let Some(past) = self.free_past(at, "open", |it| it.load || it.resume, cx) {
+            self.go_on(Aim::Open(past), cx);
+        }
+    }
+
+    /// Whether the one at this place can be renamed now. It is said if not.
+    pub fn can_rename_past(&self, at: usize, cx: &mut Context<Self>) -> bool {
+        self.free_past(at, "rename", |it| it.rename, cx).is_some()
+    }
+
+    /// Asks the agent to call the one at this place so. What it makes of that is in the list then.
+    pub fn rename_past(&mut self, at: usize, name: &str, cx: &mut Context<Self>) {
+        let past = self.free_past(at, "rename", |it| it.rename, cx);
+        let running = self.chat.as_mut().and_then(|it| it.running.as_mut());
+        if let Some((past, running)) = past.zip(running) {
+            running.sessions.rename_past(&past, name);
+            cx.notify();
+        }
+    }
+
+    /// Asks the user, and then the agent, to delete the one that is at this place now, wherever it
+    /// is by then. `used` says when it was used.
+    pub fn ask_to_delete_past(&mut self, at: usize, used: &str, cx: &mut Context<Self>) {
+        // Asked once, however many times the button is pressed.
+        if self.is_past_asked {
             return;
         }
-        if is_open_elsewhere(own, &chat.agent, &past, cx) {
-            let text = "This chat is open in another window: go on there, or leave it there first.";
+        let past = self.free_past(at, "delete", |it| it.delete, cx);
+        let Some((past, chat)) = past.zip(self.chat()) else {
+            return;
+        };
+        let (number, words) = (chat.number, delete_in_words(chat, at, &past, used));
+        let workspace = self.workspace.clone();
+        self.is_past_asked = true;
+        cx.spawn(async move |this, cx| {
+            let answered = cx.update(|cx| {
+                let (kind, buttons) = (QuestionKind::YesOrNo, ["Keep It", "Delete It"]);
+                let workspace = workspace.upgrade()?;
+                Some(ask_in(&workspace, words, kind, buttons, AskedBy::Xmide, cx))
+            });
+            let answer = match answered {
+                Ok(Some(answered)) => answered.recv().await.ok().flatten(),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.is_past_asked = false;
+                if answer.as_deref() == Some("yes") {
+                    this.delete_past(number, &past, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The user said yes, maybe long after they were asked: to the one with the name they read.
+    fn delete_past(&mut self, number: u64, past: &PastSession, cx: &mut Context<Self>) {
+        let chat = self.chat().filter(|it| it.number == number);
+        let is_going = |it: &Chat| it.past()?.work(past).map(PastWork::is_going);
+        let chat = chat.filter(|it| it.is_listing() && is_going(it) != Some(true));
+        let is_it = |it: &PastRow| it.past.is(past) && it.past.title() == past.title();
+        let Some(at) = chat.and_then(|it| it.past_rows.iter().position(is_it)) else {
+            let text = "The chat was not deleted: it was renamed since you were asked, or is not \
+                        in the list any more.";
             return tell(NotificationLevel::Info, text.into(), cx);
+        };
+        let past = self.free_past(at, "delete", |it| it.delete, cx);
+        let running = self.chat.as_mut().and_then(|it| it.running.as_mut());
+        if let Some((past, running)) = past.zip(running) {
+            running.sessions.delete_past(&past);
+            cx.notify();
         }
-        self.go_on(Aim::Open(past), cx);
     }
 
     /// Asks for more of the list, or for it again if it did not come.
     pub fn list_more(&mut self, cx: &mut Context<Self>) {
         self.go_on(Aim::Past, cx);
+    }
+
+    /// As after a yes for the one at this place.
+    #[cfg(test)]
+    pub fn pretend_yes(&mut self, at: usize, cx: &mut Context<Self>) {
+        let chat = self.chat().unwrap();
+        let (number, past) = (chat.number, chat.past_rows[at].past.clone());
+        self.delete_past(number, &past, cx);
+    }
+
+    #[cfg(test)]
+    pub fn has_leaving(&self) -> bool {
+        !self.leaving.is_empty()
     }
 
     #[cfg(test)]

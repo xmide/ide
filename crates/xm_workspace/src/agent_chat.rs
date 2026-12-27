@@ -45,7 +45,7 @@ mod past;
 
 pub(crate) use account::Login;
 pub(crate) use children::{DESCRIPTION_LENGTH, Heading, Name, Subagent};
-pub(crate) use past::{Aim, PastRow, is_open_elsewhere, title_of};
+pub(crate) use past::{Aim, PastRow, title_of};
 
 /// How long what the agent says is taken in before others have their turn on this thread.
 const TURN: Duration = Duration::from_millis(5);
@@ -110,6 +110,7 @@ impl From<String> for Problem {
 struct Running {
     /// That of its chat.
     number: u64,
+    agent: AgentKey,
     sessions: Sessions,
     /// What was started.
     spec: AgentSpec,
@@ -203,6 +204,8 @@ pub(crate) struct AgentChat {
     pub(crate) is_message_asked: bool,
     /// Whether the user is asked whether to sign out.
     is_asked_out: bool,
+    /// Whether the user is asked whether to delete a chat of before.
+    is_past_asked: bool,
     /// Why there is no chat, if the user should know.
     pub notice: Option<String>,
     /// The version of the index of the project that this window told of last.
@@ -318,15 +321,20 @@ impl Chat {
             return Some(late.into());
         }
         let session = self.session()?;
+        // The list is gone, and what was asked of it is said nowhere else.
+        let unanswered = self.unanswered(false).map(|it| format!(" {it}"));
+        let unanswered = unanswered.unwrap_or_default();
         if let Some(failure) = session.failure() {
             let what = match self.is_of_before() {
                 true => "open this chat",
                 false => "start a session",
             };
-            return Some(self.failed(failure, what));
+            let mut problem = self.failed(failure, what);
+            problem.text += &unanswered;
+            return Some(problem);
         }
         if session.state() == SessionState::Ended {
-            return Some(format!("{} has ended.", self.name).into());
+            return Some(format!("{} has ended.{unanswered}", self.name).into());
         }
         if self.is_full() {
             let full = match self.is_of_before() {
@@ -505,6 +513,7 @@ impl AgentChat {
             unsent: None,
             is_message_asked: false,
             is_asked_out: false,
+            is_past_asked: false,
             notice: None,
             files_version: 0,
         }
@@ -635,6 +644,7 @@ impl AgentChat {
         let number = chat.number;
         chat.running = Some(Running {
             number,
+            agent: chat.agent.clone(),
             key: None,
             sessions,
             spec,
@@ -658,6 +668,7 @@ impl AgentChat {
     /// after it.
     fn hear(&mut self, number: u64, first: News, news: &Receiver<News>, cx: &mut Context<Self>) {
         let mut chat = self.chat.as_mut().filter(|it| it.number == number);
+        let asked = chat.as_ref().map_or(Vec::new(), |it| it.asked_before());
         let running = match &mut chat {
             Some(chat) => chat.running.as_mut(),
             None => self.leaving.iter_mut().find(|it| it.number == number),
@@ -699,6 +710,9 @@ impl AgentChat {
                 if chat.take_changes(&changes) || !printed.is_empty() {
                     cx.notify();
                 }
+                for it in asked.iter().filter_map(|it| chat.refused(it)) {
+                    crate::agent_terminal::tell(crate::NotificationLevel::Warning, it, cx);
+                }
                 if let Some(said) = said {
                     self.keep_signed_in(said, cx);
                 }
@@ -714,7 +728,11 @@ impl AgentChat {
                     self.make_session(number, cx);
                 }
             }
-            None => self.leaving.retain(|it| !it.has_exited),
+            None => {
+                self.leaving.retain(|it| !it.has_exited);
+                // What it had open can be used now.
+                cx.notify();
+            }
         }
     }
 
@@ -884,7 +902,7 @@ impl AgentChat {
 
     /// Leaves the chat. Its agent is told to end, and has a moment to.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
+        self.notice = self.chat().and_then(|it| it.unanswered(true));
         let running = self.chat.take().and_then(|it| it.running);
         if let Some(mut running) = running.filter(|it| !it.has_exited) {
             if let Some(key) = running.key {

@@ -106,6 +106,8 @@ pub(crate) struct Words {
     pub title: SharedString,
     /// The folder it is about, drawn apart: its name is not xmide's to choose.
     pub folder: Option<ShownFolder>,
+    /// What a yes does cannot be undone, so that it is not drawn as the answer that is expected.
+    pub is_for_good: bool,
     pub text: SharedString,
 }
 
@@ -177,6 +179,7 @@ pub fn ask_for_process(question: ProcessQuestion, cx: &mut App) -> Receiver<Opti
     let words = Words {
         title: question.title,
         folder: None,
+        is_for_good: false,
         text: question.text,
     };
     let by = AskedBy::Process {
@@ -319,6 +322,7 @@ impl Workspace {
             words: Words {
                 title: format!("Connecting to {}", question.machine).into(),
                 folder: None,
+                is_for_good: false,
                 text: question.text.into(),
             },
             kind: question.kind,
@@ -388,6 +392,7 @@ impl Workspace {
             words: Words {
                 title,
                 folder: None,
+                is_for_good: false,
                 text: WAITS.into(),
             },
             kind: QuestionKind::Nothing,
@@ -627,7 +632,7 @@ impl Workspace {
         let [no, yes] = asked.no_or_yes;
         let button = |name: &'static str, label: &'static str, main: bool, answer: Option<&str>| {
             let answer = answer.map(str::to_owned);
-            xm_theme::button(main, cx)
+            xm_theme::button(main && !asked.words.is_for_good, cx)
                 .id(name)
                 .debug_selector(|| name.into())
                 .hover(|this| this.opacity(0.85))

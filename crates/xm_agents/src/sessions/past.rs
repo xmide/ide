@@ -115,6 +115,12 @@ impl Sessions {
         self.key_of(&past.id)
     }
 
+    /// Whether it is open, or was and is over: until the agent ends it may still write in it.
+    pub fn holds(&self, past: &PastSession) -> bool {
+        let mut sessions = self.sessions.values();
+        sessions.any(|it| it.name() == Some(&past.id))
+    }
+
     /// Asks the agent to delete a session that it keeps. There may be no way back: who calls this
     /// has asked the user. Returns whether it was asked: only if it can, and not for one that is
     /// open, which is to be closed first, nor for a subagent of one. Of what is open in another
@@ -206,7 +212,11 @@ impl Sessions {
             },
             Err(error) => self.failed(error),
         };
-        self.past.works.insert(id, PastWork::Failed(failure));
+        let failed = match is_deleted {
+            true => PastWork::NotDeleted(failure),
+            false => PastWork::NotRenamed(failure),
+        };
+        self.past.works.insert(id, failed);
     }
 
     fn failed(&mut self, error: RequestError) -> Failure {

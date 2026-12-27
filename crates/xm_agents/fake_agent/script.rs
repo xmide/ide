@@ -174,9 +174,10 @@ impl Sessions {
         }
     }
 
-    /// Its titles have no spaces around them, and one that is empty is refused.
+    /// Its titles have no spaces around them and no full stop, and one that is empty is refused.
     pub fn rename(&mut self, id: &Value, params: &Value) {
         let title = params["title"].as_str().expect("a title").trim();
+        let title = title.trim_end_matches('.');
         let mut kept = self.kept.iter_mut();
         match kept.find(|it| it["sessionId"] == params["sessionId"]) {
             Some(_) if title.is_empty() => refuse(id, -32602, "it needs a name"),

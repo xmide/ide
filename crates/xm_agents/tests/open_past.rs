@@ -608,7 +608,7 @@ fn a_session_is_called_what_the_agent_says() {
     // One that the agent refuses stays as it was, and is there still.
     assert!(owner.sessions.rename_past(&a, " "));
     owner.sessions.take_changes();
-    owner.until(|it| matches!(it.past().work(&a), Some(PastWork::Failed(_))));
+    owner.until(|it| matches!(it.past().work(&a), Some(PastWork::NotRenamed(_))));
     assert_eq!(owner.sessions.take_changes(), [Change::Past].into());
     assert_eq!(titles(&owner), both("New"));
     // As is one that the agent does not have any more: only deleting it makes it go.
@@ -619,7 +619,7 @@ fn a_session_is_called_what_the_agent_says() {
     let failed = owner.sessions.past().work(&b);
     assert!(matches!(
         failed,
-        Some(PastWork::Failed(Failure::Refused(_)))
+        Some(PastWork::NotRenamed(Failure::Refused(_)))
     ));
     assert!(owner.sessions.past().found().len() == 1);
 

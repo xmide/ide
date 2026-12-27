@@ -8,6 +8,7 @@
 //! that it is never shown in the place of a name.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -55,8 +56,16 @@ pub struct PastSession {
 pub enum PastWork {
     Deleting,
     Renaming,
-    /// It was not deleted or renamed, or nobody knows: the agent ended before it answered.
-    Failed(Failure),
+    /// It was not, or nobody knows: the agent ended before it answered.
+    NotDeleted(Failure),
+    NotRenamed(Failure),
+}
+
+impl PastWork {
+    /// Whether the agent was asked, and has not answered.
+    pub fn is_going(&self) -> bool {
+        matches!(self, Self::Deleting | Self::Renaming)
+    }
 }
 
 /// The sessions of a folder that the agent keeps, as far as they were asked for.
@@ -100,6 +109,13 @@ impl PastSession {
 
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// Its own among those of its agent, for who draws the list.
+    pub fn number(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.id.hash(&mut hash);
+        hash.finish()
     }
 
     /// Whether it is the same session, whatever was said of it since.
@@ -153,14 +169,13 @@ impl PastSessions {
 
     /// Whether the agent was asked to change one and has not answered.
     pub(crate) fn is_changing(&self, id: &str) -> bool {
-        let work = self.works.get(id);
-        work.is_some_and(|it| !matches!(it, PastWork::Failed(_)))
+        self.works.get(id).is_some_and(PastWork::is_going)
     }
 
     /// Starts again, for a folder.
     pub(crate) fn start(&mut self, folder: &Path) {
         let mut works = std::mem::take(&mut self.works);
-        works.retain(|_, it| !matches!(it, PastWork::Failed(_)));
+        works.retain(|_, it| it.is_going());
         *self = Self {
             folder: Some(folder.to_owned()),
             works,

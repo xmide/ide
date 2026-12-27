@@ -267,6 +267,7 @@ impl AgentChat {
                 let words = Words {
                     title: format!("Sign out of {name}?").into(),
                     folder: None,
+                    is_for_good: false,
                     text: text.into(),
                 };
                 let (kind, buttons) = (QuestionKind::YesOrNo, ["Stay Signed In", "Sign Out"]);
