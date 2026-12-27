@@ -80,6 +80,8 @@ pub struct AgentsPanel {
     pub(crate) selectors: Selectors,
     /// The commands of the agent, or files, while one is written.
     pub(crate) commands: Commands,
+    /// Whether how full the context is, and the cost, are shown in a line.
+    pub(crate) is_usage_open: bool,
     /// The files that go with what is written.
     pub(crate) files: PromptFiles,
     /// When Enter came last to a question, or again since, until it is up or another key is down.
@@ -148,6 +150,7 @@ impl AgentsPanel {
             question_focus: cx.focus_handle(),
             selectors: Selectors::default(),
             commands: Commands::default(),
+            is_usage_open: false,
             files: PromptFiles::default(),
             enter_down: None,
             code_font: SharedString::default(),
@@ -551,10 +554,14 @@ impl AgentsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let share = match self.is_usage_in_the_way(window, cx) {
+            true => 0.2,
+            false => 0.3,
+        };
         let height = self.prompt.update(cx, |prompt, _| {
             // In a low window less, so that what is under it stays in view.
             let line_height = prompt.options().line_height;
-            let room = window.viewport_size().height * 0.3 / line_height;
+            let room = window.viewport_size().height * share / line_height;
             let most = (room as usize).clamp(1, MOST_LINES);
             let lines = prompt.rows_drawn(window).clamp(1, most);
             let height = line_height * lines as f32;
@@ -646,6 +653,16 @@ impl AgentsPanel {
             .one_line(said);
         let news = self.render_option_news(name, colors, window, cx);
         let [first, others] = self.render_options(name, colors, window, cx);
+        let (usage, usage_line) = match self.is_tight(window) {
+            true => (None, None),
+            false => self.render_usage(colors, window, cx),
+        };
+        // Not in the row of Send: the mode is there, which is to be read.
+        let others = (others.is_some() || usage.is_some()).then(|| {
+            let others = div().flex_1().min_w_0().children(others);
+            let row = div().flex().items_center().gap_2();
+            row.child(others).children(usage)
+        });
         let last = div()
             .flex()
             .items_center()
@@ -659,6 +676,7 @@ impl AgentsPanel {
             .children(self.render_files(height, colors, window, cx))
             .children(news)
             .children(others)
+            .children(usage_line)
             .child(last)
     }
 }

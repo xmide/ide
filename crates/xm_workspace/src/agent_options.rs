@@ -961,10 +961,24 @@ impl Workspace {
 
     /// Shows the Agents panel, with the list of the first of the options of the chat open.
     pub fn change_agent_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_agents_panel(
+            |it, window, cx| it.open_option(None, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Shows the Agents panel, where it is, and does something there.
+    pub(crate) fn in_agents_panel(
+        &mut self,
+        act: fn(&mut AgentsPanel, &mut Window, &mut Context<AgentsPanel>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dock = PanelDock::Secondary;
         self.select_secondary_panel(&AgentsPanel::ID.into(), cx);
-        let open = |it: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            it.change_agent_options(window, cx);
+        let open = move |it: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            it.in_agents_panel(act, window, cx);
         };
         if self.in_dock_window(dock, window, cx, open) {
             return;
@@ -977,7 +991,7 @@ impl Workspace {
                 if is_out && !it.focus_handle.contains_focused(window, cx) {
                     window.focus(&it.focus_handle(cx));
                 }
-                it.open_option(None, window, cx);
+                act(it, window, cx);
             });
         }
     }

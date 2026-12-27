@@ -1002,3 +1002,20 @@ fn children_write_to_each_other_and_their_pieces_do_not_mix() {
     // Nothing is put where it was not said.
     assert!(owner.lines(c).is_empty() && owner.lines(key).is_empty());
 }
+
+#[test]
+fn what_a_child_uses_is_not_said_of_its_parent() {
+    let (mut owner, key) = connect("usage", &[]);
+    let used = |used: u64| json!({"sessionUpdate": "usage_update", "used": used, "size": 100});
+    let script = told("b", stoppable()) + &format!("in fake-1 {}\n", used(10));
+    owner.run(key, &script);
+    let child = owner.children(key)[0];
+    owner.sessions.take_changes();
+    let context = |owner: &Owner, key| owner.sessions.get(key).unwrap().usage().context;
+    owner.run(key, &format!("in b {}", used(90)));
+    let changes = owner.sessions.take_changes();
+    assert_eq!(context(&owner, key), Some((10, 100)));
+    assert_eq!(context(&owner, child), None);
+    // Nor is it drawn again for that.
+    assert!(!changes.contains(&Change::Session(child)), "{changes:?}");
+}

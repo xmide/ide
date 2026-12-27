@@ -222,6 +222,8 @@ impl Workspace {
         let root = on::<ChangeAgentOptions>(root, self.has_agent_options(cx), options, cx);
         let subagents: Act = |it, w, cx| it.show_subagents(w, cx);
         let root = on::<ShowSubagents>(root, self.has_subagents(cx), subagents, cx);
+        let usage: Act = |it, w, cx| it.show_agent_usage(w, cx);
+        let root = on::<ShowAgentUsage>(root, self.has_agent_usage(cx), usage, cx);
 
         // Breakpoints, which are on a line of a text: not while the keyboard is in the old
         // version of a comparison, whose cursor is on another.

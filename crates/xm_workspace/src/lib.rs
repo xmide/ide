@@ -50,6 +50,7 @@ mod agent_tool_parts;
 mod agent_tools;
 mod agent_trust;
 mod agent_unsaved;
+mod agent_usage;
 mod agents;
 mod agents_panel;
 mod agents_tab;
@@ -446,6 +447,8 @@ actions!(
         ChangeAgentOptions,
         /// Lists the subagents of the chat, to read what one does.
         ShowSubagents,
+        /// How full the context of the chat is, and what it cost.
+        ShowAgentUsage,
         ToggleBottomDock,
         NewTerminal,
         ToggleCommandPalette,
@@ -616,6 +619,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_subagents",
         "Agents: Show the Subagents",
         ShowSubagents,
+    )?;
+    registry.register(
+        "workspace.show_agent_usage",
+        "Agents: Show the Context and the Cost of the Chat",
+        ShowAgentUsage,
     )?;
     registry.register(
         "workspace.toggle_bottom_dock",

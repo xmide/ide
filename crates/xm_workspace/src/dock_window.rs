@@ -29,8 +29,8 @@ use crate::window_frame::frame_background;
 use crate::{
     AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles,
     HideBottomPanel, Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer, RefreshTests,
-    RenameEntry, ReplaceInFiles, RunTestsWithCoverage, ShowAgents, ShowBottomPanel, ShowSubagents,
-    StartDebugging, StartDebuggingWith, StopWatchingTests, ToggleCommandPalette,
+    RenameEntry, ReplaceInFiles, RunTestsWithCoverage, ShowAgentUsage, ShowAgents, ShowBottomPanel,
+    ShowSubagents, StartDebugging, StartDebuggingWith, StopWatchingTests, ToggleCommandPalette,
     ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
 };
 
@@ -199,6 +199,9 @@ impl Render for DockWindow {
             }
             PanelDock::Secondary => {
                 let root = on::<ShowAgents>(root, &workspace, |it, w, cx| it.show_agents(w, cx));
+                let root = on::<ShowAgentUsage>(root, &workspace, |it, w, cx| {
+                    it.show_agent_usage(w, cx);
+                });
                 let root = on::<ChangeAgentOptions>(root, &workspace, |it, w, cx| {
                     it.change_agent_options(w, cx);
                 });

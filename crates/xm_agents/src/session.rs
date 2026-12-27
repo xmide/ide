@@ -16,6 +16,7 @@ use crate::options::Options;
 use crate::served::Served;
 use crate::sessions::{Change, SessionKey};
 use crate::tool_call::{ToolCall, ToolCallUpdate};
+use crate::usage::Usage;
 
 /// A session of an agent.
 pub struct Session {
@@ -34,6 +35,7 @@ pub struct Session {
     pub(crate) elicitations: Vec<Elicitation>,
     pub(crate) options: Options,
     pub(crate) commands: AgentCommands,
+    pub(crate) usage: Usage,
     /// What xmide lends to it.
     pub(crate) served: Served,
     pub(crate) over: Option<Over>,
@@ -225,6 +227,7 @@ impl Session {
             elicitations: Vec::new(),
             options: Options::default(),
             commands: AgentCommands::default(),
+            usage: Usage::default(),
             served: Served::default(),
             over: None,
         }
@@ -254,6 +257,12 @@ impl Session {
     /// prompts.
     pub fn commands(&self) -> &AgentCommands {
         &self.commands
+    }
+
+    /// How full its context is and what it cost, as far as the agent says. Nothing is known of that
+    /// of a child.
+    pub fn usage(&self) -> &Usage {
+        &self.usage
     }
 
     /// How it is going, without its children. One that is a child takes no prompt, and is
@@ -320,6 +329,13 @@ impl Session {
     pub(crate) fn apply(&mut self, key: SessionKey, mut update: Value) -> Vec<Change> {
         if self.options.hear(&mut update) || self.commands.hear(&mut update) {
             return vec![Change::Session(key)];
+        }
+        // It comes often, and mostly beside something else.
+        if let Some(is_other) = self.usage.hear(&update) {
+            return is_other
+                .then_some(Change::Session(key))
+                .into_iter()
+                .collect();
         }
         let was_full = self.conversation.is_full();
         let of_asked = self.said_of_asked(&update);
@@ -480,5 +496,15 @@ mod tests {
         assert!(session.take_permission(id).is_some());
         assert!(session.take_permission(id).is_none());
         assert!(session.conversation.hold(9000));
+    }
+
+    #[test]
+    fn the_same_use_again_is_not_drawn_again() {
+        let mut session = Session::new(Path::new("/project"));
+        let key = SessionKey::default();
+        let used = |used: u64| serde_json::json!({"sessionUpdate": "usage_update", "used": used, "size": 100});
+        assert_eq!(session.apply(key, used(1)), [Change::Session(key)]);
+        assert_eq!(session.apply(key, used(1)), []);
+        assert_eq!(session.apply(key, used(2)), [Change::Session(key)]);
     }
 }

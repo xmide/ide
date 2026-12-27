@@ -29,7 +29,7 @@ use xm_agents::{
     AUTH_REQUIRED, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Content, Elicitation,
     ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, OptionId, Options,
     Permission, PermissionId, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall,
-    ToolContent,
+    ToolContent, Usage,
 };
 use xm_markdown::harmless;
 
@@ -228,6 +228,11 @@ impl Chat {
     /// What the agent does for a prompt that starts with `/`, while there is a session.
     pub fn commands(&self) -> Option<&AgentCommands> {
         self.going().map(Session::commands)
+    }
+
+    /// How full the context of the session is and what it cost, while there is one.
+    pub fn usage(&self) -> Option<&Usage> {
+        self.going().map(Session::usage)
     }
 
     /// The session, if what the agent asks in it can be answered.

@@ -840,8 +840,10 @@ impl Sessions {
         if is_between && !self.follows_children {
             return None;
         }
-        // Nobody prompts a child, so its commands are not offered, nor kept.
-        if room.is_some() && kind == Some("available_commands_update") {
+        // Nobody prompts a child, so its commands are not offered, nor kept. What it uses is not
+        // shown, and is not of its parent.
+        let of_prompted = matches!(kind, Some("available_commands_update" | "usage_update"));
+        if room.is_some() && of_prompted {
             return None;
         }
         let is_option = matches!(kind, Some("config_option_update" | "current_mode_update"));

@@ -14,6 +14,7 @@
 //! - `child`: one that the agent made under another, for a subagent.
 //! - `options`: what can be chosen in one, as its model and its mode.
 //! - `commands`: what it does for a prompt that starts with `/`.
+//! - `usage`: how full its context is, and what it cost.
 //! - `elicitation`: what an agent asks the user beside that: to open a page, or to fill in a form.
 //! - `form`: the fields of a form, and whether what is written in them is right.
 //! - `conversation`: what was said and done in one, in order.
@@ -51,6 +52,7 @@ mod session;
 mod sessions;
 mod tool_call;
 mod tools;
+mod usage;
 
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
 pub use auth::{AUTH_REQUIRED, Auth, AuthWork, SignedIn};
@@ -82,5 +84,6 @@ pub use tool_call::{
     ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation, ToolStatus,
 };
 pub use tools::{Tool, ToolRequest, ToolRequestId, ToolSet};
+pub use usage::{Cost, Usage};
 pub use xm_process::rpc::{RequestError, RequestId, ResponseError};
 pub use xm_process::{Exit, STOP_TIMEOUT, SearchPath, StartError, UserShell};
