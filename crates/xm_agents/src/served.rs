@@ -1,6 +1,8 @@
 //! The tools of one session: which sets it was given, and what the agent asked of them and was
 //! not answered yet.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 use xm_process::rpc::{RequestId, ResponseError};
 
@@ -34,6 +36,8 @@ struct Waiting {
     server: String,
     /// The agent's name for the request.
     request: String,
+    /// The session that asks.
+    session: SessionKey,
     /// What is asked, until whoever does it has taken it.
     asked: Option<ToolRequest>,
 }
@@ -63,11 +67,17 @@ impl Served {
         self.servers.iter().any(|it| it.id == server)
     }
 
-    /// The agent asks something of one of the servers of the session `key`, in `message`. The
-    /// answer, or `None` if a tool is used first: the request is then `id`.
+    /// Whether an answer is owed to this session.
+    pub fn is_waited_for_by(&self, session: SessionKey) -> bool {
+        self.waiting.iter().any(|it| it.session == session)
+    }
+
+    /// The agent asks something of one of the servers of the session `lent_to`, in `message`. The
+    /// answer, or `None` if a tool is used first: the request is then `id`. No tool is used if it
+    /// is not known which session asks, and in which folder: the `asker`.
     pub fn ask(
         &mut self,
-        key: SessionKey,
+        (lent_to, asker): (SessionKey, Option<(SessionKey, PathBuf)>),
         id: ToolRequestId,
         message: &RequestId,
         envelope: Envelope,
@@ -84,6 +94,11 @@ impl Served {
             Reply::Now(outcome) => return Some(Ok(binding::carry(outcome))),
             Reply::Use { tool, arguments } => (tool, arguments),
         };
+        let Some((session, folder)) = asker else {
+            return Some(Err(binding::wrong(
+                "sessionId is missing: the session has others under it, and any of them can ask",
+            )));
+        };
         if self.waiting.len() >= MAX_WAITING {
             return Some(Err(binding::overloaded()));
         }
@@ -92,9 +107,12 @@ impl Served {
             message: message.clone(),
             server: envelope.server,
             request: envelope.request,
+            session,
             asked: Some(ToolRequest {
                 id,
-                session: key,
+                session,
+                folder,
+                lent_to,
                 set: server.set.name.clone(),
                 tool,
                 arguments,

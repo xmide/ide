@@ -88,7 +88,7 @@ fn color_of(it: &Subagent, colors: &ThemeColors) -> gpui::Hsla {
 pub(super) fn in_words(chat: &Chat) -> [Option<String>; 3] {
     let rows = chat.subagents();
     let count = |kind| rows.iter().filter(|it| it.kind == kind).count();
-    let all = match rows.len() {
+    let all = match rows.len() + chat.subagents_let_go() {
         count if chat.leaves_out_subagents() => format!("More than {count} subagents"),
         1 => "1 subagent".into(),
         count => format!("{count} subagents"),
@@ -426,8 +426,15 @@ impl AgentsPanel {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let count = self.rows(cx).len();
-        let left_out = self.chat.read(cx).chat();
-        let left_out = left_out.is_some_and(Chat::leaves_out_subagents);
+        let chat = self.chat.read(cx).chat();
+        let left_out = chat.is_some_and(Chat::leaves_out_subagents);
+        let let_go = match chat.map_or(0, Chat::subagents_let_go) {
+            0 => None,
+            1 => Some("1 older one, with nothing left to do, is not kept".to_owned()),
+            many => Some(format!(
+                "{many} older ones, with nothing left to do, are not kept"
+            )),
+        };
         let height = (ROW_HEIGHT * count as f32)
             .min(LIST_HEIGHT)
             .min(window.viewport_size().height * 0.5);
@@ -453,6 +460,11 @@ impl AgentsPanel {
             .p(xm_theme::POPUP_PADDING)
             .text_size(SMALL_SIZE)
             .child(rows.track_scroll(list.scroll.clone()).h(height))
+            .children(let_go.map(|text| {
+                let note = div().debug_selector(|| "agent-subagents-let-go".into());
+                let note = note.px(px(10.0)).text_color(colors.text_muted);
+                note.child(text)
+            }))
             .children(left_out.then(|| {
                 let note = div().debug_selector(|| "agent-subagents-left-out".into());
                 let note = note.px(px(10.0)).text_color(colors.notification_warning);

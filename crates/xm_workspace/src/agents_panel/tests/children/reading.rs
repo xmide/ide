@@ -292,6 +292,40 @@ fn one_that_ends_fails_or_goes_while_it_is_read_is_said(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_one_that_is_read_does_not_make_room_for_others(cx: &mut TestAppContext) {
+    let mut room = open_chat("reading-kept", &[], cx);
+    let some = |numbers: std::ops::Range<usize>| -> String {
+        let all = numbers.map(|it| named(&format!("s{it}"), &format!("Name {it}"), "idle"));
+        all.collect()
+    };
+    room.does(&some(0..1000));
+    // The one that would go first.
+    room.go_to(0);
+    room.does(&some(1000..1002));
+    assert_eq!(room.is_read().as_deref(), Some("Name 0"));
+    assert_eq!(room.problem_of_read(), None);
+    let names = |room: &mut Room| room.chat(|it| it.subagents()[1].name().text.to_string());
+    assert_eq!(names(&mut room).as_deref(), Some("Name 3"));
+
+    // Not any more when it was left. If the agent speaks of it again, its start is missing.
+    room.cx.simulate_keystrokes("escape");
+    assert_eq!(room.is_read(), None);
+    room.does(&some(1002..1003));
+    assert_eq!(names(&mut room).as_deref(), Some("Name 4"));
+    room.does(&says("s0", "I am here again."));
+    let all = room.chat(|it| {
+        it.subagents()
+            .iter()
+            .map(|it| it.name().text.to_string())
+            .collect()
+    });
+    let all: Vec<String> = all.unwrap();
+    room.go_to(all.iter().position(|it| it == "Name 0").unwrap());
+    let problem = room.problem_of_read().unwrap();
+    assert!(problem.contains("The start is missing"), "{problem}");
+}
+
+#[gpui::test]
 fn one_that_is_not_there_is_not_opened_when_it_comes(cx: &mut TestAppContext) {
     let mut room = open_chat("reading-later", &[], cx);
     room.does(&(named("a", "One", "idle") + &named("b", "Two", "idle")));

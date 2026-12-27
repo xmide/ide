@@ -6,14 +6,17 @@
 //!
 //! There is one: which files are open. An agent is told of those of its session's folder, by
 //! where they really are, which is what the user trusted (decision-123). Of others it is told
-//! nothing, not even that there are any. Their names are given, and not what is in them: the agent
-//! can list the folder and read them itself, so one that is called `.env` is no exception.
+//! nothing, not even that there are any. A subagent can work in a folder of its own, which is what
+//! the agent says of it and nobody trusted: it is told of that one if it is in the session's, as a
+//! worktree there is, and of nothing if it is not. Their names are given, and not what is in them:
+//! the agent can list the folder and read them itself, so one that is called `.env` is no
+//! exception.
 
 use std::path::{Component, Path, PathBuf};
 
 use gpui::{App, EntityId};
 use serde_json::json;
-use xm_agents::{Content, Sessions, Tool, ToolSet};
+use xm_agents::{Content, Session, Sessions, Tool, ToolSet};
 
 use crate::Workspace;
 use crate::file_tab::OpenFile;
@@ -51,9 +54,14 @@ impl Workspace {
     /// memory.
     pub fn answer_agent_tools(&mut self, sessions: &mut Sessions, cx: &App) {
         for asked in sessions.take_tool_requests() {
-            let folder = sessions.get(asked.session).map(|it| it.folder().to_owned());
-            let answer = match (&*asked.set, &*asked.tool, folder) {
-                (EDITOR, OPEN_FILES, Some(folder)) => Ok(self.open_files_in(&folder, cx)),
+            let trusted = sessions.get(asked.lent_to).map(Session::folder);
+            let answer = match (&*asked.set, &*asked.tool, trusted) {
+                (EDITOR, OPEN_FILES, Some(trusted)) if is_in(trusted, &asked.folder) => {
+                    Ok(self.open_files_in(&asked.folder, cx))
+                }
+                (EDITOR, OPEN_FILES, Some(_)) => Err("You work outside the folder that the user \
+                    opened this chat in, and xmide does not tell what is open there."
+                    .to_owned()),
                 _ => Err("xmide does not have this tool any more.".to_owned()),
             };
             let answer = answer.map(|text| vec![Content::Text(text)]);
@@ -100,9 +108,13 @@ impl Workspace {
     fn place_in(&self, folder: &Path, file: &OpenFile) -> Option<PathBuf> {
         let path = self.real_path(&file.path).unwrap_or(&file.path);
         // One that is not there any more is only what it is called.
-        let is_plain = path.components().all(|it| it != Component::ParentDir);
-        (is_plain && path.starts_with(folder)).then(|| path.to_owned())
+        is_in(folder, path).then(|| path.to_owned())
     }
+}
+
+/// Whether `path` is `folder` or in it, as it is written.
+fn is_in(folder: &Path, path: &Path) -> bool {
+    path.starts_with(folder) && path.components().all(|it| it != Component::ParentDir)
 }
 
 #[cfg(test)]
@@ -262,6 +274,89 @@ mod tests {
                 assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
             } else {
                 assert!(result.is_null(), "it is refused: {result}");
+            }
+        }
+        sessions.agent().end();
+    }
+
+    /// A subagent is told of its own folder, if that is in the one that the user trusted.
+    #[gpui::test]
+    fn a_subagent_is_told_of_its_own_folder_in_that_of_the_chat(cx: &mut TestAppContext) {
+        let files = ["app/a.txt", "app/trees/one/b.txt", "secret/c.txt"];
+        let root = TestFolder::new("agent-tools-subagent", &files);
+        let root = root.0.canonicalize().unwrap();
+        let [app, tree] = ["app", "app/trees/one"].map(|it| root.join(it));
+        std::os::unix::fs::symlink(root.join("secret"), app.join("link")).unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        for name in files {
+            open(&workspace, &root.join(name), cx);
+        }
+        let program = fake_program("xm_agents", "xm-agents-fake-agent");
+        let spec = AgentSpec {
+            program: program.to_str().unwrap().into(),
+            args: vec!["--tools".into()],
+            cwd: app.clone(),
+            subagents: true,
+            ..AgentSpec::default()
+        };
+        let (sender, news) = channel();
+        let mut sessions = Sessions::start(&spec, move |news| drop(sender.send(news))).unwrap();
+        let key = sessions.create_with_tools(&app, Workspace::agent_tool_sets());
+        let mut answer = |sessions: &mut Sessions, id: &str| loop {
+            let news = news.recv_timeout(Duration::from_secs(20)).unwrap();
+            let event = sessions.receive(news);
+            workspace.update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
+            if let Some(AgentEvent::Notification { params, .. }) = event
+                && params["id"] == id
+            {
+                return params["result"]["result"].clone();
+            }
+        };
+        answer(&mut sessions, "ask-1");
+        while sessions.get(key).unwrap().state() == xm_agents::SessionState::Starting {
+            // What it answers to this comes after that the session is made.
+            let asked = json!({"method": "mcp/message", "params": {}, "id": "made"});
+            sessions.agent().request("_ask", asked, |_| {});
+            answer(&mut sessions, "made");
+        }
+        let a_and_b = json!([app.join("a.txt"), tree.join("b.txt")]);
+        let folders = [
+            (tree.clone(), json!([tree.join("b.txt")])),
+            (app.clone(), a_and_b),
+            (root.clone(), Value::Null),
+            (root.join("secret"), Value::Null),
+            (app.join("../secret"), Value::Null),
+            // A name that starts as the other, and a link that leads out.
+            (root.join("app-two"), Value::Null),
+            (app.join("link"), json!([])),
+        ];
+        for (at, (folder, expected)) in folders.into_iter().enumerate() {
+            let child = json!({"sessionUpdate": "subagent_update", "sessionId": "b",
+                "cwd": folder});
+            let said = json!({"method": "session/update",
+                "params": {"sessionId": "fake-1", "update": child}});
+            sessions.agent().request("_tell", said, |_| {});
+            let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}});
+            let id = format!("ask-{}", at + 2);
+            let used = json!({"serverId": format!("{EDITOR}:1"), "requestId": id,
+                "sessionId": "b", "method": "tools/call",
+                "params": {"name": OPEN_FILES, "arguments": {}, "_meta": meta}});
+            let asked = json!({"method": "mcp/message", "params": used});
+            sessions.agent().request("_ask", asked, |_| {});
+            let result = answer(&mut sessions, &id);
+            assert_eq!(
+                result["isError"],
+                expected.is_null(),
+                "{folder:?}: {result}"
+            );
+            let text = result["content"][0]["text"].as_str().unwrap();
+            if !expected.is_null() {
+                let told: Value = serde_json::from_str(text).unwrap();
+                let files = told["files"].as_array().unwrap().iter();
+                let mut paths: Vec<_> = files.map(|it| it["path"].clone()).collect();
+                paths.sort_by_key(ToString::to_string);
+                assert_eq!(json!(paths), expected);
             }
         }
         sessions.agent().end();

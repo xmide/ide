@@ -6,7 +6,7 @@
 //! those of its model: data, that may have characters that are not seen.
 //!
 //! The protocol has no end for a child: one without work is idle, and may be given more. It goes
-//! with the session it is of.
+//! with the session it is of, or when there are too many, to make room for another.
 
 use std::path::PathBuf;
 
@@ -35,6 +35,9 @@ pub struct Child {
     pub(crate) folder: Option<PathBuf>,
     /// What it was last counted with (`Sessions::share_room`).
     pub(crate) counted: usize,
+    /// When the agent said something of it or in it last, as a number that is higher each time.
+    pub(crate) heard_at: u64,
+    was_let_go: bool,
 }
 
 /// What a child does, as the agent said it last.
@@ -85,6 +88,8 @@ impl Child {
             can_stop: false,
             folder: None,
             counted: 0,
+            heard_at: 0,
+            was_let_go: false,
         }
     }
 
@@ -106,6 +111,33 @@ impl Child {
     /// Whether the end of its title or of its description was cut off.
     pub fn is_cut(&self) -> bool {
         self.cut.contains(&true)
+    }
+
+    /// Whether the start of its conversation is missing: it was let go, to make room for others,
+    /// and the agent spoke of it again.
+    pub fn was_let_go(&self) -> bool {
+        self.was_let_go
+    }
+
+    /// As it is after that, under the same parent, which can have another key now.
+    pub(crate) fn again(self, parent: SessionKey) -> Self {
+        Self {
+            parent,
+            counted: 0,
+            was_let_go: true,
+            ..self
+        }
+    }
+
+    /// How much its texts hold, in bytes.
+    pub(crate) fn size(&self) -> usize {
+        let texts = [&self.title, &self.description].into_iter().flatten();
+        let folder = self.folder.as_ref().map_or(0, |it| it.as_os_str().len());
+        let work = match &self.work {
+            Some(Work::Other(name)) => name.len(),
+            _ => 0,
+        };
+        texts.map(String::len).sum::<usize>() + folder + work
     }
 
     /// What the agent said that it does. `None` if it said nothing.

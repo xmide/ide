@@ -8,6 +8,8 @@
 //! of them ([`Sessions::take_tool_requests`](crate::Sessions::take_tool_requests)). How a set
 //! reaches the agent is not known to either.
 
+use std::path::PathBuf;
+
 use serde_json::{Map, Value};
 
 use crate::sessions::SessionKey;
@@ -42,7 +44,14 @@ pub struct Tool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolRequest {
     pub id: ToolRequestId,
+    /// The session that asks: the one that was lent the set, or one under it. It is of an agent
+    /// that says so, or that made no session under it.
     pub session: SessionKey,
+    /// The folder that it worked in when it asked. That of a child is what the agent says, and can
+    /// be any: whoever answers looks whether it may be told of that one.
+    pub folder: PathBuf,
+    /// The session that was lent the set.
+    pub lent_to: SessionKey,
     /// The name of the set.
     pub set: String,
     /// The name of the tool, which is one of the set.

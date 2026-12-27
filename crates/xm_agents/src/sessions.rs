@@ -63,6 +63,9 @@ use crate::tool_call::ToolCallUpdate;
 use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
 
 mod children;
+mod let_go;
+
+use let_go::LetGo;
 
 pub use children::Way;
 
@@ -138,6 +141,9 @@ pub struct Sessions {
     /// How much the children hold, as each was last counted, and how much they may.
     children_size: usize,
     children_room: usize,
+    /// The children that made room for others, and the one that may not, as the user reads it.
+    let_go: LetGo,
+    kept: Option<SessionKey>,
     /// The number of the last session, question, request for a tool, attempt to sign in or option
     /// that was asked for.
     last_number: u64,
@@ -193,6 +199,8 @@ impl Sessions {
             follows_children: spec.subagents,
             children_size: 0,
             children_room: children::MAX_SIZE,
+            let_go: LetGo::default(),
+            kept: None,
             last_number: 0,
             early: EarlyUpdates::default(),
             auth: Auth::default(),
@@ -405,13 +413,18 @@ impl Sessions {
             self.remove(child);
         }
         let session = self.remove(key);
+        self.let_go.forget(key);
         self.forget_early();
-        // Nobody can draw what is not here.
+        self.forget_changes();
+        session
+    }
+
+    /// Nobody can draw what is not here.
+    fn forget_changes(&mut self) {
         self.changes.retain(|change| match change {
             Change::Session(of) | Change::Entry(of, _) => self.sessions.contains_key(of),
             Change::Auth => true,
         });
-        session
     }
 
     /// Takes a session out and ends it.
@@ -720,7 +733,7 @@ impl Sessions {
         let mut said = Value::Null;
         let id = match answer {
             Ok(mut answer) => match take_text(&mut answer, "sessionId") {
-                Some(id) if self.key_of(&id).is_none() => {
+                Some(id) if self.key_of(&id).is_none() && !self.let_go.has(&id) => {
                     said = answer;
                     Ok(id)
                 }
@@ -821,7 +834,7 @@ impl Sessions {
         let Some((id, update)) = id.zip(take(&mut params, "update")) else {
             return;
         };
-        if let Some(key) = self.key_of(&id) {
+        if let Some(key) = self.known(&id) {
             self.heard(key, update);
         } else if self.is_making_one() {
             self.early.keep(id, update);
@@ -869,7 +882,7 @@ impl Sessions {
 
     /// A permission request. The error is for the agent: it asked about nothing.
     fn asked(&mut self, request: &RequestId, mut params: Value) -> Result<(), ResponseError> {
-        let key = take_text(&mut params, "sessionId").and_then(|id| self.key_of(&id));
+        let key = take_text(&mut params, "sessionId").and_then(|id| self.known(&id));
         let key = key.ok_or_else(|| wrong("unknown session"))?;
         let call = take(&mut params, "toolCall").and_then(ToolCallUpdate::read);
         let call = call.ok_or_else(|| wrong("no tool call"))?;
@@ -949,7 +962,7 @@ impl Sessions {
             self.changes.insert(Change::Auth);
             return None;
         }
-        let key = id.and_then(|id| self.key_of(&id));
+        let key = id.and_then(|id| self.known(&id));
         if let Some(key) = key {
             self.share_room(key);
         }
@@ -1016,17 +1029,28 @@ impl Sessions {
             return Some(Err(mcp_over_acp::unknown_server()));
         };
         // An agent that names another session is not to be answered for this one. What a session
-        // is lent, those under it may use.
-        let of = envelope.session.as_deref().map(|it| self.key_of(it));
-        if of.is_some_and(|of| !of.is_some_and(|of| self.with_parents(of).any(|it| it == key))) {
-            return Some(Err(mcp_over_acp::wrong(
-                "the server is not of that session",
-            )));
-        }
+        // is lent, those under it may use. Without a name it can be any of them.
+        let of = match &envelope.session {
+            Some(of) => {
+                let of = self.known(of);
+                let of = of.filter(|of| self.with_parents(*of).any(|it| it == key));
+                if of.is_none() {
+                    let error = mcp_over_acp::wrong("the server is not of that session");
+                    return Some(Err(error));
+                }
+                of
+            }
+            None => {
+                let has_others = self.get(key).is_some_and(Session::leaves_out_children)
+                    || self.children(key).next().is_some();
+                (!has_others).then_some(key)
+            }
+        };
+        let asker = of.and_then(|of| Some((of, self.get(of)?.folder().to_owned())));
         self.last_number += 1;
         let request = ToolRequestId(self.last_number);
         let session = self.sessions.get_mut(&key)?;
-        session.served.ask(key, request, id, envelope)
+        session.served.ask((key, asker), request, id, envelope)
     }
 
     /// Answers what waits for a tool as cancelled, and nothing is served from then on.

@@ -363,6 +363,25 @@ fn it_is_said_when_there_are_more_than_are_followed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn it_is_said_how_many_made_room_for_others(cx: &mut TestAppContext) {
+    let mut room = open_chat("subagents-let-go", &[], cx);
+    let some = |numbers: std::ops::Range<usize>| -> String {
+        numbers
+            .map(|it| named(&format!("s{it}"), "One", "idle"))
+            .collect()
+    };
+    room.does(&some(0..1000));
+    assert_eq!(room.line(), "1000 subagents");
+    room.click(LINE);
+    assert!(!room.is_drawn("agent-subagents-let-go"));
+    room.does(&some(1000..1003));
+    assert_eq!(room.line(), "1003 subagents");
+    assert_eq!(room.subagents().len(), 1000);
+    assert!(room.is_drawn("agent-subagents-let-go"));
+    assert!(!room.is_drawn("agent-subagents-left-out"));
+}
+
+#[gpui::test]
 fn a_question_that_comes_meanwhile_does_not_get_the_keyboard(cx: &mut TestAppContext) {
     let mut room = open_chat("subagents-meanwhile", &[], cx);
     room.does(&named("a", "One", "running"));

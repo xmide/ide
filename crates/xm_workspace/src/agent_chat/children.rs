@@ -233,8 +233,14 @@ impl Chat {
                 "This subagent is full: what comes is not kept, and what it asks is refused.";
             return Some(full.to_owned().into());
         }
-        let error = session.last_answer()?.as_ref().err()?;
-        Some(Problem::said("It failed.".into(), &error.to_string()))
+        if let Some(Err(error)) = session.last_answer() {
+            return Some(Problem::said("It failed.".into(), &error.to_string()));
+        }
+        let is_whole = !session.child()?.was_let_go();
+        (!is_whole).then(|| {
+            let start = "The start is missing: it was let go to make room for other subagents.";
+            start.to_owned().into()
+        })
     }
 
     /// Whether one works or waits, also when the prompt was answered.
@@ -262,6 +268,11 @@ impl Chat {
     /// Whether there are more than those that are listed.
     pub fn leaves_out_subagents(&self) -> bool {
         self.session().is_some_and(Session::leaves_out_children)
+    }
+
+    /// How many more had nothing to do, and were let go to make room for others.
+    pub fn subagents_let_go(&self) -> usize {
+        self.session().map_or(0, Session::children_let_go)
     }
 
     /// Takes in that these are others. Whether something that is seen is: nothing is drawn again for
@@ -292,6 +303,10 @@ impl AgentChat {
     pub fn open_subagent(&mut self, key: Option<SessionKey>, cx: &mut Context<Self>) {
         if let Some(chat) = &mut self.chat {
             chat.subagents.open = key;
+            // What is read does not make room for others.
+            if let Some(running) = &mut chat.running {
+                running.sessions.keep(key);
+            }
             cx.notify();
         }
     }

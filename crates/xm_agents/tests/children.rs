@@ -1,14 +1,15 @@
 //! The sessions that an agent makes for its subagents, with the fake agent of `../fake_agent/`: a
 //! prompt says what it tells of them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use xm_agents::{
     ActivityKind, AgentEvent, AgentSpec, Change, Content, ElicitationAnswer, EntryKind, Failure,
-    News, SessionKey, SessionState, Sessions, StopReason, Tool, ToolContent, ToolSet, Way, Work,
+    News, SessionKey, SessionState, Sessions, StopReason, Tool, ToolContent, ToolRequest, ToolSet,
+    Way, Work,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -829,9 +830,9 @@ fn nothing_goes_on_in_a_child_when_the_agent_ends() {
     assert!(!owner.sessions.is_busy(key));
 }
 
-#[test]
-fn a_child_uses_what_a_session_above_it_was_lent_and_no_other() {
-    let mut owner = start("lent", &["--tools"], true);
+/// A session that was lent the tool `look`, and what the agent calls its server.
+fn lent(name: &str) -> (Owner, SessionKey, Value) {
+    let mut owner = start(name, &["--tools"], true);
     let set = ToolSet {
         name: "look".into(),
         tools: vec![Tool {
@@ -842,9 +843,47 @@ fn a_child_uses_what_a_session_above_it_was_lent_and_no_other() {
             only_reads: true,
         }],
     };
-    let key = owner.sessions.create_with_tools(&folder("lent"), vec![set]);
-    let other = owner.sessions.create(&folder("lent"));
+    let key = owner.sessions.create_with_tools(&folder(name), vec![set]);
     owner.until_idle(key);
+    let server = owner.ask("_sessions", Value::Null)[0]["mcpServers"][0]["serverId"].clone();
+    // It asks for the list by itself.
+    let is_answer = |it: &AgentEvent| match it {
+        AgentEvent::Notification { method, .. } => method == "_answer",
+        _ => false,
+    };
+    while !owner.events.iter().any(is_answer) {
+        owner.receive();
+    }
+    owner.events.clear();
+    (owner, key, server)
+}
+
+/// What the agent asks of the server, for the session that it names, if it does.
+fn asked_of(server: &Value, session: Value, method: &str) -> Value {
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}});
+    json!({"serverId": server, "sessionId": session, "requestId": format!("{method} {session}"),
+        "method": method, "params": {"name": "look", "_meta": meta}})
+}
+
+impl Owner {
+    /// Has the agent use the tool, for the session that it names. What is asked here.
+    fn uses(&mut self, server: &Value, session: &str) -> ToolRequest {
+        let asked = asked_of(server, session.into(), "tools/call");
+        self.ask("_ask", json!({"method": "mcp/message", "params": asked}));
+        loop {
+            if let Some(asked) = self.sessions.take_tool_requests().pop() {
+                return asked;
+            }
+            self.receive();
+        }
+    }
+}
+
+#[test]
+fn a_child_uses_what_a_session_above_it_was_lent_and_no_other() {
+    let (mut owner, key, server) = lent("lent");
+    let other = owner.sessions.create(&folder("lent"));
     owner.until_idle(other);
     let script = [
         told("b", json!({})),
@@ -852,16 +891,197 @@ fn a_child_uses_what_a_session_above_it_was_lent_and_no_other() {
         told_in("fake-2", "z", json!({})),
     ];
     owner.run(key, &script.concat());
-    let server = owner.ask("_sessions", Value::Null)[0]["mcpServers"][0]["serverId"].clone();
-    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": {}});
-    owner.events.clear();
     for (session, is_let_in) in [("fake-1", true), ("c", true), ("z", false), ("y", false)] {
-        let asked = json!({"serverId": server, "sessionId": session, "requestId": session,
-            "method": "tools/list", "params": {"_meta": meta}});
+        let asked = asked_of(&server, session.into(), "tools/list");
         let answer = owner.answer_to("mcp/message", asked);
         assert_eq!(answer["error"].is_null(), is_let_in, "{session}: {answer}");
     }
+}
+
+#[test]
+fn a_tool_is_used_by_the_session_that_says_so_in_the_folder_it_has_then() {
+    let (mut owner, key, server) = lent("asker");
+    let cwd = |path: &str| told("b", json!({"cwd": path}));
+    owner.run(key, &(cwd("/worktree") + &told("c", json!({}))));
+    let [b, c] = owner.children(key)[..] else {
+        panic!()
+    };
+    let shared = folder("asker");
+    for (name, of, its) in [
+        ("b", b, PathBuf::from("/worktree")),
+        ("c", c, shared.clone()),
+        ("fake-1", key, shared),
+    ] {
+        let asked = owner.uses(&server, name);
+        assert_eq!((asked.session, asked.lent_to), (of, key));
+        assert_eq!(asked.folder, its);
+        // It has another task by when it is answered.
+        owner.run(key, &cwd("/another"));
+        assert_eq!(asked.folder, its);
+        assert!(owner.sessions.answer_tool(asked.id, Ok(Vec::new())));
+        owner.run(key, &cwd("/worktree"));
+    }
+}
+
+#[test]
+fn a_tool_is_not_used_when_any_of_several_may_ask() {
+    // One that is not even kept can ask too.
+    for (name, child) in [("nameless", "b".to_owned()), ("unkept", "b".repeat(1001))] {
+        let (mut owner, key, server) = lent(name);
+        let used = asked_of(&server, Value::Null, "tools/call");
+        owner.ask("_ask", json!({"method": "mcp/message", "params": used}));
+        let mut asked = Vec::new();
+        while asked.is_empty() {
+            owner.receive();
+            asked = owner.sessions.take_tool_requests();
+        }
+        // There was no other then.
+        assert_eq!((asked[0].session, asked[0].lent_to), (key, key));
+        owner.sessions.answer_tool(asked[0].id, Ok(Vec::new()));
+        owner.run(key, &told(&child, json!({})));
+        owner.events.clear();
+        // What the tools are is the same for all.
+        let list = asked_of(&server, Value::Null, "tools/list");
+        assert!(owner.answer_to("mcp/message", list)["error"].is_null());
+        assert_eq!(
+            owner.answer_to("mcp/message", used)["error"]["code"],
+            -32602
+        );
+        assert!(owner.sessions.take_tool_requests().is_empty());
+    }
+}
+
+/// The children `c<n>` of these numbers, each with a word and then without work.
+fn one_after_the_other(numbers: std::ops::Range<usize>) -> String {
+    let each = numbers.map(|it| {
+        let id = format!("c{it}");
+        told(&id, json!({"title": id, "state": {"state": "running"}}))
+            + &says(&id, "found")
+            + &told(
+                &id,
+                json!({"state": {"state": "idle", "stopReason": "end_turn"}}),
+            )
+    });
+    each.collect()
+}
+
+#[test]
+fn children_come_one_after_the_other_and_one_that_was_let_go_comes_back() {
+    let (mut owner, key, server) = lent("after");
+    let one = |owner: &Owner, name: &str| {
+        let mut all = owner.sessions.children(key);
+        all.find(|(_, it)| it.child().unwrap().title() == Some(name))
+            .map(|(key, _)| key)
+    };
+    let gone = |owner: &Owner| {
+        let session = owner.sessions.get(key).unwrap();
+        assert!(!session.leaves_out_children());
+        assert_eq!(owner.children(key).len(), 1000);
+        session.children_let_go()
+    };
+    let lost = told("c0", json!({"cwd": "/worktree"})) + &told("c1", json!({"cwd": "/two"}));
+    owner.run(key, &(lost + &one_after_the_other(0..2500)));
+    assert_eq!(gone(&owner), 1500);
+    assert_eq!(one(&owner, "c1499"), None);
+    let last = owner.children(key)[999];
+    assert_eq!(owner.lines(last), ["found"]);
+    assert!(
+        !owner
+            .sessions
+            .get(last)
+            .unwrap()
+            .child()
+            .unwrap()
+            .was_let_go()
+    );
+    // Nobody is told of what is not there.
+    let changes = owner.sessions.take_changes();
+    let is_there = |it: &Change| match it {
+        Change::Session(key) | Change::Entry(key, _) => owner.sessions.get(*key).is_some(),
+        Change::Auth => true,
+    };
+    assert!(changes.iter().all(is_there));
+
+    // It has work again: it is what it was, but for what it wrote.
+    owner.run(key, &work("c0", "running"));
+    let c0 = one(&owner, "c0").unwrap();
+    let session = owner.sessions.get(c0).unwrap();
+    assert_eq!(session.folder(), Path::new("/worktree"));
+    assert!(session.child().unwrap().was_let_go() && owner.lines(c0).is_empty());
+    assert_eq!((gone(&owner), one(&owner, "c1500")), (1500, None));
+    // It asks for a tool, or the user.
+    let asked = owner.uses(&server, "c1");
+    assert_eq!(asked.folder, Path::new("/two"));
+    assert_eq!(one(&owner, "c1"), Some(asked.session));
+    let page = json!({"sessionId": "c3", "mode": "url", "message": "", "elicitationId": "e",
+        "url": "https://example.com"});
+    owner.run(key, &(asks("c2") + &format!("also-elicit {page}\n")));
+    for name in ["c2", "c3"] {
+        assert_eq!(owner.waiting(one(&owner, name).unwrap()), 1, "{name}");
+    }
+    owner.run(key, &says("c4", "more"));
+    assert_eq!(owner.lines(one(&owner, "c4").unwrap()), ["more"]);
+    assert_eq!(gone(&owner), 1500);
+}
+
+#[test]
+fn a_child_that_somebody_needs_is_not_let_go() {
+    let (mut owner, key, server) = lent("needed");
+    let page = json!({"sessionId": "url", "mode": "url", "message": "", "elicitationId": "e",
+        "url": "https://example.com"});
+    let needed = [
+        "over", "read", "user", "said", "none", "asks", "url", "tool", "parent", "busy",
+    ];
+    let states = needed.map(|id| match id {
+        "said" => work(id, "unknown"),
+        "user" => work(id, "requires_action"),
+        "none" => told(id, json!({})),
+        "busy" => work(id, "running"),
+        _ => work(id, "idle"),
+    });
+    let script = [
+        states.concat(),
+        told_in("over", "under", json!({"state": {"state": "running"}})),
+        asks("asks"),
+        format!("also-elicit {page}\n"),
+    ];
+    owner.run(key, &script.concat());
+    let all = owner.children(key);
+    owner.sessions.keep(Some(all[1]));
+    let asked = owner.uses(&server, "tool");
+    assert_eq!(asked.session, all[7]);
+    // These are the last to have said something, and the only ones that can go.
+    let busy = (0..987).map(|it| work(&format!("c{it}"), "running"));
+    owner.run(
+        key,
+        &(busy.collect::<String>() + &work("d", "idle") + &work("e", "idle")),
+    );
+    let under = owner.sessions.descendants(key);
+    assert_eq!(under.len(), 1000);
+    let more = |id: &str| told_in("parent", id, json!({"state": {"state": "running"}}));
+    let gone = |owner: &Owner| {
+        let session = owner.sessions.get(key).unwrap();
+        let now = owner.sessions.descendants(key);
+        assert_eq!(now.len(), 1000);
+        let gone: Vec<_> = under.difference(&now).copied().collect();
+        assert_eq!(gone.len(), session.children_let_go());
+        (gone, session.leaves_out_children())
+    };
+    let last: Vec<_> = under.iter().rev().take(2).rev().copied().collect();
+    owner.run(key, &(more("f") + &more("g")));
+    assert_eq!(gone(&owner), (last.clone(), false));
+    owner.run(key, &more("h"));
+    assert_eq!(gone(&owner), (last.clone(), true));
+    // The one that has no room is not kept: it is not known either when it asks.
+    let ask = json!({"sessionId": "d", "toolCall": {"toolCallId": "1"}});
+    let answer = owner.answer_to("session/request_permission", ask);
+    assert_eq!(answer["error"]["message"], "unknown session");
+    // The user has read it, and the tool was used.
+    owner.sessions.keep(None);
+    assert!(owner.sessions.answer_tool(asked.id, Ok(Vec::new())));
+    owner.run(key, &(more("h") + &more("i") + &more("j")));
+    let expected = [all[1], all[7], last[0], last[1]];
+    assert_eq!(gone(&owner), (expected.to_vec(), true));
 }
 
 /// The line of a script that says something, in the conversation of `session`, of the message `id`

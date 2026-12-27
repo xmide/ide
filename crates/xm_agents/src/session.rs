@@ -27,6 +27,8 @@ pub struct Session {
     pub(crate) child: Option<Child>,
     /// Whether it has more children than are kept.
     pub(crate) leaves_out_children: bool,
+    /// How many were let go to make room for others, and did not come back.
+    pub(crate) children_let_go: usize,
     pub(crate) conversation: Conversation,
     /// The prompt that is not answered yet, or the work of a child, which is given it by others.
     pub(crate) turn: Option<Turn>,
@@ -220,6 +222,7 @@ impl Session {
             id: None,
             child: None,
             leaves_out_children: false,
+            children_let_go: 0,
             conversation: Conversation::default(),
             turn: None,
             last_answer: None,
@@ -233,10 +236,18 @@ impl Session {
         }
     }
 
-    /// Whether the agent said of more children under it than are kept. Nothing is known of those:
-    /// not whether they work, and what they ask is refused.
+    /// Whether the agent said of more children under it than can be kept at a time, when none of
+    /// those there could be let go. Nothing is known of them: not whether they work, and what they
+    /// ask is refused.
     pub fn leaves_out_children(&self) -> bool {
         self.leaves_out_children
+    }
+
+    /// How many of those under it had nothing to do and were let go, to make room for others. What
+    /// they wrote is gone. One that the agent speaks of again, or that asks something, is there
+    /// again and is not counted ([`Child::was_let_go`]).
+    pub fn children_let_go(&self) -> usize {
+        self.children_let_go
     }
 
     /// The folder it works in. That of a child can be another than that of its parent.

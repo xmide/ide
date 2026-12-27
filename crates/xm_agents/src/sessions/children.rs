@@ -20,9 +20,10 @@ use crate::content::take_text;
 use crate::conversation::SessionMessage;
 use crate::session::Session;
 
-/// How many children a session may have, with those under them. The rest are left out, which is
-/// said ([`Session::leaves_out_children`]). Some agents make another one for each piece of work.
-const MAX_CHILDREN: usize = 1000;
+/// How many children a session may have at a time, with those under them. One that has nothing to
+/// do makes room for another (`let_go.rs`). If there is none the other is left out, which is said
+/// ([`Session::leaves_out_children`]).
+pub(super) const MAX_CHILDREN: usize = 1000;
 
 /// How long the agent's name for one may be.
 const LONGEST_ID: usize = 1000;
@@ -34,7 +35,7 @@ const LONGEST_ID: usize = 1000;
 pub(super) const MAX_SIZE: usize = 256 * 1024 * 1024;
 
 /// Which way a message between sessions goes, seen from the session whose conversation has it. The
-/// other session is `None` if the agent did not say it, or if it is not there.
+/// other session is `None` if the agent did not say it, or if it is not there, or not any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
     To(Option<SessionKey>),
@@ -126,6 +127,7 @@ impl Sessions {
         let known = self.key_of(&id);
         let key = match known {
             Some(key) => key,
+            None if self.let_go.has(&id) => self.bring_back(&id)?,
             None => self.adopt(parent, &id)?,
         };
         let child = self.sessions.get_mut(&key)?;
@@ -134,6 +136,7 @@ impl Sessions {
             return None;
         }
         let was_cancelled = child.hear_of_itself(&mut update);
+        self.heard_of(key);
         self.share_folders(key);
         self.changes.insert(Change::Session(key));
         if was_cancelled {
@@ -145,19 +148,43 @@ impl Sessions {
 
     /// Makes a child that was not known, if there may be one more.
     fn adopt(&mut self, parent: SessionKey, id: &str) -> Option<SessionKey> {
-        let root = self.with_parents(parent).last()?;
-        if id.len() > LONGEST_ID || self.descendants(root).len() >= MAX_CHILDREN {
-            self.sessions.get_mut(&root)?.leaves_out_children = true;
-            self.changes.insert(Change::Session(root));
+        if id.len() > LONGEST_ID {
+            self.leave_out(self.with_parents(parent).last()?);
             return None;
         }
+        self.make_room(parent)
+            .then(|| self.place(id, Child::new(parent)))?
+    }
+
+    /// The agent has just said something of a child, or in it.
+    pub(super) fn heard_of(&mut self, key: SessionKey) {
+        self.last_number += 1;
+        let child = self.sessions.get_mut(&key).and_then(|it| it.child.as_mut());
+        if let Some(child) = child {
+            child.heard_at = self.last_number;
+        }
+    }
+
+    /// The agent said of one more child under `root`, and it is not kept.
+    pub(super) fn leave_out(&mut self, root: SessionKey) {
+        if let Some(root) = self.sessions.get_mut(&root) {
+            root.leaves_out_children = true;
+        }
+        self.changes.insert(Change::Session(root));
+    }
+
+    /// Puts a child under its parent, where there is room for it.
+    pub(super) fn place(&mut self, id: &str, child: Child) -> Option<SessionKey> {
         self.last_number += 1;
         let key = SessionKey(self.last_number);
-        let mut child = Session::new(self.get(parent)?.folder());
-        child.id = Some(id.into());
-        child.child = Some(Child::new(parent));
-        self.sessions.insert(key, child);
+        let mut session = Session::new(self.get(child.parent)?.folder());
+        session.id = Some(id.into());
+        session.child = Some(child);
+        self.sessions.insert(key, session);
         self.ids.insert(id.into(), key);
+        self.heard_of(key);
+        self.share_folders(key);
+        self.changes.insert(Change::Session(key));
         Some(key)
     }
 
@@ -207,7 +234,7 @@ impl Sessions {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use serde_json::json;
 
     use super::super::{Kind, News};
@@ -219,7 +246,7 @@ mod tests {
     use xm_process::rpc::RequestId;
 
     /// The sessions of an agent that says nothing by itself.
-    fn silent() -> (Sessions, SessionKey) {
+    pub fn silent() -> (Sessions, SessionKey) {
         let spec = AgentSpec {
             program: "sleep".into(),
             args: vec!["60".into()],
@@ -232,33 +259,33 @@ mod tests {
         (sessions, key)
     }
 
-    fn say(sessions: &mut Sessions, session: &str, update: Value) {
+    pub fn say(sessions: &mut Sessions, session: &str, update: Value) {
         let params = json!({"sessionId": session, "update": update});
         let method = "session/update".into();
         let said = AgentEvent::Notification { method, params };
         sessions.receive(News(Kind::Agent(said)));
     }
 
-    fn child(id: &str) -> Value {
+    pub fn child(id: &str) -> Value {
         json!({"sessionUpdate": "subagent_update", "sessionId": id})
     }
 
-    fn text(length: usize) -> Value {
+    pub fn text(length: usize) -> Value {
         json!({"sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": "x".repeat(length)}})
     }
 
-    fn made(sessions: &mut Sessions, key: SessionKey) {
+    pub fn made(sessions: &mut Sessions, key: SessionKey) {
         made_as(sessions, key, "a");
     }
 
-    fn made_as(sessions: &mut Sessions, key: SessionKey, id: &str) {
+    pub fn made_as(sessions: &mut Sessions, key: SessionKey, id: &str) {
         let answer = Ok(json!({"sessionId": id}));
         sessions.receive(News(Kind::Created(key, answer)));
     }
 
     /// The child `id`, that says so of itself.
-    fn state(id: &str, state: &str) -> Value {
+    pub fn state(id: &str, state: &str) -> Value {
         let mut said = child(id);
         said["state"] = json!({"state": state, "stopReason": "cancelled"});
         said
@@ -272,7 +299,7 @@ mod tests {
     }
 
     /// The session asks for permission: with so long a title, and so long an answer.
-    fn ask(sessions: &mut Sessions, session: &str, title: usize, answer: usize) {
+    pub fn ask(sessions: &mut Sessions, session: &str, title: usize, answer: usize) {
         let call = json!({"toolCallId": "t", "title": "x".repeat(title)});
         let options = json!([{"optionId": "y", "name": "x".repeat(answer)}]);
         let params = json!({"sessionId": session, "toolCall": call, "options": options});
@@ -291,7 +318,7 @@ mod tests {
     }
 
     /// What the children hold, which is what was counted.
-    fn counted(sessions: &Sessions) -> usize {
+    pub fn counted(sessions: &Sessions) -> usize {
         let children = sessions.sessions.values();
         let children = children.filter(|it| it.child().is_some());
         let sizes = children.map(|it| it.conversation.size() + it.options.size());
