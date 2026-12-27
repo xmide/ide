@@ -21,7 +21,7 @@ use xm_icons::{Icon, icon};
 use xm_text::Selection;
 
 use crate::fuzzy::fuzzy_filter;
-use crate::nowhere::{ANOTHER, is_keyboard_nowhere};
+use crate::nowhere::{Keys, WERE_WRITING, nobodys};
 use crate::{NotificationLevel, Workspace};
 
 /// The rows shown at once, of one line and of two.
@@ -98,7 +98,7 @@ pub struct QuestionPopup {
     /// Has the field in it, and the keyboard itself while what is typed may be for the question
     /// before this one.
     focus: FocusHandle,
-    is_loose: bool,
+    pub(crate) keys: Keys,
     /// Where it is asked, and stays.
     pub(crate) window: AnyWindowHandle,
     /// What had the keyboard before it, and before those in whose place it came.
@@ -132,7 +132,7 @@ impl QuestionPopup {
         question: Question,
         typed: Typed,
         answered: Answered,
-        is_loose: bool,
+        keys: Keys,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -159,9 +159,10 @@ impl QuestionPopup {
             });
         }
         let focus = cx.focus_handle();
-        match is_loose {
-            true => focus.focus(window),
-            false => field.focus_handle(cx).focus(window),
+        match keys {
+            Keys::Its => field.focus_handle(cx).focus(window),
+            Keys::Nobodys(_) => focus.focus(window),
+            Keys::OfText => {}
         }
         let subscriptions = [
             cx.subscribe(&field, |this, _, event, cx| {
@@ -190,7 +191,7 @@ impl QuestionPopup {
             matches: (0..choices.len()).collect(),
             looked_in,
             focus,
-            is_loose,
+            keys,
             window: window.window_handle(),
             before: None,
             has_icons: choices.iter().any(|choice| choice.icon.is_some()),
@@ -303,17 +304,20 @@ impl QuestionPopup {
     }
 
     /// The user says that what is typed is for this one.
-    fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_loose = false;
+    pub(crate) fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keys == Keys::OfText {
+            self.before = window.focused(cx).map(|it| it.downgrade());
+        }
+        self.keys = Keys::Its;
         self.field.focus_handle(cx).focus(window);
         cx.notify();
     }
 
     /// What has the keyboard while it is asked.
     pub(crate) fn keeper(&self, cx: &App) -> FocusHandle {
-        match self.is_loose {
-            true => self.focus.clone(),
-            false => self.field.focus_handle(cx),
+        match self.keys {
+            Keys::Its => self.field.focus_handle(cx),
+            _ => self.focus.clone(),
         }
     }
 
@@ -321,8 +325,8 @@ impl QuestionPopup {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(QuestionOver::Closed),
-            "tab" if self.is_loose => self.take_keyboard(window, cx),
-            _ if self.is_loose => {}
+            "tab" if self.keys != Keys::Its => self.take_keyboard(window, cx),
+            _ if self.keys != Keys::Its => {}
             // It went down for something else, as the question before.
             "enter" if event.is_held => {}
             "enter" => self.take(self.selected, QuestionOver::Entered, cx),
@@ -471,9 +475,13 @@ impl Render for QuestionPopup {
             .flex()
             .flex_col()
             .p(xm_theme::POPUP_PADDING);
-        let another = self.is_loose.then(|| {
-            let line = self.render_line(ANOTHER.into(), cx);
-            line.debug_selector(|| "question-another".into())
+        let another = self.keys.said(cx).map(|said| {
+            let line = self.render_line(said, cx);
+            let name = match self.keys {
+                Keys::OfText => "question-aside",
+                _ => "question-another",
+            };
+            line.debug_selector(|| name.into())
         });
         match &self.question {
             Question::Type { title, .. } => {
@@ -540,7 +548,6 @@ fn ask_over(
     cx: &mut App,
 ) -> Option<WeakEntity<QuestionPopup>> {
     let active = cx.active_window();
-    let is_loose = is_keyboard_nowhere(cx);
     // Answered here if there is no popup to do it.
     let answered = Rc::new(Cell::new(Some(answered)));
     let by_popup = answered.clone();
@@ -550,13 +557,14 @@ fn ask_over(
         }
     };
     let popup = asked.and_then(|(workspace, asked_in)| {
+        let nobodys = nobodys(asked_in, cx);
         let popup = asked_in.update(cx, |_, window, cx| {
             if active.is_some_and(|active| active != asked_in) {
                 window.activate_window();
             }
             workspace.update(cx, |workspace, cx| {
                 let (typed, answered) = (Box::new(typed), Box::new(by_popup));
-                workspace.show_question(question, typed, answered, is_loose, window, cx)
+                workspace.show_question(question, typed, answered, nobodys, window, cx)
             })
         });
         popup.ok().flatten()
@@ -584,7 +592,7 @@ impl Workspace {
         question: Question,
         typed: Typed,
         answered: Answered,
-        is_loose: bool,
+        nobodys: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<WeakEntity<QuestionPopup>> {
@@ -592,12 +600,15 @@ impl Workspace {
         if self.ssh_question.is_some() {
             return None;
         }
-        // Also with another application in front, when no window is in use.
-        let is_nowhere = self.nowhere.has_keyboard(window);
-        let is_loose = is_loose || is_nowhere || self.is_question_open(cx);
+        let keys = match self.keys_for_question(nobodys, window, cx) {
+            // They write in what this comes in the place of.
+            Keys::OfText if self.has_popup() => Keys::Nobodys(WERE_WRITING),
+            keys => keys,
+        };
+        let has_keyboard = |it: &QuestionPopup| it.keys != Keys::OfText;
         let before = match &self.question {
-            Some((popup, _)) => popup.read(cx).before.clone(),
-            None => self.has_keyboard(window, cx).map(|it| it.downgrade()),
+            Some((popup, _)) if has_keyboard(popup.read(cx)) => popup.read(cx).before.clone(),
+            _ => self.has_keyboard(window, cx).map(|it| it.downgrade()),
         };
         // In the place of another it keeps where the keyboard was before that.
         if !self.leave_question(cx) {
@@ -607,9 +618,10 @@ impl Workspace {
         self.palette_from = None;
         self.file_finder = None;
         self.search_everywhere = None;
-        self.nowhere.is_typed_in();
-        let popup =
-            cx.new(|cx| QuestionPopup::new(question, typed, answered, is_loose, window, cx));
+        if keys != Keys::OfText {
+            self.nowhere.is_typed_in();
+        }
+        let popup = cx.new(|cx| QuestionPopup::new(question, typed, answered, keys, window, cx));
         popup.update(cx, |popup, _| popup.before = before);
         // It may also go with the workspace, which then does not say so.
         App::observe_release(cx, &popup, |popup, cx| popup.answer(Answer::None, cx)).detach();
@@ -617,12 +629,17 @@ impl Workspace {
             let is_shown = this.question.as_ref().is_some_and(|(it, _)| it == popup);
             match over {
                 _ if !is_shown => {}
+                // The keyboard was never here.
+                _ if popup.read(cx).keys == Keys::OfText => {
+                    this.leave_question(cx);
+                    cx.notify();
+                }
                 QuestionOver::Closed => {
-                    this.nowhere.let_go();
+                    this.nowhere.is_answered(cx);
                     this.close_command_palette(window, cx);
                 }
                 QuestionOver::Entered => {
-                    this.nowhere.let_go();
+                    this.nowhere.is_answered(cx);
                     this.close_command_palette(window, cx);
                     this.wait_for_enter_up(cx);
                 }
@@ -643,10 +660,11 @@ impl Workspace {
         Some(weak)
     }
 
-    /// Whether a question is shown that the user did not answer yet.
+    /// Whether a question has the keyboard that the user did not answer yet.
     pub(crate) fn is_question_open(&self, cx: &App) -> bool {
         let shown = self.question.as_ref();
-        shown.is_some_and(|(popup, _)| popup.read(cx).answered.is_some())
+        let shown = shown.map(|(popup, _)| popup.read(cx));
+        shown.is_some_and(|it| it.answered.is_some() && it.keys != Keys::OfText)
     }
 
     /// The question that is asked, if there is one, is not any more. Whether there was one.

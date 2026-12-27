@@ -2673,6 +2673,7 @@ pub fn init_in(plugins_dir: Option<PathBuf>, cx: &mut App) {
     });
     // A plugin command, from the palette or its key: handed to the plugin thread.
     cx.on_action(|action: &RunPluginCommand, cx| {
+        xm_workspace::user_gave_command(cx);
         Plugins::run_command(&action.plugin_id, &action.command_id, cx);
     });
     manage::handle_actions(cx);

@@ -24,8 +24,9 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
-    /// The user begins to type the answer to the question of a process.
+    /// The user waits for the question of a process, and begins to type the answer.
     fn ask_for_secret(&mut self) -> Answered {
+        pause(self.cx);
         let answered = ask(1, QuestionKind::Secret, self.cx);
         self.cx.simulate_input("s3c");
         assert_eq!(shown(&self.workspace, self.cx), Some(("1".into(), 3)));
@@ -59,6 +60,12 @@ fn withdraw(id: u64, cx: &mut VisualTestContext) {
 fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(String, usize)> {
     cx.run_until_parked();
     workspace.read_with(cx, |it, _| it.ssh_question_shown())
+}
+
+/// The user types nothing for so long that they are not in the middle of a word.
+fn pause(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
 }
 
 /// Enter or Escape comes again, as it is held.
@@ -226,6 +233,7 @@ fn the_next_question_does_not_take_what_is_typed_for_the_one_before(cx: &mut Tes
     assert_eq!(text_of(&workspace, cx), "!");
 
     // A key that went down for something else does not answer.
+    pause(cx);
     let answered = ask(1, Secret, cx);
     hold("enter", cx);
     hold("escape", cx);
@@ -410,7 +418,7 @@ fn the_keyboard_is_nowhere_in_the_window_of_the_question(cx: &mut TestAppContext
 
     // And one in the other: each says it, until there is a place in it.
     other.update(|window, _| window.activate_window());
-    other.run_until_parked();
+    pause(&mut other);
     let popup = plugin_asks(&Told::default(), &mut other);
     other.cx.update(|cx| crate::close_question(&popup, cx));
     assert!(is_nowhere(&workspace, &mut other));
@@ -835,6 +843,7 @@ fn a_question_stays_with_the_keyboard_when_a_file_is_shown(cx: &mut TestAppConte
     room.cx.simulate_keystrokes("escape 0");
     assert!(!workspace.read_with(room.cx, |it, _| it.has_popup()));
     assert_eq!(room.written(), "0");
+    pause(room.cx);
     plugin_asks(&told, room.cx);
     room.cx.dispatch_action(ShowAgents);
     room.cx.run_until_parked();
@@ -1019,7 +1028,7 @@ fn what_a_plugin_asks_goes_with_its_window(cx: &mut TestAppContext) {
         assert_eq!(told.borrow().last().unwrap(), "None", "{way}");
         // The next one is not after another.
         main.update(|window, _| window.activate_window());
-        main.run_until_parked();
+        pause(main);
         plugin_asks(&told, main);
         main.simulate_input("a");
         assert_eq!(told.borrow().last().unwrap(), "a", "{way}");
@@ -1055,4 +1064,406 @@ fn a_click_on_a_question_is_no_choice_of_what_is_shown_after(cx: &mut TestAppCon
     room.cx.simulate_keystrokes("enter 1");
     assert_eq!(room.written(), "1");
     assert_eq!(text_of(&workspace, room.cx), "");
+}
+
+#[gpui::test]
+fn what_the_user_is_writing_when_a_question_comes_is_not_its_answer(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("writing-on", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    for kind in [QuestionKind::Nothing, QuestionKind::YesOrNo] {
+        for place in PLACES {
+            room.write_in(place);
+            room.cx.simulate_input("wo");
+            let answered = ask(1, kind, room.cx);
+            // Seen at once, and it takes nothing.
+            assert!(is_drawn("ssh-aside", room.cx), "{kind:?} {place}");
+            room.cx.simulate_input("rd");
+            assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 0)));
+            assert!(answered.try_recv().is_err(), "{kind:?} {place}");
+            // Nor does it leave anything behind.
+            withdraw(1, room.cx);
+            assert!(!is_nowhere(&workspace, room.cx), "{kind:?} {place}");
+            room.cx.simulate_input("s.");
+        }
+        // Each is a terminal of its own.
+        room.until_printed("words.");
+    }
+    let all = "words.words.";
+    assert_eq!(room.written(), all);
+    assert_eq!(text_of(&workspace, room.cx), all);
+}
+
+#[gpui::test]
+fn what_is_typed_as_an_answer_is_never_beside_the_question(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("secret-beside", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    let ways: [(&str, &str, &str, Happens); 4] = [
+        ("typed ahead", "prompt", "pa", &|cx| {
+            pause(cx);
+            let name = ask(2, QuestionKind::Text, cx);
+            cx.simulate_input("ana");
+            cx.simulate_keystrokes("enter");
+            assert_eq!(name.try_recv(), Ok(Some("ana".into())));
+            let_go_of_enter(cx);
+            cx.simulate_input("pa");
+        }),
+        ("a letter too early", "prompt", "p", &|cx| {
+            pause(cx);
+            cx.simulate_input("p");
+            cx.executor().advance_clock(Duration::from_millis(1500));
+        }),
+        ("beside a draft", "prompt", "a draft", &|cx| {
+            cx.simulate_input("a draft")
+        }),
+        ("typed ahead of a command", "terminal", "pa", &|cx| {
+            cx.simulate_input("pa")
+        }),
+    ];
+    // A name may be a secret too, as a token is.
+    let kinds = [QuestionKind::Secret, QuestionKind::Text];
+    let all = kinds.iter().flat_map(|kind| ways.map(|it| (*kind, it)));
+    for (kind, (what, place, typed, happens)) in all {
+        room.write_in(place);
+        let before = room.written();
+        happens(room.cx);
+        let answered = ask(1, kind, room.cx);
+        assert!(is_drawn("ssh-another", room.cx), "{what}");
+        // They see it, or not, and type it.
+        if what == "beside a draft" {
+            pause(room.cx);
+        }
+        room.cx.simulate_input("s3cret");
+        room.cx.simulate_keystrokes("enter");
+        assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 0)), "{what}");
+        assert!(answered.try_recv().is_err(), "{what}");
+        assert_eq!((room.state(), room.entries()), (Some(ChatState::Ready), 0));
+        match place {
+            "prompt" => assert_eq!(room.written(), before + typed, "{what}"),
+            _ => {
+                room.until_printed(typed);
+                let printed = room.terminal(TerminalPanel::text).unwrap();
+                assert_eq!(printed.trim(), typed, "{what}");
+            }
+        }
+        room.cx.simulate_keystrokes("tab");
+        room.cx.simulate_input("s3cret");
+        room.cx.simulate_keystrokes("enter");
+        assert_eq!(answered.try_recv(), Ok(Some("s3cret".into())), "{what}");
+        let_go_of_enter(room.cx);
+    }
+}
+
+#[gpui::test]
+fn a_question_beside_the_text_stays_when_a_popup_goes(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("popup-goes", cx);
+    let workspace = room.workspace.clone();
+    let told = Told::default();
+    let register = crate::register_actions;
+    room.cx.cx.update(|cx| {
+        let mut registry = xm_actions::ActionRegistry::new();
+        register(&mut registry).unwrap();
+        cx.set_global(registry);
+    });
+    show("a.txt", &workspace, &folder, room.cx);
+    room.cx.update(|window, _| window.activate_window());
+    let ways: [(&str, Happens); 4] = [
+        ("Escape", &|cx| {
+            cx.dispatch_action(crate::ToggleCommandPalette);
+            cx.simulate_keystrokes("escape");
+        }),
+        ("Escape of a file", &|cx| {
+            cx.dispatch_action(crate::GoToFile);
+            cx.simulate_keystrokes("escape");
+        }),
+        ("chosen in the palette", &|cx| {
+            cx.dispatch_action(crate::ToggleCommandPalette);
+            cx.simulate_input("answer the question");
+            cx.simulate_keystrokes("enter");
+        }),
+        ("its keys over the palette", &|cx| {
+            cx.dispatch_action(crate::ToggleCommandPalette);
+            cx.simulate_input("sa");
+            cx.dispatch_action(crate::AnswerQuestion);
+        }),
+    ];
+    for (what, happens) in ways {
+        room.write_in("file");
+        room.cx.simulate_input("a");
+        plugin_asks(&told, room.cx);
+        happens(room.cx);
+        room.cx.run_until_parked();
+        let_go_of_enter(room.cx);
+        assert!(told.borrow().is_empty(), "{what}");
+        let has_popup = workspace.read_with(room.cx, |it, _| it.has_popup());
+        assert!(!has_popup, "{what}");
+        if what.starts_with("Escape") {
+            room.cx.simulate_input("b");
+            assert!(text_of(&workspace, room.cx).ends_with("ab"), "{what}");
+            room.cx.dispatch_action(crate::AnswerQuestion);
+        }
+        room.cx.simulate_input("x");
+        assert_eq!(told.borrow_mut().pop().unwrap(), "x", "{what}");
+        room.cx.simulate_keystrokes("escape");
+        room.cx.run_until_parked();
+        told.borrow_mut().clear();
+    }
+    assert_eq!(text_of(&workspace, room.cx), "ababaa");
+}
+
+#[gpui::test]
+fn a_question_that_the_user_waits_for_is_answered_by_typing(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("waiting", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    let ways: [(&str, &str, Happens); 6] = [
+        ("a command", "file", &|cx| {
+            cx.dispatch_action(crate::ToggleBottomDock)
+        }),
+        ("that of a plugin", "file", &|cx| {
+            cx.cx.update(crate::user_gave_command)
+        }),
+        ("a click", "file", &|cx| {
+            let at = cx.debug_bounds("agent-prompt").unwrap().center();
+            cx.simulate_click(at, Modifiers::default());
+        }),
+        ("Enter in a terminal", "terminal", &|cx| {
+            cx.simulate_keystrokes("enter")
+        }),
+        ("an answer", "file", &|cx| {
+            pause(cx);
+            ask(2, QuestionKind::Text, cx);
+            cx.simulate_keystrokes("x escape");
+        }),
+        ("a pause", "file", &pause),
+    ];
+    for (what, place, happens) in ways {
+        room.write_in(place);
+        room.cx.simulate_input("push");
+        happens(room.cx);
+        room.cx.run_until_parked();
+        let answered = ask(1, QuestionKind::Secret, room.cx);
+        room.cx.simulate_input("s3c");
+        room.cx.simulate_keystrokes("enter");
+        assert_eq!(answered.try_recv(), Ok(Some("s3c".into())), "{what}");
+        let_go_of_enter(room.cx);
+    }
+    assert!(!is_drawn("ssh-aside", room.cx));
+    assert_eq!(text_of(&workspace, room.cx), "push".repeat(5));
+    assert_eq!(room.written(), "");
+}
+
+#[gpui::test]
+fn who_writes_goes_to_the_question_when_they_want(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("goes-to-it", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    let click = |name: &'static str, cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(name).unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+    };
+    for way in ["click", "command"] {
+        room.write_in("prompt");
+        room.cx.simulate_input("a");
+        let first = ask(1, QuestionKind::YesOrNo, room.cx);
+        let second = ask(2, QuestionKind::Text, room.cx);
+        // Escape is of the text, and a click in it too, now that the question is there.
+        room.cx.simulate_keystrokes("escape");
+        room.cx.simulate_input("b");
+        room.write_in("file");
+        room.cx.simulate_input("c");
+        assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 0)), "{way}");
+        let answer = match way {
+            "click" => {
+                room.cx.executor().advance_clock(Duration::from_millis(500));
+                click("ssh-yes", room.cx);
+                Some("yes".into())
+            }
+            _ => {
+                room.cx.dispatch_action(crate::AnswerQuestion);
+                room.cx.simulate_keystrokes("escape");
+                None
+            }
+        };
+        assert_eq!(first.try_recv(), Ok(answer), "{way}");
+        // The one that waited is answered at once, as they are at it.
+        room.cx.simulate_input("bob");
+        room.cx.simulate_keystrokes("enter");
+        assert_eq!(second.try_recv(), Ok(Some("bob".into())), "{way}");
+        let_go_of_enter(room.cx);
+        // The keyboard is where they were when they went to it.
+        room.cx.simulate_input("d");
+    }
+    assert_eq!(room.written(), "abab");
+    assert_eq!(text_of(&workspace, room.cx), "cdcd");
+
+    // One that is taken away leaves the next one beside the text too.
+    let _first = ask(1, QuestionKind::YesOrNo, room.cx);
+    let second = ask(2, QuestionKind::YesOrNo, room.cx);
+    withdraw(1, room.cx);
+    room.cx.simulate_input("e");
+    room.cx.simulate_keystrokes("enter");
+    pause(room.cx);
+    click("ssh-yes", room.cx);
+    assert_eq!(second.try_recv(), Ok(Some("yes".into())));
+    assert_eq!(text_of(&workspace, room.cx), "cdcde\n");
+    // What is behind can be clicked, unlike when the question has the keyboard.
+    room.cx.simulate_input("f");
+    ask(1, QuestionKind::YesOrNo, room.cx);
+    click("agent-prompt", room.cx);
+    room.cx.simulate_input("g");
+    assert!(room.written().contains('g'));
+    assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 0)));
+}
+
+#[gpui::test]
+fn it_is_known_that_the_user_writes(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (workspace, cx) = open_workspace(cx);
+    let editor = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
+    let compose = |cx: &mut VisualTestContext| {
+        editor.update_in(cx, |it, window, cx| {
+            it.replace_and_mark_text_in_range(None, "n", Some(1..1), window, cx);
+        });
+    };
+    let ways: [(&str, Happens); 5] = [
+        ("a new line", &|cx| cx.dispatch_action(xm_editor::Newline)),
+        ("what is composed", &compose),
+        ("what was", &|cx| {
+            editor.update_in(cx, |it, window, cx| {
+                it.replace_text_in_range(None, "ni", window, cx);
+            });
+        }),
+        ("a key that is held", &|cx| hold("right", cx)),
+        ("one that is taken back", &|cx| {
+            cx.simulate_keystrokes("backspace")
+        }),
+    ];
+    for (what, happens) in ways {
+        pause(cx);
+        happens(cx);
+        // Not the whole time of a pause.
+        cx.executor().advance_clock(Duration::from_millis(1900));
+        ask(1, QuestionKind::YesOrNo, cx);
+        assert!(is_drawn("ssh-aside", cx), "{what}");
+        cx.simulate_input("x");
+        assert_eq!(shown(&workspace, cx), Some(("1".into(), 0)), "{what}");
+        withdraw(1, cx);
+    }
+}
+
+#[gpui::test]
+fn what_a_plugin_asks_does_not_take_what_the_user_is_writing(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("plugin-aside", cx);
+    let workspace = room.workspace.clone();
+    let told = Told::default();
+    show("a.txt", &workspace, &folder, room.cx);
+    room.cx.update(|window, _| window.activate_window());
+    room.write_in("prompt");
+    room.cx.simulate_input("a");
+    // It is taken away, and another comes in its place: nothing is kept from the text.
+    let popup = plugin_asks(&told, room.cx);
+    assert!(is_drawn("question-aside", room.cx));
+    room.cx.simulate_input("b");
+    room.cx.cx.update(|cx| crate::close_question(&popup, cx));
+    assert!(!is_nowhere(&workspace, room.cx));
+    room.cx.simulate_input("c");
+    plugin_asks(&told, room.cx);
+    room.cx.simulate_input("d");
+    plugin_asks(&told, room.cx);
+    room.cx.simulate_input("e");
+    assert_eq!(room.written(), "abcde");
+    assert_eq!(std::mem::take(&mut *told.borrow_mut()), ["None"]);
+    // Nor is a click in the text one that closes it.
+    room.click("agent-prompt");
+    assert!(told.borrow().is_empty());
+    room.cx.dispatch_action(crate::AnswerQuestion);
+    // The command was about the question, and not about a file that is shown.
+    show("b.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("x");
+    room.cx.simulate_keystrokes("enter");
+    room.cx.run_until_parked();
+    assert_eq!(
+        std::mem::take(&mut *told.borrow_mut()),
+        ["x", "Text(\"x\")"]
+    );
+    let_go_of_enter(room.cx);
+
+    // Without an answer the keyboard goes back to where they were when they went to it, or
+    // when the last one came that they waited for.
+    for way in ["goes to it", "another"] {
+        room.write_in("prompt");
+        room.cx.simulate_input("p");
+        let popup = plugin_asks(&told, room.cx);
+        room.write_in("file");
+        let popup = match way {
+            "another" => {
+                pause(room.cx);
+                plugin_asks(&told, room.cx)
+            }
+            _ => {
+                room.cx.dispatch_action(crate::AnswerQuestion);
+                popup
+            }
+        };
+        room.cx.cx.update(|cx| crate::close_question(&popup, cx));
+        assert!(is_nowhere(&workspace, room.cx), "{way}");
+        room.cx.simulate_keystrokes("escape f");
+    }
+    assert_eq!(text_of(&workspace, room.cx), "ff");
+    told.borrow_mut().clear();
+
+    // In what it takes the place of nobody can write on: it is for nobody, and said.
+    room.cx.dispatch_action(crate::ToggleCommandPalette);
+    room.cx.simulate_input("sa");
+    plugin_asks(&told, room.cx);
+    assert!(is_drawn("question-another", room.cx));
+    room.cx.simulate_input("ve");
+    room.cx.simulate_keystrokes("enter");
+    assert!(told.borrow().is_empty());
+    room.cx.simulate_keystrokes("tab y");
+    assert_eq!(*told.borrow(), ["y"]);
+}
+
+#[gpui::test]
+fn a_question_over_a_window_where_the_user_does_not_write_takes_nothing(cx: &mut TestAppContext) {
+    let (workspace, main) = open_workspace(cx);
+    workspace.update_in(main, |it, window, cx| it.open_untitled_tab(window, cx));
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let [main_window, detached] = main.update(|window, cx| {
+        let detached = *cx.windows().last().unwrap();
+        [window.window_handle(), detached]
+    });
+    let mut other = VisualTestContext::from_window(detached, main);
+    other.update(|window, _| window.activate_window());
+    pause(&mut other);
+    // One that does not come to the front is answered there by typing, as ever.
+    other.simulate_input("wo");
+    let connection = workspace.update_in(main, |it, window, cx| {
+        let question = xm_ssh::Question {
+            text: "ssh".into(),
+            machine: xm_ssh::Destination::parse("ana@build").unwrap(),
+            kind: QuestionKind::Secret,
+        };
+        it.ask_ssh(question, window, cx)
+    });
+    main.simulate_input("s3c");
+    main.simulate_keystrokes("enter");
+    assert_eq!(connection.try_recv(), Ok(Some("s3c".into())));
+    let_go_of_enter(main);
+    other.simulate_input("wo");
+    let answered = ask(1, QuestionKind::Secret, &mut other);
+    // It comes to the front, to be seen.
+    assert!(main.update(|_, cx| cx.active_window()) == Some(main_window));
+    main.simulate_input("rd");
+    main.simulate_keystrokes("enter");
+    assert_eq!(shown(&workspace, main), Some(("1".into(), 0)));
+    assert!(is_drawn("ssh-another", main));
+    main.simulate_keystrokes("tab x enter");
+    assert_eq!(answered.try_recv(), Ok(Some("x".into())));
+    other.update(|window, _| window.activate_window());
+    other.run_until_parked();
+    assert_eq!(text_of(&workspace, &mut other), "wowo");
 }

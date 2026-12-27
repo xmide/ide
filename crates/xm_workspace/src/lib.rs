@@ -424,6 +424,7 @@ use xm_project::{Breakpoints, FileIndex, Session, Worktree};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
+pub use nowhere::user_gave_command;
 use nowhere::{Commands as _, is_keyboard_kept};
 use window_frame::{SURFACE_BORDER, frame_background, surface};
 
@@ -434,6 +435,8 @@ actions!(
         ToggleSecondarySideDock,
         ShowOutline,
         ShowAgents,
+        /// Goes to the question that is shown while the user writes.
+        AnswerQuestion,
         /// Sends what is written in the Agents panel.
         SendPrompt,
         /// What can be chosen in the chat with an agent, as its model or its mode.
@@ -589,6 +592,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
     )?;
     registry.register("workspace.show_outline", "Show Outline", ShowOutline)?;
     registry.register("workspace.show_agents", "Show Agents", ShowAgents)?;
+    registry.register(
+        "workspace.answer_question",
+        "Answer the Question",
+        AnswerQuestion,
+    )?;
     registry.register(
         "workspace.send_prompt",
         "Agents: Send the Prompt",

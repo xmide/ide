@@ -623,6 +623,7 @@ pub(crate) fn handle_actions(
             cx.listener(|editor, _: &AddCursorBelow, _window, cx| editor.add_cursors(false, cx)),
         )
         .on_action(cx.listener(|editor, _: &Newline, _window, cx| {
+            crate::LastWritten::now(cx);
             editor.complete_or(Editor::insert_newline, cx)
         }))
         .on_action(cx.listener(|editor, _: &InsertTab, _window, cx| {

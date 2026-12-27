@@ -108,6 +108,7 @@ fn default_keymap() -> Keymap {
     // After those of the editor, as its box is one: the last on the same keys wins.
     xm_editor::bind_default_keys(keymap)
         .bind("ctrl-cmd-i", "workspace.show_agents")
+        .bind("cmd-alt-a", "workspace.answer_question")
         .bind_in(prompt, "enter", "workspace.send_prompt")
         .bind_in(prompt, "shift-enter", "editor.newline")
         .bind_in(prompt, "cmd-.", "workspace.change_agent_options")

@@ -1238,6 +1238,8 @@ impl EntityInputHandler for TerminalPanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Nobody hears its keys.
+        xm_editor::LastWritten::now(cx);
         self.composing = (!text.is_empty()).then(|| text.to_owned());
         cx.notify();
     }
@@ -1706,6 +1708,9 @@ mod tests {
             panel.replace_and_mark_text_in_range(None, "\u{306b}\u{307b}", None, window, cx);
         });
         assert_eq!(marked(cx), Some(0..2));
+        // A question that comes now finds the user writing.
+        let second = std::time::Duration::from_secs(1);
+        assert!(cx.read(|cx| xm_editor::LastWritten::is_within(second, cx)));
         panel.update_in(cx, |panel, window, cx| {
             assert_eq!(panel.composing.as_deref(), Some("\u{306b}\u{307b}"));
             // The input method is told where: the cell of the cursor, under "ready".

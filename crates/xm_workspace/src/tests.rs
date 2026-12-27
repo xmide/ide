@@ -25441,6 +25441,7 @@ fn what_processes_of_plugins_ask_waits_for_what_is_asked_and_can_be_withdrawn(
         cx.run_until_parked();
     };
     cx.simulate_input("text");
+    pass_time(2000, cx);
     // One after another, and each gets its own answer.
     let name = ask("Username", Text, 1, cx);
     let word = ask("Password", Secret, 2, cx);
@@ -25468,6 +25469,7 @@ fn what_processes_of_plugins_ask_waits_for_what_is_asked_and_can_be_withdrawn(
     assert_eq!(editors_state(&workspace, cx)[0].0, "text!");
 
     // Those that nobody waits for go, with no answer.
+    pass_time(2000, cx);
     let all = [1, 2, 3].map(|id| ask(&id.to_string(), Secret, id, cx));
     withdraw(2, cx);
     assert!(all[1].is_closed());

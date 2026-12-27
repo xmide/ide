@@ -13,6 +13,7 @@ use xm_text::{Point, Selection};
 
 use crate::command_palette::CommandsHere;
 use crate::go_to_line::{GO_TO_LINE_ID, read_only_text};
+use crate::nowhere::Keys;
 use crate::source_control_commands::RunProviderAction;
 use crate::title_bar::{search_field_top, search_field_width};
 use crate::{
@@ -101,7 +102,12 @@ impl Workspace {
         let palette = self.command_palette.take();
         self.file_finder = None;
         self.search_everywhere = None;
-        self.leave_question(cx);
+        // One beside the text is not what is closed.
+        let is_aside =
+            |(it, _): &(gpui::Entity<crate::QuestionPopup>, _)| it.read(cx).keys == Keys::OfText;
+        if !self.question.as_ref().is_some_and(is_aside) {
+            self.leave_question(cx);
+        }
         // The popup had the keyboard focus; give it back to the editor the user was in, or
         // to what had it in the window of a dock, or the text Go to Line is about.
         match self.palette_from.take().filter(|_| palette.is_some()) {
@@ -321,6 +327,7 @@ impl Workspace {
         if asked_in.unwrap_or(self.area.window) != window.window_handle() {
             return None;
         }
+        let is_aside = question.is_some_and(|(it, _)| it.read(cx).keys == Keys::OfText);
         let available = window.viewport_size().width;
         let width = search_field_width(available, self.own_title_controls)
             .max(MIN_WIDTH.min(available - px(16.0)));
@@ -337,13 +344,15 @@ impl Workspace {
                 .justify_center()
                 .items_start()
                 .pt(top)
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        this.close_command_palette(window, cx)
-                    }),
-                )
+                // Nor is a click in the text that the user writes one outside of a question.
+                .when(!is_aside, |layer| {
+                    layer.occlude().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            this.close_command_palette(window, cx)
+                        }),
+                    )
+                })
                 .child(
                     div()
                         .debug_selector(|| "palette".into())

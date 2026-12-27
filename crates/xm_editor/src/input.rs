@@ -15,13 +15,42 @@
 //!   message replaces it, with the final character or with a longer composition.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, point, px, size,
+    App, Bounds, Context, EntityInputHandler, Global, Pixels, Point, UTF16Selection, Window, point,
+    px, size,
 };
 use xm_text::Selection;
 
 use crate::Editor;
+
+/// When the user wrote something last, in an editor or elsewhere, unless they were done with it.
+/// An editor says so of what it is given, as the keys of a text that is being composed are not
+/// heard by anybody else.
+#[derive(Default)]
+pub struct LastWritten(Option<Instant>);
+
+impl Global for LastWritten {}
+
+impl LastWritten {
+    /// The user writes.
+    pub fn now(cx: &mut App) {
+        let now = cx.background_executor().now();
+        cx.set_global(Self(Some(now)));
+    }
+
+    /// The user did something else than to write on.
+    pub fn is_over(cx: &mut App) {
+        cx.set_global(Self(None));
+    }
+
+    pub fn is_within(time: Duration, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let last = cx.try_global::<Self>().and_then(|it| it.0);
+        last.is_some_and(|it| now.duration_since(it) < time)
+    }
+}
 
 impl Editor {
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -108,6 +137,7 @@ impl EntityInputHandler for Editor {
         if self.single_line && !text.is_empty() && text.chars().all(char::is_control) {
             return;
         }
+        LastWritten::now(cx);
         let range = self.replacement_range(range_utf16);
         if self.is_suggested(&range, text) {
             return self.replace(range, text, cx);
@@ -137,6 +167,7 @@ impl EntityInputHandler for Editor {
         if self.read_only {
             return;
         }
+        LastWritten::now(cx);
         let range = self.replacement_range(range_utf16);
         let suggested = self.suspend_suggestion(&range);
         self.replace(range, new_text, cx);

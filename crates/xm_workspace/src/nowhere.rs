@@ -8,24 +8,67 @@
 //! who it is: before a window is drawn, which is before its next key, the keyboard goes back to
 //! what keeps it, unless the last thing the user did was a click or a command. A command says so
 //! by being handled with [`Commands::command`]; one that does not is only not given the keyboard.
+//!
+//! A question that comes while the user writes does not have the keyboard at all: it stays where
+//! they write, and the question is beside it until they go to it (TASK-752, [`Keys`]). They write
+//! if what they did last was to type, just now: who gave a command, clicked, pressed Enter
+//! in a terminal or a prompt, or waits, is asked as they expect.
+//! Of what ssh, git and xmide ask only a yes or no is beside a text: who types an answer without
+//! looking would have it there, and an Enter sends it to an agent or runs it, also a secret. Who
+//! writes loses a few letters, and is told. A plugin does not say whether its text is a secret.
 
 use std::time::Duration;
 
 use gpui::{
-    App, Context, DispatchPhase, Div, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent,
-    Subscription, WeakFocusHandle, Window, WindowId, canvas, div, prelude::*, px,
+    AnyWindowHandle, App, Context, DispatchPhase, Div, FocusHandle, KeyDownEvent, KeyUpEvent,
+    MouseDownEvent, SharedString, Subscription, WeakFocusHandle, Window, WindowId, canvas, div,
+    prelude::*, px,
 };
+use xm_actions::{Keymap, display_keystrokes};
+use xm_editor::LastWritten;
 
 use crate::Workspace;
 use crate::folder_window::workspaces;
 
 /// Said in a question that does not take what is typed yet, as that may be for the one before.
-pub(crate) const ANOTHER: &str = "This is another question. Press Tab or click here to answer it.";
+const ANOTHER: &str = "This is another question. Press Tab or click here to answer it.";
+/// The same, if it could not be left where the user was writing.
+pub(crate) const WERE_WRITING: &str = "You were writing. Press Tab or click here to answer.";
 /// Said while the keyboard is nowhere.
 const NOWHERE: &str = "The question is not asked any more, and what you type goes nowhere. Click \
                        where you want to write, or press Escape to go back.";
 /// A key that is held comes again sooner than this, however slow the system is set to repeat it.
 const REPEATED: Duration = Duration::from_secs(2);
+/// Who typed nothing for so long is not in the middle of a word, but waits or reads.
+const WRITES: Duration = Duration::from_secs(2);
+
+/// Whose is what is typed while a question is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    /// The question's.
+    Its,
+    /// Nobody's until Tab or a click, for the reason said.
+    Nobodys(&'static str),
+    /// Of the place where the user writes, which has the keyboard until they go to the question.
+    OfText,
+}
+
+impl Keys {
+    /// What the question says of it.
+    pub fn said(self, cx: &App) -> Option<SharedString> {
+        match self {
+            Self::Its => None,
+            Self::Nobodys(why) => Some(why.into()),
+            Self::OfText => {
+                let keymap = cx.try_global::<Keymap>();
+                let keys = keymap.and_then(|it| it.keystrokes_for("workspace.answer_question"));
+                let keys = keys.map(|it| format!(" or press {}", display_keystrokes(it)));
+                let keys = keys.unwrap_or_default();
+                Some(format!("You can go on writing. Click here{keys} to answer.").into())
+            }
+        }
+    }
+}
 
 pub(crate) struct Nowhere {
     /// Has the keyboard then. Each window of the workspace has it.
@@ -41,10 +84,22 @@ pub(crate) struct Nowhere {
     is_chosen: bool,
     /// Takes the Enter that answered a question for as long as it is held.
     held_enter: Option<Subscription>,
+    _hears_keys: Subscription,
 }
 
 impl Nowhere {
-    pub fn new(cx: &App) -> Self {
+    pub fn new(cx: &mut App) -> Self {
+        // Before the keymap: a key may be a command, which then says that it is.
+        let hears_keys = cx.intercept_keystrokes(|event, _, cx| {
+            let key = &event.keystroke;
+            match key.key.as_str() {
+                // It sends what was written. That of a text of lines says that it is written.
+                "enter" => LastWritten::is_over(cx),
+                "escape" | "shift" | "control" | "alt" | "platform" | "function" => {}
+                _ if key.modifiers.platform || key.modifiers.control => {}
+                _ => LastWritten::now(cx),
+            }
+        });
         Self {
             focus: cx.focus_handle(),
             before: None,
@@ -52,6 +107,7 @@ impl Nowhere {
             was_choosing: false,
             is_chosen: false,
             held_enter: None,
+            _hears_keys: hears_keys,
         }
     }
 
@@ -73,12 +129,18 @@ impl Nowhere {
     }
 
     /// The user clicked, or gave a command.
-    pub fn is_asked_for(&mut self) {
+    pub fn is_asked_for(&mut self, cx: &mut App) {
         self.is_chosen = true;
+        LastWritten::is_over(cx);
     }
 
     /// The user answered what came meanwhile.
-    pub fn let_go(&mut self) {
+    pub fn is_answered(&mut self, cx: &mut App) {
+        self.let_go();
+        LastWritten::is_over(cx);
+    }
+
+    fn let_go(&mut self) {
         self.kept_in = None;
     }
 
@@ -94,6 +156,27 @@ impl Nowhere {
 /// one, and the user types on there.
 pub(crate) fn is_keyboard_nowhere(cx: &mut App) -> bool {
     in_use(cx, |it, window, _| it.nowhere.has_keyboard(window))
+}
+
+/// Why what is typed is nobody's in a question that comes in the window `its`: `None` if that is
+/// for its window to say. To be known before that one comes to the front.
+pub(crate) fn nobodys(its: AnyWindowHandle, cx: &mut App) -> Option<&'static str> {
+    if is_keyboard_nowhere(cx) {
+        return Some(ANOTHER);
+    }
+    // It is not seen where they write.
+    let elsewhere = cx.active_window().is_some_and(|it| it != its);
+    (elsewhere && LastWritten::is_within(WRITES, cx)).then_some(WERE_WRITING)
+}
+
+/// The user gave a command that no window of a workspace handles.
+pub fn user_gave_command(cx: &mut App) {
+    // The window it was given in is not to be had before.
+    cx.defer(|cx| {
+        for (it, _) in workspaces(cx) {
+            it.update(cx, |it, cx| it.nowhere.is_asked_for(cx));
+        }
+    });
 }
 
 /// Whether the user may be typing in the window in use what is for nothing else. No other window
@@ -131,13 +214,48 @@ impl Commands for Context<'_, Workspace> {
         act: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
         self.listener(move |this, action, window, cx| {
-            this.nowhere.is_asked_for();
+            this.nowhere.is_asked_for(cx);
             act(this, action, window, cx);
         })
     }
 }
 
 impl Workspace {
+    /// Whose is what is typed when a question comes now in `window`, if `nobodys` does not say.
+    pub(crate) fn keys_for_question(
+        &self,
+        nobodys: Option<&'static str>,
+        window: &Window,
+        cx: &App,
+    ) -> Keys {
+        let is_open = self.nowhere.has_keyboard(window) || self.is_question_open(cx);
+        let writes = cx.active_window() == Some(window.window_handle())
+            && LastWritten::is_within(WRITES, cx);
+        match nobodys.or(is_open.then_some(ANOTHER)) {
+            Some(why) => Keys::Nobodys(why),
+            None if writes => Keys::OfText,
+            None => Keys::Its,
+        }
+    }
+
+    /// The Answer the Question action: the user goes to the one over `window`.
+    pub(crate) fn answer_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let its = window.window_handle();
+        // It is drawn in the place of a question of a plugin.
+        if self.has_popup() {
+            self.close_command_palette(window, cx);
+        }
+        if self.ssh_question.is_some() && its == self.main_window {
+            self.go_to_ssh_question(window, cx);
+        } else if let Some((popup, _)) = self.question.as_ref()
+            && popup.read(cx).window == its
+        {
+            let popup = popup.clone();
+            popup.update(cx, |it, cx| it.take_keyboard(window, cx));
+        }
+        self.nowhere.is_typed_in();
+    }
+
     /// A question went that the user did not answer. `before` had the keyboard before it.
     pub(crate) fn leave_keyboard(&mut self, before: Option<FocusHandle>, window: &mut Window) {
         let id = window.window_handle().window_id();
@@ -172,11 +290,11 @@ impl Workspace {
         let over = self
             .ssh_question
             .as_ref()
-            .filter(|_| its == self.main_window);
+            .filter(|it| its == self.main_window && it.keys != Keys::OfText);
         // What is chosen from is drawn in the place of a question of a plugin.
         let asked = self.question.as_ref().filter(|_| !self.has_popup());
         let asked = asked.map(|(popup, _)| popup.read(cx));
-        let asked = asked.filter(|it| it.window == its);
+        let asked = asked.filter(|it| it.window == its && it.keys != Keys::OfText);
         let nowhere = self.nowhere.is_kept_in(window);
         over.map(|it| it.focus_handle.clone())
             .or_else(|| asked.map(|it| it.keeper(cx)))
@@ -229,7 +347,7 @@ impl Workspace {
             move |_, (), window, _| {
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
-                        let _ = this.update(cx, |it, _| it.nowhere.is_asked_for());
+                        let _ = this.update(cx, |it, cx| it.nowhere.is_asked_for(cx));
                     }
                 });
             },
@@ -285,7 +403,7 @@ impl Workspace {
             .track_focus(&self.nowhere.focus)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.nowhere.let_go();
+                    this.nowhere.is_answered(cx);
                     // What to choose from came meanwhile.
                     let before = this.nowhere.before(window);
                     if this.has_popup() && !this.nowhere.was_choosing {

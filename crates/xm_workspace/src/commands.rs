@@ -215,6 +215,8 @@ impl Workspace {
         let root = on::<ToggleSecondarySideDock>(root, secondary, toggle, cx);
         let outline: Act = |it, _, cx| it.show_outline(cx);
         let root = on::<ShowOutline>(root, true, outline, cx);
+        let asked = self.ssh_question.is_some() || self.question.is_some();
+        let root = on::<AnswerQuestion>(root, asked, |it, w, cx| it.answer_question(w, cx), cx);
         let root = on::<ShowAgents>(root, true, |it, w, cx| it.show_agents(w, cx), cx);
         let options: Act = |it, w, cx| it.change_agent_options(w, cx);
         let root = on::<ChangeAgentOptions>(root, self.has_agent_options(cx), options, cx);

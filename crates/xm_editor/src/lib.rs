@@ -80,6 +80,7 @@ pub use decorations::{
 pub use document::{Change, Document, DocumentEvent};
 pub use editor::{Editor, EditorEvent, Underline, ViewPosition};
 pub use hover::HOVER_DELAY;
+pub use input::LastWritten;
 pub use line_changes::{ChangedLines, LineChange};
 pub use markers::{GutterMarker, GutterPlace, MarkerIcon, MarkerLane, MarkerLook, MarkerOwner};
 pub use removed::RemovedLines;

@@ -19,7 +19,7 @@ use xm_theme::OneLine;
 
 use crate::Workspace;
 use crate::folder_window::workspaces;
-use crate::nowhere::{ANOTHER, is_keyboard_nowhere};
+use crate::nowhere::{Keys, WERE_WRITING, nobodys};
 use crate::shown_folder::ShownFolder;
 
 /// How wide the question is.
@@ -89,9 +89,9 @@ pub(crate) struct SshQuestion {
     since: Instant,
     /// What was typed so far.
     typed: String,
-    /// It came in the place of one that the user did not answer, and may be typing in still:
-    /// what comes is not for this one until the user says so.
-    is_loose: bool,
+    /// Whose is what is typed: the user may be typing still in the question before this one, or
+    /// in a text.
+    pub(crate) keys: Keys,
     pub(crate) focus_handle: FocusHandle,
     /// What had the keyboard, to give it back.
     pub(crate) before: Option<FocusHandle>,
@@ -133,7 +133,7 @@ pub(crate) fn ask_in(
     // It is drawn over the main window, whichever of its windows is in use.
     let main = workspace.read(cx).main_area().window;
     let is_in_use = cx.active_window() == Some(main);
-    let is_nowhere = is_keyboard_nowhere(cx);
+    let nobodys = nobodys(main, cx);
     let its = workspace.downgrade();
     let closed = cx.on_window_closed(move |cx| {
         if cx.windows().contains(&main) {
@@ -163,10 +163,7 @@ pub(crate) fn ask_in(
             if !is_in_use {
                 window.activate_window();
             }
-            workspace.show_asked(asked, window, cx);
-            if let Some(shown) = &mut workspace.ssh_question {
-                shown.is_loose |= is_nowhere;
-            }
+            workspace.show_asked(asked, nobodys, window, cx);
         });
     });
     answered
@@ -239,34 +236,64 @@ impl Workspace {
             by: AskedBy::Connection,
             _closed: None,
         };
-        self.show_asked(asked, window, cx);
+        self.show_asked(asked, None, window, cx);
         answered
     }
 
     /// Takes away the question that is shown, which the user did not answer. What is typed on is
-    /// for nobody then.
+    /// for nobody then, unless it is for the text they write.
     fn leave_shown(&mut self, window: &mut Window) -> Option<Asked> {
         let shown = self.ssh_question.take()?;
-        self.leave_keyboard(shown.before, window);
+        if shown.keys != Keys::OfText {
+            self.leave_keyboard(shown.before, window);
+        }
         Some(shown.asked)
     }
 
-    fn show_asked(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
-        let is_nowhere = self.nowhere.has_keyboard(window);
+    fn show_asked(
+        &mut self,
+        asked: Asked,
+        nobodys: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // That of a plugin goes without an answer when this has the keyboard.
+        let keys = match self.keys_for_question(nobodys, window, cx) {
+            // Who types what is asked without looking would have it in the text, and Enter sends
+            // it: a word that is lost, which is said, is less than a secret in a chat. A name
+            // may be one too, as a token that is given for it.
+            Keys::OfText if is_typed(asked.kind) => Keys::Nobodys(WERE_WRITING),
+            keys => keys,
+        };
         let before = self.has_keyboard(window, cx);
         let focus_handle = cx.focus_handle();
-        focus_handle.focus(window);
-        self.nowhere.is_typed_in();
+        if keys != Keys::OfText {
+            focus_handle.focus(window);
+            self.nowhere.is_typed_in();
+        }
         self.ssh_question = Some(SshQuestion {
             asked,
             number: SHOWN.fetch_add(1, Ordering::Relaxed),
             since: cx.background_executor().now(),
             typed: String::new(),
-            // That of a plugin goes without an answer when this has the keyboard.
-            is_loose: is_nowhere || self.is_question_open(cx),
+            keys,
             focus_handle,
             before,
         });
+        cx.notify();
+    }
+
+    /// The user goes to the question that is shown: what is typed is for it.
+    pub(crate) fn go_to_ssh_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nowhere.is_typed_in();
+        let focused = window.focused(cx);
+        if let Some(shown) = &mut self.ssh_question {
+            if shown.keys == Keys::OfText && focused.as_ref() != Some(&shown.focus_handle) {
+                shown.before = focused;
+            }
+            shown.keys = Keys::Its;
+            shown.focus_handle.focus(window);
+        }
         cx.notify();
     }
 
@@ -320,14 +347,14 @@ impl Workspace {
         };
         // Nobody waits for it if the connection was given up meanwhile.
         let _ = shown.asked.answer.try_send(answer);
-        self.nowhere.let_go();
+        self.nowhere.is_answered(cx);
         self.give_back(shown.before, &self.focus_handle, window, cx);
         self.show_next(window, cx);
     }
 
     fn show_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(next) = self.waiting_questions.pop_front() {
-            self.show_asked(next, window, cx);
+            self.show_asked(next, None, window, cx);
         }
         cx.notify();
     }
@@ -351,11 +378,8 @@ impl Workspace {
             // It went down for something else.
             "escape" | "enter" if event.is_held => {}
             "escape" => self.answer_ssh(None, window, cx),
-            "tab" if shown.is_loose => {
-                shown.is_loose = false;
-                cx.notify();
-            }
-            _ if shown.is_loose => {}
+            "tab" if shown.keys != Keys::Its => self.go_to_ssh_question(window, cx),
+            _ if shown.keys != Keys::Its => {}
             "enter" if is_typed => {
                 let typed = std::mem::take(&mut shown.typed);
                 self.wait_for_enter_up(cx);
@@ -443,11 +467,20 @@ impl Workspace {
             .debug_selector(|| "ssh-secret".into())
             .overflow_hidden()
             .child(typed)
-            .children((!shown.is_loose).then(|| div().w(px(1.0)).h(px(14.0)).bg(colors.text)));
-        let another = div()
-            .debug_selector(|| "ssh-another".into())
-            .text_xs()
-            .child(ANOTHER);
+            .children(
+                (shown.keys == Keys::Its).then(|| div().w(px(1.0)).h(px(14.0)).bg(colors.text)),
+            );
+        let is_aside = shown.keys == Keys::OfText;
+        // No key says yes or no.
+        let whose = match is_aside {
+            true => Some("You can go on writing.".into()),
+            false => shown.keys.said(cx).filter(|_| is_typed),
+        };
+        let whose = whose.map(|said| {
+            let name = if is_aside { "ssh-aside" } else { "ssh-another" };
+            let whose = div().debug_selector(|| name.into());
+            whose.text_xs().child(said)
+        });
         let title = asked.words.title.clone();
         let folder = asked.words.folder.as_ref();
         let folder = folder.map(|it| it.render(window.window_handle().window_id(), cx));
@@ -473,13 +506,9 @@ impl Workspace {
             // A press inside is not one on what is behind.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    this.nowhere.is_typed_in();
-                    if let Some(shown) = &mut this.ssh_question {
-                        shown.is_loose = false;
-                    }
-                    cx.notify();
+                    this.go_to_ssh_question(window, cx);
                 }),
             )
             .occlude()
@@ -513,12 +542,14 @@ impl Workspace {
                     .child(div().debug_selector(|| "ssh-question-end".into())),
             )
             .children(is_typed.then_some(field))
-            .children((is_typed && shown.is_loose).then_some(another))
-            .child(div().flex().justify_end().gap(px(8.0)).children(buttons));
+            .child(div().flex().justify_end().gap(px(8.0)).children(buttons))
+            // The last: it goes with the press on a button, which is not to move away.
+            .children(whose);
         let behind = div()
             .absolute()
             .inset_0()
-            .occlude()
+            // The text that the user writes is not kept from them.
+            .when(!is_aside, |it| it.occlude())
             .flex()
             .justify_center()
             .items_start()
