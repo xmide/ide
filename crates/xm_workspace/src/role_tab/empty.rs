@@ -37,7 +37,7 @@ pub(super) fn said(its: Option<EmptyTools>, agent: &str) -> String {
         Some(EmptyTools::NoTools) => {
             format!(
                 "With an empty list {agent} gives this role none of its own tools. It may still \
-                 have those of MCP servers."
+                 get some, as from other keys of the role, MCP servers or extensions."
             )
         }
         None => format!(

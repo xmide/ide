@@ -8,11 +8,13 @@ use gpui::{
 use xm_agents::{RoleId, RoleStart};
 use xm_editor::{InsertTab, Outdent};
 use xm_markdown::is_hidden;
+use xm_text::{HighlightSpan, SyntaxKind};
 
 use super::values::Part;
 use super::{NOT_YET, News, Press, Review, RoleTab, folder_name};
 use crate::agent_messages::words;
 use crate::agents_tab::{column, section, small};
+use crate::compared_text::Side;
 use crate::shown_folder::seen;
 
 /// How much of a value that has no field is shown, and how many of them.
@@ -39,15 +41,25 @@ pub(super) fn placeholder(part: Part) -> &'static str {
     }
 }
 
-/// `text` with the code of each character that is not seen in its place. Its lines end with `\n`.
-pub(super) fn all_seen(text: &str) -> String {
-    let mut seen = String::with_capacity(text.len());
+/// Whether it is not seen, in a text whose lines end with `\n`.
+fn is_unseen(it: char) -> bool {
+    is_hidden(it) && !matches!(it, '\n' | '\t')
+}
+
+/// `text` with the code of each character that is not seen in its place, and with where those are:
+/// the text can have the same typed. Its lines end with `\n`.
+pub(super) fn all_seen(text: &str) -> Side {
+    let mut seen = Side::default();
     for it in text.replace("\r\n", "\n").chars() {
-        match it {
-            '\n' | '\t' => seen.push(it),
-            it if is_hidden(it) => seen += &code(it),
-            it => seen.push(it),
+        if !is_unseen(it) {
+            seen.text.push(it);
+            continue;
         }
+        let start = seen.text.len();
+        seen.text += &code(it);
+        let range = start..seen.text.len();
+        seen.spans
+            .push(HighlightSpan::new(range, SyntaxKind::Attribute));
     }
     seen
 }
@@ -56,16 +68,22 @@ fn code(it: char) -> String {
     format!("\u{27e8}U+{:04X}\u{27e9}", u32::from(it))
 }
 
-/// What the characters of `text` that are not seen are, if it has any.
-fn unseen(text: &str) -> Option<String> {
-    let is_one = |it: &char| is_hidden(*it) && !matches!(it, '\n' | '\r' | '\t');
-    let mut all: Vec<char> = text.chars().filter(is_one).collect();
+/// What the characters of `text` that are not seen are, if `whose` text has any.
+pub(super) fn unseen(whose: &str, text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    let mut all: Vec<char> = text.chars().filter(|it| is_unseen(*it)).collect();
     let count = all.len();
     all.sort_unstable();
     all.dedup();
     let codes: Vec<_> = all.iter().take(5).map(|it| code(*it)).collect();
     let codes = codes.join(" ");
-    (count > 0).then(|| format!("It has {count} characters that are not seen here: {codes}"))
+    let others = if all.len() > 5 { " and others" } else { "" };
+    let what = match count {
+        0 => return None,
+        1 => "1 character that is not seen here".to_owned(),
+        count => format!("{count} characters that are not seen here"),
+    };
+    Some(format!("{whose} has {what}: {codes}{others}"))
 }
 
 /// A key, the start of its value, and what is not shown of that.
@@ -346,7 +364,7 @@ impl RoleTab {
         let is_tools = part == Part::Tools;
         let no_list = (is_tools && !self.has_tools).then(|| small(cx).child(NO_TOOLS));
         let empty = is_tools.then(|| self.render_empty_tools(cx)).flatten();
-        let unseen = unseen(&text).map(|it| {
+        let unseen = unseen("It", &text).map(|it| {
             div()
                 .debug_selector(move || format!("role-unseen-{part:?}"))
                 .text_color(colors.notification_warning)
@@ -365,17 +383,21 @@ impl RoleTab {
         let others = &self.given.others;
         let rows = others.iter().take(MOST_OTHERS).map(|(key, value)| {
             let left = value.chars().count().saturating_sub(VALUE_WIDTH);
-            let left = (left > 0).then(|| format!("and {left} more characters"));
+            let left = match left {
+                0 => None,
+                1 => Some("and 1 more character".to_owned()),
+                left => Some(format!("and {left} more characters")),
+            };
             // They can be where it is cut.
-            let its = left.into_iter().chain(unseen(value));
+            let its = left.into_iter().chain(unseen("It", value));
             let left = its.reduce(|a, b| format!("{a}. {b}"));
             let start: String = value.chars().take(VALUE_WIDTH).collect();
-            (format!("{}:", words(key, 60)), all_seen(&start), left)
+            (format!("{}:", words(key, 60)), all_seen(&start).text, left)
         });
         let hidden = others.get(MOST_OTHERS..).unwrap_or_default();
         let more = (!hidden.is_empty()).then(|| {
             let texts = hidden.iter().flat_map(|(key, value)| [&**key, &**value]);
-            let unseen = unseen(&texts.collect::<String>());
+            let unseen = unseen("It", &texts.collect::<String>());
             let unseen = unseen.map_or_else(String::new, |it| format!(" {it}"));
             format!("And {} more.{unseen}", hidden.len())
         });
@@ -403,8 +425,8 @@ impl RoleTab {
                 .children(left.map(|it| div().text_color(muted).child(it)))
         });
         let more = more.map(|it| small(cx).child(it));
-        let what = "They stay as they are, and are changed in the file. Some can give the role \
-                    more than its tools do.";
+        let what = "This form does not change them: only the file can be edited for that. Some \
+                    can give the role more than its tools do.";
         let all = column(6.0)
             .debug_selector(|| "role-others".into())
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
@@ -491,7 +513,6 @@ impl RoleTab {
             .px(px(24.0))
             .pb(px(24.0))
             .child(small(cx).flex_none().child(self.whose()))
-            .children(self.render_note(cx))
             // They keep their height, so that the page scrolls.
             .children(parts.into_iter().map(|it| it.flex_none()))
             .children(self.render_others(cx).map(|it| it.flex_none()))
@@ -516,10 +537,13 @@ impl Render for RoleTab {
         if self.drawn.0 != presses {
             self.drawn = (presses.clone(), cx.background_executor().now());
         }
-        let presses: Vec<_> = presses
+        let mut presses: Vec<_> = presses
             .into_iter()
             .map(|it| self.render_press(it, window, cx))
             .collect();
+        // In a narrow tab two go to the next row, and not the last one alone.
+        let row = || div().flex().gap_2();
+        let rest = (presses.len() == 4).then(|| row().children(presses.split_off(2)));
         let review = self.review.as_ref();
         let header = column(8.0)
             .id("role-header")
@@ -531,13 +555,13 @@ impl Render for RoleTab {
             .pt(px(14.0))
             .pb(px(10.0))
             .children(self.render_news(cx))
+            .children(self.render_note(cx))
             .child(
-                div()
-                    .flex()
+                row()
                     .flex_none()
                     .flex_wrap()
-                    .gap_2()
-                    .children(presses),
+                    .children(presses)
+                    .children(rest),
             )
             .children(review.map(|it| Self::render_review(it, cx)));
         let body = match review.is_some() {

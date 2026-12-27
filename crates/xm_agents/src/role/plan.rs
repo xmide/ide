@@ -28,7 +28,8 @@ pub struct RoleKeys {
 pub enum EmptyTools {
     /// As without a list.
     AllTools,
-    /// None of the agent's own. Those of MCP servers can stay.
+    /// None of the agent's own by the list. The role can still get some, as from other keys that it
+    /// has, MCP servers or extensions.
     NoTools,
 }
 

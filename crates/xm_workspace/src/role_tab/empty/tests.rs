@@ -136,7 +136,7 @@ fn an_empty_list_that_gives_none_is_written_and_said(cx: &mut TestAppContext) {
     let (in_form, (over, warnings)) = emptied("role-empty-none", none, cx);
     assert_eq!(in_form, Some(none));
     assert!(
-        over.contains("none of its own tools. It may still have those of MCP"),
+        over.contains("none of its own tools. It may still get some, as from other keys"),
         "{over}"
     );
     assert_eq!(warnings, [""; 0]);

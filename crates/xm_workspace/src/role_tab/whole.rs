@@ -3,12 +3,12 @@
 use std::io;
 use std::path::Path;
 
-use gpui::{Context, Div, PromptLevel, Window, prelude::*};
+use gpui::{Context, Div, PromptLevel, Window, div, prelude::*};
 use xm_agents::{RoleRemoval, RoleStart, RoleWriteError};
+use xm_text::Selection;
 
 use super::{Part, RoleTab};
 use crate::agent_messages::words;
-use crate::agents_tab::small;
 use crate::shown_folder::seen;
 
 /// Moves what is at a path to the Trash.
@@ -38,6 +38,15 @@ impl Default for Whole {
     }
 }
 
+/// The buttons of the question. Enter presses the first one, but not Cancel, which has Escape: gpui
+/// can only have Enter press nothing. So it is where the role cannot be put back.
+fn buttons(how: RoleRemoval) -> [&'static str; 2] {
+    match how {
+        RoleRemoval::ToTrash => ["Remove", "Cancel"],
+        RoleRemoval::ForGood | RoleRemoval::LinkOnly => ["Cancel", "Remove"],
+    }
+}
+
 impl RoleTab {
     /// Opens a form with a copy of the file, in the same folder.
     pub(super) fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -56,7 +65,16 @@ impl RoleTab {
                     tab.whole.note = note;
                     // It has to have another name.
                     tab.given.texts.insert(Part::Name, String::new());
-                    tab.write_in(Part::Name, &format!("{name}-copy"), cx);
+                    let name = format!("{name}-copy");
+                    tab.write_in(Part::Name, &name, cx);
+                    // Typing replaces it. Later: the field does not have the text yet.
+                    let field = tab.field(Part::Name).cloned();
+                    cx.defer(move |cx| {
+                        let all = Selection::new(0, name.len());
+                        if let Some(field) = field {
+                            field.update(cx, |field, cx| field.set_selections(all.into(), cx));
+                        }
+                    });
                 });
             }
         });
@@ -65,7 +83,8 @@ impl RoleTab {
     pub(super) fn render_note(&self, cx: &Context<Self>) -> Option<Div> {
         // Once it is written it is a role as any other.
         let note = self.whole.note.filter(|_| self.start.role().is_none())?;
-        let note = small(cx).flex_none().child(note);
+        let color = xm_theme::colors(cx).notification_warning;
+        let note = div().flex_none().text_color(color).child(note);
         Some(note.debug_selector(|| "role-note".into()))
     }
 
@@ -105,11 +124,11 @@ impl RoleTab {
                 let answer = cx
                     .update(|window, cx| {
                         let level = PromptLevel::Warning;
-                        let buttons = &["Remove", "Cancel"];
-                        window.prompt(level, &question, Some(&detail), buttons, cx)
+                        window.prompt(level, &question, Some(&detail), &buttons(how), cx)
                     })
                     .map_err(failed)?;
-                if answer.await != Ok(0) {
+                let is_remove = |at: usize| buttons(how)[at] == "Remove";
+                if !answer.await.is_ok_and(is_remove) {
                     return Ok(false);
                 }
                 let removing = this.update(cx, |this, cx| {

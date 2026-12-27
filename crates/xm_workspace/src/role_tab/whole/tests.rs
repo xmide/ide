@@ -106,5 +106,20 @@ fn what_was_typed_is_not_forgotten_when_it_is_copied_or_removed(cx: &mut TestApp
     let copy = room.form();
     assert_ne!(copy, form);
     assert_eq!(room.text(&copy, Part::Description), "Reviews it");
-    assert!(room.is_drawn("role-note"));
+    // Over the buttons, where the other warnings are.
+    let note = room.cx.debug_bounds("role-note").unwrap();
+    assert!(note.bottom() <= room.cx.debug_bounds("role-LookOver").unwrap().top());
+    assert_eq!(room.titles().last().unwrap(), "New Role: reviewer-copy");
+    // Its name is selected.
+    room.cx.simulate_input("qa");
+    assert_eq!(room.text(&copy, Part::Name), "qa");
+    assert_eq!(room.titles().last().unwrap(), "New Role: qa");
+}
+
+#[test]
+fn enter_removes_only_what_can_be_put_back() {
+    assert_eq!(buttons(RoleRemoval::ToTrash), ["Remove", "Cancel"]);
+    for how in [RoleRemoval::ForGood, RoleRemoval::LinkOnly] {
+        assert_eq!(buttons(how), ["Cancel", "Remove"]);
+    }
 }

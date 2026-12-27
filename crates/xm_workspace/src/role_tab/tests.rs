@@ -604,7 +604,8 @@ fn what_is_not_seen_in_the_review_is_said(cx: &mut TestAppContext) {
     assert_eq!(choices, Some((all.into(), 3)));
     room.type_in("role-field-Description", "Other");
     room.click("role-LookOver");
-    assert_eq!(room.warnings(&form), 0);
+    // That there is one that is not seen, and nothing of the ends of the lines.
+    assert_eq!(room.warnings(&form), 1);
     room.click("role-Write");
     let now = its.replace("pink\r\n", "pink\r\ndescription: Other\r\n");
     assert_eq!(room.read(&path), now);
@@ -617,7 +618,7 @@ fn what_is_not_seen_in_the_review_is_said(cx: &mut TestAppContext) {
     let warnings = form.read_with(room.cx, |it, _| {
         it.review.as_ref().unwrap().warnings.clone()
     });
-    assert_eq!(warnings, [draw::LINE_ENDS]);
+    assert_eq!(warnings[1..], [draw::LINE_ENDS]);
 }
 
 #[gpui::test]
@@ -797,7 +798,7 @@ fn what_was_typed_in_a_part_that_is_gone_is_not_dropped(cx: &mut TestAppContext)
         assert_eq!(room.review(&form), None);
         let problem = room.problem(&form);
         assert!(
-            problem.contains("no such part any more: When to use it"),
+            problem.contains("no part 'When to use it' any more"),
             "{problem}"
         );
         assert_eq!(room.text(&form, Part::Description), "Long");
@@ -825,7 +826,7 @@ fn what_was_typed_in_a_part_that_is_gone_is_not_dropped(cx: &mut TestAppContext)
     room.click("role-KeepMine");
     let problem = room.problem(&form);
     assert!(
-        problem.starts_with("When to use it has a value"),
+        problem.starts_with("'When to use it' has a value"),
         "{problem}"
     );
     assert_eq!(room.text(&form, Part::Description), "Long");
@@ -889,4 +890,91 @@ fn the_name_of_a_copy_is_never_that_of_its_file_unasked(cx: &mut TestAppContext)
     room.click("role-LookOver");
     assert_eq!(room.review(&form), None);
     assert_eq!(room.text(&form, Part::Name), "");
+}
+
+#[gpui::test]
+fn the_review_warns_of_what_is_not_seen_in_all_of_the_file(cx: &mut TestAppContext) {
+    let path = format!("{MINE}/a.md");
+    // Far from what will change, and with a code that somebody typed.
+    let its = format!(
+        "---\r\nname: a\r\ndescription: x\r\n---\r\n{}la\u{200b}st \u{27e8}U+200B\u{27e9}\r\n",
+        "line\r\n".repeat(30)
+    );
+    let mut room = Room::new("role-unseen", declared(), &[(&path, &its)], cx);
+    let form = room.open(Some(&path));
+    room.type_in("role-field-Description", "y");
+    room.click("role-LookOver");
+    let (_, text) = room.review(&form).unwrap();
+    assert!(!text.contains("U+200B"), "{text}");
+    let warnings = |room: &mut Room, form: &Entity<RoleTab>| {
+        form.read_with(room.cx, |it, _| {
+            it.review.as_ref().unwrap().warnings.clone()
+        })
+    };
+    let one = "This file has 1 character that is not seen here: \u{27e8}U+200B\u{27e9}";
+    assert_eq!(warnings(&mut room, &form), [one]);
+    room.click("role-Back");
+
+    // Only the one that is a code of ours is marked, and not the one that was typed.
+    room.click("role-field-Instructions");
+    room.cx.simulate_keystrokes("cmd-down");
+    room.cx.simulate_input("more");
+    room.click("role-LookOver");
+    let (_, text) = room.review(&form).unwrap();
+    assert_eq!(text.matches("U+200B").count(), 2, "{text}");
+    let marked = form.read_with(room.cx, |it, cx| {
+        let shown = it.shown.read(cx).document().read(cx);
+        let (order, name) = (1, "unseen".into());
+        let all = shown.range_decorations(&DecorationOwner { order, name });
+        // They cannot be taken for typed text.
+        let mut styles = all.iter().map(|it| it.style);
+        assert!(styles.all(|it| it.foreground.is_some() && it.background.is_some()));
+        all.iter()
+            .map(|it| text[it.range.clone()].to_owned() + &text[it.range.end..][..2])
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(marked, ["\u{27e8}U+200B\u{27e9}st"]);
+
+    // In a new one too, and each kind once.
+    let form = room.open(None);
+    room.type_in("role-field-Name", "b");
+    form.update(room.cx, |it, cx| {
+        it.write_in(Part::Instructions, "a\u{202e}b\u{200b}c\u{200b}", cx);
+    });
+    room.click("role-LookOver");
+    let said = "This file has 3 characters that are not seen here: \u{27e8}U+200B\u{27e9} \
+                \u{27e8}U+202E\u{27e9}";
+    assert_eq!(warnings(&mut room, &form), [said]);
+}
+
+#[gpui::test]
+fn new_roles_are_told_apart_by_what_is_typed(cx: &mut TestAppContext) {
+    let mut room = Room::new("role-tabs", declared(), &[], cx);
+    room.open(None);
+    assert_eq!(room.titles().last().unwrap(), "New Role (site)");
+    room.type_in("role-field-Name", "qa");
+    room.open(None);
+    room.type_in("role-field-Name", "ux");
+    let titles = room.titles();
+    let last = &titles[titles.len() - 2..];
+    assert_eq!(last, ["New Role: qa (site)", "New Role: ux (site)"]);
+}
+
+#[gpui::test]
+fn no_button_is_alone_in_a_row_of_a_narrow_tab(cx: &mut TestAppContext) {
+    let path = format!("{MINE}/reviewer.md");
+    let mut room = Room::new("role-rows", declared(), &[(&path, REVIEWER)], cx);
+    room.open(Some(&path));
+    let mut tops = |width: f32| {
+        room.cx.simulate_resize(gpui::size(px(width), px(460.0)));
+        room.cx.run_until_parked();
+        ["LookOver", "OpenFile", "Duplicate", "Remove"].map(|it| {
+            let selector: &'static str = format!("role-{it}").leak();
+            room.cx.debug_bounds(selector).unwrap().top()
+        })
+    };
+    let [save, open, copy, remove] = tops(1000.0);
+    assert!(save == open && open == copy && copy == remove);
+    let [save, open, copy, remove] = tops(700.0);
+    assert!(save == open && copy == remove && copy > save);
 }

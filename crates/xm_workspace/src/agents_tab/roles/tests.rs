@@ -187,7 +187,7 @@ fn the_roles_are_listed_apart_searched_and_opened_with_the_keyboard(cx: &mut Tes
     room.cx.simulate_keystrokes("down");
     room.enter();
     assert_eq!(room.titles().len(), chosen + 1);
-    assert_eq!(room.titles().last().unwrap(), "New Role");
+    assert_eq!(room.titles().last().unwrap(), "New Role (site)");
 
     // In a low and narrow window the page goes to the search, with some of the list under it.
     room.cx.simulate_resize(size(px(760.0), px(460.0)));

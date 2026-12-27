@@ -19,12 +19,13 @@ use gpui::{
     WeakEntity, Window,
 };
 use xm_agents::{FolderState, RoleList, RolePlan, RoleRules, RoleStart, RoleWriteError};
-use xm_editor::{Document, Editor, EditorEvent};
+use xm_editor::{DecorationOwner, Document, Editor, EditorEvent, RangeDecoration, RangeStyle};
 use xm_text::{Buffer, Selection};
+use xm_theme::Color;
 
 use crate::agent_messages::words;
 use crate::agents_tab::roles::folder_name;
-use crate::compared_text::{ComparedText, LineKind, Side};
+use crate::compared_text::{ComparedText, LineKind};
 use crate::shown_folder::seen;
 use crate::{
     AgentKey, AgentRoles, Agents, CustomEditorData, CustomEditorView, EditorRequest, NoRoles,
@@ -41,6 +42,15 @@ use values::{Given, Part};
 /// A button that takes something from the user does nothing so long after it came: the click was for
 /// what was there before.
 const NOT_YET: Duration = Duration::from_millis(500);
+
+/// How the code of a character that is not seen is drawn, so that it is not taken for typed text.
+const CODE: RangeStyle = RangeStyle {
+    foreground: Some(Color::Warning),
+    background: Some(Color::Rgba(0xd2992240)),
+    underline: None,
+    struck: false,
+    line_background: None,
+};
 
 /// What a button of the form does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,10 +165,13 @@ impl RoleTab {
                 editor.set_placeholder(draw::placeholder(part));
                 editor
             });
-            subscriptions.push(cx.subscribe(&editor, |this, _, event, cx| {
+            subscriptions.push(cx.subscribe(&editor, move |this, _, event, cx| {
                 if matches!(event, EditorEvent::Edited) {
                     this.problem = None;
                     this.typed(cx);
+                    if part == Part::Name && this.start.role().is_none() {
+                        this.name_tab(cx);
+                    }
                 }
             }));
             fields.push((part, editor));
@@ -373,18 +386,23 @@ impl RoleTab {
         &self.given.texts[&Part::Name]
     }
 
-    fn title(&self) -> String {
-        let name = words(self.name(), 24);
-        match (&self.start, &self.start.folder().root) {
-            (RoleStart::Kept(..), None) => format!("Role: {name}"),
+    fn title(&self, cx: &App) -> String {
+        let name = match self.start.role() {
+            Some(_) => format!("Role: {}", words(self.name(), 24)),
+            None => match words(&self.text(Part::Name, cx), 24) {
+                name if name.is_empty() => "New Role".into(),
+                name => format!("New Role: {name}"),
+            },
+        };
+        match &self.start.folder().root {
+            None => name,
             // The user can have one with the same name.
-            (RoleStart::Kept(..), Some(root)) => format!("Role: {name} ({})", folder_name(root)),
-            _ => "New Role".into(),
+            Some(root) => format!("{name} ({})", folder_name(root)),
         }
     }
 
     fn name_tab(&self, cx: &mut Context<Self>) {
-        let (title, view) = (self.title(), cx.entity_id());
+        let (title, view) = (self.title(cx), cx.entity_id());
         let workspace = self.workspace.clone();
         // Later: the workspace may be the one that asks.
         cx.defer(move |cx| {
@@ -435,9 +453,10 @@ impl RoleTab {
             && rules != self.rules
         {
             if let Some(part) = self.typed_and_gone(&rules, &self.start, cx) {
-                let why = "Not saved: the agent has no such part any more";
-                let how = "Copy what you typed there if you want it, and undo it to save the rest";
-                return self.refuse(format!("{why}: {}. {how}.", part.title()), cx);
+                let how = "To save the rest, undo what you changed in that field. Copy it first \
+                           if you want to keep it.";
+                let why = format!("the agent has no part '{}' any more", part.title());
+                return self.refuse(format!("Not saved: {why}. {how}"), cx);
             }
             self.rules = rules;
             self.take(self.start.clone(), cx);
@@ -465,9 +484,12 @@ impl RoleTab {
             let twin = list.and_then(|it| twin(&it, &plan, name.as_deref()?));
             let compared = compared(&plan);
             let ends = changes_line_ends(&plan).then(|| draw::LINE_ENDS.to_owned());
+            // Of all of it: what changes is not all that is shown, and less than what is written.
+            let unseen = draw::unseen("This file", plan.file().text());
+            let warnings = unseen.into_iter().chain(warnings);
             let mut review = Review {
                 said: said(&plan),
-                warnings: warnings.into_iter().chain(twin).chain(ends).collect(),
+                warnings: warnings.chain(twin).chain(ends).collect(),
                 plan,
                 texts: now,
                 has_tools,
@@ -512,6 +534,16 @@ impl RoleTab {
                 ComparedText::default().decorate(document, cx);
                 document.reload(&compared.text, cx);
                 compared.decorate(document, cx);
+                let owner = DecorationOwner {
+                    order: 1,
+                    name: "unseen".into(),
+                };
+                let codes = compared.spans.iter().map(|span| RangeDecoration {
+                    range: span.range.clone(),
+                    style: CODE,
+                    hover: None,
+                });
+                document.set_range_decorations(owner, codes.collect(), cx);
             });
             editor.set_line_labels(Some(compared.labels()), cx);
             editor.set_selections(Selection::new(0, 0).into(), cx);
@@ -612,7 +644,7 @@ impl RoleTab {
                 } else if let Some(part) = self.typed_and_gone(&self.rules, &start, cx) {
                     let why = "has a value in the file now that cannot be changed here";
                     let how = "Copy what you typed there if you want it, and load the file again";
-                    return self.refuse(format!("{} {why}. {how}.", part.title()), cx);
+                    return self.refuse(format!("'{}' {why}. {how}.", part.title()), cx);
                 }
                 self.take(start, cx);
                 (self.problem, self.to_focus) = (None, true);
@@ -702,13 +734,10 @@ fn twin(list: &RoleList, plan: &RolePlan, name: &str) -> Option<String> {
 
 /// What changes in the file, or all of a new one.
 fn compared(plan: &RolePlan) -> ComparedText {
-    let side = |text: &str| Side {
-        text: draw::all_seen(text),
-        spans: Vec::new(),
-    };
+    let now = draw::all_seen(plan.file().text());
     match plan.before() {
-        None => ComparedText::of_one(&side(plan.file().text()), LineKind::Added),
-        Some((before, _)) => ComparedText::new(&side(before), &side(plan.file().text())),
+        None => ComparedText::of_one(&now, LineKind::Added),
+        Some((before, _)) => ComparedText::new(&draw::all_seen(before), &now),
     }
 }
 
@@ -743,7 +772,7 @@ impl Workspace {
         let its = (key.clone(), name, rules);
         let tab = cx.new(|cx| RoleTab::new(workspace, its, roles, start, window, cx));
         self.role_tabs.push(tab.downgrade());
-        let (title, data) = (tab.read(cx).title(), tab.read(cx).data.clone());
+        let (title, data) = (tab.read(cx).title(cx), tab.read(cx).data.clone());
         let built = CustomEditorView::new(tab.clone(), cx).with_data(data);
         self.open_view_tab(title, built, window, cx);
         Some(tab)
