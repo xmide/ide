@@ -220,7 +220,7 @@ fn names_of(field: &RoleField) -> Option<Vec<String>> {
 
 /// The names of a text with commas, as `Read, Bash(a, b)`: one in brackets ends none. `None` if a
 /// bracket is not closed.
-fn names_in(text: &str) -> Option<Vec<String>> {
+pub(super) fn names_in(text: &str) -> Option<Vec<String>> {
     let (mut names, mut depth) = (vec![String::new()], 0_usize);
     for it in text.chars() {
         match it {
@@ -276,6 +276,7 @@ mod tests {
             keys: RoleKeys {
                 description: key("description"),
                 tools: key("tools"),
+                empty_tools: None,
                 model: key("model"),
                 colour: key("color"),
                 colours: Vec::new(),

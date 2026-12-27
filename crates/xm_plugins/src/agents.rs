@@ -125,7 +125,8 @@ mod tests {
             user = ".claude/agents"
             id = "name-or-path"
             first = "user"
-            keys = { name = "title" }
+            keys = { name = "title", tools = "tools" }
+            empty-tools = "all"
 
             [[contributes.agents]]
             id = "opencode"
@@ -195,6 +196,8 @@ mod tests {
             assert_eq!(roles.endings, [".md"]);
             assert_eq!(roles.name_key.as_deref(), Some("title"));
             assert!(roles.is_user_first);
+            let all = Some(xm_workspace::EmptyTools::AllTools);
+            assert_eq!(roles.keys.empty_tools, all);
             let open = agents.agent(open).unwrap();
             assert_eq!(open.args, ["acp"]);
             assert!(open.adapter.is_none());

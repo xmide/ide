@@ -312,8 +312,8 @@ mod agents;
 mod suggestions;
 
 pub use agent_roles::{
-    AgentRoleColours, AgentRoleFormat, AgentRoleId, AgentRoleKeys, AgentRoleOwner,
-    AgentRolesContribution,
+    AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,
+    AgentRoleOwner, AgentRolesContribution,
 };
 pub use agents::{AgentAdapterContribution, AgentContribution};
 pub use suggestions::SuggestionsContribution;

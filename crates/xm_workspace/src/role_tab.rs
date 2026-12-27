@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod draw;
+mod empty;
 mod values;
 mod whole;
 
@@ -450,10 +451,13 @@ impl RoleTab {
             Ok(asked) => asked,
             Err(why) => return self.refuse(format!("Not saved: {why}."), cx),
         };
+        if let Some(why) = self.empty_tools_refused(cx) {
+            return self.refuse(why, cx);
+        }
         let list = self.roles.read(cx).found().cloned();
         let warnings = self.has_lost_tools().then(|| draw::NO_TOOLS.to_owned());
         let (rules, start) = (self.rules.clone(), self.start.clone());
-        let has_tools = self.has_tools;
+        let (has_tools, agent) = (self.has_tools, self.agent.clone());
         self.is_busy = true;
         let planning = cx.background_spawn(async move {
             let plan = rules.plan(start, name.as_deref(), &fields, words.as_deref())?;
@@ -461,13 +465,14 @@ impl RoleTab {
             let twin = list.and_then(|it| twin(&it, &plan, name.as_deref()?));
             let compared = compared(&plan);
             let ends = changes_line_ends(&plan).then(|| draw::LINE_ENDS.to_owned());
-            let review = Review {
+            let mut review = Review {
                 said: said(&plan),
                 warnings: warnings.into_iter().chain(twin).chain(ends).collect(),
                 plan,
                 texts: now,
                 has_tools,
             };
+            review.say_empty_tools(&rules, &agent);
             Ok((review, compared))
         });
         self._doing = cx.spawn(async move |this, cx| {
@@ -530,10 +535,13 @@ impl RoleTab {
         };
         (self.is_busy, self.to_focus) = (true, true);
         let text = review.plan.file().text().to_owned();
-        let plan = review.plan;
-        let writing = self.roles.update(cx, |it, cx| {
-            it.write(move |rules| rules.carry_out(&plan), cx)
-        });
+        let (plan, shown_with) = (review.plan, self.rules.clone());
+        let write = move |rules: &RoleRules| match *rules == shown_with {
+            true => rules.carry_out(&plan),
+            // The plugin says something else now, so what was said of the file may not be so.
+            false => Err(RoleWriteError::Changed),
+        };
+        let writing = self.roles.update(cx, |it, cx| it.write(write, cx));
         self._doing = cx.spawn(async move |this, cx| {
             let done = writing.await;
             let _ = this.update(cx, |this, cx| {

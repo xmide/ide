@@ -17,8 +17,8 @@ mod manifest;
 pub use guest::bindings::export_plugin;
 pub use manifest::{
     API_VERSION, ATTACH_VARIABLES, AgentAdapterContribution, AgentContribution, AgentRoleColours,
-    AgentRoleFormat, AgentRoleId, AgentRoleKeys, AgentRoleOwner, AgentRolesContribution,
-    AttachFields, CONFIGURATION_VARIABLES, Capability, CommandContribution,
+    AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys, AgentRoleOwner,
+    AgentRolesContribution, AttachFields, CONFIGURATION_VARIABLES, Capability, CommandContribution,
     DebugAdapterContribution, DebugConfiguration, DebugRequest, DebuggerContribution,
     EditorContribution, EditorPriority, ExcludesContribution, GrammarContribution, ICONS,
     LanguageContribution, LanguageServerContribution, LaunchFields, MANIFEST_FILE,

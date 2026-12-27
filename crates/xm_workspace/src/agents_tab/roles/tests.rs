@@ -27,6 +27,7 @@ pub(crate) fn declared() -> DeclaredAgent {
     agent.roles.as_mut().unwrap().keys = RoleKeys {
         description: key("description"),
         tools: key("tools"),
+        empty_tools: None,
         model: None,
         colour: key("color"),
         colours: vec!["red".into(), "blue".into()],

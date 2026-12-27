@@ -24,8 +24,6 @@ const NOTHING: &str = "None";
 
 pub(super) const NO_TOOLS: &str = "Without a list of tools the agent decides which ones the role \
                                    has. That can be all of them.";
-const EMPTY_TOOLS: &str = "The list is there and is empty. What the agent makes of that is not \
-                           known: none of its tools, or all of them.";
 
 pub(super) const LINE_ENDS: &str = "The lines of this file do not all end the same way, and some \
                                     get another end. That is not seen here.";
@@ -345,13 +343,9 @@ impl RoleTab {
             let field = field.items_start().h(height + px(10.0)).py(px(4.0));
             field.child(editor)
         });
-        let mut notes = Vec::new();
-        if part == Part::Tools {
-            let is_empty = self.has_tools && text.trim().is_empty();
-            notes.extend((!self.has_tools).then(|| NO_TOOLS.to_owned()));
-            notes.extend(is_empty.then(|| EMPTY_TOOLS.to_owned()));
-        }
-        let notes = notes.into_iter().map(|it| small(cx).child(it));
+        let is_tools = part == Part::Tools;
+        let no_list = (is_tools && !self.has_tools).then(|| small(cx).child(NO_TOOLS));
+        let empty = is_tools.then(|| self.render_empty_tools(cx)).flatten();
         let unseen = unseen(&text).map(|it| {
             div()
                 .debug_selector(move || format!("role-unseen-{part:?}"))
@@ -361,7 +355,8 @@ impl RoleTab {
         section(part.title(), what, cx)
             .children(choices)
             .children(field)
-            .children(notes)
+            .children(no_list)
+            .children(empty)
             .children(unseen)
     }
 

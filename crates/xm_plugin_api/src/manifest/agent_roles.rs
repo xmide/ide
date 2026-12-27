@@ -43,6 +43,8 @@ pub struct AgentRolesContribution {
     /// Whose role the agent uses, when the user and the project have one with the same id.
     pub first: AgentRoleOwner,
     pub keys: AgentRoleKeys,
+    /// What the agent makes of a list of tools with nothing in it. `None` if that is not known.
+    pub empty_tools: Option<AgentRoleEmptyTools>,
     pub colours: Option<AgentRoleColours>,
     /// What every new file is given, beside what the user writes.
     pub new: BTreeMap<String, String>,
@@ -91,6 +93,16 @@ pub struct AgentRoleKeys {
     pub colour: Option<String>,
 }
 
+/// What a role may use whose list of tools is there and has nothing in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentRoleEmptyTools {
+    /// All, as without a list.
+    All,
+    /// None of the agent's own. Those of MCP servers can stay.
+    None,
+}
+
 /// The colours a role can have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentRoleColours {
@@ -114,6 +126,7 @@ pub(super) struct RawRoles {
     first: AgentRoleOwner,
     #[serde(default)]
     keys: AgentRoleKeys,
+    empty_tools: Option<AgentRoleEmptyTools>,
     colours: Option<RawColours>,
     #[serde(default)]
     new: BTreeMap<String, String>,
@@ -178,6 +191,10 @@ pub(super) fn check_roles(
     })?;
 
     check_keys(field, &raw.keys, raw.format, raw.id)?;
+    if raw.empty_tools.is_some() && raw.keys.tools.is_none() {
+        let message = "needs keys.tools, which has the list";
+        return Err(invalid(field("empty-tools"), message));
+    }
     let colours = match raw.colours {
         None => None,
         Some(_) if raw.keys.colour.is_none() => {
@@ -224,6 +241,7 @@ pub(super) fn check_roles(
         endings,
         first: raw.first,
         keys: raw.keys,
+        empty_tools: raw.empty_tools,
         colours,
         new: raw.new,
     })
@@ -426,6 +444,14 @@ colours = ["red", "blue"]
         assert_eq!((&*copilot.path_separator, copilot.user), ("--", None));
         assert_eq!(copilot.first, AgentRoleOwner::User);
 
+        for (word, is) in [
+            ("", None),
+            ("empty-tools = 'all'", Some(AgentRoleEmptyTools::All)),
+            ("empty-tools = 'none'", Some(AgentRoleEmptyTools::None)),
+        ] {
+            assert_eq!(parse(&format!("{CLAUDE}{word}")).unwrap().empty_tools, is);
+        }
+
         // Most have none.
         assert_eq!(Manifest::parse(HEAD).unwrap().agents[0].roles, None);
     }
@@ -543,6 +569,10 @@ colours = ["red", "blue"]
             ),
             (changed("\"markdown\"", "\"toml\""), "keys.instructions"),
             (changed(", colour = \"color\"", ""), "colours"),
+            (
+                changed("tools = \"tools\", ", "") + "empty-tools = 'all'",
+                "empty-tools",
+            ),
             (changed(colours, "colours = 'any'"), "colours"),
             (changed(colours, "colours = []"), "colours"),
             (changed(colours, "colours = ['red', ' ']"), "colours[1]"),
@@ -571,6 +601,7 @@ colours = ["red", "blue"]
             (changed("format = \"markdown\"\n", ""), "format"),
             (changed("first = \"project\"", "first = \"both\""), "both"),
             (changed("[\"red\", \"blue\"]", "3"), "\"hex\""),
+            (format!("{CLAUDE}empty-tools = 'some'"), "some"),
         ] {
             match parse(&text) {
                 Err(ManifestError::Syntax(message)) => assert!(message.contains(word), "{message}"),

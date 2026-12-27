@@ -15,10 +15,21 @@ pub struct RoleKeys {
     pub description: Option<String>,
     /// Only if it is a list of names.
     pub tools: Option<String>,
+    /// What it makes of that list with nothing in it. `None` if that is not known.
+    pub empty_tools: Option<EmptyTools>,
     pub model: Option<String>,
     pub colour: Option<String>,
     /// The colours there are, if they have names. Without any a colour is written by hand.
     pub colours: Vec<String>,
+}
+
+/// What an agent gives a role whose list of tools is there and has nothing in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyTools {
+    /// As without a list.
+    AllTools,
+    /// None of the agent's own. Those of MCP servers can stay.
+    NoTools,
 }
 
 /// What a role is made from.

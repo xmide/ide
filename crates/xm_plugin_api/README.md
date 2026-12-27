@@ -1269,7 +1269,10 @@ path for a file with no name.
 
 `keys` has what the agent calls each part of a role: `name`, `description`, `tools` (only if it is a
 list of names), `model`, `colour` and, needed in TOML and only there, `instructions`. Leave out what
-the agent does not have. `colours` goes with `keys.colour`: `"hex"` for any as `#rrggbb`, or the list of
+the agent does not have. `empty-tools` goes with `keys.tools`, and says what the agent makes of a list
+that is there with nothing in it, `[]`, and not of a key with nothing after it: `"all"` its tools, or
+`"none"` of its own, also if those of MCP servers stay. Leave it out if you do not know, and the IDE
+says that. `colours` goes with `keys.colour`: `"hex"` for any as `#rrggbb`, or the list of
 their names. `new` has the keys and texts that every new file is given, at most 20, each a line of at most 200 characters: `{ mode = "subagent" }`.
 
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from

@@ -1,9 +1,10 @@
 //! What a manifest says of the roles of an agent, as the list of them takes it (decision-128).
 
 use xm_plugin_api::{
-    AgentRoleColours, AgentRoleFormat, AgentRoleId, AgentRoleOwner, AgentRolesContribution,
+    AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleOwner,
+    AgentRolesContribution,
 };
-use xm_workspace::{RoleFormat, RoleId, RoleKeys, RoleRules};
+use xm_workspace::{EmptyTools, RoleFormat, RoleId, RoleKeys, RoleRules};
 
 pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
     RoleRules {
@@ -24,6 +25,10 @@ pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
         keys: RoleKeys {
             description: its.keys.description.clone(),
             tools: its.keys.tools.clone(),
+            empty_tools: its.empty_tools.map(|it| match it {
+                AgentRoleEmptyTools::All => EmptyTools::AllTools,
+                AgentRoleEmptyTools::None => EmptyTools::NoTools,
+            }),
             model: its.keys.model.clone(),
             colour: its.keys.colour.clone(),
             colours: match &its.colours {
