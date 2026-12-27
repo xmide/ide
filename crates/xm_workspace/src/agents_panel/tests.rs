@@ -22,6 +22,7 @@ use crate::{
 mod account;
 mod changes;
 mod commands;
+mod files;
 mod forms;
 mod install;
 mod keyboard;
@@ -671,7 +672,9 @@ impl Room<'_> {
     /// waits until the agent did all that it says.
     fn say(&mut self, prompt: &str) {
         let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());
-        let sent = chat.update(self.cx, |it, cx| it.send(prompt.into(), cx));
+        let sent = chat.update(self.cx, |it, cx| {
+            it.send(vec![xm_agents::Content::Text(prompt.into())], cx)
+        });
         self.cx.run_until_parked();
         drop(sent);
         self.until(ChatState::Ready);
@@ -680,7 +683,9 @@ impl Room<'_> {
     /// The same, of a prompt that the agent ends at.
     fn say_and_leave(&mut self, prompt: &str) {
         let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());
-        let sent = chat.update(self.cx, |it, cx| it.send(prompt.into(), cx));
+        let sent = chat.update(self.cx, |it, cx| {
+            it.send(vec![xm_agents::Content::Text(prompt.into())], cx)
+        });
         self.cx.run_until_parked();
         drop(sent);
     }

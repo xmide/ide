@@ -10,8 +10,9 @@
 //! in when the user has to (`agents_panel/account.rs`), what the agent asks (`agent_question.rs`),
 //! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. Under it
 //! is what can be chosen in the session, as the model (`agent_options.rs`), and over it, while a
-//! `/` is written at its start, the commands of the agent (`agent_commands.rs`). The chat itself is
-//! that of the window (`agent_chat.rs`) and goes on while the panel is not in view.
+//! `/` is written at its start, the commands of the agent (`agent_commands.rs`), or the files of
+//! the project while one is named with an `@`, which go with the prompt (`agent_files.rs`). The
+//! chat itself is that of the window (`agent_chat.rs`) and goes on while the panel is not in view.
 
 use std::time::Instant;
 
@@ -20,7 +21,7 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Render, SharedString, Stateful, Subscription,
     WeakEntity, Window, div, list, prelude::*, px,
 };
-use xm_agents::SessionState;
+use xm_agents::{Content, SessionState};
 use xm_editor::{Editor, EditorEvent, EditorOptions};
 use xm_icons::Icon;
 use xm_markdown::{CodeHighlighter, harmless};
@@ -29,6 +30,7 @@ use xm_theme::{OneLine, ThemeColors};
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Chat, ChatState};
 use crate::agent_commands::Commands;
+use crate::agent_files::PromptFiles;
 use crate::agent_install::{install_button, install_line};
 use crate::agent_messages::Messages;
 use crate::agent_options::Selectors;
@@ -73,8 +75,10 @@ pub struct AgentsPanel {
     pub(crate) question_focus: FocusHandle,
     /// What can be chosen in the session.
     pub(crate) selectors: Selectors,
-    /// The commands of the agent, while one is written.
+    /// The commands of the agent, or files, while one is written.
     pub(crate) commands: Commands,
+    /// The files that go with what is written.
+    pub(crate) files: PromptFiles,
     /// When Enter came last to a question, or again since, until it is up or another key is down.
     pub(crate) enter_down: Option<Instant>,
     /// The font of code, as of this draw.
@@ -141,6 +145,7 @@ impl AgentsPanel {
             question_focus: cx.focus_handle(),
             selectors: Selectors::default(),
             commands: Commands::default(),
+            files: PromptFiles::default(),
             enter_down: None,
             code_font: SharedString::default(),
             _changed: [
@@ -176,10 +181,12 @@ impl AgentsPanel {
         self.look_before_sending(None, window, cx);
     }
 
-    /// Sends `text`, which is written there.
-    pub(crate) fn send_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let sending = self.chat.update(cx, |chat, cx| chat.send(text.clone(), cx));
-        cx.spawn_in(window, async move |this, cx| {
+    /// Sends `text`, which is written there, with links to the files that go with it.
+    pub(crate) fn send_text(&mut self, text: String, links: Vec<Content>, cx: &mut Context<Self>) {
+        let content = std::iter::once(Content::Text(text.clone())).chain(links);
+        let content = content.collect();
+        let sending = self.chat.update(cx, |chat, cx| chat.send(content, cx));
+        cx.spawn(async move |this, cx| {
             if !sending.await {
                 return;
             }
@@ -540,8 +547,12 @@ impl AgentsPanel {
         cx: &mut Context<Self>,
     ) -> Div {
         let height = self.prompt.update(cx, |prompt, _| {
-            let lines = prompt.rows_drawn(window).clamp(1, MOST_LINES);
-            let height = prompt.options().line_height * lines as f32;
+            // In a low window less, so that what is under it stays in view.
+            let line_height = prompt.options().line_height;
+            let room = window.viewport_size().height * 0.3 / line_height;
+            let most = (room as usize).clamp(1, MOST_LINES);
+            let lines = prompt.rows_drawn(window).clamp(1, most);
+            let height = line_height * lines as f32;
             prompt.set_height(height);
             height
         });
@@ -613,6 +624,8 @@ impl AgentsPanel {
                     window.focus(&this.prompt.focus_handle(cx));
                 }),
             ),
+            _ if self.is_looking_long(cx) => button("agent-stop-looking", "Stop", true)
+                .on_click(cx.listener(|this, _, _, cx| this.stop_looking(cx))),
             _ => {
                 let is_used = state == ChatState::Ready && !is_empty;
                 button("agent-send", "Send", is_used)
@@ -637,6 +650,7 @@ impl AgentsPanel {
             .child(button);
         let root = div().flex_none().p_3().pt_2().flex().flex_col().gap_2();
         root.child(field)
+            .children(self.render_files(height, colors, window, cx))
             .children(news)
             .children(others)
             .child(last)
@@ -670,6 +684,7 @@ impl Render for AgentsPanel {
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
         self.follow_question(window, cx);
         self.follow_options(window, cx);
+        self.follow_files(cx);
         self.follow_commands(window, cx);
         let content: AnyElement = match self.chat.read(cx).chat().is_some() {
             true => self.render_chat(&colors, window, cx).into_any_element(),

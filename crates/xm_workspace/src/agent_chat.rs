@@ -180,6 +180,8 @@ pub(crate) struct AgentChat {
     is_asked_out: bool,
     /// Why there is no chat, if the user should know.
     pub notice: Option<String>,
+    /// The version of the index of the project that this window told of last.
+    pub(crate) files_version: u64,
 }
 
 impl Chat {
@@ -429,6 +431,7 @@ impl AgentChat {
             unsent: None,
             is_asked_out: false,
             notice: None,
+            files_version: 0,
         }
     }
 
@@ -664,9 +667,9 @@ impl AgentChat {
         .detach();
     }
 
-    /// Sends what the user says to the agent, if it takes a prompt now and the folder is still
-    /// trusted. Whether it was sent.
-    pub fn send(&mut self, text: String, cx: &mut Context<Self>) -> Task<bool> {
+    /// Sends what the user says to the agent, with links to files, if it takes a prompt now and
+    /// the folder is still trusted. Whether it was sent.
+    pub fn send(&mut self, content: Vec<Content>, cx: &mut Context<Self>) -> Task<bool> {
         let can = |it: &&mut Chat| it.state() == ChatState::Ready && !it.is_sending;
         let Some(chat) = self.chat.as_mut().filter(can) else {
             return Task::ready(false);
@@ -690,7 +693,6 @@ impl AgentChat {
                     return false;
                 };
                 cx.notify();
-                let content = vec![Content::Text(text)];
                 running
                     .key
                     .is_some_and(|key| running.sessions.prompt(key, content))

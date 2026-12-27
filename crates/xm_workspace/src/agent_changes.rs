@@ -16,7 +16,7 @@ use gpui::SharedString;
 use xm_agents::{Content, ToolContent};
 use xm_diff::{WhiteSpace, compare};
 
-use crate::agent_messages::words;
+use crate::agent_messages::{LINK_LENGTH, words};
 use crate::agent_request::seen_lines;
 use crate::compared_text::{ComparedText, LineKind, Lines, Side};
 
@@ -124,6 +124,10 @@ impl Work {
             // TASK-181.3 links it.
             ToolContent::Session(_) => Part {
                 note: Some("[session: not shown yet]".into()),
+                ..part
+            },
+            ToolContent::Content(Content::Link { uri, .. }) => Part {
+                note: Some(format!("[Link to {}]", words(uri, LINK_LENGTH))),
                 ..part
             },
             ToolContent::Content(Content::Text(text)) => {

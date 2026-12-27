@@ -299,6 +299,14 @@ impl Conversation {
     /// agents say it back, and it is there already. If it is not, gives back what to add: the
     /// piece, after what was taken before it if that was the start of this message.
     fn not_said_back(&mut self, id: Option<&String>, piece: Content) -> Vec<Content> {
+        // A link is whole, and says by itself which it is.
+        if let (Content::Link { .. }, Some(last)) = (&piece, self.entries.last())
+            && let EntryKind::Message(sent) = &last.kind
+            && sent.sent
+            && sent.content.contains(&piece)
+        {
+            return Vec::new();
+        }
         let Some(mut said) = self.said_back.take() else {
             return vec![piece];
         };
@@ -538,6 +546,7 @@ mod tests {
         };
         let texts = message.content.iter().map(|it| match it {
             Content::Text(text) => text.clone(),
+            Content::Link { name, uri } => format!("<{name} {uri}>"),
             Content::Unsupported(kind) => format!("<{kind}>"),
         });
         let given = matches!(message.id, MessageId::Given(_));

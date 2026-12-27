@@ -308,6 +308,9 @@ impl<'a> Quoting<'a> {
                 ToolContent::Content(Content::Text(text)) if !self.said.contains(&&**text) => {
                     self.quote("It also says", text);
                 }
+                ToolContent::Content(Content::Link { uri, .. }) => {
+                    self.quote("There is a link with it", uri);
+                }
                 ToolContent::Content(Content::Unsupported(kind)) => {
                     self.quote("There is more, that xmide cannot show", kind);
                     self.is_cut = true;

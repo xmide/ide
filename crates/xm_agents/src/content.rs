@@ -11,8 +11,11 @@ pub(crate) const HELD: usize = 128;
 pub enum Content {
     /// Markdown, of one line or many.
     Text(String),
+    /// Where something is that can be read, as a file: not what is in it. Every agent takes one
+    /// (`resource_link`).
+    Link { name: String, uri: String },
     /// Something that xmide does not show yet, by its name in the protocol: `image`, `audio`,
-    /// `resource_link`, `resource`, or one that came later. What it held is not kept.
+    /// `resource`, or one that came later. What it held is not kept.
     Unsupported(String),
 }
 
@@ -22,6 +25,13 @@ impl Content {
         let kind = take_text(block, "type")?;
         Some(match (kind.as_str(), take_text(block, "text")) {
             ("text", Some(text)) => Self::Text(text),
+            ("resource_link", _) => match take_text(block, "uri") {
+                Some(uri) => Self::Link {
+                    name: take_text(block, "name").unwrap_or_default(),
+                    uri,
+                },
+                None => Self::Unsupported(kind),
+            },
             _ => Self::Unsupported(kind),
         })
     }
@@ -30,6 +40,9 @@ impl Content {
     pub(crate) fn write(&self) -> Option<Value> {
         match self {
             Self::Text(text) => Some(json!({"type": "text", "text": text})),
+            Self::Link { name, uri } => {
+                Some(json!({"type": "resource_link", "name": name, "uri": uri}))
+            }
             Self::Unsupported(_) => None,
         }
     }
@@ -38,13 +51,15 @@ impl Content {
     pub(crate) fn text(&self) -> &str {
         match self {
             Self::Text(text) => text,
-            Self::Unsupported(_) => "",
+            Self::Link { .. } | Self::Unsupported(_) => "",
         }
     }
 
     pub(crate) fn size(&self) -> usize {
-        let (Self::Text(text) | Self::Unsupported(text)) = self;
-        HELD + text.len()
+        HELD + match self {
+            Self::Text(text) | Self::Unsupported(text) => text.len(),
+            Self::Link { name, uri } => name.len() + uri.len(),
+        }
     }
 }
 
@@ -67,4 +82,25 @@ pub(crate) fn take_list(value: &mut Value, field: &str) -> Option<Vec<Value>> {
 /// Takes anything out of a message.
 pub(crate) fn take(value: &mut Value, field: &str) -> Option<Value> {
     value.get_mut(field).map(Value::take)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_is_read_as_it_is_written() {
+        let link = Content::Link {
+            name: "src/a b.rs".into(),
+            uri: "file:///x/src/a%20b.rs".into(),
+        };
+        let written = link.write().unwrap();
+        let all = json!({"type": "resource_link", "name": "src/a b.rs",
+            "uri": "file:///x/src/a%20b.rs"});
+        assert_eq!(written, all);
+        assert_eq!(Content::read(&mut written.clone()), Some(link));
+        // One that leads nowhere is nothing that can be shown.
+        let none = Content::read(&mut json!({"type": "resource_link", "name": "a"}));
+        assert_eq!(none, Some(Content::Unsupported("resource_link".into())));
+    }
 }

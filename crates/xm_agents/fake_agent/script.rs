@@ -18,6 +18,7 @@
 //! - `withdraw`: does not want to know any more what it asked last.
 //! - `use <name>`: uses this tool of the first server the session was lent, and says the answer.
 //! - `folder`: says the folder of the session.
+//! - `links`: says the links that came with the prompt.
 //! - `answer`: answers the prompt, and goes on with the lines that follow.
 //! - `hold`: does nothing until the work is cancelled, or another session says `go`.
 //! - `go <n>`: the session made as number n, which holds, goes on until it holds again.
@@ -64,6 +65,7 @@ struct Session {
     options: Value,
     is_open: bool,
     lines: VecDeque<String>,
+    links: Vec<Value>,
     /// The id of the prompt that was not answered.
     prompt: Option<Value>,
     /// The ids of what it asked the client, and the one whose answer it waits for.
@@ -88,6 +90,7 @@ impl Sessions {
             options: self.offered.clone(),
             is_open: true,
             lines: VecDeque::new(),
+            links: Vec::new(),
             prompt: None,
             asked: Vec::new(),
             waits: None,
@@ -131,9 +134,11 @@ impl Sessions {
             return refuse(id, -32602, "no such session, or it works");
         };
         let blocks = params["prompt"].as_array().into_iter().flatten();
+        let links = blocks.clone().filter(|it| it["type"] == "resource_link");
         let text: Vec<_> = blocks.filter_map(|it| it["text"].as_str()).collect();
         let session = &mut self.made[at];
         session.lines = text.join("\n").lines().map(str::to_string).collect();
+        session.links = links.cloned().collect();
         session.prompt = Some(id.clone());
         (session.stubborn, session.cancelled) = (false, false);
         self.run(at);
@@ -271,6 +276,7 @@ impl Sessions {
                 }
                 "use" => session.use_tool(rest),
                 "folder" => session.say("agent_message_chunk", &session.folder.to_string()),
+                "links" => session.say("agent_message_chunk", &json!(session.links).to_string()),
                 "settle" => {
                     for (id, params) in std::mem::take(&mut self.held) {
                         self.set(&id, &params, "");

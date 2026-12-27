@@ -112,6 +112,7 @@ impl Owner {
                 let content = message.content.iter().map(|it| match it {
                     Content::Text(text) => text.clone(),
                     Content::Unsupported(kind) => format!("<{kind}>"),
+                    Content::Link { name, uri } => format!("<{name} {uri}>"),
                 });
                 let content = content.collect::<String>();
                 match message.kind {

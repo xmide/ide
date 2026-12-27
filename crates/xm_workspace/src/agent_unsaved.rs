@@ -10,6 +10,7 @@
 //! see `disk_changes.rs`, which also has what happens to open files while the agent works.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{
     App, AsyncApp, Context, Div, EntityId, Focusable, SharedString, Task, WeakEntity, Window, div,
@@ -20,6 +21,7 @@ use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Valu
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::agent_chat::{Chat, ChatState};
+use crate::agent_files::links_to;
 use crate::disk_changes::Differs;
 use crate::folder_window::workspaces;
 use crate::go_to_file::check_box;
@@ -28,6 +30,9 @@ use crate::{AgentsPanel, Notification, NotificationLevel, Workspace};
 const UNSAVED_KEY: &str = "agents.unsaved_files";
 /// What it can be: the first is its default.
 const WAYS: [&str; 3] = ["ask", "save", "send"];
+
+/// After how long it is said that a prompt waits for the disk.
+const LONG: Duration = Duration::from_millis(300);
 
 /// How many files the question names.
 const NAMED: usize = 6;
@@ -135,8 +140,13 @@ fn unsaved_in(folder: PathBuf, cx: &App) -> Task<Vec<Unsaved>> {
 /// What is between a prompt that is written and one that is sent.
 #[derive(Default)]
 pub(crate) struct BeforePrompt {
-    /// The chat whose files are being looked at or saved, by its number.
-    busy: Option<u64>,
+    /// The chat whose files are being looked at or saved, by its number, and for which prompt.
+    busy: Option<(u64, u64)>,
+    /// How many there were.
+    prompts: u64,
+    /// Whether that takes long, and what waits until it does.
+    is_long: bool,
+    waiting: Option<Task<()>>,
     /// The files the user is asked about, in the chat with this number.
     asks: Option<(u64, Vec<Unsaved>)>,
     /// Whether the answer is to be remembered.
@@ -162,40 +172,73 @@ impl AgentsPanel {
         cx: &mut Context<Self>,
     ) {
         let text = self.prompt.read(cx).buffer().text();
+        // Those that are shown with it.
+        self.follow_files(cx);
+        let names = self.files.names.clone();
         let Some((number, folder)) = self.chat_ready(cx) else {
             return;
         };
-        if text.trim().is_empty() || self.unsaved.busy == Some(number) {
+        if text.trim().is_empty() || self.unsaved.busy.is_some_and(|it| it.0 == number) {
             return;
         }
-        (self.unsaved.busy, self.unsaved.not_sent) = (Some(number), None);
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let on_disk = workspace.read(cx).files.clone();
+        self.unsaved.prompts += 1;
+        let its = (number, self.unsaved.prompts);
+        (self.unsaved.busy, self.unsaved.not_sent) = (Some(its), None);
+        self.unsaved.is_long = false;
+        self.unsaved.waiting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LONG).await;
+            let _ = this.update(cx, |this, cx| {
+                this.unsaved.is_long = true;
+                cx.notify();
+            });
+        }));
         cx.spawn_in(window, async move |this, cx| {
             // Not in an update of this window, which is one of those that are looked at.
-            let looking = AsyncApp::update(cx, |cx| unsaved_in(folder, cx));
+            let looking = AsyncApp::update(cx, |cx| unsaved_in(folder.clone(), cx));
             let Ok(looking) = looking else {
                 return;
             };
             let files = looking.await;
-            let to_save = this.update(cx, |this, cx| this.decide(number, said, files, cx));
+            // What is asked through a window that was closed fails, and the panel may be in another
+            // by now: without it, then.
+            let to_save = this.update(&mut AsyncApp::clone(cx), |this, cx| {
+                this.decide(its, said, files, cx)
+            });
             let Ok(Some(files)) = to_save else {
                 return;
             };
             for file in files {
                 if !crate::message_action::save(&file.workspace, file.views, cx).await {
-                    let _ = this.update(cx, |this, cx| {
-                        this.done_looking(number);
-                        let why = format!("Not sent: {} is not saved.", file.name);
-                        this.unsaved.not_sent = Some((number, why));
-                        cx.notify();
+                    let _ = this.update(&mut AsyncApp::clone(cx), |this, cx| {
+                        if this.done_looking(its) {
+                            let why = format!("Not sent: {} is not saved.", file.name);
+                            this.unsaved.not_sent = Some((number, why));
+                            cx.notify();
+                        }
                     });
                     return;
                 }
             }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.done_looking(number);
+            let looking = cx.background_spawn(links_to(on_disk, folder, names));
+            let links = looking.await;
+            let _ = this.update(&mut AsyncApp::clone(cx), |this, cx| {
+                if !this.done_looking(its) {
+                    return;
+                }
+                let links = match links {
+                    Ok(links) => links,
+                    Err(why) => {
+                        this.unsaved.not_sent = Some((number, why));
+                        return cx.notify();
+                    }
+                };
                 // It may have been left meanwhile, for another.
                 if this.chat_ready(cx).is_some_and(|(it, _)| it == number) {
-                    this.send_text(text, window, cx);
+                    this.send_text(text, links, cx);
                 }
             });
         })
@@ -220,23 +263,40 @@ impl AgentsPanel {
         files.filter_map(Unsaved::warning).collect()
     }
 
-    fn done_looking(&mut self, number: u64) {
-        self.unsaved.busy.take_if(|it| *it == number);
+    /// Whether that prompt was still to be sent.
+    fn done_looking(&mut self, its: (u64, u64)) -> bool {
+        self.unsaved.busy.take_if(|it| *it == its).is_some()
+    }
+
+    /// What waits for the disk is not sent: it stays where it was written.
+    pub(crate) fn stop_looking(&mut self, cx: &mut Context<Self>) {
+        self.unsaved.busy = None;
+        cx.notify();
+    }
+
+    /// Whether what was sent waits for the disk, for so long that it is said.
+    pub(crate) fn is_looking_long(&self, cx: &App) -> bool {
+        let number = self.chat_ready(cx).map(|it| it.0);
+        self.unsaved.is_long && number.is_some() && self.unsaved.busy.map(|it| it.0) == number
     }
 
     /// Which of `files` are saved before the prompt is sent. `None` if it is not sent now: the
     /// user is asked, or left the chat.
     fn decide(
         &mut self,
-        number: u64,
+        its: (u64, u64),
         said: Option<Way>,
         files: Vec<Unsaved>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<Unsaved>> {
         cx.notify();
+        if self.unsaved.busy != Some(its) {
+            return None;
+        }
+        let number = its.0;
         let asked = self.unsaved.asks.take().map(|(_, files)| files);
         if self.chat_ready(cx).is_none_or(|(it, _)| it != number) {
-            self.done_looking(number);
+            self.done_looking(its);
             return None;
         }
         // What was changed on disk since the question says more than it did.
@@ -262,7 +322,7 @@ impl AgentsPanel {
             Way::Save => Some(files),
             Way::Send => Some(Vec::new()),
             Way::Ask => {
-                self.done_looking(number);
+                self.done_looking(its);
                 self.unsaved.asks = Some((number, files));
                 None
             }

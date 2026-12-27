@@ -107,6 +107,9 @@ pub(crate) struct Messages {
     pub(crate) made: usize,
 }
 
+/// How much is shown of where a link of the agent's leads, in letters.
+pub(crate) const LINK_LENGTH: usize = 300;
+
 /// A few words of the agent's in one line, as much of them as is `most` wide.
 pub(crate) fn words(text: &str, most: usize) -> String {
     let start: String = text.trim().chars().take(2 * most).collect();
@@ -131,11 +134,17 @@ impl Piece {
         }
         let text = match message.content.get(self.content)? {
             Content::Text(text) => self.part.source(text),
+            Content::Link { name, .. } if message.sent => format!("Sent with it: {}", seen(name)),
+            // What the agent names it is not where it leads.
+            Content::Link { uri, .. } => format!("[Link to {}]", words(uri, LINK_LENGTH)),
             Content::Unsupported(kind) => format!("[{}: not shown yet]", words(kind, 40)),
         };
+        let is_text = matches!(message.content.get(self.content), Some(Content::Text(_)));
         let read = match message.kind {
-            MessageKind::User => None,
-            MessageKind::Agent | MessageKind::Thought => Markdown::up_to(MOST_BLOCKS, &text, cx),
+            MessageKind::Agent | MessageKind::Thought if is_text => {
+                Markdown::up_to(MOST_BLOCKS, &text, cx)
+            }
+            _ => None,
         };
         Some(read.unwrap_or_else(|| Markdown::plain(&text)))
     }
@@ -155,7 +164,7 @@ impl Known {
             let last = std::mem::take(&mut last);
             let parts = match it {
                 Content::Text(text) => cut(text, last, is_markdown),
-                Content::Unsupported(_) => vec![Part::default()],
+                Content::Link { .. } | Content::Unsupported(_) => vec![Part::default()],
             };
             self.pieces.extend(parts.into_iter().map(|part| Piece {
                 content,
