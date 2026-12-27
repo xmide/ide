@@ -135,7 +135,7 @@ fn is_same_name(one: &str, other: &str) -> bool {
 }
 
 /// The name in `text`, if an agent can be called that.
-fn read_name(text: &str) -> Result<String, String> {
+pub(crate) fn read_name(text: &str) -> Result<String, String> {
     let name = in_words(text);
     if name.is_empty() {
         return Err("give it a name".into());

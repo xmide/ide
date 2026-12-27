@@ -39,7 +39,7 @@ use crate::{OwnerIcon, SessionStore};
 
 mod own;
 
-pub(crate) use own::shown_name;
+pub(crate) use own::{read_name, shown_name};
 
 /// Which agent it is. What is kept for one is kept under both: two plugins may name an agent
 /// alike, and what the user gave one of them is not the other's.

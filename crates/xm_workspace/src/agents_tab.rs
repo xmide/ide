@@ -6,7 +6,8 @@
 //! programs found for their versions, but not those of the agents the user wrote
 //! ([`Agents::look`]). No agent is started here, but in a terminal when the user asks for it.
 //!
-//! What is only of the user's own agents is in `agents_tab/own.rs`.
+//! What is only of the user's own agents is in `agents_tab/own.rs`, and the page that imports
+//! some from a file in `agents_tab/import.rs`.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -31,6 +32,7 @@ use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
 use crate::{AgentKey, Agents, DeclaredAgent, Workspace};
 
+mod import;
 mod own;
 pub(crate) mod roles;
 
@@ -77,6 +79,8 @@ pub(crate) struct AgentsTab {
     is_narrow: bool,
     /// The roles of the chosen agent. See `agents_tab/roles.rs`.
     pub(crate) roles: roles::RolesPart,
+    /// The file whose agents are shown in place of the chosen agent.
+    import: Option<import::Import>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -116,6 +120,7 @@ impl AgentsTab {
             to_name: false,
             is_narrow: false,
             roles: roles::RolesPart::new(window, cx),
+            import: None,
             _subscriptions: vec![edited, learnt],
         };
         this.learn(cx);
@@ -193,6 +198,7 @@ impl AgentsTab {
     /// goes nowhere, for the user to see why before it is lost.
     pub(crate) fn choose(&mut self, key: AgentKey, cx: &mut Context<Self>) {
         self.problem = None;
+        self.import = None;
         if self.chosen.as_ref() != Some(&key) && self.may_leave(cx) {
             self.show(key);
         }
@@ -203,6 +209,7 @@ impl AgentsTab {
         self.chosen = Some(key);
         (self.is_new, self.to_name) = (false, false);
         self.problem = None;
+        self.import = None;
         self.drop_fields();
     }
 
@@ -649,6 +656,26 @@ impl AgentsTab {
             .into_any_element()
     }
 
+    /// The chosen agent, in a page that scrolls.
+    fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let border = xm_theme::colors(cx).surface_border;
+        let is_narrow = self.is_narrow;
+        let chosen = self.render_chosen(window, cx);
+        div()
+            .id("agents-chosen")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.roles.page)
+            .when(is_narrow, |page| page.border_t_1().border_color(border))
+            .px(px(24.0))
+            .pt(px(if is_narrow { 14.0 } else { 4.0 }))
+            .pb(px(24.0))
+            .child(chosen)
+            .into_any_element()
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
         let colors = xm_theme::colors(cx);
         let agents = self.agents.read(cx);
@@ -688,7 +715,7 @@ impl AgentsTab {
         }));
         let search = xm_theme::field(cx)
             .flex_1()
-            .min_w(px(140.0))
+            .min_w(px(100.0))
             .on_key_down(cx.listener(keys))
             .child(self.query.clone());
         column(10.0)
@@ -703,6 +730,7 @@ impl AgentsTab {
                     .gap_2()
                     .child(search)
                     .child(self.render_add(cx))
+                    .child(self.render_import_button(cx))
                     .child(look),
             )
             .children(problem)
@@ -844,7 +872,14 @@ impl Render for AgentsTab {
                     .track_scroll(self.scroll.clone())
                     .flex_1(),
             );
-        let chosen = self.render_chosen(window, cx);
+        let chosen = match self.import.take() {
+            Some(import) => {
+                let page = self.render_import(&import, window, cx);
+                self.import = Some(import);
+                page
+            }
+            None => self.render_page(window, cx),
+        };
         div()
             .relative()
             .size_full()
@@ -862,22 +897,7 @@ impl Render for AgentsTab {
                     .flex()
                     .when(is_narrow, |body| body.flex_col())
                     .child(list)
-                    .child(
-                        div()
-                            .id("agents-chosen")
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.roles.page)
-                            .when(is_narrow, |chosen| {
-                                chosen.border_t_1().border_color(colors.surface_border)
-                            })
-                            .px(px(24.0))
-                            .pt(px(if is_narrow { 14.0 } else { 4.0 }))
-                            .pb(px(24.0))
-                            .child(chosen),
-                    ),
+                    .child(chosen),
             )
     }
 }

@@ -364,7 +364,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 
 /// The path of a program, if there is one. A name would be looked up in `PATH`, and be another
 /// program some day: it `may_be_name` where there is no name of a plugin to go before.
-fn read_program(text: &str, may_be_name: bool) -> Result<Option<PathBuf>, String> {
+pub(crate) fn read_program(text: &str, may_be_name: bool) -> Result<Option<PathBuf>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -384,7 +384,7 @@ fn read_program(text: &str, may_be_name: bool) -> Result<Option<PathBuf>, String
 
 /// The arguments in `text`. Those that are among the ones `known`, which the plugin gives or
 /// are kept already, are not looked at: they would be in the way of every other change.
-fn read_args(text: &str, known: &[&[String]]) -> Result<Vec<String>, String> {
+pub(crate) fn read_args(text: &str, known: &[&[String]]) -> Result<Vec<String>, String> {
     let args: Vec<String> = lines(text).map(str::to_owned).collect();
     for arg in &args {
         if known.iter().any(|known| known.contains(arg)) {
@@ -408,7 +408,7 @@ fn read_args(text: &str, known: &[&[String]]) -> Result<Vec<String>, String> {
 }
 
 /// The variables in `text`: see [`read_args`].
-fn read_env(
+pub(crate) fn read_env(
     text: &str,
     known: &[&BTreeMap<String, String>],
     set_by_us: Option<&str>,
@@ -449,7 +449,7 @@ fn no_secrets(name: &str) -> String {
 /// Whether what goes by this name, as a variable or an argument, may be a key or a password.
 /// By how it ends, without the number of one of several: API_KEY is one, and API_KEY_FILE says
 /// where one is.
-fn looks_like_secret(name: &str) -> bool {
+pub(crate) fn looks_like_secret(name: &str) -> bool {
     let name = name.trim_end_matches(|it: char| !it.is_alphabetic());
     // The words of apiKey too.
     let mut spaced = String::new();
