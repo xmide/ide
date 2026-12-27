@@ -54,6 +54,9 @@ pub struct Sessions {
     pub then: Value,
     /// What was asked for and is held.
     held: Vec<(Value, Value)>,
+    /// Those of before, and what was asked of them and is held.
+    pub kept: Vec<Value>,
+    held_list: Option<(Value, Value)>,
 }
 
 struct Session {
@@ -114,6 +117,43 @@ impl Sessions {
         }
         respond(id, answer);
         self.made.push(session);
+    }
+
+    /// Lists those of before that are of the folder.
+    pub fn list(&mut self, id: &Value, params: &Value, how: &str, size: usize) {
+        match how {
+            "refuse" => return refuse(id, -32000, "Authentication required"),
+            "wrong" => return respond(id, json!({"sessions": "none"})),
+            "hold" if self.held_list.is_none() => {
+                self.held_list = Some((id.clone(), params.clone()));
+                return;
+            }
+            _ => {}
+        }
+        if let Some((id, params)) = self.held_list.take() {
+            self.list(&id, &params, "", size);
+        }
+        let is_listed = |it: &&Value| how == "everywhere" || it["cwd"] == params["cwd"];
+        let listed: Vec<_> = self.kept.iter().filter(is_listed).cloned().collect();
+        let from = params["cursor"]
+            .as_str()
+            .map_or(0, |it| it.parse().expect("its own"));
+        let page: Vec<_> = listed.iter().skip(from).take(size).collect();
+        let mut answer = json!({"sessions": page});
+        if from + size < listed.len() {
+            answer["nextCursor"] = (from + size).to_string().into();
+        }
+        respond(id, answer);
+    }
+
+    pub fn delete(&mut self, id: &Value, params: &Value) {
+        let count = self.kept.len();
+        self.kept
+            .retain(|it| it["sessionId"] != params["sessionId"]);
+        match self.kept.len() < count {
+            true => respond(id, json!({})),
+            false => refuse(id, -32002, "Resource not found"),
+        }
     }
 
     pub fn outcomes(&self) -> Value {

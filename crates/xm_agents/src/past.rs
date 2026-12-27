@@ -1,0 +1,359 @@
+//! The sessions that an agent keeps from before, as it lists them for a folder.
+//!
+//! The agent has them and says what they are; nothing of it is kept here after the list goes. It
+//! is a program that is not trusted: how many there are, how long their names are and that each is
+//! of the folder that was asked for is checked. What is wrong is left out, and the rest stays.
+//!
+//! What an agent calls a session is for the agent only. It is not given to who draws the list, so
+//! that it is never shown in the place of a name.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use serde_json::Value;
+
+use crate::agent::Call;
+use crate::child::cut;
+use crate::content::{take_list, take_text};
+use crate::session::Failure;
+
+/// How many are listed, and in how many parts: an agent can go on without an end.
+const MOST: usize = 2000;
+const MOST_PAGES: usize = 200;
+
+/// How long a title may be, in bytes. The rest is cut off.
+const LONGEST_TITLE: usize = 1000;
+/// One with a longer name, or a list with a longer cursor, is not of an agent that means well.
+const LONGEST_ID: usize = 1000;
+const LONGEST_CURSOR: usize = 10_000;
+
+/// What an agent can do with the sessions it keeps. It says so when it is connected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PastAbilities {
+    pub list: bool,
+    /// It opens one with its conversation.
+    pub load: bool,
+    /// It opens one without: it knows what was said, and does not say it.
+    pub resume: bool,
+    pub delete: bool,
+    pub rename: bool,
+}
+
+/// A session that the agent keeps. A copy of it can be used for as long as the agent runs, also
+/// after the list was asked for again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastSession {
+    pub(crate) id: String,
+    pub(crate) folder: PathBuf,
+    title: Option<String>,
+    updated: Option<Timestamp>,
+}
+
+/// What is done about one, or went wrong.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PastWork {
+    Deleting,
+    /// It was not deleted, or nobody knows: the agent ended before it answered.
+    Failed(Failure),
+}
+
+/// The sessions of a folder that the agent keeps, as far as they were asked for.
+#[derive(Default)]
+pub struct PastSessions {
+    folder: Option<PathBuf>,
+    found: Vec<PastSession>,
+    /// The agent's names for those that were found, those that were deleted since too.
+    ids: HashSet<String>,
+    /// Where the next part starts, in the agent's words, and all that it said before.
+    next: Option<String>,
+    cursors: HashSet<String>,
+    /// The request for a part, with its number.
+    pub(crate) asked: Option<(u64, Call)>,
+    failure: Option<Failure>,
+    leaves_out: bool,
+    elsewhere: usize,
+    pub(crate) works: HashMap<String, PastWork>,
+}
+
+/// A part of the list, read and checked. That is done where it arrives, as it can be long.
+#[derive(Debug)]
+pub(crate) struct Page {
+    sessions: Vec<PastSession>,
+    next: Option<String>,
+    leaves_out: bool,
+    elsewhere: usize,
+}
+
+impl PastSession {
+    /// What the agent calls it for a person, in the words of the user or of a model: it may have
+    /// characters that are not seen. Without this there is nothing to call it by but its time.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// When something was last done in it, as the agent says: that can be in the future.
+    pub fn updated(&self) -> Option<Timestamp> {
+        self.updated
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Whether it is the same session, whatever was said of it since.
+    pub fn is(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl PastSessions {
+    /// The folder they are of. `None` if they were not asked for.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// Those that were found, in the order the agent gave them. Those that are open are here too.
+    pub fn found(&self) -> &[PastSession] {
+        &self.found
+    }
+
+    /// Whether the agent has not answered yet. It may never do.
+    pub fn is_asking(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Whether the agent has another part, to be asked for.
+    pub fn has_more(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// Why the last part that was asked for did not come. What was found before is here still.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
+    }
+
+    /// Whether there may be some that cannot be asked for: they are too many, or the agent does
+    /// not say how to go on.
+    pub fn leaves_out(&self) -> bool {
+        self.leaves_out
+    }
+
+    /// How many the agent listed that are of other folders, which it was not asked for. They are
+    /// left out.
+    pub fn elsewhere(&self) -> usize {
+        self.elsewhere
+    }
+
+    /// What is done about one of them.
+    pub fn work(&self, past: &PastSession) -> Option<&PastWork> {
+        self.works.get(&past.id)
+    }
+
+    /// Starts again, for a folder.
+    pub(crate) fn start(&mut self, folder: &Path) {
+        let mut works = std::mem::take(&mut self.works);
+        works.retain(|_, it| *it == PastWork::Deleting);
+        *self = Self {
+            folder: Some(folder.to_owned()),
+            works,
+            ..Self::default()
+        };
+    }
+
+    /// A part is asked for, from this cursor on.
+    pub(crate) fn ask(&mut self, number: u64, call: Call) {
+        self.asked = Some((number, call));
+        self.failure = None;
+    }
+
+    pub(crate) fn next(&self) -> Option<&str> {
+        self.next.as_deref()
+    }
+
+    /// Takes the answer to the request `number`, if that is still the one waited for.
+    pub(crate) fn answered(&mut self, number: u64, page: Result<Page, Failure>) -> bool {
+        if self.asked.take_if(|(it, _)| *it == number).is_none() {
+            return false;
+        }
+        let page = match page {
+            Ok(page) => page,
+            Err(failure) => {
+                self.failure = Some(failure);
+                return true;
+            }
+        };
+        self.leaves_out |= page.leaves_out;
+        self.elsewhere = self.elsewhere.saturating_add(page.elsewhere);
+        for session in page.sessions {
+            // The first of two with one name counts.
+            if self.ids.contains(&session.id) {
+                continue;
+            }
+            if self.found.len() == MOST {
+                self.leaves_out = true;
+                break;
+            }
+            self.ids.insert(session.id.clone());
+            self.found.push(session);
+        }
+        self.next = page.next.filter(|next| {
+            // A cursor that was given before leads round and round.
+            let goes_on = next.len() <= LONGEST_CURSOR
+                && self.found.len() < MOST
+                && self.cursors.len() < MOST_PAGES
+                && self.cursors.insert(next.clone());
+            self.leaves_out |= !goes_on;
+            goes_on
+        });
+        true
+    }
+
+    /// One was deleted. An answer that is on its way can still have it.
+    pub(crate) fn remove(&mut self, id: String) {
+        self.found.retain(|it| it.id != id);
+        self.ids.insert(id);
+    }
+}
+
+impl Page {
+    /// Reads an answer to `session/list` for a folder. `None` if it has no list.
+    pub fn read(mut answer: Value, folder: &Path) -> Option<Self> {
+        let mut page = Self {
+            sessions: Vec::new(),
+            next: take_text(&mut answer, "nextCursor"),
+            leaves_out: false,
+            elsewhere: 0,
+        };
+        for mut said in take_list(&mut answer, "sessions")? {
+            let id = take_text(&mut said, "sessionId");
+            let Some(id) = id.filter(|it| (1..=LONGEST_ID).contains(&it.len())) else {
+                continue;
+            };
+            if said["cwd"].as_str().map(Path::new) != Some(folder) {
+                page.elsewhere += 1;
+                continue;
+            }
+            if page.sessions.len() == MOST {
+                page.leaves_out = true;
+                break;
+            }
+            page.sessions.push(PastSession {
+                title: take_text(&mut said, "title").and_then(|it| title(it, &id)),
+                updated: said["updatedAt"].as_str().and_then(time),
+                folder: folder.to_owned(),
+                id,
+            });
+        }
+        Some(page)
+    }
+}
+
+/// A title as the agent gave it to the session `id`. Some give that for want of another.
+fn title(said: String, id: &str) -> Option<String> {
+    let said = cut(said, LONGEST_TITLE);
+    Some(said).filter(|it| !it.trim().is_empty() && it.trim() != id)
+}
+
+fn time(said: &str) -> Option<Timestamp> {
+    said.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The list after an answer with these, and a cursor.
+    fn take(past: &mut PastSessions, sessions: &[Value], next: &str) {
+        let page = json!({"sessions": sessions, "nextCursor": next});
+        past.ask(7, Call(1));
+        let page = Page::read(page, Path::new("/project")).unwrap();
+        assert!(past.answered(7, Ok(page)));
+    }
+
+    fn session(id: &str) -> Value {
+        json!({"sessionId": id, "cwd": "/project/"})
+    }
+
+    #[test]
+    fn a_list_without_an_end_ends() {
+        let mut past = PastSessions::default();
+        for page in 0..MOST_PAGES {
+            take(&mut past, &[], &format!("page {page}"));
+            assert!(past.has_more() && !past.leaves_out());
+        }
+        take(&mut past, &[], "one more");
+        assert!(!past.has_more() && past.leaves_out());
+
+        // Round and round, and a cursor of any length.
+        for cursors in [["a", "b", "a"], ["a", "b", &"x".repeat(LONGEST_CURSOR + 1)]] {
+            let mut past = PastSessions::default();
+            for (at, cursor) in cursors.iter().enumerate() {
+                take(&mut past, &[session(&at.to_string())], cursor);
+                assert_eq!((past.has_more(), past.leaves_out()), (at < 2, at == 2));
+            }
+            assert_eq!(past.found().len(), 3);
+        }
+    }
+
+    #[test]
+    fn no_more_are_kept_than_there_may_be() {
+        let many = |from: usize| -> Vec<_> {
+            let ids = from..from + MOST - 1;
+            ids.map(|it| session(&it.to_string())).collect()
+        };
+        let mut past = PastSessions::default();
+        take(&mut past, &many(0), "a");
+        assert!(past.has_more() && !past.leaves_out());
+        take(&mut past, &many(MOST), "b");
+        assert!(!past.has_more() && past.leaves_out());
+        assert_eq!(past.found().len(), MOST);
+        // Nor of one part.
+        let all = [many(0), many(MOST)].concat();
+        let page = Page::read(json!({"sessions": all}), Path::new("/project")).unwrap();
+        assert!(page.sessions.len() == MOST && page.leaves_out);
+        let mut past = PastSessions::default();
+        past.ask(7, Call(1));
+        assert!(past.answered(7, Ok(page)) && past.leaves_out());
+    }
+
+    #[test]
+    fn what_makes_no_sense_is_left_out() {
+        let (longest, long) = ("i".repeat(LONGEST_ID), "i".repeat(LONGEST_ID + 1));
+        let mut titled = session("t");
+        titled["title"] = "\u{e9}".repeat(LONGEST_TITLE).into();
+        let said = [
+            session(&longest),
+            session(&long),
+            session(""),
+            json!({"cwd": "/project"}),
+            json!("nothing"),
+            json!({"sessionId": "no folder"}),
+            titled,
+        ];
+        let mut past = PastSessions::default();
+        take(&mut past, &said, "a");
+        let ids: Vec<_> = past.found().iter().map(|it| &*it.id).collect();
+        assert_eq!(ids, [&*longest, "t"]);
+        let title = past.found()[1].title().unwrap();
+        assert_eq!(title.len(), LONGEST_TITLE);
+        assert_eq!(past.elsewhere(), 1);
+        // One that was deleted does not come back with the next part.
+        past.remove("t".into());
+        take(&mut past, &[session("t")], "b");
+        assert_eq!(past.found().len(), 1);
+        // Those of other folders are counted in all parts, and a failure is of the last only.
+        past.ask(7, Call(1));
+        assert!(past.answered(7, Err(Failure::Disconnected)) && past.failure().is_some());
+        let other = json!({"sessionId": "o", "cwd": "/project/../other"});
+        take(&mut past, &[other], "c");
+        assert!(past.elsewhere() == 2 && past.failure().is_none());
+        // Nor with the first, if that was on its way.
+        past.start(Path::new("/project"));
+        past.remove("t".into());
+        take(&mut past, &[session("t"), session("u")], "c");
+        assert_eq!(past.found().len(), 1);
+    }
+}

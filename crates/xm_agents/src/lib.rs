@@ -12,6 +12,7 @@
 //! - `early`: what is said of a session before it is known to be there.
 //! - `session`: one of them: its state, how its last prompt ended, what it asks the user.
 //! - `child`: one that the agent made under another, for a subagent.
+//! - `past`: those that the agent keeps from before, as it lists them.
 //! - `options`: what can be chosen in one, as its model and its mode.
 //! - `commands`: what it does for a prompt that starts with `/`.
 //! - `usage`: how full its context is, and what it cost.
@@ -45,6 +46,7 @@ mod installed;
 mod mcp;
 mod mcp_over_acp;
 mod options;
+mod past;
 mod platform;
 mod role;
 mod served;
@@ -70,6 +72,7 @@ pub use installed::{
     AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,
 };
 pub use options::{OptionId, OptionNews, OptionRefusal, OptionValue, Options, SessionOption};
+pub use past::{PastAbilities, PastSession, PastSessions, PastWork};
 pub use role::{
     EmptyTools, FolderState, Role, RoleDoubt, RoleError, RoleField, RoleFile, RoleFolder,
     RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules, RoleStart, RoleUse,

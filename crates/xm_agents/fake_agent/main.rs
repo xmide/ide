@@ -38,6 +38,13 @@
 //!   it does, and only says so. `fallback`: it tells that it took the first value, and says that it
 //!   did what it was asked. `hold`: it does nothing until a script says `settle`.
 //! - `--then=<json>`: after that it has these in place of its options with the same ids.
+//! - `--kept=<json>`: keeps these sessions from before, each as `session/list` says it. It deletes
+//!   them, but with `--keeps`.
+//! - `--no-past`: says that it can only list them.
+//! - `--page=<n>`: lists so many of them at a time.
+//! - `--list=<how>`: how it does that. `refuse`: not. `wrong`: it answers with no list. `hold`: it
+//!   answers when it is asked again, before that. `never`: only that it was cancelled.
+//!   `everywhere`: it does not look at the folder.
 //! - `--same-id`: gives each session the same id.
 //! - `--no-close`: does not know `session/close`.
 //! - `--stay`: goes on when its input is closed. Without this it exits with code 0.
@@ -266,6 +273,16 @@ impl Agent {
                 self.go_on(true);
                 respond(id, Value::Null);
             }
+            Some("session/list") if self.told("--list=never") => self.waiting.push(id.clone()),
+            Some("session/list") => {
+                let how = self.value("--list=").unwrap_or_default().to_owned();
+                let size = self
+                    .value("--page=")
+                    .map(|it| it.parse().expect("a number"));
+                self.sessions.list(id, params, &how, size.unwrap_or(100));
+            }
+            Some("session/delete") if self.told("--keeps") => refuse(id, -32603, "it is kept"),
+            Some("session/delete") => self.sessions.delete(id, params),
             Some("session/cancel") => self.sessions.cancel(params),
             Some("session/close") if !self.told("--no-close") => self.sessions.close(id, params),
             Some("_sessions") => respond(id, self.sessions.open()),
@@ -331,6 +348,9 @@ impl Agent {
             return print(&vec![b'x'; MAX_LINE_SIZE + 1]);
         }
         let mut can = json!({"list": {}, "close": {}});
+        if self.value("--kept=").is_some() && !self.told("--no-past") {
+            can["delete"] = json!({});
+        }
         if self.told("--no-close") {
             can["close"] = Value::Null;
         }
@@ -345,7 +365,7 @@ impl Agent {
         let version = self.value("--version=").unwrap_or("1");
         let answer = json!({
             "protocolVersion": version.parse::<u64>().expect("a number"),
-            "agentCapabilities": {"loadSession": true, "mcpCapabilities": mcp,
+            "agentCapabilities": {"loadSession": !self.told("--no-past"), "mcpCapabilities": mcp,
                 "sessionCapabilities": can, "auth": auth},
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "0.1"},
             "authMethods": [
@@ -401,7 +421,9 @@ fn main() {
         serde_json::from_str(value).expect("the argument is JSON")
     };
     let (offered, then) = (json("--options="), json("--then="));
+    let kept = json("--kept=");
     (agent.sessions.offered, agent.sessions.then) = (offered, then);
+    agent.sessions.kept = kept.as_array().cloned().unwrap_or_default();
     if let Some(address) = agent.value("--hold=") {
         let mut held = TcpStream::connect(address).expect("the test listens");
         let _ = held.read(&mut [0]);

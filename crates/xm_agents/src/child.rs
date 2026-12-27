@@ -274,7 +274,7 @@ fn ended(said: &mut Value) -> Option<Result<StopReason, ResponseError>> {
 }
 
 /// The start of a text, of so many bytes at most. The rest of it is let go.
-fn cut(mut text: String, longest: usize) -> String {
+pub(crate) fn cut(mut text: String, longest: usize) -> String {
     text.truncate(text.floor_char_boundary(longest));
     text.shrink_to_fit();
     text

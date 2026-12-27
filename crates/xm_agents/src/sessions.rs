@@ -32,6 +32,8 @@
 //! The agent can make sessions under those that were asked for, for its subagents. They have a key
 //! and are followed, answered and stopped as the others ([`Sessions::children`]).
 //!
+//! An agent can keep its sessions, to be found again another day ([`Sessions::past`]).
+//!
 //! The account of the user is of the agent and not of a session ([`Sessions::auth`]), and so is
 //! what the agent asks while it signs them in ([`Sessions::asked_outside`]).
 
@@ -54,6 +56,7 @@ use crate::greeting::AuthKind;
 use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
 use crate::options::OptionId;
+use crate::past::{Page, PastSessions};
 use crate::served::Served;
 use crate::session::{
     Failure, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
@@ -64,6 +67,7 @@ use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
 
 mod children;
 mod let_go;
+mod past;
 
 use let_go::LetGo;
 
@@ -92,6 +96,10 @@ enum Kind {
     Agent(AgentEvent),
     /// The answer to `session/new`.
     Created(SessionKey, Result<Value, RequestError>),
+    /// A part of the list of the sessions of before, with the number of the request.
+    Listed(u64, Result<Option<Page>, RequestError>),
+    /// The answer to the request to delete one of those, with the agent's name for it.
+    PastDeleted(String, Result<Value, RequestError>),
     /// The answer to `session/prompt`.
     Answered(SessionKey, Result<Value, RequestError>),
     /// The answer to a request for another value of an option, with the number of that.
@@ -125,6 +133,8 @@ pub enum Change {
     /// Whether the user is signed in, what is done about it, or what is asked outside the
     /// sessions.
     Auth,
+    /// The list of the sessions of before, or something of one of them.
+    Past,
 }
 
 /// An agent and its sessions. Dropping it ends the agent by force, unless it was told to end.
@@ -150,6 +160,7 @@ pub struct Sessions {
     /// The updates of sessions that are not known, while one is being made: they may be of that
     /// one.
     early: EarlyUpdates,
+    past: PastSessions,
     auth: Auth,
     /// What the agent asks for a request that is of no session, with that request, in order.
     outside: Vec<(Call, Elicitation)>,
@@ -203,6 +214,7 @@ impl Sessions {
             kept: None,
             last_number: 0,
             early: EarlyUpdates::default(),
+            past: PastSessions::default(),
             auth: Auth::default(),
             outside: Vec::new(),
             changes: BTreeSet::new(),
@@ -423,7 +435,7 @@ impl Sessions {
     fn forget_changes(&mut self) {
         self.changes.retain(|change| match change {
             Change::Session(of) | Change::Entry(of, _) => self.sessions.contains_key(of),
-            Change::Auth => true,
+            Change::Auth | Change::Past => true,
         });
     }
 
@@ -669,6 +681,8 @@ impl Sessions {
         }
         match news.0 {
             Kind::Created(key, answer) => self.created(key, answer),
+            Kind::Listed(number, page) => self.listed(number, page),
+            Kind::PastDeleted(id, answer) => self.past_deleted(id, answer),
             Kind::Answered(key, answer) => self.answered(key, answer),
             Kind::OptionSet(key, number, answer) => self.option_set(key, number, answer),
             Kind::AuthDone(number, answer) => {
