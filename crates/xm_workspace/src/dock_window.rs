@@ -24,6 +24,7 @@ use crate::activity_bar::PanelDock;
 use crate::detached_window::window_title_strip;
 use crate::go_to_line::read_only_text;
 use crate::icon_button::icon_button;
+use crate::nowhere::is_keyboard_kept;
 use crate::window_frame::frame_background;
 use crate::{
     AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles,
@@ -98,7 +99,7 @@ impl Render for DockWindow {
             let popup = workspace.render_palette_overlay(window, cx);
             // What runs is run and debugged from any window.
             let root = workspace.handle_run_commands(div(), cx);
-            let root = Workspace::hear_enter_up(root, cx);
+            let root = Workspace::hear_user(root, cx);
             let text = read_only_text(window, cx).is_some();
             let root = workspace.handle_go_to_line(root, text, cx);
             let root = workspace.handle_provider_commands(root, cx);
@@ -395,9 +396,12 @@ impl Workspace {
         };
         let workspace = cx.entity();
         cx.defer(move |cx| {
+            let is_kept = is_keyboard_kept(cx);
             let _ = its.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| then(workspace, window, cx));
-                window.activate_window();
+                if !is_kept {
+                    window.activate_window();
+                }
             });
         });
         true

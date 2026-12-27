@@ -353,6 +353,17 @@ fn what_a_plugin_asks_does_not_take_what_is_typed_for_the_one_before(cx: &mut Te
             assert_eq!(take(&told), ["Text(\"a\")"], "{way} {before}");
         }
     }
+    // Also with another application in front.
+    ask(1, QuestionKind::Secret, cx);
+    withdraw(1, cx);
+    cx.deactivate_window();
+    plugin_asks(&told, cx);
+    take(&told);
+    cx.simulate_input("ret");
+    assert_eq!(take(&told), [""; 0]);
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     // One of ssh that comes over it.
     plugin_asks(&told, cx);
     cx.simulate_input("s");
@@ -405,6 +416,13 @@ fn the_keyboard_is_nowhere_in_the_window_of_the_question(cx: &mut TestAppContext
     assert!(is_nowhere(&workspace, &mut other));
     assert!(is_drawn("keyboard-nowhere", &mut other));
     other.simulate_input("ret");
+    // Also when a file is shown in it.
+    workspace.update_in(&mut other, |it, window, cx| {
+        it.open_untitled_tab(window, cx);
+    });
+    other.simulate_input("ret");
+    assert!(is_nowhere(&workspace, &mut other));
+    assert_eq!(text_of(&workspace, &mut other), "");
     // What had the keyboard there is not in this window: it goes to the tab in use.
     main.simulate_keystrokes("escape");
     main.run_until_parked();
@@ -446,6 +464,12 @@ fn a_question_comes_over_another_window_than_the_one_typed_in(cx: &mut TestAppCo
         let pane = area.unwrap().pane.clone();
         it.activate_pane(&pane, cx);
     });
+    other.update(|window, cx| {
+        let pane = workspace.read(cx).area.pane.clone();
+        let target = pane.read(cx).focus_target();
+        target.focus(window);
+    });
+    assert!(!is_nowhere(&workspace, &mut other));
     told.borrow_mut().clear();
     assert!(is_nowhere(&workspace, &mut main));
     plugin_asks(&told, &mut main);
@@ -534,4 +558,501 @@ fn the_window_of_a_dock_hears_that_an_enter_is_up(cx: &mut TestAppContext) {
     dock.simulate_keystrokes("enter");
     room.until_printed("got");
     crate::agents::tests::remove_machine(&machine);
+}
+
+type Happens<'a> = &'a dyn Fn(&mut VisualTestContext);
+
+/// What xmide does by itself: shows a file, as where a program stops.
+fn show(name: &str, workspace: &Entity<Workspace>, folder: &Path, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |it, window, cx| {
+        it.open_file(folder.join(name), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(is_shown(name, workspace, cx), "{name}");
+}
+
+fn is_shown(name: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |it, cx| {
+        it.area
+            .pane
+            .read(cx)
+            .active_title()
+            .is_some_and(|it| it.as_ref() == name)
+    })
+}
+
+/// A room with three files, the keyboard in the prompt and terminals.
+fn room_with_files<'a>(name: &str, cx: &'a mut TestAppContext) -> (Room<'a>, PathBuf) {
+    let mut room = open_chat(name, &[], cx);
+    install::with_terminals("/bin/cat".into(), &mut room);
+    let folder = room.work();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(folder.join(name), "").unwrap();
+    }
+    (room, folder)
+}
+
+#[gpui::test]
+fn what_xmide_does_by_itself_does_not_get_the_keyboard_that_is_nowhere(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("by-itself", cx);
+    let workspace = room.workspace.clone();
+    room.write_in("prompt");
+    room.ask_for_secret();
+    withdraw(1, room.cx);
+    let panel = room.panel.clone();
+    let ways: [(&str, Happens); 5] = [
+        ("a file", &|cx| show("a.txt", &workspace, &folder, cx)),
+        ("a terminal", &|cx| {
+            workspace.update_in(cx, |it, window, cx| it.new_terminal(window, cx));
+        }),
+        ("another file", &|cx| show("b.txt", &workspace, &folder, cx)),
+        ("a tab that closes", &|cx| {
+            workspace.update_in(cx, |it, window, cx| {
+                let view = it.area.pane.read(cx).active_id().unwrap();
+                it.close_view(view, window, cx);
+            });
+        }),
+        ("a panel", &|cx| {
+            panel.update_in(cx, |it, window, cx| {
+                window.focus(&it.prompt.focus_handle(cx));
+            });
+        }),
+    ];
+    for (what, happens) in ways {
+        happens(room.cx);
+        room.cx.simulate_input("ret");
+        room.cx.simulate_keystrokes("enter");
+        assert!(is_nowhere(&workspace, room.cx), "{what}");
+        assert_eq!(text_of(&workspace, room.cx), "", "{what}");
+        assert_eq!((room.written(), room.entries()), ("".into(), 0), "{what}");
+    }
+    let printed = room.terminal(TerminalPanel::text).unwrap();
+    assert_eq!(printed.trim(), "");
+    // Nor does what is asked in the same moment take what is typed.
+    let main = room.cx.update(|window, _| window.window_handle());
+    let answered = room.cx.cx.update(|cx| {
+        let _ = main.update(cx, |_, window, cx| {
+            workspace.update(cx, |it, cx| {
+                it.open_file(folder.join("c.txt"), window, cx);
+            });
+        });
+        let question = ProcessQuestion {
+            id: 2,
+            title: "Cards: sh asks".into(),
+            text: "2".into(),
+            kind: QuestionKind::Text,
+        };
+        crate::ask_for_process(question, cx)
+    });
+    room.cx.simulate_input("ret");
+    assert_eq!(shown(&workspace, room.cx), Some(("2".into(), 0)));
+    withdraw(2, room.cx);
+    assert_eq!(answered.try_recv(), Ok(None));
+    // Escape goes back to where the user was, whatever is shown since.
+    room.cx.simulate_keystrokes("escape");
+    room.cx.simulate_input("!");
+    assert_eq!(room.written(), "!");
+
+    // Or to the file that came in the place of theirs.
+    show("a.txt", &workspace, &folder, room.cx);
+    room.ask_for_secret();
+    withdraw(1, room.cx);
+    show("b.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_keystrokes("escape");
+    room.cx.simulate_input("?");
+    assert_eq!(text_of(&workspace, room.cx), "?");
+}
+
+#[gpui::test]
+fn what_the_user_chooses_gets_the_keyboard_that_is_nowhere(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("chosen-place", cx);
+    let workspace = room.workspace.clone();
+    let nowhere = |room: &mut Room| {
+        room.write_in("prompt");
+        room.ask_for_secret();
+        withdraw(1, room.cx);
+        room.cx.simulate_input("ret");
+    };
+    // A command, by its key or not, of any kind.
+    room.cx
+        .update(|_, cx| cx.bind_keys([KeyBinding::new("cmd-t", crate::NewTab, None)]));
+    nowhere(&mut room);
+    room.cx.simulate_keystrokes("cmd-t");
+    assert!(!is_nowhere(&workspace, room.cx));
+    room.cx.simulate_input("1");
+    assert_eq!(text_of(&workspace, room.cx), "1");
+    nowhere(&mut room);
+    room.cx.dispatch_action(NewTerminal);
+    assert!(!is_nowhere(&workspace, room.cx));
+    nowhere(&mut room);
+    room.cx.dispatch_action(crate::OpenAgents);
+    assert!(!is_nowhere(&workspace, room.cx));
+
+    // What it asked for comes later, as a file of another machine: it is meant.
+    nowhere(&mut room);
+    room.cx.dispatch_action(crate::ToggleBottomDock);
+    assert!(is_nowhere(&workspace, room.cx));
+    show("a.txt", &workspace, &folder, room.cx);
+    assert!(!is_nowhere(&workspace, room.cx));
+    // But not if the user types on.
+    nowhere(&mut room);
+    room.cx.dispatch_action(crate::ToggleBottomDock);
+    room.cx.simulate_input("r");
+    show("b.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("et");
+    assert!(is_nowhere(&workspace, room.cx));
+    assert_eq!(text_of(&workspace, room.cx), "");
+    // A click where nothing takes the keyboard is a choice too.
+    let said = room.cx.debug_bounds("keyboard-nowhere").unwrap().center();
+    room.cx.simulate_click(said, Modifiers::default());
+    show("c.txt", &workspace, &folder, room.cx);
+    assert!(!is_nowhere(&workspace, room.cx));
+
+    // Once it was somewhere, what comes by itself has it as before.
+    room.write_in("prompt");
+    show("a.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("22");
+    assert_eq!(text_of(&workspace, room.cx), "22");
+    // So it is after the question that came meanwhile.
+    let told = Told::default();
+    for way in ["secret", "plugin", "plugin given up"] {
+        nowhere(&mut room);
+        match way {
+            "secret" => {
+                ask(2, QuestionKind::Secret, room.cx);
+                room.cx.simulate_keystrokes("tab x enter");
+            }
+            "plugin" => {
+                plugin_asks(&told, room.cx);
+                room.cx.simulate_keystrokes("tab x enter");
+            }
+            _ => {
+                plugin_asks(&told, room.cx);
+                room.cx.simulate_keystrokes("escape");
+            }
+        }
+        room.cx.run_until_parked();
+        show("b.txt", &workspace, &folder, room.cx);
+        assert!(!is_nowhere(&workspace, room.cx), "{way}");
+        let_go_of_enter(room.cx);
+    }
+    room.cx.simulate_input("3");
+    assert_eq!(text_of(&workspace, room.cx), "3");
+}
+
+#[gpui::test]
+fn a_question_stays_with_the_keyboard_when_a_file_is_shown(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("question-stays", cx);
+    let workspace = room.workspace.clone();
+    let told = Told::default();
+    room.write_in("prompt");
+    plugin_asks(&told, room.cx);
+    room.cx.simulate_input("s");
+    show("a.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("t");
+    assert_eq!(*told.borrow(), ["s", "st"]);
+    // Also one that takes nothing yet.
+    plugin_asks(&told, room.cx);
+    show("b.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("ret");
+    room.cx.simulate_keystrokes("enter tab");
+    room.cx.simulate_input("u");
+    room.cx.simulate_keystrokes("enter");
+    room.cx.run_until_parked();
+    let all = ["s", "st", "None", "u", "Text(\"u\")"];
+    assert_eq!(*told.borrow(), all);
+    let_go_of_enter(room.cx);
+
+    // A click before it was asked, or on it, is no choice of the file.
+    let click = |name: &'static str, cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(name).unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+    };
+    room.cx.update(|window, _| window.activate_window());
+    click("agent-prompt", room.cx);
+    plugin_asks(&told, room.cx);
+    show("a.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("v");
+    assert_eq!(told.borrow().last().unwrap(), "v");
+    room.cx.simulate_keystrokes("escape");
+    click("agent-prompt", room.cx);
+    room.ask_for_secret();
+    room.cx.simulate_keystrokes("escape");
+    click("agent-prompt", room.cx);
+    ask(1, QuestionKind::Secret, room.cx);
+    show("b.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_keystrokes("escape w");
+    assert_eq!(room.written(), "w");
+    room.cx.simulate_keystrokes("backspace");
+    ask(1, QuestionKind::Secret, room.cx);
+    click("ssh-secret", room.cx);
+    withdraw(1, room.cx);
+    show("a.txt", &workspace, &folder, room.cx);
+    assert!(is_nowhere(&workspace, room.cx));
+
+    // A command takes it from it, as before; and so does what one gives to choose from, which
+    // is in its place.
+    room.cx.update(|window, _| window.activate_window());
+    room.cx.run_until_parked();
+    let picker = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |it, window, cx| {
+            let rows = [("one".into(), "One".into())];
+            let picker = cx.new(|cx| crate::CommandPalette::pick(rows, "Which", window, cx));
+            let told = told.clone();
+            let chosen = cx.subscribe(&picker, move |_, _, event: &crate::PaletteEvent, _| {
+                if let crate::PaletteEvent::Confirmed(id) = event {
+                    told.borrow_mut().push(id.to_string());
+                }
+            });
+            it.show_picker(picker, chosen, cx);
+        });
+        cx.run_until_parked();
+    };
+    room.write_in("prompt");
+    let close = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |it, window, cx| it.close_command_palette(window, cx));
+    };
+    plugin_asks(&told, room.cx);
+    picker(room.cx);
+    assert_eq!(told.borrow().last().unwrap(), "None");
+    close(room.cx);
+    // Also with another application in front.
+    plugin_asks(&told, room.cx);
+    room.cx.deactivate_window();
+    picker(room.cx);
+    room.cx.simulate_keystrokes("enter");
+    assert_eq!(told.borrow().last().unwrap(), "one");
+    close(room.cx);
+    room.cx.update(|window, _| window.activate_window());
+    room.cx.run_until_parked();
+    told.borrow_mut().clear();
+    // Which goes with the Escape of who had no keyboard.
+    room.write_in("prompt");
+    room.ask_for_secret();
+    withdraw(1, room.cx);
+    picker(room.cx);
+    assert!(is_nowhere(&workspace, room.cx));
+    room.cx.simulate_keystrokes("escape 0");
+    assert!(!workspace.read_with(room.cx, |it, _| it.has_popup()));
+    assert_eq!(room.written(), "0");
+    plugin_asks(&told, room.cx);
+    room.cx.dispatch_action(ShowAgents);
+    room.cx.run_until_parked();
+    assert_eq!(told.borrow().last().unwrap(), "None");
+    room.cx.simulate_input("1");
+    assert_eq!(room.written(), "01");
+
+    // After a secret the keyboard is where the user was, and not in the file.
+    room.ask_for_secret();
+    show("a.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("ret");
+    assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 6)));
+    room.cx.simulate_keystrokes("enter 2");
+    assert_eq!(room.written(), "012");
+    // Unless they gave a command meanwhile.
+    room.write_in("file");
+    room.ask_for_secret();
+    room.cx.dispatch_action(ShowAgents);
+    assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 3)));
+    room.cx.simulate_keystrokes("enter 3");
+    assert_eq!(room.written(), "0123");
+    assert_eq!(text_of(&workspace, room.cx), "");
+}
+
+#[gpui::test]
+fn no_window_comes_to_the_front_by_itself_while_the_keyboard_is_kept(cx: &mut TestAppContext) {
+    let (room, folder) = room_with_files("fronts", cx);
+    let workspace = room.workspace.clone();
+    let main = room.cx;
+    show("a.txt", &workspace, &folder, main);
+    show("b.txt", &workspace, &folder, main);
+    main.dispatch_action(MoveTabToNewWindow);
+    main.run_until_parked();
+    let [main_window, detached] = main.update(|window, cx| {
+        let detached = *cx.windows().last().unwrap();
+        [window.window_handle(), detached]
+    });
+    let mut other = VisualTestContext::from_window(detached, main);
+    workspace.update_in(main, |it, window, cx| it.pop_out_bottom_dock(window, cx));
+    main.run_until_parked();
+    let front = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| cx.active_window()).unwrap()
+    };
+    let come_back = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+    let told = Told::default();
+    let terminal = |it: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        it.new_terminal(window, cx);
+    };
+
+    for what in ["nowhere", "plugin", "secret"] {
+        come_back(main);
+        // Theirs are the editors of the main one.
+        show("a.txt", &workspace, &folder, main);
+        match what {
+            "plugin" => {
+                plugin_asks(&told, main);
+                main.simulate_keystrokes("tab");
+            }
+            _ => drop(ask(1, QuestionKind::Secret, main)),
+        }
+        if what == "nowhere" {
+            withdraw(1, main);
+        }
+        // The file is open in the other window.
+        show("b.txt", &workspace, &folder, main);
+        assert!(front(main) == main_window, "{what}");
+        workspace.update_in(main, terminal);
+        assert!(front(main) == main_window, "{what}");
+        main.simulate_input("ret");
+        assert_eq!(text_of(&workspace, &mut other), "", "{what}");
+        match what {
+            "nowhere" => assert!(is_nowhere(&workspace, main)),
+            // It is where it was asked.
+            "plugin" => {
+                assert_eq!(told.borrow().last().unwrap(), "ret");
+                main.simulate_keystrokes("escape");
+            }
+            _ => {
+                assert_eq!(shown(&workspace, main), Some(("1".into(), 3)));
+                main.simulate_keystrokes("escape");
+            }
+        }
+    }
+
+    // What the user asks for brings it, and a question of a plugin does not stay behind.
+    come_back(main);
+    show("a.txt", &workspace, &folder, main);
+    plugin_asks(&told, main);
+    main.simulate_input("s");
+    assert_eq!(told.borrow().last().unwrap(), "s");
+    main.dispatch_action(crate::ToggleSideDock);
+    assert!(front(main) == main_window);
+    assert_eq!(told.borrow().last().unwrap(), "s");
+    show("b.txt", &workspace, &folder, main);
+    assert_eq!(told.borrow().last().unwrap(), "None");
+    assert!(front(main) == detached);
+    come_back(main);
+    ask(1, QuestionKind::Secret, main);
+    withdraw(1, main);
+    main.dispatch_action(NewTerminal);
+    let dock = front(main);
+    assert!(dock != main_window && dock != detached);
+    // Who types somewhere else is not kept from anything.
+    come_back(main);
+    ask(1, QuestionKind::Secret, main);
+    withdraw(1, main);
+    come_back(&mut other);
+    other.simulate_input("x");
+    come_back(main);
+    show("b.txt", &workspace, &folder, main);
+    assert!(front(main) == detached);
+}
+
+#[gpui::test]
+fn escape_goes_back_to_what_the_user_was_choosing_from(cx: &mut TestAppContext) {
+    let (mut room, _) = room_with_files("choosing", cx);
+    let workspace = room.workspace.clone();
+    room.write_in("prompt");
+    let has_popup = |cx: &mut VisualTestContext| workspace.read_with(cx, |it, _| it.has_popup());
+    let choose: [(&str, Happens); 2] = [
+        ("palette", &|cx| {
+            cx.dispatch_action(crate::ToggleCommandPalette)
+        }),
+        ("file", &|cx| cx.dispatch_action(crate::GoToFile)),
+    ];
+    for (what, choose) in choose {
+        choose(room.cx);
+        room.cx.run_until_parked();
+        let field = room.cx.update(|window, cx| window.focused(cx)).unwrap();
+        room.ask_for_secret();
+        withdraw(1, room.cx);
+        room.cx.simulate_input("ret");
+        assert!(is_nowhere(&workspace, room.cx), "{what}");
+        room.cx.simulate_keystrokes("escape");
+        assert!(!is_nowhere(&workspace, room.cx), "{what}");
+        assert!(has_popup(room.cx), "{what}");
+        assert!(
+            room.cx.update(|window, _| field.is_focused(window)),
+            "{what}"
+        );
+        // The next one closes it, as ever.
+        room.cx.simulate_keystrokes("escape");
+        room.cx.run_until_parked();
+        assert!(!has_popup(room.cx), "{what}");
+    }
+}
+
+#[gpui::test]
+fn what_a_plugin_asks_goes_with_its_window(cx: &mut TestAppContext) {
+    let (room, folder) = room_with_files("goes-with-window", cx);
+    let workspace = room.workspace.clone();
+    let main = room.cx;
+    let told = Told::default();
+    show("a.txt", &workspace, &folder, main);
+    for way in ["window", "last tab"] {
+        show("b.txt", &workspace, &folder, main);
+        main.dispatch_action(MoveTabToNewWindow);
+        main.run_until_parked();
+        let detached = main.update(|_, cx| *cx.windows().last().unwrap());
+        let mut other = VisualTestContext::from_window(detached, main);
+        other.update(|window, _| window.activate_window());
+        other.run_until_parked();
+        plugin_asks(&told, &mut other);
+        other.simulate_input("s");
+        assert_eq!(told.borrow().last().unwrap(), "s", "{way}");
+        match way {
+            "window" => drop(other.simulate_close()),
+            _ => workspace.update_in(&mut other, |it, window, cx| {
+                let view = it.area.pane.read(cx).active_id().unwrap();
+                it.close_view(view, window, cx);
+            }),
+        }
+        main.run_until_parked();
+        assert!(
+            !main.update(|_, cx| cx.windows().contains(&detached)),
+            "{way}"
+        );
+        assert_eq!(told.borrow().last().unwrap(), "None", "{way}");
+        // The next one is not after another.
+        main.update(|window, _| window.activate_window());
+        main.run_until_parked();
+        plugin_asks(&told, main);
+        main.simulate_input("a");
+        assert_eq!(told.borrow().last().unwrap(), "a", "{way}");
+        main.simulate_keystrokes("escape");
+        main.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_click_on_a_question_is_no_choice_of_what_is_shown_after(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("clicked", cx);
+    let workspace = room.workspace.clone();
+    let told = Told::default();
+    room.write_in("prompt");
+    let click = |name: &'static str, cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(name).unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+    };
+    plugin_asks(&told, room.cx);
+    click("palette", room.cx);
+    show("a.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("pw");
+    assert_eq!(*told.borrow(), ["p", "pw"]);
+    room.cx.simulate_keystrokes("escape");
+
+    // After the one of a process the keyboard is where the user was.
+    room.write_in("prompt");
+    ask(1, QuestionKind::Secret, room.cx);
+    click("ssh-secret", room.cx);
+    show("b.txt", &workspace, &folder, room.cx);
+    room.cx.simulate_input("pw");
+    assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 2)));
+    room.cx.simulate_keystrokes("enter 1");
+    assert_eq!(room.written(), "1");
+    assert_eq!(text_of(&workspace, room.cx), "");
 }

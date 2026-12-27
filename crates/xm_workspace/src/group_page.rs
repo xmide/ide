@@ -20,6 +20,7 @@ use crate::changes_page::{ActInPage, ChangesPage, PageFile, ReadChange, TurnSwit
 use crate::file_versions::{FileContent, Read};
 use crate::files::in_open_window;
 use crate::line_actions::ActOnLines;
+use crate::nowhere::is_keyboard_kept;
 use crate::repositories::{SourceControl, SourceControlRequest};
 
 /// Says which group, or which set. Not by the id of the repository, as for one file.
@@ -118,11 +119,12 @@ pub fn say_change_set(
     // What its files are in a version may be something else now, as after `set-changes`.
     let all = cx.global_mut::<SourceControl>().repositories_mut();
     all.revise(repository);
+    let is_kept = is_keyboard_kept(cx);
     let _ = window.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.take_change_set(of, set, shows, window, cx);
         });
-        if shows && !is_in_use {
+        if shows && !is_in_use && !is_kept {
             window.activate_window();
         }
     });
@@ -929,6 +931,18 @@ mod tests {
         assert_eq!((pages(&workspace, cx), pages(&theirs, cx)), (false, true));
         let first = workspace.read_with(cx, |it, _| it.area.window);
         go(first, cx);
+        // Not while they may type on what was asked for in this one.
+        let question = crate::ProcessQuestion {
+            id: 1,
+            title: "Cards: sh asks".into(),
+            text: "Password".into(),
+            kind: xm_ssh::QuestionKind::Secret,
+        };
+        let _answered = cx.cx.update(|cx| crate::ask_for_process(question, cx));
+        cx.run_until_parked();
+        tell(true, cx);
+        assert!(cx.cx.update(|cx| cx.active_window()) == Some(first));
+        cx.simulate_keystrokes("escape");
         tell(true, cx);
         assert_eq!((pages(&workspace, cx), pages(&theirs, cx)), (false, true));
         assert!(cx.cx.update(|cx| cx.active_window()) == Some(other.into()));

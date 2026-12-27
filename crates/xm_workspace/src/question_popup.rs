@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, ScrollStrategy, SharedString, Subscription,
+    AnyElement, AnyWindowHandle, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollStrategy, SharedString, Subscription,
     UniformListScrollHandle, WeakEntity, WeakFocusHandle, Window, div, prelude::*, px,
     uniform_list,
 };
@@ -98,6 +98,9 @@ pub struct QuestionPopup {
     /// Has the field in it, and the keyboard itself while what is typed may be for the question
     /// before this one.
     focus: FocusHandle,
+    is_loose: bool,
+    /// Where it is asked, and stays.
+    pub(crate) window: AnyWindowHandle,
     /// What had the keyboard before it, and before those in whose place it came.
     before: Option<WeakFocusHandle>,
     /// What is in it, as last known.
@@ -187,6 +190,8 @@ impl QuestionPopup {
             matches: (0..choices.len()).collect(),
             looked_in,
             focus,
+            is_loose,
+            window: window.window_handle(),
             before: None,
             has_icons: choices.iter().any(|choice| choice.icon.is_some()),
             is_tall: choices.iter().any(|choice| choice.detail.is_some()),
@@ -297,12 +302,27 @@ impl QuestionPopup {
         }
     }
 
+    /// The user says that what is typed is for this one.
+    fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_loose = false;
+        self.field.focus_handle(cx).focus(window);
+        cx.notify();
+    }
+
+    /// What has the keyboard while it is asked.
+    pub(crate) fn keeper(&self, cx: &App) -> FocusHandle {
+        match self.is_loose {
+            true => self.focus.clone(),
+            false => self.field.focus_handle(cx),
+        }
+    }
+
     /// The keys the field does not handle.
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(QuestionOver::Closed),
-            "tab" if self.focus.is_focused(window) => self.field.focus_handle(cx).focus(window),
-            _ if self.focus.is_focused(window) => {}
+            "tab" if self.is_loose => self.take_keyboard(window, cx),
+            _ if self.is_loose => {}
             // It went down for something else, as the question before.
             "enter" if event.is_held => {}
             "enter" => self.take(self.selected, QuestionOver::Entered, cx),
@@ -425,7 +445,7 @@ impl Question {
 }
 
 impl Render for QuestionPopup {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         let input = xm_theme::field(cx)
             .mb(px(4.0))
@@ -437,7 +457,7 @@ impl Render for QuestionPopup {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.field.focus_handle(cx).focus(window);
+                    this.take_keyboard(window, cx);
                     window.prevent_default();
                 }),
             )
@@ -451,8 +471,7 @@ impl Render for QuestionPopup {
             .flex()
             .flex_col()
             .p(xm_theme::POPUP_PADDING);
-        let is_loose = self.focus.is_focused(window);
-        let another = is_loose.then(|| {
+        let another = self.is_loose.then(|| {
             let line = self.render_line(ANOTHER.into(), cx);
             line.debug_selector(|| "question-another".into())
         });
@@ -573,7 +592,9 @@ impl Workspace {
         if self.ssh_question.is_some() {
             return None;
         }
-        let is_loose = is_loose || self.is_question_open(cx);
+        // Also with another application in front, when no window is in use.
+        let is_nowhere = self.nowhere.has_keyboard(window);
+        let is_loose = is_loose || is_nowhere || self.is_question_open(cx);
         let before = match &self.question {
             Some((popup, _)) => popup.read(cx).before.clone(),
             None => self.has_keyboard(window, cx).map(|it| it.downgrade()),
@@ -586,6 +607,7 @@ impl Workspace {
         self.palette_from = None;
         self.file_finder = None;
         self.search_everywhere = None;
+        self.nowhere.is_typed_in();
         let popup =
             cx.new(|cx| QuestionPopup::new(question, typed, answered, is_loose, window, cx));
         popup.update(cx, |popup, _| popup.before = before);
@@ -595,8 +617,12 @@ impl Workspace {
             let is_shown = this.question.as_ref().is_some_and(|(it, _)| it == popup);
             match over {
                 _ if !is_shown => {}
-                QuestionOver::Closed => this.close_command_palette(window, cx),
+                QuestionOver::Closed => {
+                    this.nowhere.let_go();
+                    this.close_command_palette(window, cx);
+                }
                 QuestionOver::Entered => {
+                    this.nowhere.let_go();
                     this.close_command_palette(window, cx);
                     this.wait_for_enter_up(cx);
                 }

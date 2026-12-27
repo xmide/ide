@@ -19,7 +19,7 @@ type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 /// Makes `root` do `act` for the action `A`, if it can be `used`.
 fn on<A: Action>(root: Div, used: bool, act: Act, cx: &mut Context<Workspace>) -> Div {
     root.when(used, |root| {
-        root.on_action(cx.listener(move |this, _: &A, window, cx| act(this, window, cx)))
+        root.on_action(cx.command(move |this, _: &A, window, cx| act(this, window, cx)))
     })
 }
 

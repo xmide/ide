@@ -92,7 +92,7 @@ pub(crate) struct SshQuestion {
     /// It came in the place of one that the user did not answer, and may be typing in still:
     /// what comes is not for this one until the user says so.
     is_loose: bool,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     /// What had the keyboard, to give it back.
     pub(crate) before: Option<FocusHandle>,
 }
@@ -256,6 +256,7 @@ impl Workspace {
         let before = self.has_keyboard(window, cx);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window);
+        self.nowhere.is_typed_in();
         self.ssh_question = Some(SshQuestion {
             asked,
             number: SHOWN.fetch_add(1, Ordering::Relaxed),
@@ -319,10 +320,8 @@ impl Workspace {
         };
         // Nobody waits for it if the connection was given up meanwhile.
         let _ = shown.asked.answer.try_send(answer);
-        match shown.before {
-            Some(before) => before.focus(window),
-            None => self.focus_active_tab(window, cx),
-        }
+        self.nowhere.let_go();
+        self.give_back(shown.before, &self.focus_handle, window, cx);
         self.show_next(window, cx);
     }
 
@@ -391,13 +390,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let shown = self.ssh_question.as_mut()?;
-        // Whatever takes the keyboard meanwhile, as the debugger where it stops, has it after
-        // this: it would get the rest of the password.
-        if !shown.focus_handle.is_focused(window) {
-            shown.before = window.focused(cx);
-            shown.focus_handle.focus(window);
-        }
         let shown = self.ssh_question.as_ref()?;
         let asked = &shown.asked;
         let colors = xm_theme::colors(cx);
@@ -483,6 +475,7 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
+                    this.nowhere.is_typed_in();
                     if let Some(shown) = &mut this.ssh_question {
                         shown.is_loose = false;
                     }

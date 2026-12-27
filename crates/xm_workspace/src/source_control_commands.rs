@@ -14,6 +14,7 @@ use gpui::{Action, App, Context, Div, SharedString, Window, prelude::*};
 use xm_actions::ActionRegistry;
 use xm_scm::{Repository, RepositoryId};
 
+use crate::nowhere::Commands as _;
 use crate::source_control_actions::{begin, is_for, is_offered};
 use crate::source_control_rows::info;
 use crate::{
@@ -207,14 +208,12 @@ impl Workspace {
     /// Makes `root` handle the commands of the providers. The key of one that cannot be done
     /// is left to whoever else has it.
     pub(crate) fn handle_provider_commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
-        root.on_action(
-            cx.listener(|this, command: &RunProviderAction, window, cx| {
-                let aim = this.provider_aim(window, cx);
-                if !this.do_provider_command(command, &aim, window, cx) {
-                    cx.propagate();
-                }
-            }),
-        )
+        root.on_action(cx.command(|this, command: &RunProviderAction, window, cx| {
+            let aim = this.provider_aim(window, cx);
+            if !this.do_provider_command(command, &aim, window, cx) {
+                cx.propagate();
+            }
+        }))
     }
 
     /// Does a command, or asks to which repository. Whether there is one it can be done to,

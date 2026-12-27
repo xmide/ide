@@ -74,7 +74,12 @@ impl Workspace {
             self.file_finder = None;
             self.palette_over = None;
             self.palette_from = None;
-            self.leave_question(cx);
+            // Unless they are still there, and a file is shown in this one by itself.
+            let asked_in = self.question.as_ref().map(|(it, _)| it.read(cx).window);
+            if self.nowhere.is_chosen() || cx.active_window().is_some_and(|it| Some(it) != asked_in)
+            {
+                self.leave_question(cx);
+            }
         }
         set_active(&left, false, cx);
         set_active(pane, true, cx);

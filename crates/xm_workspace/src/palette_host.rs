@@ -316,6 +316,8 @@ impl Workspace {
         // In the window it was asked from, where that is known.
         let asked_in = self.palette_from.as_ref().map(|(window, _)| *window);
         let asked_in = asked_in.filter(|_| self.command_palette.is_some());
+        let question = self.question.as_ref().filter(|_| !self.has_popup());
+        let asked_in = asked_in.or(question.map(|(popup, _)| popup.read(cx).window));
         if asked_in.unwrap_or(self.area.window) != window.window_handle() {
             return None;
         }
@@ -346,7 +348,16 @@ impl Workspace {
                     div()
                         .debug_selector(|| "palette".into())
                         .w(width)
-                        .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                // It is the question that is chosen, and nothing that comes later.
+                                if this.question.is_some() {
+                                    this.nowhere.is_typed_in();
+                                }
+                            }),
+                        )
                         .child(popup),
                 ),
         )

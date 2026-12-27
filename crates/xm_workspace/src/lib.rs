@@ -422,6 +422,7 @@ use xm_project::{Breakpoints, FileIndex, Session, Worktree};
 use xm_text::Buffer;
 
 use dock_resize::DockPosition;
+use nowhere::{Commands as _, is_keyboard_kept};
 use window_frame::{SURFACE_BORDER, frame_background, surface};
 
 actions!(
@@ -1808,9 +1809,12 @@ impl Workspace {
         // The pane is drawn in another window: the keyboard goes to it there, and that
         // window comes to the front, once this one is done with what it is doing.
         let later = cx.to_async().spawn(async move |cx| {
+            let is_kept = cx.update(is_keyboard_kept).unwrap_or_default();
             let _ = its.update(cx, |_, window, _| {
                 target.focus(window);
-                window.activate_window();
+                if !is_kept {
+                    window.activate_window();
+                }
             });
         });
         later.detach();
@@ -1856,6 +1860,7 @@ impl Render for Workspace {
         let shown = self.active_panels();
         self.forget_removed_panels(cx);
         self.leave_hidden_docks(shown, window, cx);
+        self.keep_keyboard_here(window, cx);
         self.place_run_controls(cx);
         let viewport = window.viewport_size();
         let colors = xm_theme::colors(cx);
@@ -1932,150 +1937,146 @@ impl Render for Workspace {
         // focus, so key bindings find these handlers.
         div()
             .track_focus(&self.focus_handle)
-            .map(|root| Self::hear_enter_up(root, cx))
+            .map(|root| Self::hear_user(root, cx))
             .on_action(
-                cx.listener(|this, _: &ToggleSideDock, _window, cx| this.toggle_side_dock(cx)),
+                cx.command(|this, _: &ToggleSideDock, _window, cx| this.toggle_side_dock(cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ToggleBottomDock, _window, cx| this.toggle_bottom_dock(cx)),
+                cx.command(|this, _: &ToggleBottomDock, _window, cx| this.toggle_bottom_dock(cx)),
             )
             .on_action(
-                cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
+                cx.command(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
             )
             .on_action(
-                cx.listener(|this, action: &rail::ShowSidePanel, _window, cx| {
+                cx.command(|this, action: &rail::ShowSidePanel, _window, cx| {
                     this.select_panel(&action.id, cx)
                 }),
             )
-            .on_action(cx.listener(|this, action: &ShowBottomPanel, window, cx| {
+            .on_action(cx.command(|this, action: &ShowBottomPanel, window, cx| {
                 this.show_bottom_panel(&action.id, window, cx)
             }))
-            .on_action(cx.listener(|this, action: &HideBottomPanel, window, cx| {
+            .on_action(cx.command(|this, action: &HideBottomPanel, window, cx| {
                 this.hide_bottom_panel(&action.id, window, cx)
             }))
             .on_action(
-                cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
+                cx.command(|this, _: &FindInFiles, window, cx| this.find_in_files(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ReplaceInFiles, window, cx| {
+                cx.command(|this, _: &ReplaceInFiles, window, cx| {
                     this.replace_in_files(window, cx)
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &OpenFile, window, cx| this.prompt_for_files(window, cx)),
+                cx.command(|this, _: &OpenFile, window, cx| this.prompt_for_files(window, cx)),
             )
             .on_action(|_: &Minimise, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(
-                cx.listener(|this, _: &CreateTheme, window, cx| this.ask_new_theme(window, cx)),
+                cx.command(|this, _: &CreateTheme, window, cx| this.ask_new_theme(window, cx)),
             )
-            .on_action(cx.listener(|this, recent: &OpenRecent, window, cx| {
+            .on_action(cx.command(|this, recent: &OpenRecent, window, cx| {
                 this.open_recent(&recent.0, window, cx);
             }))
             .on_action(
-                cx.listener(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
+                cx.command(|this, _: &OpenFolder, window, cx| this.prompt_for_folder(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &AddFolder, window, cx| {
-                    this.prompt_to_add_folder(window, cx)
-                }),
+                cx.command(|this, _: &AddFolder, window, cx| this.prompt_to_add_folder(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &RemoveFolder, window, cx| this.remove_folder(window, cx)),
+                cx.command(|this, _: &RemoveFolder, window, cx| this.remove_folder(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &OpenRemoteFolder, window, cx| {
+            .on_action(cx.command(|this, _: &OpenRemoteFolder, window, cx| {
                 this.choose_remote_machine(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenContainerFolder, window, cx| {
+            .on_action(cx.command(|this, _: &OpenContainerFolder, window, cx| {
                 this.choose_container(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenFtpFolder, window, cx| {
+            .on_action(cx.command(|this, _: &OpenFtpFolder, window, cx| {
                 this.choose_ftp_server(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ReconnectRemote, window, cx| {
+            .on_action(cx.command(|this, _: &ReconnectRemote, window, cx| {
                 this.reconnect_remote(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &DisconnectRemote, _, cx| {
+            .on_action(cx.command(|this, _: &DisconnectRemote, _, cx| {
                 this.disconnect_remote(cx);
             }))
-            .on_action(cx.listener(|this, _: &RefreshExplorer, _window, cx| {
+            .on_action(cx.command(|this, _: &RefreshExplorer, _window, cx| {
                 this.refresh_project(cx);
                 this.walk_remote_files(true, cx);
             }))
             .on_action(
-                cx.listener(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
+                cx.command(|this, _: &RenameEntry, window, cx| this.start_rename(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ShowLocalHistory, window, cx| {
+            .on_action(cx.command(|this, _: &ShowLocalHistory, window, cx| {
                 this.show_history_of_active_file(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &RevealActiveFile, window, cx| {
+            .on_action(cx.command(|this, _: &RevealActiveFile, window, cx| {
                 this.reveal_active_file(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleExcludedFiles, _window, cx| {
+            .on_action(cx.command(|this, _: &ToggleExcludedFiles, _window, cx| {
                 this.show_excluded_files = !this.show_excluded_files;
                 cx.notify();
             }))
             .on_action(
-                cx.listener(|this, _: &DeleteEntry, window, cx| this.start_delete(window, cx)),
+                cx.command(|this, _: &DeleteEntry, window, cx| this.start_delete(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
+            .on_action(cx.command(|this, _: &NewTab, _window, cx| {
                 this.area
                     .pane
                     .update(cx, |pane, cx| pane.request_new_tab(cx))
             }))
             .on_action(
-                cx.listener(|this, _: &StartDebugging, window, cx| {
-                    this.start_debugging(window, cx)
-                }),
+                cx.command(|this, _: &StartDebugging, window, cx| this.start_debugging(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &StartDebuggingWith, window, cx| {
+            .on_action(cx.command(|this, _: &StartDebuggingWith, window, cx| {
                 this.start_debugging_with(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &AttachToProcess, window, cx| {
+            .on_action(cx.command(|this, _: &AttachToProcess, window, cx| {
                 this.attach_to_process(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
-            .on_action(cx.listener(|this, _: &RunTestsWithCoverage, _, cx| {
+            .on_action(cx.command(|this, _: &RefreshTests, _, cx| this.refresh_tests(cx)))
+            .on_action(cx.command(|this, _: &RunTestsWithCoverage, _, cx| {
                 this.run_tests_with_coverage(cx);
             }))
-            .on_action(cx.listener(|this, _: &ClearTestCoverage, _, cx| {
+            .on_action(cx.command(|this, _: &ClearTestCoverage, _, cx| {
                 this.clear_test_coverage(cx);
             }))
-            .on_action(cx.listener(|this, _: &WatchAllTests, _, cx| this.watch_all_tests(cx)))
-            .on_action(cx.listener(|this, _: &StopWatchingTests, _, cx| {
+            .on_action(cx.command(|this, _: &WatchAllTests, _, cx| this.watch_all_tests(cx)))
+            .on_action(cx.command(|this, _: &StopWatchingTests, _, cx| {
                 this.stop_watching_tests(cx);
             }))
-            .on_action(cx.listener(|this, part: &OpenMainMenu, window, cx| {
+            .on_action(cx.command(|this, part: &OpenMainMenu, window, cx| {
                 this.open_main_menu(&part.0, window, cx);
             }))
-            .on_action(cx.listener(|this, chosen: &ChooseRun, _, cx| {
+            .on_action(cx.command(|this, chosen: &ChooseRun, _, cx| {
                 this.choose_run(chosen.0.clone(), cx);
             }))
-            .on_action(cx.listener(|this, _: &AddRunConfiguration, window, cx| {
+            .on_action(cx.command(|this, _: &AddRunConfiguration, window, cx| {
                 this.add_run_configuration(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+            .on_action(cx.command(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ExportSettings, window, cx| {
+            .on_action(cx.command(|this, _: &ExportSettings, window, cx| {
                 this.export_settings(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ImportSettings, window, cx| {
+            .on_action(cx.command(|this, _: &ImportSettings, window, cx| {
                 this.import_settings(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenKeyBindings, window, cx| {
+            .on_action(cx.command(|this, _: &OpenKeyBindings, window, cx| {
                 this.open_key_bindings(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenUserKeys, window, cx| {
+            .on_action(cx.command(|this, _: &OpenUserKeys, window, cx| {
                 this.open_user_keys(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenUserSnippets, window, cx| {
+            .on_action(cx.command(|this, _: &OpenUserSnippets, window, cx| {
                 this.open_user_snippets(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenSettingsFile, window, cx| {
+            .on_action(cx.command(|this, _: &OpenSettingsFile, window, cx| {
                 this.open_settings_file(SettingsScope::User, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &EditRunConfigurations, window, cx| {
+            .on_action(cx.command(|this, _: &EditRunConfigurations, window, cx| {
                 this.edit_run_configurations(window, cx);
             }))
             .map(|root| self.handle_usable_commands(root, window, cx))
@@ -2107,7 +2108,7 @@ impl Render for Workspace {
             .children(self.render_header_menu(cx))
             .children(self.render_status_popup(window, cx))
             .children(self.render_ssh_question(window, cx))
-            .children(self.render_nowhere(window, cx))
+            .children(self.render_nowhere(&self.focus_handle, window, cx))
             .children(
                 self.breakpoint_menu
                     .as_ref()
