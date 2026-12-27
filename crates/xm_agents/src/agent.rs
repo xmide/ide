@@ -51,8 +51,8 @@ pub struct AgentSpec {
     pub cwd: PathBuf,
     /// Whether it is told that its subagents are followed, each as a session of its own
     /// ([`Child`](crate::Child)). It then shows them nowhere else, and asks for them what the user
-    /// has to answer: only for who draws them. What it says that one session told another
-    /// (`session_message`) is not kept yet, and has to be before xmide says this.
+    /// has to answer: only for who draws them, and what the sessions say to each other
+    /// ([`SessionMessage`](crate::SessionMessage)), as the task of a child is said nowhere else.
     pub subagents: bool,
 }
 

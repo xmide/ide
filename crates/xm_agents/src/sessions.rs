@@ -64,6 +64,8 @@ use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
 
 mod children;
 
+pub use children::Way;
+
 /// The code of an answer to a request that makes no sense.
 const INVALID_PARAMS: i64 = -32602;
 
@@ -834,6 +836,10 @@ impl Sessions {
         }
         let room = self.share_room(key);
         let kind = update["sessionUpdate"].as_str();
+        let is_between = matches!(kind, Some("session_message" | "session_message_chunk"));
+        if is_between && !self.follows_children {
+            return None;
+        }
         // Nobody prompts a child, so its commands are not offered, nor kept.
         if room.is_some() && kind == Some("available_commands_update") {
             return None;

@@ -311,7 +311,7 @@ impl AgentsPanel {
         let named = named.and_then(|it| Some((it.line? as usize).saturating_sub(1)));
         let find = move |text: &str| match &made_of[content] {
             ToolContent::Diff { old, new, .. } => place_of(text, old.as_deref(), new, at, named),
-            ToolContent::Content(_) => (Place::Unknown(None), false),
+            ToolContent::Content(_) | ToolContent::Session(_) => (Place::Unknown(None), false),
         };
         let _ = self.workspace.update(cx, |it, cx| {
             it.open_change_of_agent(path, find, window, cx);

@@ -278,7 +278,7 @@ impl<'a> Quoting<'a> {
         // With more than one change it would not be known which is meant.
         let mut changes = content.iter().filter_map(|it| match it {
             ToolContent::Diff { old, new, .. } => Some((old.as_deref(), new.as_str())),
-            ToolContent::Content(_) => None,
+            ToolContent::Content(_) | ToolContent::Session(_) => None,
         });
         let change = changes.next().filter(|_| changes.next().is_none());
         const GIVEN: &str = "What the tool is given";
@@ -311,6 +311,11 @@ impl<'a> Quoting<'a> {
                 ToolContent::Content(Content::Unsupported(kind)) => {
                     self.quote("There is more, that xmide cannot show", kind);
                     self.is_cut = true;
+                }
+                // Only a name: a place or a text that is the same is still said as what it is.
+                ToolContent::Session(id) => {
+                    let rest = id.is_empty().then_some("Nothing");
+                    self.add("It is about the session", "", id, rest);
                 }
                 _ => {}
             }
@@ -673,6 +678,18 @@ mod tests {
 
         edit.content = [ToolContent::Content(Content::Unsupported("image".into()))].into();
         assert!(ask(&edit).is_cut);
+        edit.content = [ToolContent::Session("b\u{202e}".into())].into();
+        let expected = ("It is about the session", quoted(&["b\u{fffd}"]));
+        assert!(shown(&ask(&edit)).contains(&expected));
+        // One that is called as a place does not stand for it.
+        let mut named = call(ToolKind::Other, "Look", &[]);
+        named.content = [ToolContent::Session("/etc/secret".into())].into();
+        named.locations = vec![xm_agents::ToolLocation {
+            path: "/etc/secret".into(),
+            line: None,
+        }];
+        let place = ("The places it names", quoted(&["/etc/secret"]));
+        assert!(shown(&ask(&named)).contains(&place));
         let nothing = ask(&call(ToolKind::Other, " ", &[]));
         assert!(nothing.is_empty() && nothing.asks == "Fake wants to use a tool");
     }

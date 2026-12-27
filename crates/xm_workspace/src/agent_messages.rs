@@ -242,6 +242,8 @@ impl Messages {
                     known.pieces = std::iter::repeat_with(Piece::default).take(count).collect();
                     0
                 }
+                // TASK-181.3 draws it: until then no agent is told that it may say one.
+                EntryKind::SessionMessage(_) => 0,
                 // TASK-292 draws it.
                 EntryKind::Plan(_) => 0,
             };
@@ -608,7 +610,7 @@ impl AgentsPanel {
                             answer: chat.answers.get(&row.0).map(|it| it.name.clone()),
                         }
                     }
-                    EntryKind::Plan(_) => return None,
+                    EntryKind::SessionMessage(_) | EntryKind::Plan(_) => return None,
                 })
             })
         });

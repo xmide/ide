@@ -121,6 +121,11 @@ impl Work {
                 note: Some(format!("[{}: not shown yet]", words(kind, 40))),
                 ..part
             },
+            // TASK-181.3 links it.
+            ToolContent::Session(_) => Part {
+                note: Some("[session: not shown yet]".into()),
+                ..part
+            },
             ToolContent::Content(Content::Text(text)) => {
                 let text = without_escapes(text);
                 let text = unfenced(&text).trim_end();
@@ -693,6 +698,10 @@ mod tests {
         assert_eq!(many.len(), MOST_PARTS + 1);
         let note = many.last().unwrap().note.as_ref().unwrap();
         assert!(note.contains("40 more"), "{note}");
+
+        let session = parts(vec![ToolContent::Session("b".into())], &[], false);
+        let note = session[0].note.as_deref();
+        assert_eq!((session.len(), note), (1, Some("[session: not shown yet]")));
     }
 
     #[test]

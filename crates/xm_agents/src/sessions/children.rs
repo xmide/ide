@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::{Change, SessionKey, Sessions};
 use crate::child::{ActivityKind, Child};
 use crate::content::take_text;
+use crate::conversation::SessionMessage;
 use crate::session::Session;
 
 /// How many children a session may have, with those under them. The rest are left out, which is
@@ -32,7 +33,45 @@ const LONGEST_ID: usize = 1000;
 /// there is room again, as any conversation does: its texts would go on after a hole.
 pub(super) const MAX_SIZE: usize = 256 * 1024 * 1024;
 
+/// Which way a message between sessions goes, seen from the session whose conversation has it. The
+/// other session is `None` if the agent did not say it, or if it is not there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    To(Option<SessionKey>),
+    From(Option<SessionKey>),
+    /// The agent did not say, or what it said is of others.
+    Unknown,
+}
+
 impl Sessions {
+    /// Which way a message in the conversation of a session goes. It can be known later than the
+    /// message. A session that sent one is not always the parent, and nothing here says so.
+    pub fn way_of(&self, key: SessionKey, message: &SessionMessage) -> Way {
+        let Some(its) = self.get(key).and_then(|it| it.id.as_deref()) else {
+            return Way::Unknown;
+        };
+        let linked = |id: &str| self.linked(key, id);
+        // One that is not named can only be this one if the other is named and is not.
+        match (message.sender.as_deref(), message.recipient.as_deref()) {
+            (Some(from), Some(to)) if from == its && to != its => Way::To(linked(to)),
+            (Some(from), Some(to)) if to == its && from != its => Way::From(linked(from)),
+            (Some(from), None) if from == its => Way::To(None),
+            (Some(from), None) => Way::From(linked(from)),
+            (None, Some(to)) if to == its => Way::From(None),
+            (None, Some(to)) => Way::To(linked(to)),
+            _ => Way::Unknown,
+        }
+    }
+
+    /// The session that the agent calls `id` where it speaks of another in the conversation of a
+    /// session, to be opened from there: one of the same tree. `None` for one that is not there,
+    /// not yet or not any more, was left out, or is of another tree.
+    pub fn linked(&self, from: SessionKey, id: &str) -> Option<SessionKey> {
+        let found = *self.ids.get(id)?;
+        let root = |key| self.with_parents(key).last();
+        (root(found) == root(from)).then_some(found)
+    }
+
     /// The children of a session, those of its children not among them, in the order they came.
     pub fn children(&self, key: SessionKey) -> impl Iterator<Item = (SessionKey, &Session)> {
         let sessions = self.sessions.iter().map(|(key, session)| (*key, session));
@@ -473,5 +512,95 @@ mod tests {
         let last = sessions.get(under[1]).unwrap();
         assert_eq!(last.child().unwrap().parent(), under[0]);
         assert_eq!(last.conversation().entries().len(), 1);
+    }
+
+    fn between(from: Value, to: Value, text: &str) -> Value {
+        json!({"sessionUpdate": "session_message", "messageId": "m", "senderSessionId": from,
+            "recipientSessionId": to, "content": [{"type": "text", "text": text}]})
+    }
+
+    fn way(sessions: &Sessions, id: &str) -> Way {
+        let entries = of(sessions, id).conversation().entries();
+        let Some(EntryKind::SessionMessage(message)) = entries.last().map(|it| it.kind()) else {
+            panic!("no message");
+        };
+        sessions.way_of(sessions.ids[id], message)
+    }
+
+    #[test]
+    fn a_session_is_opened_from_another_only_if_it_is_there_and_of_the_same_tree() {
+        let (mut sessions, key) = silent();
+        made(&mut sessions, key);
+        let other = sessions.create(&std::env::temp_dir());
+        made_as(&mut sessions, other, "z");
+        say(&mut sessions, "a", child("b"));
+        say(&mut sessions, "z", child("y"));
+        // It is told of later than the message, without another word on that.
+        say(&mut sessions, "b", between("late".into(), "b".into(), "x"));
+        assert_eq!(way(&sessions, "b"), Way::From(None));
+        say(&mut sessions, "b", child("late"));
+        let late = sessions.ids["late"];
+        assert_eq!(way(&sessions, "b"), Way::From(Some(late)));
+        // One that said it is named, and this one is not.
+        for (from, to, expected) in [
+            (json!("a"), Value::Null, Way::From(Some(key))),
+            (Value::Null, json!("late"), Way::To(Some(late))),
+            (json!("b"), Value::Null, Way::To(None)),
+            (Value::Null, json!("b"), Way::From(None)),
+            (Value::Null, Value::Null, Way::Unknown),
+            (json!("b"), json!("b"), Way::Unknown),
+            (json!("a"), json!("late"), Way::Unknown),
+            // Of another tree.
+            (json!("y"), json!("b"), Way::From(None)),
+            (json!("b"), json!("z"), Way::To(None)),
+        ] {
+            say(&mut sessions, "b", between(from.clone(), to.clone(), "x"));
+            assert_eq!(way(&sessions, "b"), expected, "{from} {to}");
+        }
+        let b = sessions.ids["b"];
+        assert_eq!(sessions.linked(b, "a"), Some(key));
+        assert_eq!(sessions.linked(b, "y"), None);
+        assert_eq!(sessions.linked(other, "y"), Some(sessions.ids["y"]));
+        // It can be read after the agent is gone, and not once it was closed.
+        sessions.disconnected();
+        assert_eq!(sessions.linked(b, "late"), Some(late));
+        sessions.close(key);
+        assert_eq!(
+            [sessions.linked(b, "late"), sessions.linked(other, "b")],
+            [None; 2]
+        );
+    }
+
+    #[test]
+    fn messages_between_sessions_count_where_they_are_and_are_heard_only_if_followed() {
+        let (mut sessions, key) = silent();
+        made(&mut sessions, key);
+        sessions.children_room = 10_000;
+        for id in ["b", "c"] {
+            say(&mut sessions, "a", child(id));
+        }
+        let task = |length| between("a".into(), "b".into(), &"x".repeat(length));
+        // In the parent it takes nothing from the children.
+        say(&mut sessions, "a", task(4000));
+        assert_eq!(counted(&sessions), 0);
+        say(&mut sessions, "b", task(4000));
+        assert!((4000..5000).contains(&counted(&sessions)));
+        let piece = json!({"sessionUpdate": "session_message_chunk", "messageId": "m",
+            "content": {"type": "text", "text": "x".repeat(4000)}});
+        say(&mut sessions, "b", piece.clone());
+        let held = counted(&sessions);
+        assert!((8000..9000).contains(&held));
+        say(&mut sessions, "c", task(4000));
+        let is_full = |id| of(&sessions, id).conversation().is_full();
+        assert_eq!(["a", "b", "c"].map(is_full), [false, false, true]);
+        // One of a session that is not known is of nobody.
+        say(&mut sessions, "unknown", task(1));
+        // An agent that was not told that it may is not heard.
+        sessions.follows_children = false;
+        sessions.take_changes();
+        say(&mut sessions, "a", piece);
+        say(&mut sessions, "a", task(1));
+        assert!(sessions.take_changes().is_empty());
+        assert_eq!(counted(&sessions), held);
     }
 }

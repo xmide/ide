@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use xm_agents::{
     ActivityKind, AgentEvent, AgentSpec, Change, Content, ElicitationAnswer, EntryKind, Failure,
-    News, SessionKey, SessionState, Sessions, StopReason, Tool, ToolSet, Work,
+    News, SessionKey, SessionState, Sessions, StopReason, Tool, ToolContent, ToolSet, Way, Work,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -144,6 +144,25 @@ impl Owner {
                 other => panic!("{other:?}"),
             },
             EntryKind::ToolCall(call) => Some(format!("{}: {:?}", call.title, call.status)),
+            EntryKind::SessionMessage(message) => {
+                let name = |key: Option<SessionKey>| match key.map(|it| self.sessions.get(it)) {
+                    Some(other) => match other.unwrap().child() {
+                        Some(child) => child.title().unwrap_or("untitled").to_owned(),
+                        None => "root".into(),
+                    },
+                    None => "?".into(),
+                };
+                let way = match self.sessions.way_of(key, message) {
+                    Way::To(other) => format!("to {}", name(other)),
+                    Way::From(other) => format!("from {}", name(other)),
+                    Way::Unknown => "between".into(),
+                };
+                let texts = message.content.iter().map(|it| match it {
+                    Content::Text(text) => &**text,
+                    other => panic!("{other:?}"),
+                });
+                Some(format!("{way}: {}", texts.collect::<String>()))
+            }
             EntryKind::Plan(_) => Some("plan".into()),
         });
         lines.collect()
@@ -843,4 +862,143 @@ fn a_child_uses_what_a_session_above_it_was_lent_and_no_other() {
         let answer = owner.answer_to("mcp/message", asked);
         assert_eq!(answer["error"].is_null(), is_let_in, "{session}: {answer}");
     }
+}
+
+/// The line of a script that says something, in the conversation of `session`, of the message `id`
+/// between two sessions.
+fn between(session: &str, id: &str, mut said: Value) -> String {
+    said["sessionUpdate"] = "session_message".into();
+    said["messageId"] = id.into();
+    format!("in {session} {said}\n")
+}
+
+/// All of a message.
+fn message(from: &str, to: &str, text: &str) -> Value {
+    json!({"senderSessionId": from, "recipientSessionId": to,
+        "content": [{"type": "text", "text": text}]})
+}
+
+/// In the form of the adapter of Claude (claude-agent-acp 0.120.1, read in its source).
+#[test]
+fn the_task_of_a_child_and_its_answer_are_where_the_agent_says_them() {
+    let (mut owner, key) = connect("task", &[]);
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "1", "title": "Read"});
+    let task = |of: &str| between(of, "toolu", message("fake-1", "b", "Review it"));
+    let running = json!({"title": "Tester", "state": {"state": "running"}});
+    let script = [
+        "say I ask\n".into(),
+        told("b", json!({"title": "Tester"})),
+        task("fake-1"),
+        task("b"),
+        told("b", running),
+        "say  and wait\n".into(),
+        format!("in b {call}\n"),
+        says("b", "It is good"),
+        between(
+            "fake-1",
+            "toolu:reply",
+            message("b", "fake-1", "It is good"),
+        ),
+        work("b", "idle"),
+        "say Done".into(),
+    ];
+    owner.run(key, &script.concat());
+    let [b] = owner.children(key)[..] else {
+        panic!()
+    };
+    // Each in the order it came, and what the agent goes on to say is not of the message.
+    let expected = [
+        "I ask",
+        "to Tester: Review it",
+        " and wait",
+        "from Tester: It is good",
+        "Done",
+    ];
+    assert_eq!(owner.lines(key), expected);
+    let expected = ["from root: Review it", "Read: Pending", "It is good"];
+    assert_eq!(owner.lines(b), expected);
+}
+
+/// In that of Codex (codex-acp 2.18.0, read in its source): who sent it is known later, and what
+/// it says may be hidden from the adapter too.
+#[test]
+fn a_message_is_there_before_who_sent_it_and_without_its_text() {
+    let (mut owner, key) = connect("late-sender", &[]);
+    let wait = json!({"sessionUpdate": "tool_call", "toolCallId": "wait", "title": "wait",
+        "content": [{"type": "session", "sessionId": "b"}, {"type": "session"}]});
+    let mut incoming = message("", "b", "Find it");
+    incoming["senderSessionId"].take();
+    let script = [
+        told("b", json!({"title": "Worker"})),
+        between("b", "task", incoming),
+        between(
+            "fake-1",
+            "out",
+            json!({"senderSessionId": "fake-1", "recipientSessionId": "b"}),
+        ),
+        format!("update {wait}\n"),
+    ];
+    owner.run(key, &script.concat());
+    let [b] = owner.children(key)[..] else {
+        panic!()
+    };
+    assert_eq!(owner.lines(b), ["from ?: Find it"]);
+    let linked = json!({"senderSessionId": "fake-1", "senderMessageId": "out"});
+    let script = between("b", "task", linked)
+        + &between("fake-1", "out", json!({"recipientMessageId": "task"}));
+    owner.run(key, &script);
+    assert_eq!(owner.lines(b), ["from root: Find it"]);
+    assert_eq!(owner.lines(key), ["to Worker: ", "wait: Pending"]);
+    let entries = owner.sessions.get(key).unwrap().conversation().entries();
+    let calls = entries.iter().filter_map(|it| match it.kind() {
+        EntryKind::ToolCall(call) => Some(call),
+        _ => None,
+    });
+    let content: Vec<_> = calls.flat_map(|it| it.content.iter()).collect();
+    let nameless = ToolContent::Content(Content::Unsupported("session".into()));
+    assert_eq!(content, [&ToolContent::Session("b".into()), &nameless]);
+    assert_eq!(owner.sessions.linked(key, "b"), Some(b));
+}
+
+#[test]
+fn children_write_to_each_other_and_their_pieces_do_not_mix() {
+    let (mut owner, key) = connect("siblings", &[]);
+    let piece = |id: &str, text: &str| {
+        let content = json!({"type": "text", "text": text});
+        let said = json!({"sessionUpdate": "session_message_chunk", "messageId": id,
+            "content": content});
+        format!("in d {said}\n")
+    };
+    let from = |id: &str| json!({"senderSessionId": id, "recipientSessionId": "d"});
+    let script = [
+        told("b", json!({"title": "B"})),
+        told("c", json!({"title": "C"})),
+        told_in("c", "d", json!({"title": "D"})),
+        between("d", "1", from("b")),
+        between("d", "2", from("c")),
+        piece("1", "one"),
+        piece("2", "two"),
+        piece("1", ", more"),
+        piece("3", "three"),
+        piece("2", ", more"),
+        between("b", "1", message("b", "d", "one, more")),
+        // One that this session has nothing to do with, and one to itself.
+        between("b", "x", message("c", "d", "?")),
+        between("b", "y", message("b", "b", "?")),
+    ];
+    owner.run(key, &script.concat());
+    let [b, c, d] = owner
+        .sessions
+        .descendants(key)
+        .into_iter()
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!()
+    };
+    let expected = ["from B: one, more", "from C: two, more", "between: three"];
+    assert_eq!(owner.lines(d), expected);
+    let expected = ["to D: one, more", "between: ?", "between: ?"];
+    assert_eq!(owner.lines(b), expected);
+    // Nothing is put where it was not said.
+    assert!(owner.lines(c).is_empty() && owner.lines(key).is_empty());
 }

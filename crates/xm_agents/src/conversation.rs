@@ -15,6 +15,8 @@
 //!   is a message of the same kind, and starts another one if not.
 //! - What is said of a tool call changes only the fields it names, and a list replaces the list
 //!   that was there. It may be about one that was not announced.
+//! - What sessions say to each other is apart from the messages of the user and of the agent
+//!   ([`SessionMessage`]).
 //! - A plan is said whole each time. It stays one entry through a turn; in the next turn it is a
 //!   new one, so that it is seen where the work is.
 //! - Contents that are not known are kept by their name ([`Content::Unsupported`]), and updates
@@ -30,6 +32,10 @@ use serde_json::Value;
 
 use crate::content::{Content, HELD, take, take_list, take_text};
 use crate::tool_call::{ToolCall, ToolCallUpdate, ToolStatus};
+
+mod session_message;
+
+pub use session_message::SessionMessage;
 
 /// How much a conversation may hold.
 const MAX_SIZE: usize = 256 * 1024 * 1024;
@@ -55,6 +61,8 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     Message(Message),
+    /// What a session said to this one, or this one to another.
+    SessionMessage(SessionMessage),
     ToolCall(ToolCall),
     Plan(Vec<PlanItem>),
 }
@@ -125,6 +133,8 @@ pub struct Conversation {
     revision: u64,
     /// Where the messages with an id of the agent's are.
     messages: HashMap<(MessageKind, String), usize>,
+    /// Where those between sessions are, by their ids.
+    session_messages: HashMap<String, usize>,
     tool_calls: HashMap<String, usize>,
     plan: Option<usize>,
     /// Where the last turn starts.
@@ -144,6 +154,7 @@ impl Default for Conversation {
             entries: Vec::new(),
             revision: 0,
             messages: HashMap::new(),
+            session_messages: HashMap::new(),
             tool_calls: HashMap::new(),
             plan: None,
             turn: 0,
@@ -215,6 +226,8 @@ impl Conversation {
             "user_message_chunk" => self.piece(MessageKind::User, update),
             "agent_message_chunk" => self.piece(MessageKind::Agent, update),
             "agent_thought_chunk" => self.piece(MessageKind::Thought, update),
+            "session_message" => self.session_message(update),
+            "session_message_chunk" => self.session_message_piece(update),
             "tool_call" | "tool_call_update" => self.tool_call(ToolCallUpdate::read(update)?),
             "plan" => self.plan(take_list(&mut update, "entries")?),
             _ => None,
@@ -257,21 +270,9 @@ impl Conversation {
             _ => None,
         });
         if let Some((index, message)) = message {
-            // A text goes on with the one before it: nothing is copied but the piece.
-            let text = match (message.content.last_mut(), &content) {
-                (Some(Content::Text(text)), Content::Text(more)) => Some((text, more)),
-                _ => None,
-            };
-            let size = text.as_ref().map_or(content.size(), |(_, more)| more.len());
-            if !has_room(self.size, size, self.max_size, &mut self.full) {
-                return None;
-            }
-            self.size += size;
-            match text {
-                Some((text, more)) => text.push_str(more),
-                None => message.content.push(content),
-            }
-            return Some(self.changed(index));
+            let held = &mut message.content;
+            return append(held, content, &mut self.size, self.max_size, &mut self.full)
+                .then(|| self.changed(index));
         }
         let size = 2 * HELD + content.size() + key.as_ref().map_or(0, |(_, id)| 2 * id.len());
         if !has_room(self.size, size, self.max_size, &mut self.full) {
@@ -450,6 +451,31 @@ impl Conversation {
 fn has_room(size: usize, more: usize, max_size: usize, full: &mut bool) -> bool {
     *full |= size + more > max_size;
     !*full
+}
+
+/// Adds a piece to what a message holds, if there is room. Whether there was.
+fn append(
+    held: &mut Vec<Content>,
+    piece: Content,
+    size: &mut usize,
+    max_size: usize,
+    full: &mut bool,
+) -> bool {
+    // A text goes on with the one before it: nothing is copied but the piece.
+    let text = match (held.last_mut(), &piece) {
+        (Some(Content::Text(text)), Content::Text(more)) => Some((text, more)),
+        _ => None,
+    };
+    let more = text.as_ref().map_or(piece.size(), |(_, more)| more.len());
+    if !has_room(*size, more, max_size, full) {
+        return false;
+    }
+    *size += more;
+    match text {
+        Some((text, more)) => text.push_str(more),
+        None => held.push(piece),
+    }
+    true
 }
 
 /// Where a message is after `piece`, from the byte `at` of the content `block`. `None` if the

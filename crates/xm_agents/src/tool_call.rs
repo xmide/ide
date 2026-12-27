@@ -92,6 +92,9 @@ pub enum ToolContent {
         old: Option<String>,
         new: String,
     },
+    /// The agent's name for a session that it does something with, as waiting for a child. It is
+    /// only to be shown: `Sessions::linked` says which one it is, if it is there.
+    Session(String),
 }
 
 /// A place in a file.
@@ -334,6 +337,7 @@ impl ToolContent {
                     new,
                 })
             }
+            "session" => take_text(&mut said, "sessionId").map(Self::Session),
             _ => None,
         };
         Some(read.unwrap_or(Self::Content(Content::Unsupported(kind))))
@@ -342,6 +346,7 @@ impl ToolContent {
     fn size(&self) -> usize {
         match self {
             Self::Content(content) => content.size(),
+            Self::Session(id) => HELD + id.len(),
             Self::Diff { path, old, new } => {
                 let old = old.as_ref().map_or(0, String::len);
                 HELD + path.as_os_str().len() + old + new.len()

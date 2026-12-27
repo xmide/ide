@@ -59,7 +59,7 @@ pub use commands::{AgentCommand, AgentCommands};
 pub use content::Content;
 pub use conversation::{
     Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,
-    PlanStatus,
+    PlanStatus, SessionMessage,
 };
 pub use elicitation::{Elicitation, ElicitationAnswer, ElicitationId, Wanted};
 pub use form::{Choice, Field, FieldKind, Filled, Form, Format, Limits, Pattern, Real, Written};
@@ -77,7 +77,7 @@ pub use session::{
     Asked, Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session,
     SessionState, StopReason,
 };
-pub use sessions::{Change, News, SessionKey, Sessions};
+pub use sessions::{Change, News, SessionKey, Sessions, Way};
 pub use tool_call::{
     ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation, ToolStatus,
 };
