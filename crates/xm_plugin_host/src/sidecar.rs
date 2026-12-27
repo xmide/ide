@@ -73,6 +73,8 @@ pub enum SidecarEvent {
 pub struct SidecarQuestion {
     /// Never used again, by any sidecar of any [`Sidecars`].
     pub id: u64,
+    /// The number of the process, the same for all that it asks and never used by another.
+    pub process: u64,
     /// In its words.
     pub text: String,
     pub kind: QuestionKind,
@@ -87,6 +89,9 @@ pub enum SidecarAsks {
     /// Nobody waits for the answer to the question with this id: it was given, or whoever asked
     /// ended.
     Over(u64),
+    /// The process of this number asks nothing more, as it ended. Of one that never asked it is
+    /// not said.
+    NoMore(u64),
 }
 
 /// The id of the next question.
@@ -253,6 +258,8 @@ impl Sidecars {
         let running = self.running.clone();
         thread::spawn(move || {
             let mut asked: Vec<(u64, Waiting)> = Vec::new();
+            // The id of the first question is the number of the process, as no other has it.
+            let mut process = None;
             loop {
                 let is_running = lock(&running).contains_key(&id);
                 asked.retain(|(id, waiting)| {
@@ -263,6 +270,9 @@ impl Sidecars {
                     !is_over
                 });
                 if !is_running {
+                    if let Some(process) = process {
+                        on_ask(SidecarAsks::NoMore(process));
+                    }
                     break;
                 }
                 let Some((hint, text, reply)) = question() else {
@@ -277,6 +287,7 @@ impl Sidecars {
                 asked.push((id, waiting));
                 on_ask(SidecarAsks::Question(SidecarQuestion {
                     id,
+                    process: *process.get_or_insert(id),
                     kind: ask::kind_of(&hint, &text),
                     text,
                     reply,

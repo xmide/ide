@@ -934,6 +934,7 @@ mod tests {
         // Not while they may type on what was asked for in this one.
         let question = crate::ProcessQuestion {
             id: 1,
+            process: 1,
             title: "Cards: sh asks".into(),
             text: "Password".into(),
             kind: xm_ssh::QuestionKind::Secret,

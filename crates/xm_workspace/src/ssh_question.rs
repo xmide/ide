@@ -3,6 +3,11 @@
 //! know (decision-54, `xm_ssh::Asker`). And what a process of a plugin asks, as git does
 //! (decision-107); and whether agents may work in a folder (`agent_trust.rs`).
 //!
+//! After an answer the same process often asks again, as for the password after the name, and who
+//! knows that types it at once. So the question stays for a while in which it takes nothing, and
+//! says so ([`SshQuestion::waits`]): what is typed ahead reaches no text, prompt or terminal, and
+//! is not kept for a question that the user has not seen.
+//!
 //! What is typed is shown as dots. It is in a text of this view only, not in an editor
 //! with an undo history, and leaves the view when it is given to ssh: nothing keeps it.
 
@@ -11,15 +16,15 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use xm_ssh::{Question, QuestionKind};
 use xm_theme::OneLine;
 
 use crate::Workspace;
 use crate::folder_window::workspaces;
-use crate::nowhere::{Keys, WERE_WRITING, nobodys};
+use crate::nowhere::{ANOTHER, Keys, WERE_WRITING, nobodys, writes};
 use crate::shown_folder::ShownFolder;
 
 /// How wide the question is.
@@ -34,14 +39,36 @@ const MARGIN: f32 = 4.0;
 /// something else, as the button of the question before.
 const NOT_YET: Duration = Duration::from_millis(500);
 
+/// How long more may be asked after a name or a yes, which are seldom the last: a server may be
+/// slow. It ends sooner with the process.
+const AFTER_NAME: Duration = Duration::from_secs(10);
+/// And after a secret, which mostly is. It is counted from the last key, so that nobody is let go
+/// in the middle of what they type ahead.
+const AFTER_SECRET: Duration = Duration::from_secs(2);
+/// But no longer than this after a secret, however they type: they went on with their work, and
+/// who asked may run on for long, as a push does.
+const AT_MOST: Duration = Duration::from_secs(5);
+/// Nor than this once who asked ended: nothing more can be asked, and only the rest of a word
+/// that was typed ahead is kept from the text.
+const AFTER_END: Duration = Duration::from_secs(2);
+/// How often it is seen whether that is over.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// Said meanwhile. True as well when who asked has ended.
+const WAITS: &str = "What you type goes nowhere for a moment, as it may be meant for another \
+                     question. Press Escape or click where you want to write.";
+
 /// How many were shown so far.
 static SHOWN: AtomicUsize = AtomicUsize::new(0);
+/// The number of the next connection.
+static CONNECTIONS: AtomicUsize = AtomicUsize::new(1);
 
 /// Something that a process of a plugin asks the user (decision-107).
 #[derive(Clone, Debug)]
 pub struct ProcessQuestion {
     /// To take it away with.
     pub id: u64,
+    /// The same for all that one process asks, and for no other.
+    pub process: u64,
     /// Who asks.
     pub title: SharedString,
     /// In the words of the process.
@@ -53,10 +80,25 @@ pub struct ProcessQuestion {
 /// asked already.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AskedBy {
-    Connection,
+    /// With its number, or 0 for what is asked before there is one.
+    Connection(usize),
     /// A process of a plugin, with the id of its question.
-    Process(u64),
+    Process {
+        id: u64,
+        process: u64,
+    },
     Xmide,
+}
+
+impl AskedBy {
+    /// Whether who asked this asks that too.
+    fn asks_too(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Process { process, .. }, Self::Process { process: its, .. }) => process == its,
+            (Self::Connection(one), Self::Connection(two)) => one == two || one == 0 || two == 0,
+            _ => self == other,
+        }
+    }
 }
 
 /// What a question says.
@@ -79,14 +121,30 @@ pub(crate) struct Asked {
     _closed: Option<Subscription>,
 }
 
+impl Asked {
+    /// How long whoever asked may ask more after `answer`.
+    fn more_after(&self, answer: Option<&str>) -> Option<Duration> {
+        let is_no = self.kind == QuestionKind::YesOrNo && answer == Some("no");
+        match self.kind {
+            _ if answer.is_none() || is_no || self.by == AskedBy::Xmide => None,
+            QuestionKind::Secret => Some(AFTER_SECRET),
+            _ => Some(AFTER_NAME),
+        }
+    }
+}
+
 /// A question while it is shown.
 pub(crate) struct SshQuestion {
     asked: Asked,
     /// Which it is of all that were shown: a button pressed on one and released on the next is
     /// of neither.
     number: usize,
-    /// Since when it is shown.
+    /// Since when it is shown; or the last key, while it waits.
     since: Instant,
+    /// It was answered, and is there for so long as more may be asked.
+    waits: Option<Duration>,
+    /// When that is over also if they type on.
+    until: Option<Instant>,
     /// What was typed so far.
     typed: String,
     /// Whose is what is typed: the user may be typing still in the question before this one, or
@@ -95,6 +153,12 @@ pub(crate) struct SshQuestion {
     pub(crate) focus_handle: FocusHandle,
     /// What had the keyboard, to give it back.
     pub(crate) before: Option<FocusHandle>,
+}
+
+impl SshQuestion {
+    pub(crate) fn waits(&self) -> bool {
+        self.waits.is_some()
+    }
 }
 
 /// Whether the answer is typed.
@@ -115,7 +179,10 @@ pub fn ask_for_process(question: ProcessQuestion, cx: &mut App) -> Receiver<Opti
         folder: None,
         text: question.text,
     };
-    let by = AskedBy::Process(question.id);
+    let by = AskedBy::Process {
+        id: question.id,
+        process: question.process,
+    };
     ask_in(&workspace, words, question.kind, ["No", "Yes"], by, cx)
 }
 
@@ -157,6 +224,7 @@ pub(crate) fn ask_in(
     // Fails if the window is closing: the question goes, with no answer.
     let _ = main.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
+            let nobodys = nobodys.or(workspace.leave_wait(Some(by), window, cx));
             if workspace.ssh_question.is_some() {
                 return workspace.waiting_questions.push_back(asked);
             }
@@ -171,14 +239,14 @@ pub(crate) fn ask_in(
 
 /// The question `id` of a process is not asked any more: nobody is left to hear the answer.
 pub fn withdraw_process_question(id: u64, cx: &mut App) {
+    let is_it = |by| matches!(by, AskedBy::Process { id: its, .. } if its == id);
     for (workspace, _) in workspaces(cx) {
         let its = workspace.read(cx);
-        let is_shown = |it: &SshQuestion| it.asked.by == AskedBy::Process(id);
+        let is_shown = |it: &SshQuestion| !it.waits() && is_it(it.asked.by);
         let is_shown = its.ssh_question.as_ref().is_some_and(is_shown);
         let main = its.main_area().window;
         workspace.update(cx, |it, _| {
-            it.waiting_questions
-                .retain(|it| it.by != AskedBy::Process(id));
+            it.waiting_questions.retain(|it| !is_it(it.by));
         });
         if is_shown {
             let _ = main.update(cx, |_, window, cx| {
@@ -186,10 +254,21 @@ pub fn withdraw_process_question(id: u64, cx: &mut App) {
                     if let Some(shown) = it.leave_shown(window) {
                         let _ = shown.answer.try_send(None);
                     }
-                    it.show_next(window, cx);
+                    it.show_next(None, window, cx);
                 });
             });
         }
+    }
+}
+
+/// `process`, which asked something, ended.
+pub fn process_asks_no_more(process: u64, cx: &mut App) {
+    let by = AskedBy::Process { id: 0, process };
+    for (workspace, _) in workspaces(cx) {
+        let main = workspace.read(cx).main_area().window;
+        let _ = main.update(cx, |_, window, cx| {
+            workspace.update(cx, |it, cx| it.asks_no_more(by, window, cx));
+        });
     }
 }
 
@@ -215,11 +294,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Receiver<Option<String>> {
+        self.ask_by(AskedBy::Connection(0), question, yes, window, cx)
+    }
+
+    fn ask_by(
+        &mut self,
+        by: AskedBy,
+        question: Question,
+        yes: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Receiver<Option<String>> {
+        let nobodys = self.leave_wait(Some(by), window, cx);
         // One at a time: ssh asks the next when it has the answer to this one. That of somebody
         // else waits until this is answered.
         if let Some(shown) = self.leave_shown(window) {
             match shown.by {
-                AskedBy::Connection => drop(shown.answer.try_send(None)),
+                AskedBy::Connection(_) => drop(shown.answer.try_send(None)),
                 _ => self.waiting_questions.push_front(shown),
             }
         }
@@ -233,10 +324,10 @@ impl Workspace {
             kind: question.kind,
             no_or_yes: ["Don't Connect", yes],
             answer,
-            by: AskedBy::Connection,
+            by,
             _closed: None,
         };
-        self.show_asked(asked, None, window, cx);
+        self.show_asked(asked, nobodys, window, cx);
         answered
     }
 
@@ -275,12 +366,102 @@ impl Workspace {
             asked,
             number: SHOWN.fetch_add(1, Ordering::Relaxed),
             since: cx.background_executor().now(),
+            waits: None,
+            until: None,
             typed: String::new(),
             keys,
             focus_handle,
             before,
         });
         cx.notify();
+    }
+
+    /// More may be asked `by` who has the answer to a question called `title`, for so `long`.
+    fn wait_for_more(
+        &mut self,
+        (title, by): (SharedString, AskedBy),
+        long: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = Asked {
+            words: Words {
+                title,
+                folder: None,
+                text: WAITS.into(),
+            },
+            kind: QuestionKind::Nothing,
+            no_or_yes: [""; 2],
+            answer: async_channel::bounded(1).0,
+            by,
+            _closed: None,
+        };
+        self.show_asked(asked, None, window, cx);
+        let Some(shown) = &mut self.ssh_question else {
+            return;
+        };
+        shown.waits = Some(long);
+        shown.until = (long == AFTER_SECRET).then(|| shown.since + AT_MOST);
+        let number = shown.number;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut is_there = true;
+            while is_there {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                let looked = this.update_in(cx, |this, window, cx| {
+                    let now = cx.background_executor().now();
+                    let shown = this.ssh_question.as_ref().filter(|it| it.number == number);
+                    let Some(shown) = shown else {
+                        return false;
+                    };
+                    let is_done = Some(now.duration_since(shown.since)) >= shown.waits;
+                    let is_over = is_done || shown.until.is_some_and(|until| now >= until);
+                    if is_over {
+                        this.leave_wait(None, window, cx);
+                    }
+                    // In a file it sends nothing, and is a new line.
+                    let file = this.active_editor(cx);
+                    let is_file = file.is_some_and(|it| it.focus_handle(cx).is_focused(window));
+                    if is_over && !is_done && !is_file {
+                        this.wait_for_enter_of_word(cx);
+                    }
+                    !is_over
+                });
+                is_there = looked.unwrap_or_default();
+            }
+        })
+        .detach();
+    }
+
+    /// Nothing waits for more any more, and the keyboard is back where it was. If it is as `by`
+    /// asks something now, says why what is typed is not for that, if it is not.
+    pub(crate) fn leave_wait(
+        &mut self,
+        by: Option<AskedBy>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        let shown = self.ssh_question.take_if(|it| it.waits())?;
+        self.give_back(shown.before, &self.focus_handle, window, cx);
+        cx.notify();
+        let is_more = by.is_some_and(|by| by.asks_too(shown.asked.by));
+        match writes(cx) {
+            true => Some(WERE_WRITING),
+            false => (!is_more).then_some(ANOTHER),
+        }
+    }
+
+    /// `by` ended: there is nothing to wait for, once the user is done with what they type.
+    fn asks_no_more(&mut self, by: AskedBy, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.ssh_question.as_mut();
+        match shown.filter(|it| it.waits() && it.asked.by.asks_too(by)) {
+            Some(shown) if writes(cx) => {
+                shown.waits = Some(AFTER_SECRET);
+                let end = cx.background_executor().now() + AFTER_END;
+                shown.until = Some(shown.until.map_or(end, |until| until.min(end)));
+            }
+            Some(_) => drop(self.leave_wait(None, window, cx)),
+            None => {}
+        }
     }
 
     /// The user goes to the question that is shown: what is typed is for it.
@@ -319,18 +500,23 @@ impl Workspace {
                 workspace.update(cx, |workspace, _| workspace.ssh_question = None);
             }
         });
+        let by = AskedBy::Connection(CONNECTIONS.fetch_add(1, Ordering::Relaxed));
         cx.spawn_in(window, async move |this, cx| {
             // Watched for as long as questions may come.
             let _closed = closed;
             while let Ok((question, reply)) = asked.recv().await {
-                let shown =
-                    this.update_in(cx, |this, window, cx| this.ask_ssh(question, window, cx));
+                let shown = this.update_in(cx, |this, window, cx| {
+                    this.ask_by(by, question, "Trust and Connect", window, cx)
+                });
                 let Ok(answered) = shown else {
                     return;
                 };
                 let answer = answered.recv().await.ok().flatten();
                 let _ = reply.send(answer).await;
             }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asks_no_more(by, window, cx);
+            });
         })
         .detach();
         move |question| {
@@ -345,16 +531,33 @@ impl Workspace {
         let Some(shown) = self.ssh_question.take() else {
             return;
         };
+        let more = shown.asked.more_after(answer.as_deref());
         // Nobody waits for it if the connection was given up meanwhile.
         let _ = shown.asked.answer.try_send(answer);
         self.nowhere.is_answered(cx);
         self.give_back(shown.before, &self.focus_handle, window, cx);
-        self.show_next(window, cx);
+        match more {
+            // The next is of somebody else, and not what may be typed ahead.
+            _ if !self.waiting_questions.is_empty() => {
+                self.show_next(more.map(|_| ANOTHER), window, cx);
+            }
+            Some(long) => {
+                let whose = (shown.asked.words.title, shown.asked.by);
+                self.wait_for_more(whose, long, window, cx);
+            }
+            None => {}
+        }
+        cx.notify();
     }
 
-    fn show_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_next(
+        &mut self,
+        nobodys: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(next) = self.waiting_questions.pop_front() {
-            self.show_asked(next, None, window, cx);
+            self.show_asked(next, nobodys, window, cx);
         }
         cx.notify();
     }
@@ -371,6 +574,9 @@ impl Workspace {
         };
         // Nothing of this is for what is behind.
         cx.stop_propagation();
+        if shown.waits() {
+            shown.since = cx.background_executor().now();
+        }
         let is_typed = is_typed(shown.asked.kind);
         let keystroke = &event.keystroke;
         let command = keystroke.modifiers.platform || keystroke.modifiers.control;
@@ -449,6 +655,7 @@ impl Workspace {
         };
         let cancel = || button("ssh-cancel", "Cancel", false, None);
         let buttons = match asked.kind {
+            _ if shown.waits() => Vec::new(),
             QuestionKind::Nothing => vec![cancel()],
             QuestionKind::Secret | QuestionKind::Text => {
                 vec![cancel(), button("ssh-ok", "OK", true, Some(""))]
@@ -549,7 +756,7 @@ impl Workspace {
             .absolute()
             .inset_0()
             // The text that the user writes is not kept from them.
-            .when(!is_aside, |it| it.occlude())
+            .when(!is_aside && !shown.waits(), |it| it.occlude())
             .flex()
             .justify_center()
             .items_start()
@@ -560,7 +767,7 @@ impl Workspace {
     /// What the question on screen says and how many characters were typed, for the tests.
     #[cfg(test)]
     pub(crate) fn ssh_question_shown(&self) -> Option<(String, usize)> {
-        let shown = self.ssh_question.as_ref()?;
+        let shown = self.ssh_question.as_ref().filter(|it| !it.waits())?;
         Some((
             shown.asked.words.text.to_string(),
             shown.typed.chars().count(),

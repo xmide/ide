@@ -379,7 +379,9 @@ pub use source_control_actions::{
 };
 pub use source_control_commands::{provider_commands, register_provider_commands};
 pub use source_control_panel::SourceControlPanel;
-pub use ssh_question::{ProcessQuestion, ask_for_process, withdraw_process_question};
+pub use ssh_question::{
+    ProcessQuestion, ask_for_process, process_asks_no_more, withdraw_process_question,
+};
 pub use suggestion_fit::GivenSuggestion;
 pub use suggestions::{
     SuggestionAsk, SuggestionNews, give_suggestion, register_suggestion_settings,

@@ -25363,10 +25363,12 @@ fn what_ssh_asks_is_shown_over_the_window_and_what_is_typed_is_hidden(cx: &mut T
     assert_eq!(shown(cx), Some((password.to_owned(), 7)));
     assert_eq!(editors_state(&workspace, cx)[0].0, "text");
     assert!(answered.try_recv().is_err());
-    // Enter gives it, the question goes, and the keyboard is the editor's again.
+    // Enter gives it, the question goes, and the keyboard is the editor's again, once no more
+    // is asked.
     cx.simulate_keystrokes("enter");
     assert_eq!(answered.try_recv(), Ok(Some("s3creXY".to_owned())));
     assert_eq!(shown(cx), None);
+    pass_time(2250, cx);
     cx.simulate_input("!");
     assert_eq!(editors_state(&workspace, cx)[0].0, "text!");
 
@@ -25424,6 +25426,7 @@ fn what_processes_of_plugins_ask_waits_for_what_is_asked_and_can_be_withdrawn(
     let ask = |text: &str, kind, id, cx: &mut gpui::VisualTestContext| {
         let question = crate::ProcessQuestion {
             id,
+            process: id,
             title: "Cards: sh asks".into(),
             text: text.to_owned().into(),
             kind,
@@ -25465,6 +25468,7 @@ fn what_processes_of_plugins_ask_waits_for_what_is_asked_and_can_be_withdrawn(
     cx.simulate_keystrokes("enter");
     assert_eq!(word.try_recv(), Ok(Some("s3cret".to_owned())));
     assert_eq!(shown(cx), None);
+    cx.cx.update(|cx| crate::process_asks_no_more(2, cx));
     cx.simulate_input("!");
     assert_eq!(editors_state(&workspace, cx)[0].0, "text!");
 

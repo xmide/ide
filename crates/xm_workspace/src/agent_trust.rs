@@ -651,6 +651,7 @@ mod tests {
         let two = ask(&workspace, &root.join("two"), cx);
         let process = crate::ProcessQuestion {
             id: 1,
+            process: 1,
             title: "Cards: sh asks".into(),
             text: "Go on?".into(),
             kind: QuestionKind::YesOrNo,
@@ -830,6 +831,7 @@ mod tests {
         let ask = |id, cx: &mut VisualTestContext| {
             let question = crate::ProcessQuestion {
                 id,
+                process: id,
                 title: "Cards: sh asks".into(),
                 text: "Go on?".into(),
                 kind: QuestionKind::YesOrNo,

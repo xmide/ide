@@ -31,7 +31,7 @@ use crate::Workspace;
 use crate::folder_window::workspaces;
 
 /// Said in a question that does not take what is typed yet, as that may be for the one before.
-const ANOTHER: &str = "This is another question. Press Tab or click here to answer it.";
+pub(crate) const ANOTHER: &str = "This is another question. Press Tab or click here to answer it.";
 /// The same, if it could not be left where the user was writing.
 pub(crate) const WERE_WRITING: &str = "You were writing. Press Tab or click here to answer.";
 /// Said while the keyboard is nowhere.
@@ -39,6 +39,8 @@ const NOWHERE: &str = "The question is not asked any more, and what you type goe
                        where you want to write, or press Escape to go back.";
 /// A key that is held comes again sooner than this, however slow the system is set to repeat it.
 const REPEATED: Duration = Duration::from_secs(2);
+/// Who pauses for less than this may be in the middle of a password.
+const IN_WORD: Duration = Duration::from_secs(1);
 /// Who typed nothing for so long is not in the middle of a word, but waits or reads.
 const WRITES: Duration = Duration::from_secs(2);
 
@@ -166,7 +168,12 @@ pub(crate) fn nobodys(its: AnyWindowHandle, cx: &mut App) -> Option<&'static str
     }
     // It is not seen where they write.
     let elsewhere = cx.active_window().is_some_and(|it| it != its);
-    (elsewhere && LastWritten::is_within(WRITES, cx)).then_some(WERE_WRITING)
+    (elsewhere && writes(cx)).then_some(WERE_WRITING)
+}
+
+/// Whether the user is in the middle of what they type.
+pub(crate) fn writes(cx: &App) -> bool {
+    LastWritten::is_within(WRITES, cx)
 }
 
 /// The user gave a command that no window of a workspace handles.
@@ -229,8 +236,7 @@ impl Workspace {
         cx: &App,
     ) -> Keys {
         let is_open = self.nowhere.has_keyboard(window) || self.is_question_open(cx);
-        let writes = cx.active_window() == Some(window.window_handle())
-            && LastWritten::is_within(WRITES, cx);
+        let writes = cx.active_window() == Some(window.window_handle()) && writes(cx);
         match nobodys.or(is_open.then_some(ANOTHER)) {
             Some(why) => Keys::Nobodys(why),
             None if writes => Keys::OfText,
@@ -312,6 +318,8 @@ impl Workspace {
         }
         if self.nowhere.is_chosen {
             match &mut self.ssh_question {
+                // They go on with something else than to wait.
+                Some(shown) if shown.waits() => return self.ssh_question = None,
                 // Nothing else has the keyboard while it is there, but this has it after.
                 Some(shown) if shown.focus_handle == keeper => {
                     shown.before = window.focused(cx);
@@ -361,6 +369,31 @@ impl Workspace {
                     this.nowhere.let_go();
                 }
             }))
+    }
+
+    /// The keyboard is back in the text while the user types on, which may be the rest of a
+    /// password: the Enter at its end is for nothing, as it would send that to an agent or run
+    /// it. Not after a pause.
+    pub(crate) fn wait_for_enter_of_word(&mut self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let mut last = cx.background_executor().now();
+        self.nowhere.held_enter = Some(cx.intercept_keystrokes(move |event, _, cx| {
+            let before = std::mem::replace(&mut last, cx.background_executor().now());
+            let is_of_word = last.duration_since(before) < IN_WORD;
+            let is_enter = event.keystroke.key == "enter";
+            if is_of_word && !is_enter {
+                return;
+            }
+            let _ = this.update(cx, |it, _| it.nowhere.held_enter = None);
+            if is_of_word {
+                cx.stop_propagation();
+                // Once this one was heard, which ends that.
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |it, cx| it.wait_for_enter_up(cx));
+                });
+            }
+        }));
     }
 
     /// Has `root`, that of a window, hear that the Enter is up; or that it was, as one that goes

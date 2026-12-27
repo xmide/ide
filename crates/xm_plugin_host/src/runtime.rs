@@ -490,6 +490,8 @@ pub enum PluginEvent {
     /// Nobody waits for the answer to that question any more. Also told of a plugin that is not
     /// there by then.
     ProcessAsked { question: u64 },
+    /// The process that asked with this number ended, and asks nothing more.
+    ProcessAsksNoMore { process: u64 },
     /// A process of a plugin ended, after all it printed. `code` is its exit code, or `None`
     /// if it was killed.
     ProcessExited {
@@ -988,6 +990,7 @@ impl HostHandler for Forward {
                     question,
                 },
                 SidecarAsks::Over(question) => PluginEvent::ProcessAsked { question },
+                SidecarAsks::NoMore(process) => PluginEvent::ProcessAsksNoMore { process },
             });
         })
     }

@@ -597,6 +597,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<WeakEntity<QuestionPopup>> {
         // That one is drawn over it, and what the user is typing there may be a secret.
+        let nobodys = nobodys.or(self.leave_wait(None, window, cx));
         if self.ssh_question.is_some() {
             return None;
         }

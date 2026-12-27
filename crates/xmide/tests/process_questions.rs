@@ -44,6 +44,7 @@ fn run(there: Option<Arc<dyn Programs>>, script: &str, answers: &[&str]) -> Ran 
     let process = process.unwrap();
     let mut answers = answers.iter();
     let (mut all, mut open) = (Vec::new(), Vec::new());
+    let (mut first, mut no_more) = (None, None);
     // Ends when the process does.
     while let Ok(asks) = asked.recv_timeout(Duration::from_secs(30)) {
         let question = match asks {
@@ -52,7 +53,14 @@ fn run(there: Option<Arc<dyn Programs>>, script: &str, answers: &[&str]) -> Ran 
                 open.retain(|(open, _)| *open != id);
                 continue;
             }
+            SidecarAsks::NoMore(process) => {
+                assert_eq!(no_more.replace(process), None);
+                continue;
+            }
         };
+        // All of them are of one process.
+        let first = *first.get_or_insert(question.id);
+        assert_eq!((question.process, no_more), (first, None));
         all.push((question.text, question.kind));
         let late = match answers.next() {
             Some(&LATE) => {
@@ -69,6 +77,7 @@ fn run(there: Option<Arc<dyn Programs>>, script: &str, answers: &[&str]) -> Ran 
         open.push((question.id, late));
     }
     assert!(open.is_empty(), "each question is said to be over");
+    assert_eq!(no_more, first, "and that no more comes");
     let mut printed = String::new();
     loop {
         match happened.recv_timeout(Duration::from_secs(30)).unwrap() {

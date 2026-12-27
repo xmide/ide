@@ -806,12 +806,14 @@ impl Plugins {
         let name = name.map_or(program.into(), |name| name.to_string_lossy());
         let SidecarQuestion {
             id,
+            process,
             text,
             kind,
             reply,
         } = question;
         let asked = xm_workspace::ProcessQuestion {
             id,
+            process,
             title: format!("{}: {name} asks", self.display_name(plugin_id)).into(),
             text: text.into(),
             kind,
@@ -1315,6 +1317,9 @@ impl Plugins {
             } => self.process_asks(&plugin_id, &program, question, cx),
             PluginEvent::ProcessAsked { question } => {
                 xm_workspace::withdraw_process_question(question, cx);
+            }
+            PluginEvent::ProcessAsksNoMore { process } => {
+                xm_workspace::process_asks_no_more(process, cx);
             }
             PluginEvent::ProcessExited {
                 plugin_id,

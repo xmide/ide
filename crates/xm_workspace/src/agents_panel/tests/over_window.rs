@@ -42,6 +42,7 @@ impl Room<'_> {
 fn ask(id: u64, kind: QuestionKind, cx: &mut VisualTestContext) -> Answered {
     let question = ProcessQuestion {
         id,
+        process: id,
         title: "Cards: sh asks".into(),
         text: id.to_string().into(),
         kind,
@@ -215,7 +216,7 @@ fn the_next_question_does_not_take_what_is_typed_for_the_one_before(cx: &mut Tes
         answer("2", way, &later, cx);
 
         // Those of a connection do not wait. What was put off comes back empty, after an
-        // answer of the user, and is for what is typed then.
+        // answer of the user, who may type on for the connection.
         let first = ask(1, Secret, cx);
         cx.simulate_input("s3c");
         let given_up = connect(cx);
@@ -223,10 +224,10 @@ fn the_next_question_does_not_take_what_is_typed_for_the_one_before(cx: &mut Tes
         assert_eq!(given_up.try_recv(), Ok(None));
         answer("ssh", way, &connection, cx);
         assert_eq!(shown(&workspace, cx), Some(("1".into(), 0)));
-        cx.simulate_input("x");
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("x enter tab x enter");
         assert_eq!(first.try_recv(), Ok(Some("x".into())));
         assert_eq!(shown(&workspace, cx), None);
+        ends(1, cx);
     }
     // The keyboard is back where it was before all of them.
     cx.simulate_input("!");
@@ -269,7 +270,10 @@ fn the_keyboard_goes_back_to_the_prompt_after_all_that_was_asked(cx: &mut TestAp
         let _asked = [1, 2].map(|id| ask(id, QuestionKind::Secret, room.cx));
         withdraw(1, room.cx);
         match is_answered {
-            true => room.cx.simulate_keystrokes("tab x enter"),
+            true => {
+                room.cx.simulate_keystrokes("tab x enter");
+                ends(2, room.cx);
+            }
             false => {
                 withdraw(2, room.cx);
                 room.cx.simulate_keystrokes("escape");
@@ -646,6 +650,7 @@ fn what_xmide_does_by_itself_does_not_get_the_keyboard_that_is_nowhere(cx: &mut 
         });
         let question = ProcessQuestion {
             id: 2,
+            process: 2,
             title: "Cards: sh asks".into(),
             text: "2".into(),
             kind: QuestionKind::Text,
@@ -856,14 +861,18 @@ fn a_question_stays_with_the_keyboard_when_a_file_is_shown(cx: &mut TestAppConte
     show("a.txt", &workspace, &folder, room.cx);
     room.cx.simulate_input("ret");
     assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 6)));
-    room.cx.simulate_keystrokes("enter 2");
+    room.cx.simulate_keystrokes("enter");
+    ends(1, room.cx);
+    room.cx.simulate_keystrokes("2");
     assert_eq!(room.written(), "012");
     // Unless they gave a command meanwhile.
     room.write_in("file");
     room.ask_for_secret();
     room.cx.dispatch_action(ShowAgents);
     assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 3)));
-    room.cx.simulate_keystrokes("enter 3");
+    room.cx.simulate_keystrokes("enter");
+    ends(1, room.cx);
+    room.cx.simulate_keystrokes("3");
     assert_eq!(room.written(), "0123");
     assert_eq!(text_of(&workspace, room.cx), "");
 }
@@ -1061,7 +1070,9 @@ fn a_click_on_a_question_is_no_choice_of_what_is_shown_after(cx: &mut TestAppCon
     show("b.txt", &workspace, &folder, room.cx);
     room.cx.simulate_input("pw");
     assert_eq!(shown(&workspace, room.cx), Some(("1".into(), 2)));
-    room.cx.simulate_keystrokes("enter 1");
+    room.cx.simulate_keystrokes("enter");
+    ends(1, room.cx);
+    room.cx.simulate_keystrokes("1");
     assert_eq!(room.written(), "1");
     assert_eq!(text_of(&workspace, room.cx), "");
 }
@@ -1100,7 +1111,7 @@ fn what_is_typed_as_an_answer_is_never_beside_the_question(cx: &mut TestAppConte
     let workspace = room.workspace.clone();
     show("a.txt", &workspace, &folder, room.cx);
     let ways: [(&str, &str, &str, Happens); 4] = [
-        ("typed ahead", "prompt", "pa", &|cx| {
+        ("typed ahead", "prompt", "", &|cx| {
             pause(cx);
             let name = ask(2, QuestionKind::Text, cx);
             cx.simulate_input("ana");
@@ -1152,6 +1163,7 @@ fn what_is_typed_as_an_answer_is_never_beside_the_question(cx: &mut TestAppConte
         room.cx.simulate_keystrokes("enter");
         assert_eq!(answered.try_recv(), Ok(Some("s3cret".into())), "{what}");
         let_go_of_enter(room.cx);
+        ends(1, room.cx);
     }
 }
 
@@ -1248,6 +1260,7 @@ fn a_question_that_the_user_waits_for_is_answered_by_typing(cx: &mut TestAppCont
         room.cx.simulate_keystrokes("enter");
         assert_eq!(answered.try_recv(), Ok(Some("s3c".into())), "{what}");
         let_go_of_enter(room.cx);
+        ends(1, room.cx);
     }
     assert!(!is_drawn("ssh-aside", room.cx));
     assert_eq!(text_of(&workspace, room.cx), "push".repeat(5));
@@ -1287,11 +1300,16 @@ fn who_writes_goes_to_the_question_when_they_want(cx: &mut TestAppContext) {
             }
         };
         assert_eq!(first.try_recv(), Ok(answer), "{way}");
-        // The one that waited is answered at once, as they are at it.
+        // The one that waited is of another process: after an answer it is not known for which
+        // one they type.
+        if way == "click" {
+            room.cx.simulate_keystrokes("tab");
+        }
         room.cx.simulate_input("bob");
         room.cx.simulate_keystrokes("enter");
         assert_eq!(second.try_recv(), Ok(Some("bob".into())), "{way}");
         let_go_of_enter(room.cx);
+        ends(2, room.cx);
         // The keyboard is where they were when they went to it.
         room.cx.simulate_input("d");
     }
@@ -1307,6 +1325,7 @@ fn who_writes_goes_to_the_question_when_they_want(cx: &mut TestAppContext) {
     pause(room.cx);
     click("ssh-yes", room.cx);
     assert_eq!(second.try_recv(), Ok(Some("yes".into())));
+    ends(2, room.cx);
     assert_eq!(text_of(&workspace, room.cx), "cdcde\n");
     // What is behind can be clicked, unlike when the question has the keyboard.
     room.cx.simulate_input("f");
@@ -1466,4 +1485,479 @@ fn a_question_over_a_window_where_the_user_does_not_write_takes_nothing(cx: &mut
     other.update(|window, _| window.activate_window());
     other.run_until_parked();
     assert_eq!(text_of(&workspace, &mut other), "wowo");
+}
+
+/// What `process` asks: the question `id`.
+fn ask_of(process: u64, id: u64, kind: QuestionKind, cx: &mut VisualTestContext) -> Answered {
+    let question = ProcessQuestion {
+        id,
+        process,
+        title: "Cards: sh asks".into(),
+        text: id.to_string().into(),
+        kind,
+    };
+    let answered = cx.cx.update(|cx| crate::ask_for_process(question, cx));
+    cx.run_until_parked();
+    answered
+}
+
+fn ends(process: u64, cx: &mut VisualTestContext) {
+    cx.cx.update(|cx| crate::process_asks_no_more(process, cx));
+    cx.run_until_parked();
+}
+
+/// What is typed until Enter, which is let go of.
+fn enter(text: &str, cx: &mut VisualTestContext) {
+    cx.simulate_input(text);
+    cx.simulate_keystrokes("enter");
+    let_go_of_enter(cx);
+}
+
+/// Whether more may be asked, of whom the last question was answered.
+fn is_waited(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    workspace.read_with(cx, |it, _| {
+        it.ssh_question.as_ref().is_some_and(|it| it.waits())
+    })
+}
+
+#[gpui::test]
+fn what_is_typed_ahead_for_the_next_question_goes_nowhere_else(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("typed-ahead", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    let mut id = 10;
+    for place in PLACES {
+        for (kind, answer) in [
+            (QuestionKind::Text, "ana"),
+            (QuestionKind::YesOrNo, "yes"),
+            (QuestionKind::Secret, "one"),
+        ] {
+            id += 10;
+            room.write_in(place);
+            pause(room.cx);
+            let first = ask_of(id, id, kind, room.cx);
+            match kind {
+                QuestionKind::YesOrNo => {
+                    let yes = room.cx.debug_bounds("ssh-yes").unwrap().center();
+                    room.cx.executor().advance_clock(Duration::from_millis(500));
+                    room.cx.simulate_click(yes, Modifiers::default());
+                }
+                _ => enter(answer, room.cx),
+            }
+            assert_eq!(first.try_recv(), Ok(Some(answer.into())));
+            // They know what comes next, and it does not come yet.
+            enter("s3cret", room.cx);
+            assert!(is_waited(&workspace, room.cx), "{place} {answer}");
+            let next = ask_of(id, id + 1, QuestionKind::Secret, room.cx);
+            // It is not kept for it, which has the keys now.
+            assert_eq!(shown(&workspace, room.cx).unwrap().1, 0);
+            enter("s3cret", room.cx);
+            assert_eq!(
+                next.try_recv(),
+                Ok(Some("s3cret".into())),
+                "{place} {answer}"
+            );
+            ends(id, room.cx);
+            assert!(!is_waited(&workspace, room.cx), "{place} {answer}");
+            room.cx.simulate_input(".");
+            // Each is a terminal of its own.
+            if place == "terminal" {
+                room.until_printed(".");
+                let printed = room.terminal(TerminalPanel::text).unwrap();
+                assert_eq!(printed.trim(), ".", "{answer}");
+            }
+        }
+    }
+    assert_eq!((room.state(), room.entries()), (Some(ChatState::Ready), 0));
+    assert_eq!(room.written(), "...");
+    assert_eq!(text_of(&workspace, room.cx), "...");
+
+    // It comes in the middle of a word: nor is the rest its answer, until they say so.
+    room.write_in("prompt");
+    pause(room.cx);
+    ask_of(1, 1, QuestionKind::Text, room.cx);
+    enter("ana", room.cx);
+    room.cx.simulate_input("s3c");
+    let next = ask_of(1, 2, QuestionKind::Secret, room.cx);
+    enter("ret", room.cx);
+    assert!(next.try_recv().is_err() && is_drawn("ssh-another", room.cx));
+    room.cx.simulate_keystrokes("tab");
+    enter("s3cret", room.cx);
+    assert_eq!(next.try_recv(), Ok(Some("s3cret".into())));
+    // Nor is it for the text, beside which a yes or no is mostly asked.
+    room.cx.simulate_input("s3c");
+    let next = ask_of(1, 3, QuestionKind::YesOrNo, room.cx);
+    enter("ret", room.cx);
+    assert!(next.try_recv().is_err());
+    assert_eq!((room.written(), room.entries()), ("...".into(), 0));
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    let yes = room.cx.debug_bounds("ssh-yes").unwrap().center();
+    room.cx.simulate_click(yes, Modifiers::default());
+    assert_eq!(next.try_recv(), Ok(Some("yes".into())));
+    // Nor when the process ends then.
+    room.cx.simulate_input("s3c");
+    ends(1, room.cx);
+    enter("ret", room.cx);
+    assert_eq!(room.entries(), 0);
+    pause(room.cx);
+    assert!(!is_waited(&workspace, room.cx));
+    room.cx.simulate_input("!");
+    assert_eq!(room.written(), "...!");
+}
+
+#[gpui::test]
+fn who_answered_goes_on_with_their_work(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("goes-on", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    let seconds = |count: f32, cx: &mut VisualTestContext| {
+        for _ in 0..(count * 4.0) as usize {
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+        }
+    };
+    let answer = |kind, answer: &str, cx: &mut VisualTestContext| {
+        pause(cx);
+        ask_of(1, 1, kind, cx);
+        enter(answer, cx);
+    };
+    room.write_in("prompt");
+    // After a secret, mostly the last, soon; after a name, which it seldom is, later. It is
+    // counted from what they type.
+    answer(QuestionKind::Secret, "one", room.cx);
+    seconds(1.5, room.cx);
+    assert!(is_waited(&workspace, room.cx) && is_drawn("ssh-question", room.cx));
+    room.cx.simulate_input("x");
+    seconds(1.5, room.cx);
+    assert!(is_waited(&workspace, room.cx));
+    seconds(0.75, room.cx);
+    assert!(!is_waited(&workspace, room.cx));
+    room.cx.simulate_input("a");
+    answer(QuestionKind::Text, "ana", room.cx);
+    seconds(9.5, room.cx);
+    assert!(is_waited(&workspace, room.cx));
+    // It does not begin again with what xmide shows by itself.
+    show("b.txt", &workspace, &folder, room.cx);
+    assert!(is_waited(&workspace, room.cx));
+    seconds(0.75, room.cx);
+    assert!(!is_waited(&workspace, room.cx));
+    room.cx.simulate_input("b");
+    assert_eq!(room.written(), "ab");
+
+    // At once with Escape, a click where they write, or a command that goes elsewhere.
+    answer(QuestionKind::Text, "ana", room.cx);
+    room.cx.simulate_keystrokes("escape c");
+    assert!(!is_waited(&workspace, room.cx));
+    answer(QuestionKind::Text, "ana", room.cx);
+    room.click("agent-prompt");
+    assert!(!is_waited(&workspace, room.cx));
+    room.cx.simulate_input("d");
+    assert_eq!(room.written(), "abcd");
+    answer(QuestionKind::Text, "ana", room.cx);
+    room.cx.dispatch_action(crate::ToggleSideDock);
+    assert!(is_waited(&workspace, room.cx));
+    room.cx.dispatch_action(crate::NewTab);
+    assert!(!is_waited(&workspace, room.cx));
+    room.cx.simulate_input("e");
+    assert_eq!(text_of(&workspace, room.cx), "e");
+
+    // The end of another process is nothing to it, nor is that a question went. Nothing is
+    // waited for after no answer, a no, or what xmide asks itself.
+    answer(QuestionKind::Text, "ana", room.cx);
+    ends(2, room.cx);
+    withdraw(1, room.cx);
+    assert!(is_waited(&workspace, room.cx));
+    ends(1, room.cx);
+    assert!(!is_waited(&workspace, room.cx));
+    ask_of(1, 1, QuestionKind::Secret, room.cx);
+    room.cx.simulate_keystrokes("x escape");
+    assert!(!is_waited(&workspace, room.cx));
+    ask_of(1, 1, QuestionKind::YesOrNo, room.cx);
+    let no = room.cx.debug_bounds("ssh-no").unwrap().center();
+    room.cx.simulate_click(no, Modifiers::default());
+    assert!(!is_waited(&workspace, room.cx));
+    let words = crate::ssh_question::Words {
+        title: "xmide".into(),
+        folder: None,
+        text: "?".into(),
+    };
+    let (kind, by) = (QuestionKind::YesOrNo, crate::ssh_question::AskedBy::Xmide);
+    let asked = room
+        .cx
+        .cx
+        .update(|cx| crate::ssh_question::ask_in(&workspace, words, kind, ["No", "Yes"], by, cx));
+    room.cx.run_until_parked();
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    let yes = room.cx.debug_bounds("ssh-yes").unwrap().center();
+    room.cx.simulate_click(yes, Modifiers::default());
+    assert_eq!(asked.try_recv(), Ok(Some("yes".into())));
+    assert!(!is_waited(&workspace, room.cx));
+}
+
+#[gpui::test]
+fn what_is_typed_ahead_is_not_for_who_else_asks(cx: &mut TestAppContext) {
+    let (mut room, _) = room_with_files("else-asks", cx);
+    let workspace = room.workspace.clone();
+    room.write_in("prompt");
+    for waited in ["before", "after"] {
+        pause(room.cx);
+        let first = ask_of(1, 1, QuestionKind::Text, room.cx);
+        let early = (waited == "before").then(|| ask_of(2, 2, QuestionKind::Secret, room.cx));
+        enter("ana", room.cx);
+        assert_eq!(first.try_recv(), Ok(Some("ana".into())));
+        let other = match early {
+            Some(other) => other,
+            None => ask_of(2, 2, QuestionKind::Secret, room.cx),
+        };
+        enter("s3cret", room.cx);
+        assert_eq!(
+            shown(&workspace, room.cx),
+            Some(("2".into(), 0)),
+            "{waited}"
+        );
+        assert!(other.try_recv().is_err(), "{waited}");
+        room.cx.simulate_keystrokes("tab");
+        enter("other", room.cx);
+        assert_eq!(other.try_recv(), Ok(Some("other".into())), "{waited}");
+        room.cx.simulate_keystrokes("escape");
+    }
+    // Nor for a plugin, which gets its answer.
+    let told = Told::default();
+    pause(room.cx);
+    ask_of(1, 1, QuestionKind::Text, room.cx);
+    enter("ana", room.cx);
+    plugin_asks(&told, room.cx);
+    enter("s3cret", room.cx);
+    assert!(told.borrow().is_empty());
+    room.cx.simulate_keystrokes("tab x");
+    assert_eq!(*told.borrow(), ["x"]);
+    assert_eq!((room.written(), room.entries()), ("".into(), 0));
+}
+
+#[gpui::test]
+fn who_types_on_without_a_pause_gets_the_keyboard_back(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("types-on", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    let letters: String = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
+    // What was asked, when the process ends, and when letters reach the file, in quarters of a
+    // second since the answer. It is seen each quarter whether it is over.
+    for (kind, ends_at, wanted) in [
+        (QuestionKind::Secret, Some(1), 1 + 8),
+        (QuestionKind::Secret, None, 20),
+        (QuestionKind::Secret, Some(18), 20),
+        (QuestionKind::Text, Some(48), 48 + 8),
+    ] {
+        room.write_in("file");
+        pause(room.cx);
+        let before = text_of(&workspace, room.cx);
+        ask_of(1, 1, kind, room.cx);
+        enter("one", room.cx);
+        for (at, letter) in letters.chars().enumerate() {
+            if ends_at == Some(at) {
+                ends(1, room.cx);
+            }
+            room.cx.simulate_input(&letter.to_string());
+            room.cx.executor().advance_clock(Duration::from_millis(250));
+            room.cx.run_until_parked();
+        }
+        let text = text_of(&workspace, room.cx);
+        let typed = text.strip_prefix(&before).unwrap();
+        assert_eq!(typed, &letters[wanted..], "{kind:?} {ends_at:?}");
+        ends(1, room.cx);
+    }
+}
+
+#[gpui::test]
+fn a_password_typed_over_the_limit_is_not_sent(cx: &mut TestAppContext) {
+    let (mut room, folder) = room_with_files("over-limit", cx);
+    let workspace = room.workspace.clone();
+    show("a.txt", &workspace, &folder, room.cx);
+    let password = "abcdefghijklmnopqrst";
+    // Typed slowly after another secret, whose process ends at once. What is typed after the
+    // limit is in the text, and seen there.
+    let slowly = |place: &str, room: &mut Room| {
+        room.write_in(place);
+        pause(room.cx);
+        ask_of(1, 1, QuestionKind::Secret, room.cx);
+        enter("one", room.cx);
+        for (at, letter) in password.chars().enumerate() {
+            if at == 2 {
+                ends(1, room.cx);
+            }
+            room.cx.simulate_input(&letter.to_string());
+            room.cx.executor().advance_clock(Duration::from_millis(300));
+            room.cx.run_until_parked();
+        }
+        assert!(!is_waited(&workspace, room.cx), "{place}");
+    };
+    slowly("prompt", &mut room);
+    let rest = room.written();
+    assert!(rest.len() > 5 && rest.len() < 15 && password.ends_with(&rest));
+    room.cx.simulate_keystrokes("enter");
+    // It is held for long.
+    for _ in 0..4 {
+        room.let_pass(Duration::from_millis(1800));
+        hold("enter", room.cx);
+    }
+    assert_eq!((room.written(), room.entries()), (rest.clone(), 0));
+    // The next one is meant.
+    let_go_of_enter(room.cx);
+    enter("", room.cx);
+    room.until(ChatState::Ready);
+    assert_eq!((room.written(), room.entries()), ("".into(), 2));
+
+    // So is one after a pause.
+    slowly("prompt", &mut room);
+    room.cx
+        .executor()
+        .advance_clock(Duration::from_millis(1200 - 300));
+    enter("", room.cx);
+    room.until(ChatState::Ready);
+    assert_eq!((room.written(), room.entries()), ("".into(), 4));
+    // And one of who typed nothing until it was over, however soon after.
+    pause(room.cx);
+    ask_of(1, 1, QuestionKind::Secret, room.cx);
+    enter("one", room.cx);
+    for _ in 0..8 {
+        room.cx.executor().advance_clock(Duration::from_millis(250));
+        room.cx.run_until_parked();
+    }
+    assert!(!is_waited(&workspace, room.cx));
+    enter("a draft", room.cx);
+    room.until(ChatState::Ready);
+    assert_eq!((room.written(), room.entries()), ("".into(), 6));
+
+    // In a terminal it is not run: it is all in one line, until the next Enter.
+    slowly("terminal", &mut room);
+    enter("", room.cx);
+    enter(".", room.cx);
+    let line = format!("{rest}.");
+    room.until_printed(&format!("{line}\n{line}"));
+    let printed = room.terminal(TerminalPanel::text).unwrap();
+    assert_eq!(printed.trim(), format!("{line}\n{line}"));
+
+    // A new line in a file is one.
+    slowly("file", &mut room);
+    enter("", room.cx);
+    room.cx.simulate_input("x");
+    assert_eq!(text_of(&workspace, room.cx), format!("{rest}\nx"));
+}
+
+/// A connection made on a thread of its own, which asks what it is sent. It ends when nothing
+/// more can be sent, with all the answers.
+type Connects = (
+    std::sync::mpsc::Sender<QuestionKind>,
+    std::thread::JoinHandle<Vec<Option<String>>>,
+);
+
+fn connects(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Connects {
+    let mut answers = workspace.update_in(cx, |it, window, cx| it.ssh_answers(window, cx));
+    let (say, said) = std::sync::mpsc::channel();
+    let asks = move || said.iter().map(|kind| answers(&of_ssh(kind))).collect();
+    (say, std::thread::spawn(asks))
+}
+
+fn of_ssh(kind: QuestionKind) -> xm_ssh::Question {
+    xm_ssh::Question {
+        text: "ssh".into(),
+        machine: xm_ssh::Destination::parse("ana@build").unwrap(),
+        kind,
+    }
+}
+
+/// `connection` asks, and that is shown.
+fn asks(
+    connection: &Connects,
+    kind: QuestionKind,
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) {
+    connection.0.send(kind).unwrap();
+    wait_until(workspace, "the question", cx, &|cx| {
+        shown(workspace, cx).is_some()
+    });
+}
+
+/// `connection` is made, or was refused; the answers it got.
+fn is_over(
+    (say, thread): Connects,
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<Option<String>> {
+    drop(say);
+    wait_until(workspace, "its end", cx, &|_| thread.is_finished());
+    cx.run_until_parked();
+    thread.join().unwrap()
+}
+
+#[gpui::test]
+fn what_is_typed_ahead_for_a_connection_goes_nowhere_else(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|window, _| window.activate_window());
+    let yes = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        let yes = cx.debug_bounds("ssh-yes").unwrap().center();
+        cx.simulate_click(yes, Modifiers::default());
+    };
+    let connection = connects(&workspace, cx);
+    asks(&connection, QuestionKind::YesOrNo, &workspace, cx);
+    yes(cx);
+    enter("s3cret", cx);
+    assert!(is_waited(&workspace, cx));
+    asks(&connection, QuestionKind::Secret, &workspace, cx);
+    enter("s3cret", cx);
+    assert!(is_waited(&workspace, cx));
+    // A yes or no in the middle of a word does not leave the rest to the text.
+    cx.simulate_input("s3c");
+    asks(&connection, QuestionKind::YesOrNo, &workspace, cx);
+    enter("ret", cx);
+    assert_eq!(text_of(&workspace, cx), "");
+    // It ends long before what it may still ask would be waited for.
+    yes(cx);
+    pause(cx);
+    assert!(is_waited(&workspace, cx));
+    let answers = is_over(connection, &workspace, cx);
+    assert!(!is_waited(&workspace, cx));
+    let answers: Vec<_> = answers.iter().map(|it| it.as_deref()).collect();
+    assert_eq!(answers, [Some("yes"), Some("s3cret"), Some("yes")]);
+    cx.simulate_input("!");
+    assert_eq!(text_of(&workspace, cx), "!");
+}
+
+#[gpui::test]
+fn what_is_typed_ahead_for_a_connection_is_not_for_another(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|window, _| window.activate_window());
+    let [one, other] = [(); 2].map(|()| connects(&workspace, cx));
+    asks(&one, QuestionKind::Text, &workspace, cx);
+    enter("ana", cx);
+    asks(&other, QuestionKind::Secret, &workspace, cx);
+    enter("s3cret", cx);
+    assert_eq!(shown(&workspace, cx), Some(("ssh".into(), 0)));
+    cx.simulate_keystrokes("tab");
+    enter("other", cx);
+    // Nor does the end of one matter to who may ask more.
+    pause(cx);
+    asks(&other, QuestionKind::Text, &workspace, cx);
+    enter("bob", cx);
+    assert_eq!(is_over(one, &workspace, cx), [Some("ana".into())]);
+    assert!(is_waited(&workspace, cx));
+    let answers = is_over(other, &workspace, cx);
+    assert_eq!(answers, [Some("other".into()), Some("bob".into())]);
+    assert!(!is_waited(&workspace, cx));
+
+    // What is asked before there is a connection, as whether to go on without encryption, is
+    // followed by what that asks.
+    let first = workspace.update_in(cx, |it, window, cx| {
+        it.ask_ssh(of_ssh(QuestionKind::Text), window, cx)
+    });
+    enter("ana", cx);
+    assert_eq!(first.try_recv(), Ok(Some("ana".into())));
+    let connection = connects(&workspace, cx);
+    asks(&connection, QuestionKind::Secret, &workspace, cx);
+    enter("s3cret", cx);
+    assert!(is_waited(&workspace, cx), "it is answered");
+    assert_eq!(is_over(connection, &workspace, cx), [Some("s3cret".into())]);
 }
