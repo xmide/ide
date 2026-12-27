@@ -1,5 +1,6 @@
 //! What is said while the agent works, which waits until it is done (`agent_waiting.rs`).
 
+use serde_json::json;
 use xm_agents::{Content, EntryKind};
 use xm_settings::{Settings, SettingsRegistry};
 
@@ -690,4 +691,20 @@ fn it_is_said_where_a_subagent_is_read_that_the_user_is_asked(cx: &mut TestAppCo
     room.click("agent-unsaved-send");
     room.until_told(2);
     remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn what_waits_goes_when_the_agent_is_done_also_if_its_subagents_are_not(cx: &mut TestAppContext) {
+    let mut room = open_chat("waits-subagents", &[], cx);
+    let child = json!({"sessionUpdate": "subagent_update", "sessionId": "a",
+        "state": {"state": "running"}});
+    room.set_to_work(&format!("update {child}\n{WORK}"));
+    room.click("agent-prompt");
+    room.say_meanwhile("next");
+    assert_eq!(room.kept().0, "next");
+    assert!(room.is_drawn("agent-waiting-alone"));
+    room.let_it_end();
+    room.until_told(2);
+    assert_eq!(room.told_agent()[1].0, "next");
+    assert_eq!(room.chat(Chat::has_subagents_at_work), Some(true));
 }

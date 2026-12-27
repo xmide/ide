@@ -106,14 +106,40 @@ impl Sessions {
         is_at_work(&key) || self.descendants(key).iter().any(is_at_work)
     }
 
+    /// Whether what the agent does now in a session is of no prompt, and is news: with what a child
+    /// brought it can go on after its answer. Not what it still says of what was stopped.
+    pub(super) fn goes_on_by_itself(&self, key: SessionKey) -> bool {
+        let is_news = |it: &Session| {
+            let is_done = it.child.is_none() && it.turn.is_none() && it.last_answer.is_some();
+            is_done && !it.is_stopped && !it.goes_on
+        };
+        self.get(key).is_some_and(is_news) && self.children(key).next().is_some()
+    }
+
     /// Tells the agent to stop a session and each child under it, those that are stopped alone.
     /// [`Self::cancel`] is of the session only: the agent then stops the children that its work
     /// waits for, and the others go on.
+    ///
+    /// Not all of them stop for sure: one that is not stopped alone may go on, and so may one that
+    /// the agent had not said yet. What those ask is refused all the same, now and until the
+    /// session is given work again: a prompt, or of a child what the agent gives it.
     pub fn cancel_with_children(&mut self, key: SessionKey) {
+        let session = self.sessions.get_mut(&key).filter(|it| it.can_stop());
+        let Some(session) = session else {
+            return;
+        };
+        session.is_stopped = true;
         self.cancel(key);
         for child in self.descendants(key) {
             self.cancel(child);
+            self.drop_asked(child);
         }
+    }
+
+    /// Whether a session was stopped, or one that it is under: what it asks is refused.
+    pub fn is_stopped(&self, key: SessionKey) -> bool {
+        let mut all = self.with_parents(key);
+        all.any(|it| self.get(it).is_some_and(Session::was_stopped))
     }
 
     /// The agent says something of a child of `parent`. Gives back one that is new, with the

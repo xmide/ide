@@ -731,6 +731,99 @@ fn stopping_a_session_leaves_a_child_that_goes_on_or_stops_those_it_can() {
 }
 
 #[test]
+fn what_goes_on_after_all_was_stopped_asks_nothing_until_the_user_goes_on() {
+    let (mut owner, key) = connect("stopped-all", &[]);
+    let page = |id: &str| {
+        let page = json!({"sessionId": id, "mode": "url", "elicitationId": id,
+            "url": "https://example.com", "message": "m"});
+        format!("also-elicit {page}\n")
+    };
+    let running = json!({"state": {"state": "running"}});
+    // `b` is not stopped alone and `c` has no state. What follows `hold` is done once it is
+    // stopped: `d` was on its way then.
+    let script = [
+        told("b", running.clone()),
+        told("c", json!({})),
+        "stubborn\nanswer\n".into(),
+        asks("b") + &page("c") + "hold\n",
+        told_in("b", "d", running),
+        asks("b") + &asks("c") + &asks("d") + &page("c") + &asks("fake-1"),
+        // It says that it does not know, and then that it goes on.
+        work("b", "unknown") + &work("b", "running") + &asks("b"),
+        told("b", json!({"title": "Last"})),
+    ];
+    owner.prompt(key, &script.concat());
+    let [mut b, mut c] = [key; 2];
+    while [b, c].contains(&key) || owner.waiting(b) + owner.waiting(c) < 2 {
+        owner.receive();
+        if let [first, second] = owner.children(key)[..] {
+            (b, c) = (first, second);
+        }
+    }
+    owner.sessions.cancel_with_children(b);
+    let was_stopped = |owner: &Owner, key| owner.sessions.get(key).unwrap().was_stopped();
+    assert!(!was_stopped(&owner, b) && owner.waiting(b) == 1);
+    owner.sessions.cancel_with_children(key);
+    // Nothing that it does is said to be cancelled: it may go on.
+    assert_eq!([b, c].map(|it| owner.waiting(it)), [0, 0]);
+    assert!(was_stopped(&owner, key) && owner.sessions.is_busy(key));
+    assert_eq!(
+        [b, c].map(|it| owner.lines(it).concat().contains("Cancelled")),
+        [false; 2]
+    );
+    while owner.titles(key)[0] != Some("Last") {
+        owner.receive();
+        let all = owner.sessions.descendants(key);
+        let asked: usize = all.iter().map(|it| owner.waiting(*it)).sum();
+        assert_eq!((asked, owner.waiting(key)), (0, 0));
+    }
+    assert_eq!(owner.sessions.descendants(key).len(), 3);
+    assert_eq!(owner.activity(b), (ActivityKind::Running, true));
+
+    owner.run(key, &(asks("b") + &asks("d")));
+    assert!(!was_stopped(&owner, key) && owner.waiting(b) == 1);
+}
+
+#[test]
+fn one_that_was_stopped_asks_again_when_it_is_given_work() {
+    let (mut owner, key) = connect("stopped-one", &[]);
+    let under = told_in("b", "c", json!({"state": {"state": "running"}}));
+    let other = told("d", stoppable());
+    owner.run(key, &(told("b", stoppable()) + &under + &other));
+    let b = owner.children(key)[0];
+    owner.sessions.cancel_with_children(b);
+    let waiting = |owner: &Owner| {
+        let all = owner.sessions.descendants(key).into_iter();
+        all.map(|it| owner.waiting(it)).collect::<Vec<_>>()
+    };
+    // Its parent goes on, and with a prompt so does the user.
+    assert!(!owner.sessions.get(key).unwrap().was_stopped());
+    owner.run(key, &asks("c"));
+    assert_eq!(waiting(&owner), [0, 1, 0]);
+    let script = [
+        "stubborn\nanswer\nhold\n".into(),
+        asks("b") + &asks("c") + &asks("d"),
+        work("b", "idle") + &work("b", "running") + &asks("b") + &asks("c"),
+        told("d", json!({"title": "Last"})),
+    ];
+    owner.run(key, &script.concat());
+    owner.sessions.cancel_with_children(b);
+    owner.sessions.cancel(key);
+    while owner.titles(key)[1] != Some("Last") {
+        owner.receive();
+    }
+    assert_eq!(waiting(&owner), [1, 1, 1]);
+    assert_eq!(outcomes(&owner), [CANCELLED; 3]);
+    // Of one that did not stop the user is asked too, once they go on.
+    owner.sessions.cancel_with_children(key);
+    let is_stopping = |owner: &Owner| owner.sessions.get(b).unwrap().is_cancelling();
+    assert!(is_stopping(&owner));
+    owner.until_idle(key);
+    owner.run(key, &asks("b"));
+    assert!(!is_stopping(&owner) && owner.waiting(b) == 1);
+}
+
+#[test]
 fn only_its_parent_gives_a_child_work_and_a_new_prompt_does_not_wait_for_it() {
     let options = json!({"configOptions": [{"id": "model", "type": "select", "currentValue": "a",
         "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]}]});
@@ -949,6 +1042,24 @@ fn a_tool_is_not_used_when_any_of_several_may_ask() {
         );
         assert!(owner.sessions.take_tool_requests().is_empty());
     }
+}
+
+#[test]
+fn no_tool_is_used_after_all_was_stopped_until_the_user_goes_on() {
+    let (mut owner, key, server) = lent("tools-stopped");
+    owner.run(key, &work("b", "running"));
+    owner.sessions.cancel_with_children(key);
+    for name in ["b", "fake-1"] {
+        let used = asked_of(&server, name.into(), "tools/call");
+        let answer = owner.answer_to("mcp/message", used);
+        assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        let list = asked_of(&server, name.into(), "tools/list");
+        assert!(owner.answer_to("mcp/message", list)["error"].is_null());
+    }
+    assert!(owner.sessions.take_tool_requests().is_empty());
+    owner.run(key, "nothing");
+    let b = owner.children(key)[0];
+    assert_eq!(owner.uses(&server, "b").session, b);
 }
 
 /// The children `c<n>` of these numbers, each with a word and then without work.

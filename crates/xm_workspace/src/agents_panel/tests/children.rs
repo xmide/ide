@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::ShowSubagents;
 
+mod asking;
 mod reading;
+mod stopping;
 
 const LINE: &str = "agent-subagents";
 const LIST: &str = "agent-subagent-list";
@@ -360,6 +362,14 @@ fn it_is_said_when_there_are_more_than_are_followed(cx: &mut TestAppContext) {
     assert_eq!(room.line(), "More than 1000 subagents");
     room.click(LINE);
     assert!(room.is_drawn("agent-subagents-left-out"));
+    // Of those nobody knows what they do.
+    let idle = (0..1000).map(|it| named(&format!("s{it}"), "One", "idle"));
+    room.does(&idle.collect::<String>());
+    assert_eq!(room.chat(Chat::may_subagents_go_on), Some(true));
+    room.panel
+        .update(room.cx, |it, cx| it.chat.update(cx, AgentChat::stop));
+    let says = room.chat(Chat::problem).flatten().unwrap().text;
+    assert!(says.starts_with("Stopped. Some subagents may"), "{says}");
 }
 
 #[gpui::test]

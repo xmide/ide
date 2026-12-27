@@ -23,10 +23,13 @@
 //! - When it goes without an answer of the user, the keys that come next were for it: the
 //!   keyboard goes to the panel, where none sends or answers something. After an answer it goes
 //!   to the next question or to the prompt, which does not take the Enter that is still held.
+//! - One of a subagent is as those of the chat, in the order they came. It says whose it is, and
+//!   where that one works if it is not in the folder of the chat; its answer is for it alone.
 //! - The answers are in the words of the agent, and what each does, by its kind, in those of
 //!   xmide, before them. Those that the agent will remember are apart. Nothing is remembered
 //!   here.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -36,7 +39,8 @@ use gpui::{
 };
 use xm_actions::{Keymap, display_keystrokes};
 use xm_agents::{
-    Asked, ElicitationAnswer, ElicitationId, PermissionId, PermissionKind, PermissionOption, Wanted,
+    Asked, ElicitationAnswer, ElicitationId, PermissionId, PermissionKind, PermissionOption,
+    SessionKey, Wanted,
 };
 use xm_editor::{InsertTab, Outdent};
 use xm_icons::{Icon, icon};
@@ -66,7 +70,7 @@ const WHAT: (&str, &str) = (
     "agent-question-more",
     "There is more of what it will do: scroll down",
 );
-const ANSWERS: (&str, &str) = ("agent-answers-more", "There are more answers: scroll down");
+const ANSWERS: (&str, &str) = ("agent-answers-more", "More answers: scroll down");
 /// How much of the name of an answer is shown, in letters.
 const NAME_LENGTH: usize = 80;
 
@@ -77,6 +81,9 @@ pub(crate) struct Question {
     id: AskedId,
     revision: u64,
     request: Request,
+    /// The subagent that asks, if it is one, and where it works, if what it asks is done there.
+    asker: Option<SessionKey>,
+    folder: Option<PathBuf>,
     pub(crate) answers_to: AnswersTo,
     rows: Vec<Row>,
     /// Its own among those that were shown: a button pressed on one and released on the next is
@@ -211,6 +218,9 @@ impl AgentsPanel {
         let known = self.question.as_mut();
         let known = known.filter(|it| (it.chat, it.id) == (number, asked_id));
         let is_another = known.is_none();
+        let asker = chat.asker(asked);
+        let is_done = matches!(asked, Asked::Permission(_));
+        let folder = asker.map(|(_, it)| it.folder()).filter(|_| is_done);
         if let Some(known) = known {
             // What was chosen a while ago is not what Enter is for now.
             if !has_keyboard {
@@ -222,13 +232,14 @@ impl AgentsPanel {
             if known.window.0 != id {
                 known.window = (id, Self::forget_when_behind(window, cx));
             }
-            if known.revision == revision {
+            if known.revision == revision && known.folder.as_deref() == folder {
                 return;
             }
         }
+        let (asker, folder) = (asker.map(|it| it.0), folder.map(Path::to_owned));
         let (request, rows, answers_to) = match asked {
             Asked::Permission(it) => (
-                Request::of(chat, it),
+                Request::of(chat, it, folder.as_deref()),
                 rows(&it.options),
                 AnswersTo::Permission(it.entry, it.options.clone()),
             ),
@@ -265,6 +276,8 @@ impl AgentsPanel {
             id: asked_id,
             revision,
             request,
+            asker,
+            folder,
             rows,
             answers_to,
             number: self.questions,
@@ -436,6 +449,9 @@ impl AgentsPanel {
         let warning =
             |text: SharedString| div().text_color(colors.notification_warning).child(text);
         let waiting = self.chat.read(cx).waiting();
+        // In a low window the answers need the room.
+        let is_low = window.viewport_size().height < LOW;
+        let asks = div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD);
         let title = div()
             .flex_none()
             .flex()
@@ -445,16 +461,19 @@ impl AgentsPanel {
                 px(14.0),
                 colors.notification_warning,
             ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .one_line(request.asks.clone()),
-            )
+            .child(match is_low {
+                true => asks.one_line(request.asks.clone()),
+                false => asks.child(request.asks.clone()),
+            })
             .when(waiting > 1, |it| {
                 it.child(div().flex_none().child(format!("1 of {waiting}")))
             });
+        let asker = question.asker.zip(self.chat.read(cx).chat());
+        let asker = asker.map(|(key, chat)| {
+            let heading = chat.asked_by(key);
+            self.render_link("agent-question-asker".into(), heading, !is_low, cx)
+                .flex_none()
+        });
         let parts = request.parts.iter().map(|it| self.render_part(it, colors));
         let nothing = "It did not say what it will do.";
         let tool = |tool: &Option<SharedString>| {
@@ -536,7 +555,6 @@ impl AgentsPanel {
         });
         let notes: Vec<_> = end.chain(warnings).chain(notes).collect();
         // Beside the answers, or first of all where they would push those out of view.
-        let is_low = window.viewport_size().height < LOW;
         let (first, beside) = match is_low {
             true => (notes, Vec::new()),
             false => (Vec::new(), notes),
@@ -569,11 +587,18 @@ impl AgentsPanel {
         let rows = question.rows.iter().enumerate();
         let over = |text: String| {
             let line = div().flex_none().pt_1().text_color(colors.text_muted);
-            line.child(text).into_any_element()
+            line.child(text)
         };
         let rows = rows.map(|(at, row)| match row {
-            Row::Remembered => over(format!("{name} remembers these, not xmide:")),
-            Row::Unknown => over("Of a kind that xmide does not know:".into()),
+            Row::Remembered if question.asker.is_some() => over(format!(
+                "{name} remembers these, not xmide, and may do so for more than this subagent:"
+            ))
+            .debug_selector(|| "agent-question-for-whom".into())
+            .into_any_element(),
+            Row::Remembered => {
+                over(format!("{name} remembers these, not xmide:")).into_any_element()
+            }
+            Row::Unknown => over("Of a kind that xmide does not know:".into()).into_any_element(),
             Row::Answer(option) => self
                 .render_answer(question, at, *option, colors, cx)
                 .into_any_element(),
@@ -635,6 +660,7 @@ impl AgentsPanel {
                     false => colors.notification_warning,
                 })
                 .child(title)
+                .children(asker)
                 .child(what)
                 .children(self.render_more((WHAT.0, more), &question.what, colors, cx))
                 .children(beside)

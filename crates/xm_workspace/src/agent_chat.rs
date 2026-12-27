@@ -262,16 +262,18 @@ impl Chat {
         running.flat_map(|it| it.sessions.asked_outside())
     }
 
-    /// What it asks first, of any kind.
+    /// What it asks first, of any kind, itself or for one of its subagents.
     pub fn asked_first(&self) -> Option<Asked<'_>> {
         let outside = self.asked_outside().next().map(Asked::Elicitation);
-        let first = self.asking().and_then(Session::asked_first);
+        let sessions = self.asking().into_iter().chain(self.asking_subagents());
+        let first = sessions.filter_map(Session::asked_first);
         outside.into_iter().chain(first).min_by_key(Asked::number)
     }
 
-    /// How many answers it waits for.
+    /// How many answers it waits for, with its subagents.
     pub fn waiting(&self) -> usize {
-        self.asking().map_or(0, Session::waiting) + self.asked_outside().count()
+        let sessions = self.asking().into_iter().chain(self.asking_subagents());
+        sessions.map(Session::waiting).sum::<usize>() + self.asked_outside().count()
     }
 
     /// Why it is over, how the last prompt ended if not as it should, or that the agent does not
@@ -301,7 +303,16 @@ impl Chat {
             let full = "This chat is full, and what comes is not kept: start another.";
             return Some(full.to_owned().into());
         }
-        let ended = match session.last_answer()? {
+        let last = session.last_answer();
+        // Also when the prompt was answered, before Stop or all the same.
+        if matches!(last, None | Some(Ok(StopReason::EndTurn)))
+            && session.was_stopped()
+            && self.may_subagents_go_on()
+            && self.state() == ChatState::Ready
+        {
+            return Some(self.stopped().into());
+        }
+        let ended = match last? {
             Err(error) => {
                 let text = format!("{} did not answer the prompt.", self.name);
                 return Some(Problem::said(text, &error.to_string()));
@@ -311,7 +322,7 @@ impl Chat {
                 return Some(Problem::said(text.into(), reason));
             }
             Ok(StopReason::EndTurn) => return None,
-            Ok(StopReason::Cancelled) => "Stopped.",
+            Ok(StopReason::Cancelled) => return Some(self.stopped().into()),
             Ok(StopReason::MaxTokens) => "It stopped: the answer is as long as it may be.",
             Ok(StopReason::MaxTurnRequests) => {
                 "It stopped: it did as many steps as it may for one prompt."
@@ -455,6 +466,13 @@ impl AgentChat {
 
     pub fn chat(&self) -> Option<&Chat> {
         self.chat.as_ref()
+    }
+
+    /// Whether all in each chat that was left was told to stop.
+    #[cfg(test)]
+    pub fn left_nobody_at_work(&self) -> bool {
+        let session = |it: &Running| it.sessions.get(it.key?).map(Session::was_stopped);
+        !self.leaving.is_empty() && self.leaving.iter().all(|it| session(it) == Some(true))
     }
 
     /// Whether every agent that was left has ended.
@@ -706,10 +724,11 @@ impl AgentChat {
                 let Some(running) = chat.running.as_mut().filter(|_| chat.problem.is_none()) else {
                     return false;
                 };
-                cx.notify();
-                running
-                    .key
-                    .is_some_and(|key| running.sessions.prompt(key, content))
+                let key = running.key;
+                let sent = key.is_some_and(|key| running.sessions.prompt(key, content));
+                // What the subagents ask is not refused any more.
+                this.refresh(cx);
+                sent
             });
             sent.unwrap_or(false)
         })
@@ -721,7 +740,19 @@ impl AgentChat {
         let Some(chat) = &mut self.chat else {
             return;
         };
-        let asked = chat.asked().iter().find(|it| it.id == id);
+        let is_it = |it: &&Permission| it.id == id;
+        if let Some((key, session)) =
+            chat.subagent_that(|it| it.permissions().iter().any(|it| it.id == id))
+        {
+            let asked = session.permissions().iter().find(is_it);
+            let option = asked.and_then(|it| Some(it.options.get(option)?.id.clone()));
+            if let Some((option, running)) = option.zip(chat.running.as_mut()) {
+                running.sessions.answer(key, id, Some(&option));
+                self.refresh(cx);
+            }
+            return;
+        }
+        let asked = chat.asked().iter().find(is_it);
         let answer = asked.and_then(|it| {
             let about = about(&it.call, chat.answers.hasher());
             Some((it.entry, about, it.options.get(option)?.clone()))
@@ -747,23 +778,32 @@ impl AgentChat {
         answer: ElicitationAnswer,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.asking_in(cx)
-            .is_some_and(|(sessions, key)| sessions.answer_elicitation(key, id, answer))
+        let asking = self.asking_in(id, cx);
+        let was_asked = asking.is_some_and(|(it, key)| it.answer_elicitation(key, id, answer));
+        self.refresh(cx);
+        was_asked
     }
 
     /// Sends the agent of the chat the form that it asks for.
     pub fn send_form(&mut self, id: ElicitationId, filled: Filled, cx: &mut Context<Self>) {
-        if let Some((sessions, key)) = self.asking_in(cx) {
+        if let Some((sessions, key)) = self.asking_in(id, cx) {
             sessions.fill(key, id, filled);
         }
+        self.refresh(cx);
     }
 
-    /// Where an answer is waited for, to be given one. Without a session it is outside them.
-    fn asking_in(&mut self, cx: &mut Context<Self>) -> Option<(&mut Sessions, Option<SessionKey>)> {
+    /// Where this is asked, to be answered. Without a session it is outside them.
+    fn asking_in(
+        &mut self,
+        id: ElicitationId,
+        cx: &mut Context<Self>,
+    ) -> Option<(&mut Sessions, Option<SessionKey>)> {
         let chat = self.chat.as_mut().filter(|it| it.waiting() > 0)?;
+        let has_it = |it: &Session| it.elicitations().iter().any(|it| it.id == id);
+        let subagent = chat.subagent_that(has_it).map(|it| it.0);
         let running = chat.running.as_mut()?;
         cx.notify();
-        Some((&mut running.sessions, running.key))
+        Some((&mut running.sessions, subagent.or(running.key)))
     }
 
     /// Asks the agent of the chat with this number for another value of an option.
@@ -787,13 +827,11 @@ impl AgentChat {
         }
     }
 
-    /// Tells the agent to stop what it does.
+    /// Tells the agent to stop what it does, and what its subagents do.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(running) = self.chat.as_mut().and_then(|it| it.running.as_mut())
-            && let Some(key) = running.key
-        {
-            running.sessions.cancel(key);
-            cx.notify();
+        let running = self.chat.as_ref().and_then(|it| it.running.as_ref());
+        if let Some(key) = running.and_then(|it| it.key) {
+            self.stop_session(key, cx);
         }
     }
 
@@ -803,7 +841,7 @@ impl AgentChat {
         let running = self.chat.take().and_then(|it| it.running);
         if let Some(mut running) = running.filter(|it| !it.has_exited) {
             if let Some(key) = running.key {
-                running.sessions.cancel(key);
+                running.sessions.cancel_with_children(key);
             }
             running.sessions.leave_outside();
             running.sessions.agent().close();
@@ -856,7 +894,7 @@ impl AgentChat {
         }
         // Nothing that it asked can be answered any more.
         if let Some(key) = running.key {
-            running.sessions.cancel(key);
+            running.sessions.cancel_with_children(key);
         }
         running.sessions.leave_outside();
         running.sessions.agent().end();

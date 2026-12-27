@@ -335,12 +335,12 @@ fn what_the_chat_asks_meanwhile_is_said_and_not_answered_from_there(cx: &mut Tes
     let mut room = open_chat("reading-asks", &[], cx);
     room.does(&(named("a", "One", "running") + &asks("a")));
     room.go_to(0);
-    // What the subagent asks is not of the chat.
-    assert!(!room.is_drawn(ASKS));
+    // What the subagent asks is answered in the chat too.
+    assert!(room.is_drawn(ASKS));
     assert_eq!(room.chat(|it| it.seen_tool(0).is_asked), Some(true));
     let ask = json!({"toolCallId": "t", "title": "Run it"});
     room.start_doing(&format!("also {ask}\nhold"));
-    room.until_drawn(ASKS);
+    room.until_waits_for(2);
     room.let_pass(HALF_SECOND);
     assert!(!room.is_drawn("agent-answer-0") && room.has_messages_the_keyboard());
     room.cx.dispatch_action(ShowAgents);
@@ -352,7 +352,7 @@ fn what_the_chat_asks_meanwhile_is_said_and_not_answered_from_there(cx: &mut Tes
     assert!(room.has_prompt_the_keyboard() && !can_answer(&mut room));
     room.let_pass(HALF_SECOND);
     assert!(can_answer(&mut room) && room.is_drawn("agent-answer-0"));
-    assert_eq!(room.waiting(), 1);
+    assert_eq!(room.waiting(), 2);
     room.go_to(0);
     room.click(ASKS);
     assert_eq!(room.is_read(), None);

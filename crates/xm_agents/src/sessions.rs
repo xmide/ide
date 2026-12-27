@@ -324,12 +324,23 @@ impl Sessions {
         };
         let params = json!({"sessionId": id, "prompt": blocks});
         session.turn = Some(Turn::default());
+        (session.is_stopped, session.goes_on) = (false, false);
         session.last_answer = None;
         session.options.forget_news();
         session.conversation.start_turn();
         let entry = session.conversation.send(content);
         self.changes
             .extend([Change::Session(key), Change::Entry(key, entry)]);
+        // The user goes on, so what is under it may ask again, also one that did not stop.
+        for key in self.descendants(key) {
+            if let Some(child) = self.sessions.get_mut(&key) {
+                child.is_stopped = false;
+                if child.is_cancelling() {
+                    child.turn = Some(Turn::default());
+                    self.changes.insert(Change::Session(key));
+                }
+            }
+        }
         let send = self.send.clone();
         self.agent.request("session/prompt", params, move |answer| {
             send(News(Kind::Answered(key, answer)));
@@ -389,11 +400,21 @@ impl Sessions {
         if let Some(turn) = &mut session.turn {
             turn.cancelled = true;
         }
+        session.goes_on = false;
         self.put_down(key);
     }
 
     /// The work of a session is cancelled: so is what it asked, and what its tools did not finish.
     fn put_down(&mut self, key: SessionKey) {
+        self.drop_asked(key);
+        if let Some(session) = self.sessions.get_mut(&key) {
+            let entries = session.conversation.cancel_tool_calls(false);
+            self.changed(key, entries);
+        }
+    }
+
+    /// Answers all that a session asked as cancelled.
+    fn drop_asked(&mut self, key: SessionKey) {
         let Some(session) = self.sessions.get_mut(&key) else {
             return;
         };
@@ -406,8 +427,7 @@ impl Sessions {
             let answer = ElicitationAnswer::Cancel.write();
             self.agent.respond(&asked.request, Ok(answer));
         }
-        let entries = session.conversation.cancel_tool_calls(false);
-        self.changed(key, entries);
+        self.changed(key, None);
     }
 
     /// Ends a session, whatever it is doing, and gives back what it was. The agent forgets it if
@@ -878,7 +898,16 @@ impl Sessions {
         if is_option && room.is_some_and(|room| mcp_over_acp::room_left(&update, room).is_none()) {
             return None;
         }
+        let is_work = matches!(
+            kind,
+            Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update")
+        );
+        let goes_on = is_work && self.goes_on_by_itself(key);
         let session = self.sessions.get_mut(&key)?;
+        if goes_on {
+            session.goes_on = true;
+            self.changes.insert(Change::Session(key));
+        }
         self.changes.extend(session.apply(key, update));
         if is_option && session.child.is_some() {
             // Nobody chooses in it.
@@ -901,6 +930,7 @@ impl Sessions {
         let call = take(&mut params, "toolCall").and_then(ToolCallUpdate::read);
         let call = call.ok_or_else(|| wrong("no tool call"))?;
         self.share_room(key);
+        let is_stopped = self.is_stopped(key);
         let Some(session) = self.sessions.get_mut(&key) else {
             return Err(wrong("unknown session"));
         };
@@ -913,7 +943,8 @@ impl Sessions {
         // One asked before the agent knew that it was cancelled. And the user is not asked about
         // what cannot be shown.
         let to_ask = entry.filter(|_| {
-            !session.is_cancelling()
+            !is_stopped
+                && !session.is_cancelling()
                 && !session.conversation.is_full()
                 && session.waiting() < MAX_ASKED
                 && (1..=MAX_OPTIONS).contains(&options.len())
@@ -980,12 +1011,14 @@ impl Sessions {
         if let Some(key) = key {
             self.share_room(key);
         }
+        let is_stopped = key.is_some_and(|it| self.is_stopped(it));
         let Some((key, session)) = key.and_then(|it| Some((it, self.sessions.get_mut(&it)?)))
         else {
             return Some(Err(wrong("unknown session")));
         };
         // As a permission request.
-        let is_shown = !session.is_cancelling()
+        let is_shown = !is_stopped
+            && !session.is_cancelling()
             && !session.conversation.is_full()
             && session.waiting() < MAX_ASKED
             && session.conversation.hold(asked.size());
@@ -1060,7 +1093,17 @@ impl Sessions {
                 (!has_others).then_some(key)
             }
         };
-        let asker = of.and_then(|of| Some((of, self.get(of)?.folder().to_owned())));
+        let asker = match of {
+            // The user is told that what it asks is refused.
+            Some(of) if self.is_stopped(of) => Err("the user stopped what this session does"),
+            Some(of) => {
+                let folder = self.get(of)?.folder().to_owned();
+                Ok((of, folder))
+            }
+            None => Err(
+                "sessionId is missing: the session has others under it, and any of them can ask",
+            ),
+        };
         self.last_number += 1;
         let request = ToolRequestId(self.last_number);
         let session = self.sessions.get_mut(&key)?;

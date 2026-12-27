@@ -32,6 +32,10 @@ pub struct Session {
     pub(crate) conversation: Conversation,
     /// The prompt that is not answered yet, or the work of a child, which is given it by others.
     pub(crate) turn: Option<Turn>,
+    /// Whether it was told to stop with those under it, and nobody gave it work since.
+    pub(crate) is_stopped: bool,
+    /// Whether the agent did more in it since the prompt was answered.
+    pub(crate) goes_on: bool,
     pub(crate) last_answer: Option<Result<StopReason, ResponseError>>,
     pub(crate) permissions: Vec<Permission>,
     pub(crate) elicitations: Vec<Elicitation>,
@@ -225,6 +229,8 @@ impl Session {
             children_let_go: 0,
             conversation: Conversation::default(),
             turn: None,
+            is_stopped: false,
+            goes_on: false,
             last_answer: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
@@ -300,6 +306,19 @@ impl Session {
     /// Whether it was told to stop what it works on, and has not yet.
     pub fn is_cancelling(&self) -> bool {
         self.turn.as_ref().is_some_and(|turn| turn.cancelled)
+    }
+
+    /// Whether it was told to stop with all that is under it (`Sessions::cancel_with_children`),
+    /// and was given nothing to do since. Some of those may go on: what they ask is refused.
+    pub fn was_stopped(&self) -> bool {
+        self.is_stopped
+    }
+
+    /// Whether the agent may be at work in it without a prompt: it went on with what a child
+    /// brought. The protocol has nothing with which it says that it is done, so this is so until
+    /// the next prompt or until it is told to stop.
+    pub fn may_go_on(&self) -> bool {
+        self.goes_on
     }
 
     /// How the last prompt ended, or the last work of a child, if that is said. It says nothing of

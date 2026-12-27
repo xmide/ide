@@ -24,10 +24,10 @@ use xm_theme::{OneLine, ThemeColors};
 use super::AgentsPanel;
 use crate::Workspace;
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{Chat, Heading, Name, Subagent};
+use crate::agent_chat::{AgentChat, Chat, ChatState, Heading, Name, Subagent};
 use crate::agent_messages::{Messages, Of, SMALL_SIZE};
 use crate::agents::shown_name;
-use crate::icon_button::row_button;
+use crate::icon_button::{Tooltip, row_button};
 
 const ROW_HEIGHT: Pixels = px(24.0);
 const LIST_WIDTH: Pixels = px(320.0);
@@ -114,6 +114,21 @@ impl AgentsPanel {
     pub(super) fn has_subagents_at_work(&self, cx: &App) -> bool {
         let chat = self.chat.read(cx).chat();
         chat.is_some_and(Chat::has_subagents_at_work)
+    }
+
+    /// Whether the agent went on after it answered the prompt.
+    pub(super) fn may_go_on(&self, cx: &App) -> bool {
+        self.chat.read(cx).chat().is_some_and(Chat::may_go_on)
+    }
+
+    /// Whether Stop is there though the prompt was answered: for the subagents, or for what the
+    /// agent does with what they bring.
+    pub(super) fn can_stop_subagents(&self, cx: &App) -> bool {
+        let chat = self.chat.read(cx).chat();
+        chat.is_some_and(|it| {
+            let may_go_on = it.may_subagents_go_on() || it.may_go_on();
+            may_go_on && it.state() == ChatState::Ready
+        })
     }
 
     /// The messages of this conversation, if it is read or was before the subagent that is.
@@ -347,16 +362,42 @@ impl AgentsPanel {
         let back = back.on_click(cx.listener(|this, _, window, cx| this.back_to_chat(window, cx)));
         let line = div().flex().gap_1().child(back).child(name);
         let state = Self::render_state("read", it, colors);
+        let hovered = colors.list_selection_background;
+        let stop = chat.can_stop_read().then(|| {
+            div()
+                .id("agent-read-stop")
+                .debug_selector(|| "agent-read-stop".into())
+                .flex_none()
+                .px_2()
+                .rounded(xm_theme::CONTROL_RADIUS)
+                .border_1()
+                .border_color(colors.surface_border)
+                .text_color(colors.text)
+                .cursor_pointer()
+                .hover(move |it| it.bg(hovered))
+                .child("Stop")
+                .tooltip(|_, cx| {
+                    let it = "Stop this subagent, and those under it".into();
+                    cx.new(|_| Tooltip(it)).into()
+                })
+                .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                    // The second of two was for the list, where this was opened.
+                    if click.click_count() == 1 {
+                        this.chat.update(cx, AgentChat::stop_read);
+                    }
+                }))
+        });
         let whose = div()
             .flex()
+            .items_center()
             .gap_1()
             .pl(px(24.0))
             .text_size(px(11.0))
             .text_color(colors.text_muted)
             .child(div().flex_none().child("Subagent of"))
-            .child(self.render_name(chat.name_of(it.parent), colors));
+            .child(self.render_name(chat.name_of(it.parent), colors).flex_1());
         let root = div().debug_selector(|| "agent-read".into()).px_2().pb_1();
-        Some(root.child(line.child(state)).child(whose))
+        Some(root.child(line.child(state)).child(whose.children(stop)))
     }
 
     /// The line that says how many there are, and what is over the one that is read.
@@ -414,8 +455,11 @@ impl AgentsPanel {
             let start = div().absolute().bottom_0().left_2();
             start.child(deferred(place.child(list)).with_priority(1))
         });
-        let line = div().relative().child(line).children(list);
-        let root = div().flex_none().border_b_1().border_color(colors.border);
+        // In columns: in a block the line was laid out as narrow as its longest part.
+        let line = div().relative().flex().flex_col().child(line);
+        let line = line.children(list);
+        let root = div().flex_none().flex().flex_col();
+        let root = root.border_b_1().border_color(colors.border);
         Some(root.child(line).children(self.render_read(colors, cx)))
     }
 
@@ -559,8 +603,15 @@ impl AgentsPanel {
         Some(root.children(problem).children(asks).child(note))
     }
 
-    /// The words before the name of a session, which is opened by a click.
-    fn render_link(&self, id: String, it: Heading, cx: &Context<Self>) -> Stateful<Div> {
+    /// The words before the name of a session, which is opened by a click. The name is cut, or whole
+    /// under the words if it does not fit beside them.
+    pub(crate) fn render_link(
+        &self,
+        id: String,
+        it: Heading,
+        is_whole: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let colors = xm_theme::colors(cx);
         let line = div()
             .id(SharedString::from(id.clone()))
@@ -572,9 +623,14 @@ impl AgentsPanel {
         let Some((to, name)) = it.other else {
             return line.child(div().min_w_0().child(it.words));
         };
+        let name = match is_whole {
+            true => self.with_number(div().min_w_0().child(name.text.clone()), name, &colors),
+            false => self.render_name(name, &colors),
+        };
         // A long name leaves the words whole.
         line.child(div().flex_none().child(it.words))
-            .child(self.render_name(name, &colors).text_color(colors.text))
+            .child(name.text_color(colors.text))
+            .when(is_whole, Styled::flex_wrap)
             .cursor_pointer()
             .hover(|it| it.underline())
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
@@ -592,7 +648,7 @@ impl AgentsPanel {
             let nothing = nothing.text_color(xm_theme::colors(cx).text_muted);
             nothing.child("The agent does not say what was told.")
         });
-        let line = self.render_link(format!("agent-heading-{entry}"), it, cx);
+        let line = self.render_link(format!("agent-heading-{entry}"), it, false, cx);
         div().child(line).children(nothing)
     }
 
@@ -604,7 +660,7 @@ impl AgentsPanel {
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let it = self.chat.read(cx).chat()?.linked(id);
-        Some(self.render_link(format!("agent-linked-{entry}-{content}"), it, cx))
+        Some(self.render_link(format!("agent-linked-{entry}-{content}"), it, false, cx))
     }
 }
 

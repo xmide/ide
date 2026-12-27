@@ -239,6 +239,7 @@ impl Session {
         match child.work {
             Some(Work::Running | Work::NeedsUser) => {
                 if was_idle {
+                    self.is_stopped = false;
                     self.conversation.start_turn();
                 }
                 self.turn.get_or_insert_default();

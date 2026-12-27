@@ -129,13 +129,27 @@ fn what(kind: ToolKind) -> &'static str {
 }
 
 impl Request {
-    /// What the agent of `chat` asks with `asked`.
-    pub fn of(chat: &Chat, asked: &Permission) -> Self {
-        Self::new(&chat.name, &chat.folder, &asked.call, &asked.since)
+    /// What the agent of `chat` asks with `asked`, for the subagent that works in `folder` if it
+    /// is not its own.
+    pub fn of(chat: &Chat, asked: &Permission, folder: Option<&Path>) -> Self {
+        // That of the chat is the one the user knows.
+        let other = folder.filter(|it| *it != chat.folder);
+        Self::new(
+            (&chat.name, other.is_some()),
+            other.unwrap_or(&chat.folder),
+            &asked.call,
+            &asked.since,
+        )
     }
 
-    /// What `agent` asks, in `folder`, when it wants to do `call`, of which it said `since`.
-    fn new(agent: &str, folder: &Path, call: &ToolCall, since: &ToolCallUpdate) -> Self {
+    /// What `agent` asks, in `folder`, when it wants to do `call`, of which it said `since`. With
+    /// whether that is another folder than that of the chat.
+    fn new(
+        (agent, is_elsewhere): (&str, bool),
+        folder: &Path,
+        call: &ToolCall,
+        since: &ToolCallUpdate,
+    ) -> Self {
         // Of a command it is only where it runs, which the user knows. Of anything else it is
         // what that is done to: all of the project.
         let is_command = |kind| kind == ToolKind::Execute;
@@ -146,6 +160,10 @@ impl Request {
         let input = Some(&*call.input).filter(|it| !it.is_empty());
         let content = Some(&*call.content).filter(|it| !it.is_empty());
         let tool = call.name.as_ref().map(|it| quoting.name(it));
+        let elsewhere = is_elsewhere.then(|| folder.display().to_string());
+        if let Some(folder) = &elsewhere {
+            quoting.quote(ELSEWHERE, folder);
+        }
         quoting.quote_all(title, input, content, &call.locations);
         let parts = std::mem::take(&mut quoting.parts);
 
@@ -196,9 +214,12 @@ impl Request {
 
     /// Whether the agent said nothing of what it will do.
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
+        self.parts.iter().all(|it| it.label == ELSEWHERE)
     }
 }
+
+/// Said of the folder of a subagent.
+const ELSEWHERE: &str = "It works in another folder than the chat";
 
 /// Said where a text that came without its end stops.
 const LEFT_OUT: &str = "The rest is left out";
@@ -442,7 +463,7 @@ mod tests {
     }
 
     fn ask_and_say(call: &ToolCall, since: &ToolCallUpdate) -> Request {
-        Request::new("Fake", Path::new("/work"), call, since)
+        Request::new(("Fake", false), Path::new("/work"), call, since)
     }
 
     /// The labels, and what is quoted under each.
@@ -516,7 +537,7 @@ mod tests {
             locations: Some(vec![folder]),
             ..ToolCallUpdate::default()
         };
-        let request = Request::new("Fake", Path::new("/work"), &command, &since);
+        let request = Request::new(("Fake", false), Path::new("/work"), &command, &since);
         let parts = request.since.unwrap().parts;
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].label, is_there.0);

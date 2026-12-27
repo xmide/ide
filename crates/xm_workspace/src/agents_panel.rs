@@ -626,6 +626,10 @@ impl AgentsPanel {
             ChatState::Working => "Working\u{2026}".into(),
             ChatState::Stopping => "Stopping\u{2026}".into(),
             ChatState::Ready if self.has_subagents_at_work(cx) => "Subagents at work".into(),
+            // The agent does not say when that ends.
+            ChatState::Ready if self.may_go_on(cx) => "May be at work".into(),
+            // Stop is there for them.
+            ChatState::Ready if self.can_stop_subagents(cx) => "Subagents may be at work".into(),
             ChatState::Ready | ChatState::Over => String::new(),
         };
         let button = |id: &'static str, title: &'static str, is_used: bool| {
@@ -644,13 +648,15 @@ impl AgentsPanel {
                 false => button.opacity(0.5),
             }
         };
+        let stop = |is_used| {
+            button("agent-stop", "Stop", is_used).on_click(cx.listener(|this, _, _, cx| {
+                this.chat.update(cx, AgentChat::stop);
+            }))
+        };
+        // Beside Send, which is where Stop was until the prompt was answered.
+        let stop_subagents = self.can_stop_subagents(cx).then(|| stop(true));
         let button = match state {
-            ChatState::Working | ChatState::Stopping => {
-                let is_used = state == ChatState::Working;
-                button("agent-stop", "Stop", is_used).on_click(cx.listener(|this, _, _, cx| {
-                    this.chat.update(cx, AgentChat::stop);
-                }))
-            }
+            ChatState::Working | ChatState::Stopping => stop(state == ChatState::Working),
             ChatState::Over => button("agent-start-again", "Start Again", true).on_click(
                 cx.listener(|this, _, window, cx| {
                     this.chat.update(cx, AgentChat::start_again);
@@ -697,6 +703,7 @@ impl AgentsPanel {
             .children(first)
             // It has what those leave it: Stop says that the agent works too.
             .child(state)
+            .children(stop_subagents)
             .child(button);
         let root = div().flex_none().p_3().pt_2().flex().flex_col().gap_2();
         root.child(field)

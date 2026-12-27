@@ -74,10 +74,10 @@ impl Served {
 
     /// The agent asks something of one of the servers of the session `lent_to`, in `message`. The
     /// answer, or `None` if a tool is used first: the request is then `id`. No tool is used if it
-    /// is not known which session asks, and in which folder: the `asker`.
+    /// is not known which session asks, and in which folder, or it may not: the `asker`, or why.
     pub fn ask(
         &mut self,
-        (lent_to, asker): (SessionKey, Option<(SessionKey, PathBuf)>),
+        (lent_to, asker): (SessionKey, Result<(SessionKey, PathBuf), &str>),
         id: ToolRequestId,
         message: &RequestId,
         envelope: Envelope,
@@ -94,10 +94,9 @@ impl Served {
             Reply::Now(outcome) => return Some(Ok(binding::carry(outcome))),
             Reply::Use { tool, arguments } => (tool, arguments),
         };
-        let Some((session, folder)) = asker else {
-            return Some(Err(binding::wrong(
-                "sessionId is missing: the session has others under it, and any of them can ask",
-            )));
+        let (session, folder) = match asker {
+            Ok(asker) => asker,
+            Err(why) => return Some(Err(binding::wrong(why))),
         };
         if self.waiting.len() >= MAX_WAITING {
             return Some(Err(binding::overloaded()));

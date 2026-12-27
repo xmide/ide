@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use gpui::{Context, SharedString};
 use xm_agents::{
-    ActivityKind, Change, Session, SessionKey, SessionMessage, Sessions, StopReason, Way,
+    ActivityKind, Asked, Change, Session, SessionKey, SessionMessage, Sessions, StopReason, Way,
 };
 use xm_icons::Icon;
 
@@ -82,15 +82,25 @@ pub(crate) struct ToolNow {
 }
 
 impl Subagent {
-    fn of(key: SessionKey, session: &Session, depth: usize) -> Option<Self> {
+    fn of(key: SessionKey, session: &Session, depth: usize, is_stopped: bool) -> Option<Self> {
         let child = session.child()?;
         let its = |text: Option<&str>, most| {
             let shown = words(text.unwrap_or_default(), most);
             Some(SharedString::from(shown)).filter(|it| !it.trim().is_empty())
         };
         let activity = session.activity();
-        let state = match (activity.kind, session.last_answer()) {
+        // It can say that it needs the user for as long as it goes on.
+        let is_refused = (is_stopped || session.is_cancelling())
+            && activity.kind == ActivityKind::Waiting
+            && session.waiting() == 0;
+        let kind = match is_refused {
+            true => ActivityKind::Running,
+            false => activity.kind,
+        };
+        let state = match (kind, session.last_answer()) {
             (ActivityKind::Waiting, _) => ("Needs you", Icon::TriangleAlert),
+            (ActivityKind::Running, _) if session.is_cancelling() => ("Stopping", Icon::Square),
+            (ActivityKind::Running, _) if is_refused => ("Refused", Icon::Square),
             (ActivityKind::Running, _) => ("Running", Icon::Play),
             (ActivityKind::Ended, _) => ("Ended", Icon::Square),
             (ActivityKind::Unknown, _) => ("Not known", Icon::Ellipsis),
@@ -99,7 +109,11 @@ impl Subagent {
             (ActivityKind::Idle, Some(Ok(_))) => ("Stopped", Icon::Square),
             (ActivityKind::Idle, None) => ("Idle", Icon::Minus),
         };
-        let why = match (activity.kind, activity.is_said) {
+        let why = match (kind, activity.is_said) {
+            (ActivityKind::Running, _) if session.is_cancelling() => {
+                "It was told to stop, and the agent has not said that it did."
+            }
+            _ if is_refused => "What it asks is refused until you write again.",
             (_, true) => "The agent says so.",
             (ActivityKind::Waiting, _) => "It asked for something.",
             (ActivityKind::Ended, _) => "The agent of the chat has ended.",
@@ -112,7 +126,7 @@ impl Subagent {
             text: its(child.title(), NAME_LENGTH).unwrap_or_default(),
             nth: None,
             description: its(child.description(), DESCRIPTION_LENGTH),
-            kind: activity.kind,
+            kind,
             state,
             why,
         })
@@ -133,6 +147,11 @@ impl Subagent {
     pub fn is_at_work(&self) -> bool {
         matches!(self.kind, ActivityKind::Running | ActivityKind::Waiting)
     }
+
+    /// Whether it may be at work, for all that is known.
+    fn may_go_on(&self) -> bool {
+        self.is_at_work() || self.kind == ActivityKind::Unknown
+    }
 }
 
 /// Those under `root`, each followed by its own.
@@ -147,7 +166,9 @@ fn rows_under(sessions: &Sessions, root: SessionKey) -> Vec<Subagent> {
     while let Some((key, depth)) = next.pop() {
         // Not the root, which is no child.
         let row = sessions.get(key);
-        rows.extend(row.and_then(|it| Subagent::of(key, it, depth - usize::from(depth > 0))));
+        let is_stopped = sessions.is_stopped(key);
+        let over = depth - usize::from(depth > 0);
+        rows.extend(row.and_then(|it| Subagent::of(key, it, over, is_stopped)));
         let its = under.remove(&key).unwrap_or_default();
         next.extend(its.into_iter().rev().map(|it| (it, depth + 1)));
     }
@@ -333,6 +354,83 @@ impl Chat {
         texts.map(length).sum()
     }
 
+    /// The subagents that ask the user something. Who trusts no more, or stops them, is asked
+    /// nothing.
+    pub(super) fn asking_subagents(&self) -> impl Iterator<Item = &Session> {
+        self.subagents_asking().map(|(_, it)| it)
+    }
+
+    fn subagents_asking(&self) -> impl Iterator<Item = (SessionKey, &Session)> {
+        let running = self.running.iter();
+        let rows = self.subagents.rows.iter();
+        let asking = rows.filter(|it| it.kind == ActivityKind::Waiting);
+        running.flat_map(move |running| {
+            let session = |it: &Subagent| Some((it.key, running.sessions.get(it.key)?));
+            asking.clone().filter_map(session)
+        })
+    }
+
+    /// The subagent that asks, of which this is so.
+    pub(super) fn subagent_that(
+        &self,
+        is_it: impl Fn(&Session) -> bool,
+    ) -> Option<(SessionKey, &Session)> {
+        self.subagents_asking().find(|(_, it)| is_it(it))
+    }
+
+    /// The subagent that asks this. `None` if the agent of the chat does.
+    pub fn asker(&self, asked: Asked<'_>) -> Option<(SessionKey, &Session)> {
+        self.subagent_that(|it| match asked {
+            Asked::Permission(asked) => it.permissions().iter().any(|it| it.id == asked.id),
+            Asked::Elicitation(asked) => it.elicitations().iter().any(|it| it.id == asked.id),
+        })
+    }
+
+    /// What says whose a question is, for one of a subagent.
+    pub fn asked_by(&self, key: SessionKey) -> Heading {
+        let words = [
+            "Asked in the chat, by",
+            "Asked by the subagent",
+            "Asked by a session that is not here",
+        ];
+        self.heading_of(words, Some(key))
+    }
+
+    /// Whether a subagent may be at work, also one of which nothing is known.
+    pub fn may_subagents_go_on(&self) -> bool {
+        self.leaves_out_subagents() || self.subagents.rows.iter().any(Subagent::may_go_on)
+    }
+
+    /// Whether the agent of the chat may be at work though its prompt was answered.
+    pub fn may_go_on(&self) -> bool {
+        self.session().is_some_and(Session::may_go_on)
+    }
+
+    /// Whether the one that is read can be told to stop by itself, and is not about to.
+    pub fn can_stop_read(&self) -> bool {
+        let is_going = self.open_subagent().is_some_and(Subagent::may_go_on);
+        let can_stop = |it: &Session| it.can_stop() && !it.is_cancelling();
+        is_going && self.seen().is_some_and(can_stop)
+    }
+
+    /// What is said once the agent was told to stop, and did: not more than is known of its
+    /// subagents.
+    pub(super) fn stopped(&self) -> String {
+        let going = self.subagents.rows.iter().filter(|it| it.may_go_on());
+        let (who, asks) = match going.count() {
+            _ if self.leaves_out_subagents() => ("Some subagents".into(), "they ask"),
+            0 => return "Stopped.".into(),
+            1 => ("1 subagent".into(), "it asks"),
+            many => (format!("{many} subagents"), "they ask"),
+        };
+        // The agent can also stop by itself.
+        let rest = match self.session().is_some_and(Session::was_stopped) {
+            true => format!(" What {asks} is refused until you write again."),
+            false => String::new(),
+        };
+        format!("Stopped. {who} may still be at work.{rest}")
+    }
+
     /// Whether there are more than those that are listed.
     pub fn leaves_out_subagents(&self) -> bool {
         self.session().is_some_and(Session::leaves_out_children)
@@ -366,6 +464,35 @@ impl Chat {
 }
 
 impl AgentChat {
+    /// Tells the agent to stop a session of the chat, with those under it.
+    pub(super) fn stop_session(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat
+            && let Some(running) = &mut chat.running
+        {
+            running.sessions.cancel_with_children(key);
+            self.refresh(cx);
+        }
+    }
+
+    /// Takes in at once what an answer or Stop changed, before the agent says anything.
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat
+            && let Some(running) = &mut chat.running
+        {
+            let changes = running.sessions.take_changes();
+            chat.take_changes(&changes);
+            cx.notify();
+        }
+    }
+
+    /// Tells the agent to stop the subagent that is read, with those under it.
+    pub fn stop_read(&mut self, cx: &mut Context<Self>) {
+        let chat = self.chat.as_ref().filter(|it| it.can_stop_read());
+        if let Some(key) = chat.and_then(|it| Some(it.open_subagent()?.key)) {
+            self.stop_session(key, cx);
+        }
+    }
+
     /// Has the conversation of a subagent seen in the place of the chat's, or without one that of
     /// the chat again.
     pub fn open_subagent(&mut self, key: Option<SessionKey>, cx: &mut Context<Self>) {

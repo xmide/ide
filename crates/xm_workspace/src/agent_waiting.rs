@@ -11,7 +11,8 @@
 //! - It goes the way of any prompt (`agent_unsaved.rs`): its files and those with unsaved changes
 //!   are looked at then, and not when it was written. If the user has to be asked, it waits for
 //!   that, and the status bar says so: they may be elsewhere by then.
-//! - While only subagents work the agent takes a prompt, and nothing waits.
+//! - While only subagents work the agent takes a prompt, and nothing waits: what does goes when the
+//!   agent answers, also if they go on. It says so.
 
 use std::time::{Duration, Instant};
 
@@ -131,7 +132,8 @@ impl AgentsPanel {
     /// Sends what waits when the agent is done, or puts it back in the box if that is not to be.
     pub(crate) fn follow_waiting(&mut self, cx: &mut Context<Self>) {
         let state = self.chat.read(cx).chat().map(Chat::state);
-        let is_at_work = state == Some(ChatState::Working);
+        // Also while it stops: another click for Stop may be on its way.
+        let is_at_work = matches!(state, Some(ChatState::Working | ChatState::Stopping));
         if self.waiting.is_at_work && state == Some(ChatState::Ready) {
             self.waiting.done = Some(cx.background_executor().now());
         }
@@ -230,7 +232,13 @@ impl AgentsPanel {
         let message = self.waiting.message.as_ref()?;
         // Two lines beside a question in a low window: the answers need the room.
         let is_tight = self.is_tight(window);
+        let goes_on = self.chat.read(cx).chat();
+        let goes_on = state == ChatState::Working && goes_on.is_some_and(Chat::may_subagents_go_on);
         let title = match state {
+            // It takes a prompt then, as when the user writes it.
+            _ if goes_on => {
+                format!("Sent when {name} is done, even if its subagents are not:")
+            }
             ChatState::Working => format!("Sent when {name} is done:"),
             _ => "Waits to be sent:".into(),
         };
@@ -264,6 +272,11 @@ impl AgentsPanel {
             .text_color(colors.text_muted)
             .child(match is_tight {
                 true => div().flex_1().min_w_0().one_line(title),
+                false if goes_on => div()
+                    .debug_selector(|| "agent-waiting-alone".into())
+                    .flex_grow()
+                    .max_w_full()
+                    .child(title),
                 false => div().flex_grow().max_w_full().one_line(title),
             })
             .child(edit)
