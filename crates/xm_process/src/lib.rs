@@ -72,6 +72,7 @@ pub fn own_session(command: &mut Command) {
 #[cfg(unix)]
 fn before_exec(command: &mut Command, own_session: bool) {
     use std::os::unix::process::CommandExt;
+    platform::before_fork();
     #[expect(
         unsafe_code,
         reason = "the closure runs between fork and exec, where only calls such as these are safe"
@@ -292,6 +293,24 @@ mod tests {
         output.read_to_string(&mut line).unwrap();
         assert!(killed.elapsed() < Duration::from_secs(20));
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn it_leads_a_group_or_a_session_of_its_own() {
+        use rustix::process::{Pid, getpgid, getsid};
+        for (own, session) in [(own_group as fn(&mut _), false), (own_session, true)] {
+            // It has started when `spawn` returns, and waits to be told something.
+            let mut command = Command::new("cat");
+            own(command.stdin(Stdio::piped()));
+            let mut child = command.spawn().unwrap();
+            let id = Pid::from_raw(child.id() as i32);
+            assert_eq!(getpgid(id).ok(), id);
+            let its = getsid(id).ok();
+            let expected = if session { id } else { getsid(None).ok() };
+            kill_tree(&mut child);
+            child.wait().unwrap();
+            assert_eq!(its, expected);
+        }
     }
 
     #[test]

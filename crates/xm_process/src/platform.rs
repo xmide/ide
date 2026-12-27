@@ -1,5 +1,5 @@
-//! What depends on the operating system in finding programs: the user's shell, and what a
-//! program is on disk.
+//! What depends on the operating system in finding and starting programs: the user's shell, what
+//! a program is on disk, and what is done before a fork.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -35,6 +35,32 @@ pub(crate) fn login_shell(shell: &OsStr, line: &str, interactive: bool) -> Comma
     command.args(["-c", line]);
     command
 }
+
+/// To be called before this process forks.
+///
+/// Each fork of macOS runs a function of its library `notify` in the new process, before anything
+/// of ours. When another thread is just then using that library for the first time, as the watcher
+/// of a folder does through the log of the system, the new process finds it half prepared, by a
+/// thread that it does not have, and is killed (`os_once_t is corrupt`). This uses it, or waits
+/// for the thread that does, and once prepared it stays so. It takes a microsecond or two the
+/// first time, and next to nothing after.
+///
+/// What else forks in the IDE is a terminal, in the dependency that starts it. It asks for the
+/// name of the user first, which uses that library too.
+#[cfg(target_os = "macos")]
+pub(crate) fn before_fork() {
+    #[expect(unsafe_code, reason = "declared as in notify.h of macOS")]
+    unsafe extern "C" {
+        /// Whether something was asked for with this number. It asks no other process.
+        safe fn notify_is_valid_token(token: libc::c_int) -> bool;
+    }
+    // The answer is of no interest.
+    notify_is_valid_token(0);
+}
+
+/// Nothing is known to be needed on other systems.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn before_fork() {}
 
 /// Whether there is a program at `path` that this user can be expected to run.
 #[cfg(unix)]
@@ -75,4 +101,65 @@ pub(crate) fn os_string(bytes: &[u8]) -> OsString {
 #[cfg(not(unix))]
 pub(crate) fn is_program(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::process::{Command, Stdio};
+    use std::sync::Barrier;
+    use std::time::{Duration, Instant};
+
+    /// Set in the processes the test starts: how many microseconds the other thread waits.
+    const LATER: &str = "XM_TEST_FIRST_USE_LATER";
+
+    /// What the log of the system asks for when it is first used.
+    fn use_notify() {
+        #[expect(unsafe_code, reason = "declared as in notify.h of macOS")]
+        unsafe extern "C" {
+            fn notify_register_check(name: *const libc::c_char, token: *mut libc::c_int) -> u32;
+        }
+        let mut token = 0;
+        #[expect(unsafe_code, reason = "both are there until it returns")]
+        unsafe {
+            notify_register_check(c"xmide.test".as_ptr(), &raw mut token);
+        }
+    }
+
+    #[test]
+    fn a_program_runs_also_if_the_system_is_used_for_the_first_time_as_it_starts() {
+        if let Ok(later) = std::env::var(LATER) {
+            let later = Duration::from_micros(later.parse().unwrap());
+            let both = Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    both.wait();
+                    let since = Instant::now();
+                    while since.elapsed() < later {
+                        std::hint::spin_loop();
+                    }
+                    use_notify();
+                });
+                both.wait();
+                let mut command = Command::new("/usr/bin/true");
+                crate::own_session(&mut command);
+                let status = command.status().unwrap();
+                assert!(status.success(), "{status}");
+            });
+            return;
+        }
+        // The first time of a process is only once, so each try is a process. Without
+        // `before_fork` many of them fail.
+        for later in 0..60 {
+            let mut again = Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "--nocapture"]).arg(concat!(
+                "platform::tests::",
+                "a_program_runs_also_if_the_system_is_used_for_the_first_time_as_it_starts"
+            ));
+            again.env(LATER, (later * 5).to_string());
+            let output = again.stdin(Stdio::null()).output().unwrap();
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{later}: {said}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+    }
 }
