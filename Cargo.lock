@@ -9219,6 +9219,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "regex",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",

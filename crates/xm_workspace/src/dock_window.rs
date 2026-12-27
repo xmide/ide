@@ -27,11 +27,11 @@ use crate::icon_button::icon_button;
 use crate::nowhere::is_keyboard_kept;
 use crate::window_frame::frame_background;
 use crate::{
-    AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles,
-    HideBottomPanel, Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer, RefreshTests,
-    RenameEntry, ReplaceInFiles, RunTestsWithCoverage, ShowAgentUsage, ShowAgents, ShowBottomPanel,
-    ShowSubagents, StartDebugging, StartDebuggingWith, StopWatchingTests, ToggleCommandPalette,
-    ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
+    AddPictures, AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow, DeleteEntry,
+    FindInFiles, HideBottomPanel, Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer,
+    RefreshTests, RenameEntry, ReplaceInFiles, RunTestsWithCoverage, ShowAgentUsage, ShowAgents,
+    ShowBottomPanel, ShowSubagents, StartDebugging, StartDebuggingWith, StopWatchingTests,
+    ToggleCommandPalette, ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -205,6 +205,7 @@ impl Render for DockWindow {
                 let root = on::<ChangeAgentOptions>(root, &workspace, |it, w, cx| {
                     it.change_agent_options(w, cx);
                 });
+                let root = on::<AddPictures>(root, &workspace, |it, w, cx| it.add_pictures(w, cx));
                 on::<ShowSubagents>(root, &workspace, |it, w, cx| it.show_subagents(w, cx))
             }
         };

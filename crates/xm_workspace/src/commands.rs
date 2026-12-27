@@ -220,6 +220,8 @@ impl Workspace {
         let root = on::<ShowAgents>(root, true, |it, w, cx| it.show_agents(w, cx), cx);
         let options: Act = |it, w, cx| it.change_agent_options(w, cx);
         let root = on::<ChangeAgentOptions>(root, self.has_agent_options(cx), options, cx);
+        let can_add = self.can_add_pictures(cx);
+        let root = on::<AddPictures>(root, can_add, |it, w, cx| it.add_pictures(w, cx), cx);
         let subagents: Act = |it, w, cx| it.show_subagents(w, cx);
         let root = on::<ShowSubagents>(root, self.has_subagents(cx), subagents, cx);
         let tree: Act = |it, w, cx| it.show_agent_tree(w, cx);

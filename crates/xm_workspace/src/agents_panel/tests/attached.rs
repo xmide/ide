@@ -2,12 +2,13 @@
 //! that of the test.
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use gpui::{ClipboardEntry, ClipboardItem, Image};
+use gpui::{ClipboardEntry, ClipboardItem, FileDropEvent, Image};
 use image::ImageFormat;
 use xm_agents::{Content, EntryKind, Picture};
 use xm_editor::Paste;
 
 use super::*;
+use crate::agent_picture_files::Given;
 use crate::agent_prompt_pictures::picture_in;
 use crate::picture::tests::encoded;
 
@@ -208,7 +209,7 @@ fn what_cannot_go_is_said_and_the_text_stays(cx: &mut TestAppContext) {
     }
     assert_eq!(room.why_not_added(), None);
     room.paste_png(30);
-    let why = "Not added: 10 pictures go with a message at most.";
+    let why = "A picture was not added: 10 go with a message at most.";
     assert_eq!(room.why_not_added().as_deref(), Some(why));
     assert_eq!(room.widths()[0], (20..30).collect::<Vec<_>>());
     // Nor many that are large.
@@ -345,8 +346,8 @@ fn a_prompt_goes_with_a_picture_that_is_still_read(cx: &mut TestAppContext) {
     let mut room = open_chat("attached-reading", &[TAKES], cx);
     room.cx.simulate_input("say hello");
     room.panel.update_in(room.cx, |it, window, cx| {
-        it.attach(png(40), cx);
-        it.attach(png(30), cx);
+        it.attach(vec![Given::Copied(png(40))], cx);
+        it.attach(vec![Given::Copied(png(30))], cx);
         assert!(it.attached.is_reading());
         // Not without it.
         it.send(window, cx);
@@ -365,7 +366,7 @@ fn a_prompt_goes_with_a_picture_that_is_still_read(cx: &mut TestAppContext) {
     room.work_on(WORK);
     room.cx.simulate_input("say two");
     room.panel.update_in(room.cx, |it, window, cx| {
-        it.attach(png(40), cx);
+        it.attach(vec![Given::Copied(png(40))], cx);
         it.send(window, cx);
         assert!(it.waiting.message.is_none());
     });
@@ -425,6 +426,247 @@ fn one_that_is_removed_while_files_are_looked_at_does_not_go(cx: &mut TestAppCon
     at_once(&mut room, "say hello");
     room.until_sent(1);
     assert_eq!(room.all_sent(), [one("say hello", &[30])]);
+    assert_eq!(room.widths(), NONE);
+    remove_machine(&room.folder.0);
+}
+
+impl Room<'_> {
+    /// Makes a file in the folder of the test, where no agent works.
+    fn file(&self, name: &str, has: &[u8]) -> PathBuf {
+        let path = self.folder.0.join(name);
+        std::fs::write(&path, has).unwrap();
+        path
+    }
+
+    fn drop_files(&mut self, paths: Vec<PathBuf>) {
+        self.panel.update_in(self.cx, |it, window, cx| {
+            it.dropped(paths, window, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn has_box_the_keyboard(&mut self) -> bool {
+        self.panel.update_in(self.cx, |it, window, cx| {
+            it.prompt.focus_handle(cx).is_focused(window)
+        })
+    }
+
+    /// Something of the system that is dragged over the window: nothing of a file can be in it
+    /// here.
+    fn over(&mut self, event: FileDropEvent) -> u64 {
+        self.cx.simulate_event(event);
+        self.cx.run_until_parked();
+        self.panel.read_with(self.cx, |it, _| it.pictures.drawn())
+    }
+}
+
+#[gpui::test]
+fn files_go_as_pasted_ones_and_one_line_says_what_was_not_added(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-files", &[TAKES], cx);
+    // By what is in them, and in their order.
+    let first = room.file("first.txt", &png(40));
+    let second = room.file("second.png", &png(30));
+    room.panel
+        .update_in(room.cx, |it, window, _| window.focus(&it.focus_handle));
+    room.drop_files(vec![first.clone(), second]);
+    assert_eq!(room.widths()[0], [40, 30]);
+    assert_eq!(room.why_not_added(), None);
+    assert!(room.has_box_the_keyboard());
+
+    let text = room.file("notes.png", b"some notes");
+    room.drop_files(vec![text.clone()]);
+    let why = "notes.png was not added: it is not a PNG, JPEG, GIF or WebP.";
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    let folder = room.folder.0.join("work");
+    room.drop_files(vec![folder, text.clone(), first.clone(), text]);
+    let why = "3 were not added. The first is work: it is a folder.";
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    assert_eq!(room.widths()[0], [40, 30, 40]);
+    // Said only of what was dropped last.
+    room.drop_files(vec![first.clone()]);
+    assert_eq!(room.why_not_added(), None);
+    // Those that do not go take the place of none.
+    room.drop_files(vec![first; 12]);
+    let why = "6 were not added. The first is first.txt: 10 go with a message at most.";
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    room.cx.simulate_input("say hello");
+    room.key("enter");
+    room.until_sent(1);
+    let widths = [&[40, 30][..], &[40; 8]].concat();
+    assert_eq!(room.all_sent(), [one("say hello", &widths)]);
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn what_is_dragged_over_the_chat_is_told_that_it_can_go(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-over", &[TAKES], cx);
+    room.cx.run_until_parked();
+    let says = "agent-drop-says";
+    assert!(room.cx.debug_bounds(says).is_none());
+    let position = room.cx.debug_bounds("agent-messages").unwrap().center();
+    let aside = gpui::point(px(300.0), px(300.0));
+    let paths = gpui::ExternalPaths::default();
+    room.over(FileDropEvent::Entered {
+        position: aside,
+        paths,
+    });
+    assert!(room.cx.debug_bounds(says).is_none());
+    let drawn = room.over(FileDropEvent::Pending { position });
+    assert!(room.cx.debug_bounds(says).is_some());
+    // When it leaves the window that is seen.
+    assert!(room.over(FileDropEvent::Exited) > drawn);
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_file_is_dragged_from_the_explorer(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-explorer", &[TAKES], cx);
+    let drag = |room: &mut Room, to| {
+        room.cx.run_until_parked();
+        let to = room.cx.debug_bounds(to).unwrap().center();
+        // The only file.
+        crate::tests::drag_explorer_row(0, to, room.cx);
+        room.cx.run_until_parked();
+    };
+    drag(&mut room, "agent-messages");
+    let why = "a.txt was not added: it is not a PNG, JPEG, GIF or WebP.";
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    std::fs::write(room.work().join("a.txt"), png(40)).unwrap();
+    drag(&mut room, "agent-prompt");
+    assert_eq!(
+        (room.widths()[0].clone(), room.why_not_added()),
+        (vec![40], None)
+    );
+
+    // Of another machine it is not looked for here.
+    crate::tests::use_files_elsewhere(&room.workspace, room.cx);
+    drag(&mut room, "agent-prompt");
+    let why = "Not added: it is on another machine.";
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    assert_eq!(room.widths()[0], [40]);
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn files_do_not_go_to_an_agent_that_takes_none(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-where", &[], cx);
+    let file = room.file("one.png", &png(40));
+    room.drop_files(vec![file.clone()]);
+    let why = "Not added: The fake takes no pictures.";
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    assert_eq!(room.widths(), NONE);
+    // No dialog is shown for that: the test would end.
+    let forget = |room: &mut Room| {
+        room.panel
+            .update(room.cx, |it, _| it.attached.problem = None);
+    };
+    forget(&mut room);
+    room.click("agent-add-pictures");
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    forget(&mut room);
+    room.cx.dispatch_action(crate::AddPictures);
+    room.cx.run_until_parked();
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn files_go_only_where_the_box_is_seen(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-where-too", &[TAKES], cx);
+    // While something is asked they go too, and the keyboard stays.
+    room.work_on(WORK);
+    let file = room.file("one.png", &png(40));
+    room.panel.update_in(room.cx, |it, window, _| {
+        assert!(it.question.is_some());
+        window.focus(&it.question_focus);
+    });
+    room.drop_files(vec![file]);
+    assert!(!room.has_box_the_keyboard());
+    assert_eq!(room.widths()[0], [40]);
+    room.end_work();
+    room.until(ChatState::Ready);
+
+    // Where a subagent is read there is no box.
+    let started = serde_json::json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+        "title": "Looks", "state": {"state": "running"}});
+    room.panel.update_in(room.cx, |it, window, cx| {
+        window.focus(&it.prompt.focus_handle(cx))
+    });
+    room.panel.update(room.cx, |it, _| drop(it.attached.take()));
+    room.cx.simulate_input(&format!("in fake-1 {started}"));
+    room.key("enter");
+    room.until_sent(2);
+    room.panel.update_in(room.cx, |it, window, cx| {
+        let key = it.rows(cx)[0].key;
+        it.go_to_session(key, window, cx);
+    });
+    room.cx.run_until_parked();
+    std::fs::write(room.work().join("a.txt"), png(40)).unwrap();
+    let to = room.cx.debug_bounds("agent-messages").unwrap().center();
+    crate::tests::drag_explorer_row(0, to, room.cx);
+    // Nor a dialog, with which the test would end, also from the window of the panel.
+    room.workspace.update_in(room.cx, |it, window, cx| {
+        it.add_pictures(window, cx);
+        assert!(it.is_subagent_read(cx), "it is still read");
+    });
+    room.panel.update(room.cx, |it, cx| it.pick_pictures(cx));
+    assert_eq!((room.widths(), room.why_not_added()), (NONE, None));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn what_is_picked_goes_to_the_chat_it_was_picked_for(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-picked", &[TAKES], cx);
+    let files = vec![
+        room.file("one.png", &png(40)),
+        room.file("two.png", &png(30)),
+    ];
+    let picked = |room: &mut Room, number, picked| {
+        room.panel.update(room.cx, |it, cx| {
+            it.attached.is_picking = true;
+            it.picked(number, picked, cx);
+            assert!(!it.attached.is_picking);
+        });
+        room.widths()[0].clone()
+    };
+    let number = room.chat(|it| it.number);
+    assert_eq!(picked(&mut room, number, Ok(files.clone())), [40, 30]);
+    // Cancelled.
+    assert_eq!(picked(&mut room, number, Ok(Vec::new())), [40, 30]);
+    assert_eq!(room.why_not_added(), None);
+    picked(&mut room, number, Err("No.".into()));
+    assert_eq!(room.why_not_added().as_deref(), Some("No."));
+    room.click("agent-leave");
+    picked(&mut room, number, Ok(files.clone()));
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    assert_eq!(picked(&mut room, number, Ok(files)), [40, 30]);
+    let why = "Not added: they were picked for a chat that was left.";
+    assert_eq!(room.why_not_added().as_deref(), Some(why));
+    // One dialog at a time: with another the test would end.
+    room.panel
+        .update(room.cx, |it, _| it.attached.is_picking = true);
+    room.click("agent-add-pictures");
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn reading_is_stopped(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-stop", &[TAKES], cx);
+    room.cx.simulate_input("say hello");
+    let file = room.file("one.png", &png(40));
+    room.panel.update(room.cx, |it, cx| {
+        it.attach(vec![Given::File(file.clone()), Given::File(file)], cx);
+        it.stop_reading_pictures(cx);
+        // One that never ends.
+        it.attached.working = Some(gpui::Task::ready(()));
+        cx.notify();
+    });
+    room.cx.run_until_parked();
+    room.click("agent-attached-stop");
+    room.key("enter");
+    room.until_sent(1);
+    assert_eq!(room.all_sent(), [one("say hello", &[])]);
     assert_eq!(room.widths(), NONE);
     remove_machine(&room.folder.0);
 }

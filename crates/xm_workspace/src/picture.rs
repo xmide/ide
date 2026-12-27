@@ -25,6 +25,15 @@ const KINDS: [ImageFormat; 4] = [
     ImageFormat::WebP,
 ];
 
+/// Those that the user can give: some programs copy a TIFF.
+const OF_USER: [ImageFormat; 5] = [
+    ImageFormat::Png,
+    ImageFormat::Jpeg,
+    ImageFormat::Gif,
+    ImageFormat::WebP,
+    ImageFormat::Tiff,
+];
+
 /// How many pixels a side it may have, and in all: the screenshot of a screen of 6016 by 3384
 /// has 20 million.
 const MAX_SIDE: u32 = 16_384;
@@ -36,6 +45,7 @@ pub(crate) const SENT_SIDE: u32 = 2000;
 const SENT_BYTES: usize = 3_750_000;
 
 const BROKEN: &str = "it is broken";
+const UNKNOWN: &str = "it is not a PNG, JPEG, GIF or WebP";
 
 /// Its width and height as it is seen, in pixels, or why it is not shown.
 pub(crate) fn size_of(base64: &str) -> Result<[u32; 2], String> {
@@ -58,18 +68,14 @@ pub(crate) fn decode(base64: &str, most: [u32; 2]) -> Result<Arc<RenderImage>, S
 /// what and when. A photo is a JPEG again, and so is what is too large as a PNG.
 pub(crate) fn to_send(bytes: &[u8]) -> Result<(String, bool), String> {
     guarded(|| {
-        // What some programs copy.
-        let kinds = [&KINDS[..], &[ImageFormat::Tiff]].concat();
-        let (pixels, size) = pixels_of(bytes, &kinds, [SENT_SIDE; 2])?;
+        let (pixels, size) = pixels_of(bytes, &OF_USER, [SENT_SIDE; 2])?;
         let mut written = Vec::new();
         let is_photo = image::guess_format(bytes).ok() == Some(ImageFormat::Jpeg);
         if !is_photo {
             let eight_bits = match pixels.color().has_alpha() {
                 true => {
                     let mut pixels = pixels.to_rgba8();
-                    // Where nothing is seen there can be what was cut out.
-                    let unseen = pixels.pixels_mut().filter(|it| it.0[3] == 0);
-                    unseen.for_each(|it| it.0 = [0; 4]);
+                    empty_unseen(&mut pixels);
                     DynamicImage::from(pixels)
                 }
                 false => pixels.to_rgb8().into(),
@@ -113,10 +119,49 @@ fn pixels_of(
     let mut pixels = DynamicImage::from_decoder(decoder).map_err(|_| BROKEN)?;
     // Before there is a copy of it in any other way.
     if pixels.width() > most[0] || pixels.height() > most[1] {
+        let has_alpha = pixels.color().has_alpha();
+        if has_alpha {
+            let mut seen = pixels.into_rgba8();
+            weigh(&mut seen, false);
+            pixels = seen.into();
+        }
         pixels = pixels.thumbnail(most[0], most[1]);
+        if let Some(seen) = pixels.as_mut_rgba8().filter(|_| has_alpha) {
+            weigh(seen, true);
+        }
     }
     pixels.apply_orientation(turned);
     Ok((pixels, size))
+}
+
+/// Has each colour count for as much as it is seen, or takes that `back`. Without it, what is made
+/// of some pixels has the colour of one that was cut out, or is darker for it.
+fn weigh(pixels: &mut image::RgbaImage, back: bool) {
+    for pixel in pixels.pixels_mut().filter(|it| it.0[3] < 255) {
+        let alpha = u32::from(pixel.0[3]);
+        for colour in &mut pixel.0[..3] {
+            let its = u32::from(*colour);
+            let its = match back {
+                false => (its * alpha + 127) / 255,
+                true => (its * 255).checked_div(alpha).unwrap_or(0).min(255),
+            };
+            *colour = its as u8;
+        }
+    }
+}
+
+/// Where nothing is seen there can be what was cut out.
+fn empty_unseen(pixels: &mut image::RgbaImage) {
+    let unseen = pixels.pixels_mut().filter(|it| it.0[3] == 0);
+    unseen.for_each(|it| it.0 = [0; 4]);
+}
+
+/// Whether a file that starts with this can be one of the user's: the rest need not be read
+/// otherwise.
+pub(crate) fn may_be_one(start: &[u8]) -> Result<(), String> {
+    let format = image::guess_format(start).ok();
+    let is_one = format.is_some_and(|it| OF_USER.contains(&it));
+    is_one.then_some(()).ok_or(UNKNOWN.into())
 }
 
 /// A decoder that panics would end the application: on another thread nothing stops that.
@@ -137,7 +182,7 @@ fn open<'a>(
     assert!(bytes != b"panics");
     let format = image::guess_format(bytes).ok();
     let format = format.filter(|it| kinds.contains(it));
-    let format = format.ok_or("it is not a PNG, JPEG, GIF or WebP")?;
+    let format = format.ok_or(UNKNOWN)?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     // What the largest needs, with 16 bits for each of four channels, and not the 512 MB of the
     // library: a colour profile, or a frame larger than its GIF, can be thousands of times what
@@ -321,6 +366,23 @@ pub(crate) mod tests {
         let (written, _) = sent(png.get_ref());
         let written = image::load_from_memory(&written).unwrap().into_rgba8();
         assert_eq!(written.into_raw(), [0, 0, 0, 0, 7, 8, 9, 255]);
+        // Nor in the colour of the pixels beside it when it is made smaller.
+        let red = |x| {
+            if x % 2 == 0 {
+                [255, 0, 0, 0]
+            } else {
+                [0, 0, 200, 255]
+            }
+        };
+        let cut_out = image::RgbaImage::from_fn(4000, 2, |x, _| image::Rgba(red(x)));
+        let mut png = Cursor::new(Vec::new());
+        cut_out.write_to(&mut png, ImageFormat::Png).unwrap();
+        let (written, is_smaller) = sent(png.get_ref());
+        let written = image::load_from_memory(&written).unwrap().into_rgba8();
+        assert!(is_smaller && written.pixels().all(|it| it.0[0] == 0 && it.0[3] > 0));
+        // Which are as bright as they were.
+        let is_blue = |it: &image::Rgba<u8>| it.0[2].abs_diff(200) <= 2;
+        assert!(written.pixels().all(is_blue));
     }
 
     #[test]

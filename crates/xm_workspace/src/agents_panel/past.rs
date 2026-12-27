@@ -117,7 +117,7 @@ impl AgentsPanel {
         self.chat.read(cx).chat().map_or(&[], Chat::past_rows)
     }
 
-    pub(super) fn is_listing(&self, cx: &App) -> bool {
+    pub(crate) fn is_listing(&self, cx: &App) -> bool {
         self.chat.read(cx).chat().is_some_and(Chat::is_listing)
     }
 

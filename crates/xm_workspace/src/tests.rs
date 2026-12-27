@@ -3406,7 +3406,11 @@ fn entries_are_renamed_in_the_explorer_and_their_tabs_follow(cx: &mut TestAppCon
 }
 
 /// Drags the Explorer's row `from` and drops it on its row `to`, or at `to` if it is a point.
-fn drag_explorer_row(from: usize, to: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext) {
+pub(crate) fn drag_explorer_row(
+    from: usize,
+    to: gpui::Point<Pixels>,
+    cx: &mut gpui::VisualTestContext,
+) {
     let start = explorer_row(from);
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(

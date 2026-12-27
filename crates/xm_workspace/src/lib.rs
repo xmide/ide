@@ -41,6 +41,7 @@ mod agent_launch;
 mod agent_link;
 mod agent_messages;
 mod agent_options;
+mod agent_picture_files;
 mod agent_pictures;
 mod agent_prompt_pictures;
 mod agent_question;
@@ -448,6 +449,8 @@ actions!(
         AnswerQuestion,
         /// Sends what is written in the Agents panel.
         SendPrompt,
+        /// Picks files of pictures that go with the prompt.
+        AddPictures,
         /// What can be chosen in the chat with an agent, as its model or its mode.
         ChangeAgentOptions,
         /// Lists the subagents of the chat, to read what one does.
@@ -616,6 +619,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.send_prompt",
         "Agents: Send the Prompt",
         SendPrompt,
+    )?;
+    registry.register(
+        "workspace.add_pictures",
+        "Agents: Add Pictures to the Prompt",
+        AddPictures,
     )?;
     registry.register(
         "workspace.change_agent_options",

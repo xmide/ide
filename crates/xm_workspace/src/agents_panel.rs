@@ -543,12 +543,14 @@ impl AgentsPanel {
             let account = self.render_account(colors, cx);
             return root.children(account).child(reading);
         }
-        root.children(self.render_problem(colors, cx))
+        let root = root
+            .children(self.render_problem(colors, cx))
             .children(self.render_account(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
-            .child(self.render_prompt(&name, state, colors, window, cx))
+            .child(self.render_prompt(&name, state, colors, window, cx));
+        self.take_files(root, &name, colors, cx)
     }
 
     /// What went wrong, with what the agent said of it, and printed last if it failed or does
@@ -662,7 +664,9 @@ impl AgentsPanel {
                     .min_w_0()
                     .h(height)
                     .child(self.prompt.clone()),
-            );
+            )
+            .items_end()
+            .child(self.render_add_pictures(cx));
         let is_empty = self.has_nothing_to_send(cx) || self.attached.is_reading();
         let chat = self.chat.read(cx).chat();
         let (is_of_before, is_full) = (

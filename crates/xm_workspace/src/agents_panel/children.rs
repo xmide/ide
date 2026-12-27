@@ -273,7 +273,7 @@ impl AgentsPanel {
         }
     }
 
-    pub(super) fn is_reading(&self) -> bool {
+    pub(crate) fn is_reading(&self) -> bool {
         self.messages.of().1.is_some()
     }
 

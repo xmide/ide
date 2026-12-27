@@ -138,6 +138,12 @@ impl Pictures {
         }
     }
 
+    /// How many times the panel was drawn.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> u64 {
+        self.drawn
+    }
+
     /// How many are decoded, and how many bytes they take.
     #[cfg(test)]
     pub(crate) fn held(&self) -> (usize, usize) {

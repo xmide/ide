@@ -1,5 +1,9 @@
 //! The parts of the window that depend on the operating system.
 
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Point, Window, point, px};
 
 /// The width the system's own window buttons need at the left of the title bar.
@@ -15,6 +19,26 @@ pub(crate) const OWN_TITLE_CONTROLS: bool = !cfg!(target_os = "macos");
 /// Whether the processes that run on this machine are listed by `ps`, through a shell (see
 /// `debug_attach.rs`).
 pub(crate) const LISTS_PROCESSES: bool = cfg!(unix);
+
+/// Opens a file of this machine to read. Something else, as a pipe, is opened without waiting for
+/// who writes in it, to be seen by who asked.
+#[cfg(unix)]
+pub(crate) fn open_at_once(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    Ok(open(path, flags, Mode::empty())?.into())
+}
+
+/// Opens a file of this machine to read.
+#[cfg(not(unix))]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "who asks has a file of this machine"
+)]
+pub(crate) fn open_at_once(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
 
 /// Moves the window with the pointer until the mouse button is released. To be called while
 /// a press of the button is being handled, whose release may then not be reported.
