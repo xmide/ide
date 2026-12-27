@@ -444,6 +444,7 @@ impl AgentsPanel {
                     },
                     ..it.name.clone()
                 },
+                over: None,
                 said: [state.whole.said.map(Into::into), None],
                 state: state.whole.text,
                 code_font: self.code_font.clone(),

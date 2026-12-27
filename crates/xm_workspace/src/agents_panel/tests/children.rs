@@ -12,6 +12,7 @@ mod asking;
 mod choosing;
 mod folding;
 mod reading;
+mod sizes;
 mod stopping;
 mod tree;
 

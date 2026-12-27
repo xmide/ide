@@ -460,7 +460,12 @@ fn one_that_ends_fails_or_goes_while_it_is_read_is_said(cx: &mut TestAppContext)
     assert_eq!(room.chat(is_given_up), Some(false));
     assert_eq!(room.chat(Chat::is_seen_going), Some(true));
     room.start_doing("exit");
-    room.until(ChatState::Over);
+    // Until all is heard of its end: what is still to come would bring back those let go of below.
+    room.until_chat("its end", |it| {
+        let problem = it.problem();
+        problem.is_some_and(|it| it.text.contains("exited with code"))
+    });
+    assert_eq!(room.state(), Some(ChatState::Over));
     assert_eq!(room.is_read().unwrap(), "One");
     assert_eq!(room.chat(is_given_up), Some(true));
     assert_eq!(room.chat(Chat::is_seen_going), Some(false));

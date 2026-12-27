@@ -28,14 +28,14 @@ impl Room<'_> {
         Some(folded.to_owned())
     }
 
-    fn types(&mut self, keys: &str) {
+    pub(super) fn types(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
     }
 }
 
 /// In one column or in two: a, c, d, e and b, f.
-fn two_branches() -> String {
+pub(super) fn two_branches() -> String {
     let c = told(
         "a",
         "c",

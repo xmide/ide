@@ -141,7 +141,7 @@ fn all_that_does_not_fit_in_the_first_line_is_for_the_second(cx: &mut TestAppCon
     let cx = cx.add_empty_window();
     let mut lines = |text: &str| {
         let width = px(120.0);
-        cx.update(|_, cx| in_two_lines(text, width, &"Menlo".into(), cx))
+        cx.update(|_, cx| in_two_lines(text, width, px(11.0), &"Menlo".into(), cx))
     };
     assert_eq!(lines("Look"), ["Look", ""]);
     for text in ["canción más larga ".repeat(9), "日本語の".repeat(30)] {

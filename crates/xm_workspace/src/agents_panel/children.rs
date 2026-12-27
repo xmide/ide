@@ -63,6 +63,8 @@ pub(super) struct List {
 #[derive(Clone)]
 pub(crate) struct Whole {
     pub name: Name,
+    /// Whose subagent it is, where that is not seen.
+    pub over: Option<Name>,
     /// What it was given to do, and what it was told last if that is another thing.
     pub said: [Option<SharedString>; 2],
     pub state: String,
@@ -79,6 +81,11 @@ impl Render for Whole {
             let last = div().debug_selector(|| "agent-whole-last".into());
             last.child("Told last:").child(its(it))
         });
+        let over = self.over.clone().map(|it| {
+            let over = div().flex().gap_1().child("Subagent of");
+            over.debug_selector(|| "agent-whole-over".into())
+                .child(name_in_line(it, &self.code_font, &colors))
+        });
         xm_theme::tooltip(cx)
             .debug_selector(|| "agent-whole".into())
             .max_w(WHOLE_WIDTH.min(window.viewport_size().width - px(16.0)))
@@ -89,6 +96,7 @@ impl Render for Whole {
                 &self.code_font,
                 &colors,
             ))
+            .children(over)
             // Before the texts: in a low window the end of those is not in view.
             .child(self.state.clone())
             .children(first.map(its))
@@ -623,6 +631,7 @@ impl AgentsPanel {
                 .tooltip(move |_, cx| {
                     let whole = Whole {
                         name: whole.clone(),
+                        over: None,
                         said: [said.clone(), None],
                         state: how.clone(),
                         code_font: code_font.clone(),
