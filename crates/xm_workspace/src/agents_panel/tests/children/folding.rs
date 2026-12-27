@@ -8,7 +8,7 @@ const FOLDED: &str = "agent-card-folded-0";
 
 impl Room<'_> {
     /// Those that have a card, in view or not, in the order of the list.
-    fn placed(&mut self) -> String {
+    pub(super) fn placed(&mut self) -> String {
         let tree = self.tree();
         let placed = tree.read_with(self.cx, |it, _| it.placed());
         let names = |it: &Chat| {

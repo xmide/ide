@@ -10,7 +10,6 @@
 //!
 //! The names are the agent's, and in the font of code. Those that read the same have a number.
 
-use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use gpui::{
@@ -156,52 +155,75 @@ pub(crate) fn not_there(chat: &Chat) -> [Option<String>; 2] {
     [let_go, chat.leaves_out_subagents().then_some(more)]
 }
 
-/// How many there are, how many need the user and how many run: nothing of what there is none of.
+/// How one goes, in the word that its card and its row say, and the sign of that.
+pub(crate) type State = (&'static str, Icon);
+
+pub(crate) const NEEDS_YOU: &str = "Needs you";
+const AT_WORK: [&str; 3] = ["Running", "Refused", "Stopping"];
+
+/// How many there are of each state that there is: first those that need the user, then those that
+/// are at work or failed. `also` is among them if there is none.
+pub(crate) fn in_states(rows: &[Subagent], also: Option<State>) -> Vec<(State, usize)> {
+    let mut counts: Vec<_> = also.into_iter().map(|it| (it, 0)).collect();
+    for it in rows {
+        match counts.iter_mut().find(|(state, _)| state.0 == it.state.0) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((it.state, 1)),
+        }
+    }
+    let place = |word: &str| {
+        let mut first = [NEEDS_YOU].into_iter().chain(AT_WORK).chain(["Failed"]);
+        first.position(|it| it == word).unwrap_or(usize::MAX)
+    };
+    counts.sort_by_key(|((word, _), _)| (place(word), *word));
+    counts
+}
+
+fn count_in_words((word, _): State, count: usize) -> String {
+    match (word, count) {
+        (NEEDS_YOU, 2..) => format!("{count} need you"),
+        _ => format!("{count} {}", word.to_lowercase()),
+    }
+}
+
+/// How many there are of one state, with its sign.
+pub(crate) fn state_in_count(state: State, count: usize, colors: &ThemeColors) -> Div {
+    let color = color_of(state.0, colors);
+    let line = div().flex().items_center().gap_1().text_color(color);
+    line.child(icon(state.1, px(11.0), color))
+        .child(count_in_words(state, count))
+}
+
+/// Of these how many need the user, and of the others how many there are of each state.
+fn asking_and_others(states: Vec<(State, usize)>) -> [Option<String>; 2] {
+    let words = |it: &[(State, usize)]| {
+        let words: Vec<_> = it.iter().map(|it| count_in_words(it.0, it.1)).collect();
+        (!words.is_empty()).then(|| words.join(", "))
+    };
+    // They are the first.
+    let asking = states.iter().take_while(|it| it.0.0 == NEEDS_YOU).count();
+    let (asking, others) = states.split_at(asking);
+    [words(asking), words(others)]
+}
+
+/// How these go: how many need the user, and how many there are of each other state.
+pub(crate) fn how_they_go(rows: &[Subagent]) -> [Option<String>; 2] {
+    asking_and_others(in_states(rows, None))
+}
+
+/// How many there are, how many need the user and how many are at work: nothing of what there is
+/// none of.
 pub(crate) fn in_words(chat: &Chat) -> [Option<String>; 3] {
     let rows = chat.subagents();
-    let count = |kind| rows.iter().filter(|it| it.kind == kind).count();
     let all = match rows.len() + chat.subagents_let_go() {
         count if chat.leaves_out_subagents() => format!("More than {count} subagents"),
         1 => "1 subagent".into(),
         count => format!("{count} subagents"),
     };
-    let waiting = need_you(count(ActivityKind::Waiting));
-    let running = Some(count(ActivityKind::Running)).filter(|it| *it > 0);
-    [
-        (!rows.is_empty()).then_some(all),
-        waiting,
-        running.map(|it| format!("{it} running")),
-    ]
-}
-
-fn need_you(count: usize) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some("1 needs you".into()),
-        count => Some(format!("{count} need you")),
-    }
-}
-
-/// How these go: how many need the user, and how many there are of each other state, those first
-/// that are at work or failed.
-pub(crate) fn how_they_go(rows: &[Subagent]) -> [Option<String>; 2] {
-    const FIRST: [&str; 4] = ["Running", "Refused", "Stopping", "Failed"];
-    let (waiting, others): (Vec<_>, Vec<_>) =
-        (rows.iter()).partition(|it| it.kind == ActivityKind::Waiting);
-    let mut counts = BTreeMap::new();
-    for it in others {
-        let word = it.state.0;
-        let place = FIRST.iter().position(|it| *it == word);
-        *counts
-            .entry((place.unwrap_or(FIRST.len()), word))
-            .or_insert(0) += 1;
-    }
-    let counts = counts.into_iter();
-    let counts: Vec<_> = counts
-        .map(|((_, word), count)| format!("{count} {}", word.to_lowercase()))
-        .collect();
-    let others = (!counts.is_empty()).then(|| counts.join(", "));
-    [need_you(waiting.len()), others]
+    let mut states = in_states(rows, None);
+    states.retain(|((word, _), _)| *word == NEEDS_YOU || AT_WORK.contains(word));
+    let [asking, at_work] = asking_and_others(states);
+    [(!rows.is_empty()).then_some(all), asking, at_work]
 }
 
 impl AgentsPanel {
@@ -519,8 +541,9 @@ impl AgentsPanel {
                     .child(all)
                     .children(waiting)
                     .children(running.map(|it| {
-                        let line = div().debug_selector(|| "agent-subagents-running".into());
-                        line.child(it)
+                        // With many states it is longer than the line.
+                        let line = div().max_w_full().child(it);
+                        line.debug_selector(|| "agent-subagents-running".into())
                     })),
             )
             .child(icon(Icon::ChevronDown, px(12.0), colors.text_muted));

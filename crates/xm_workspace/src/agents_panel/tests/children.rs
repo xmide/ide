@@ -10,6 +10,7 @@ use crate::ShowSubagents;
 
 mod asking;
 mod choosing;
+mod filtering;
 mod folding;
 mod reading;
 mod sizes;

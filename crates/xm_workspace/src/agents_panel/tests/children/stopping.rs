@@ -186,7 +186,14 @@ fn one_that_needed_the_user_does_not_after_stop(cx: &mut TestAppContext) {
     assert_eq!(room.line(), "2 subagents, 2 need you");
     room.click(STOP);
     assert_eq!(room.subagents(), ["a: Stopping", "b: Refused"]);
-    assert_eq!(room.line(), "2 subagents, 2 running");
+    assert_eq!(room.line(), "2 subagents, 1 refused, 1 stopping");
+    // Of a narrow panel's line nothing is cut off.
+    room.workspace.update(room.cx, |it, cx| {
+        it.secondary_dock.resize(px(180.0));
+        cx.notify();
+    });
+    let (line, states) = ("agent-subagents", "agent-subagents-running");
+    assert!(room.card(states).right() < room.card(line).right());
     // The user goes on: that is so before the agent says anything.
     room.start_doing("hold");
     assert_eq!(room.subagents(), ["a: Needs you", "b: Needs you"]);

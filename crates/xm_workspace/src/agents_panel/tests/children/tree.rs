@@ -35,7 +35,7 @@ impl Room<'_> {
     }
 
     /// How many times the cards were placed, and how many rows of them are made now.
-    fn made(&mut self) -> [usize; 2] {
+    pub(super) fn made(&mut self) -> [usize; 2] {
         let tree = self.tree();
         let [placed, before] = tree.read_with(self.cx, |it, _| it.made);
         tree.update(self.cx, |_, cx| cx.notify());

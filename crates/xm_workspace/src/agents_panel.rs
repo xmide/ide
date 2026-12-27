@@ -58,7 +58,10 @@ mod past;
 use choice::{Choice, link, marked};
 
 pub(crate) use account::signed_in_in_words;
-pub(crate) use children::{Whole, how_they_go, in_words, name_in_line, not_there, state_in_word};
+pub(crate) use children::{
+    NEEDS_YOU, State, Whole, how_they_go, in_states, in_words, name_in_line, not_there,
+    state_in_count, state_in_word,
+};
 
 /// How many lines of a prompt are shown; with more it scrolls.
 const MOST_LINES: usize = 10;

@@ -31,6 +31,8 @@ pub(super) struct Placement<K> {
     pub columns: Vec<Vec<Cell<K>>>,
     /// The column of each branch, by the card at its start.
     pub branches: HashMap<K, usize>,
+    /// How many have no place as they are not kept.
+    pub left_out: usize,
 }
 
 impl<K> Default for Placement<K> {
@@ -38,6 +40,7 @@ impl<K> Default for Placement<K> {
         Self {
             columns: Vec::new(),
             branches: HashMap::new(),
+            left_out: 0,
         }
     }
 }
@@ -56,11 +59,13 @@ impl<K> Placement<K> {
 }
 
 /// Places `rows`, each with how many are over it, right after the one it is under or those under
-/// that. What is under one that is `folded` has no place. The branches that are in `before` stay in
+/// that. What is under one that is `folded` has no place. If there are some to be `kept`, nor have
+/// others, unless one of those is under them. The branches that are in `before` stay in
 /// their columns.
 pub(super) fn place<K: Copy + Eq + Hash>(
     rows: &[(K, usize)],
     folded: &HashSet<K>,
+    kept: Option<&HashSet<K>>,
     columns: usize,
     before: &HashMap<K, usize>,
 ) -> Placement<K> {
@@ -84,6 +89,19 @@ pub(super) fn place<K: Copy + Eq + Hash>(
         }
         open.push(at);
     }
+    if let Some(kept) = kept {
+        // The next one that is kept, from the end.
+        let mut next = usize::MAX;
+        let is_shown = |it: &Cell<K>| {
+            if kept.contains(&it.key) {
+                next = it.at;
+            }
+            next <= it.at + it.under
+        };
+        let shown: Vec<_> = cells.iter().rev().map(is_shown).collect();
+        cells.retain(|it| shown[rows.len() - 1 - it.at]);
+    }
+    let left_out = rows.len() - cells.len();
     let mut next = 0;
     cells.retain(|it| {
         let is_placed = it.at >= next;
@@ -95,20 +113,26 @@ pub(super) fn place<K: Copy + Eq + Hash>(
     let mut placed = Placement {
         columns: vec![Vec::new(); columns.max(1)],
         branches: HashMap::new(),
+        left_out,
     };
     let branches = || cells.chunk_by(|_, next| rows[next.at].1 > 0);
     let kept = |it: &[Cell<K>]| before.get(&it[0].key).copied().filter(|it| *it < columns);
+    let mut lengths = vec![0; placed.columns.len()];
     for branch in branches() {
         if let Some(column) = kept(branch) {
-            placed.columns[column].extend(branch);
+            lengths[column] += branch.len();
             placed.branches.insert(branch[0].key, column);
         }
     }
     for branch in branches().filter(|it| kept(it).is_none()) {
-        let shortest = (0..placed.columns.len()).min_by_key(|it| placed.columns[*it].len());
+        let shortest = (0..lengths.len()).min_by_key(|it| lengths[*it]);
         let column = shortest.unwrap_or(0);
-        placed.columns[column].extend(branch);
+        lengths[column] += branch.len();
         placed.branches.insert(branch[0].key, column);
+    }
+    // One that comes in can be before others: it is there at once, not at the next change.
+    for branch in branches() {
+        placed.columns[placed.branches[&branch[0].key]].extend(branch);
     }
     for column in &mut placed.columns {
         let mut below = 0_u8;
@@ -133,7 +157,7 @@ mod tests {
         columns: usize,
         before: &HashMap<u32, usize>,
     ) -> Placement<u32> {
-        super::place(rows, &HashSet::new(), columns, before)
+        super::place(rows, &HashSet::new(), None, columns, before)
     }
 
     /// The key of each card, by its column and row.
@@ -181,7 +205,7 @@ mod tests {
 
         // With less room all are placed anew where there is none for them.
         let next = place(&rows, 1, &next.branches);
-        assert_eq!(drawn(&next), [[4, 2, 5, 6, 7, 3, 8]]);
+        assert_eq!(drawn(&next), [[2, 5, 6, 7, 3, 4, 8]]);
         assert_eq!(drawn(&place(&rows, 0, &HashMap::new())).len(), 1);
         assert_eq!(place(&[], 3, &HashMap::new()).used(), 0..1);
         // Those that are left in the middle are all there is.
@@ -258,7 +282,7 @@ mod tests {
         let rows = [(1, 0), (2, 1), (3, 2), (4, 2), (5, 1), (6, 0), (7, 1)];
         let folded = |keys: &[u32]| {
             let keys = keys.iter().copied().collect();
-            super::place(&rows, &keys, 1, &HashMap::new())
+            super::place(&rows, &keys, None, 1, &HashMap::new())
         };
         let placed = folded(&[2]);
         assert_eq!(drawn(&placed), [[1, 2, 5, 6, 7]]);
@@ -269,5 +293,34 @@ mod tests {
         // One that is folded in another, one with nothing under it, and all.
         assert_eq!(drawn(&folded(&[1, 2, 7])), [[1, 6, 7]]);
         assert_eq!(drawn(&folded(&[1, 6])), [[1, 6]]);
+    }
+
+    #[test]
+    fn those_that_are_kept_have_a_place_with_all_over_them() {
+        let rows = [(1, 0), (2, 1), (3, 2), (4, 2), (5, 1), (6, 0), (7, 1)];
+        let kept = |keys: &[u32], folded: &[u32]| {
+            let [keys, folded] = [keys, folded].map(|it| it.iter().copied().collect());
+            let placed = super::place(&rows, &folded, Some(&keys), 1, &HashMap::new());
+            (drawn(&placed).concat(), placed.left_out)
+        };
+        assert_eq!(kept(&[4], &[]), (vec![1, 2, 4], 4));
+        assert_eq!(kept(&[2, 6], &[]), (vec![1, 2, 6], 4));
+        assert_eq!(kept(&[], &[]), (vec![], 7));
+        // What is folded is not left out.
+        assert_eq!(kept(&[3, 7], &[1]), (vec![1, 6, 7], 2));
+    }
+
+    #[test]
+    fn one_that_comes_in_is_at_once_where_it_stays() {
+        let rows = [(1, 0), (2, 0), (3, 0), (4, 0)];
+        let kept = |keys: &[u32], before: &Placement<u32>| {
+            let keys = keys.iter().copied().collect();
+            super::place(&rows, &HashSet::new(), Some(&keys), 2, &before.branches)
+        };
+        let two = kept(&[3, 4], &Placement::default());
+        assert_eq!(drawn(&two), [[3], [4]]);
+        let three = kept(&[1, 3, 4], &two);
+        assert_eq!(drawn(&three), [vec![1, 3], vec![4]]);
+        assert_eq!(drawn(&kept(&[1, 3, 4], &three)), drawn(&three));
     }
 }
