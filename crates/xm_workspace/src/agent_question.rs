@@ -865,17 +865,23 @@ impl AgentChat {
 }
 
 impl Workspace {
-    /// How many answers the agent of this window waits for: the count on the tab of the panel.
+    /// How many answers the agent of this window, and what waits for it, need: the count on the
+    /// tab of the panel.
     pub(crate) fn agent_questions(&self, cx: &App) -> usize {
-        let chat = self.agent_chat.as_ref();
-        chat.map_or(0, |it| it.read(cx).waiting())
+        let chat = self.agent_chat.as_ref().map(|it| it.read(cx));
+        chat.map_or(0, |it| it.waiting() + usize::from(it.is_message_asked))
     }
 
-    /// In the status bar while the agent waits for an answer, wherever its panel is: a click
-    /// shows it.
+    /// In the status bar while the agent, or what waited for it, waits for an answer, wherever
+    /// its panel is: a click shows it.
     pub(crate) fn render_agent_status(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let chat = self.agent_chat.as_ref()?.read(cx);
-        let name = chat.chat().filter(|_| chat.waiting() > 0)?.name.clone();
+        let name = &chat.chat()?.name;
+        let says = match chat.waiting() {
+            0 if chat.is_message_asked => format!("Your message to {name} waits for your answer"),
+            0 => return None,
+            _ => format!("{name} waits for your answer"),
+        };
         let color = xm_theme::colors(cx).frame_text;
         let status = div()
             .id("agent-status")
@@ -892,7 +898,7 @@ impl Workspace {
                 this.in_agents_panel(show, window, cx);
             }))
             .child(icon(Icon::TriangleAlert, px(13.0), color))
-            .child(format!("{name} waits for your answer"));
+            .child(says);
         Some(status)
     }
 }

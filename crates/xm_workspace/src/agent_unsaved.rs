@@ -143,7 +143,7 @@ pub(crate) struct BeforePrompt {
     /// The chat whose files are being looked at or saved, by its number, and for which prompt.
     busy: Option<(u64, u64)>,
     /// How many there were.
-    prompts: u64,
+    pub(crate) prompts: u64,
     /// Whether that takes long, and what waits until it does.
     is_long: bool,
     waiting: Option<Task<()>>,
@@ -152,7 +152,7 @@ pub(crate) struct BeforePrompt {
     /// Whether the answer is to be remembered.
     remember: bool,
     /// Why the last prompt of the chat with this number was not sent.
-    not_sent: Option<(u64, String)>,
+    pub(crate) not_sent: Option<(u64, String)>,
 }
 
 impl AgentsPanel {
@@ -163,18 +163,26 @@ impl AgentsPanel {
         ready.map(|it| (it.number, it.folder.clone()))
     }
 
-    /// Sends what is written, once the unsaved files are seen to: as the user `said`, if the
-    /// question was about all there are, or else as the setting says.
+    /// Sends what waits, or else what is written, once the unsaved files are seen to: as the user
+    /// `said`, if the question was about all there are, or else as the setting says.
     pub(crate) fn look_before_sending(
         &mut self,
         said: Option<Way>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.prompt.read(cx).buffer().text();
-        // Those that are shown with it.
-        self.follow_files(cx);
-        let names = self.files.names.clone();
+        // What waits goes first: nothing in the box is sent while something does.
+        let is_waiting = self.waiting.message.is_some();
+        let offered = self.offered_files(cx);
+        let (text, names) = if let Some(message) = &mut self.waiting.message {
+            message.files.follow(message.text.clone(), offered);
+            (message.text.clone(), message.files.names.clone())
+        } else {
+            // Those that are shown with it.
+            self.follow_files(cx);
+            let text = self.prompt.read(cx).buffer().text();
+            (text, self.files.names.clone())
+        };
         let Some((number, folder)) = self.chat_ready(cx) else {
             return;
         };
@@ -216,8 +224,7 @@ impl AgentsPanel {
                     let _ = this.update(&mut AsyncApp::clone(cx), |this, cx| {
                         if this.done_looking(its) {
                             let why = format!("Not sent: {} is not saved.", file.name);
-                            this.unsaved.not_sent = Some((number, why));
-                            cx.notify();
+                            this.is_not_sent(number, why, cx);
                         }
                     });
                     return;
@@ -231,18 +238,39 @@ impl AgentsPanel {
                 }
                 let links = match links {
                     Ok(links) => links,
-                    Err(why) => {
-                        this.unsaved.not_sent = Some((number, why));
-                        return cx.notify();
-                    }
+                    Err(why) => return this.is_not_sent(number, why, cx),
                 };
                 // It may have been left meanwhile, for another.
                 if this.chat_ready(cx).is_some_and(|(it, _)| it == number) {
-                    this.send_text(text, links, cx);
+                    match is_waiting {
+                        true => this.send_waiting(links, cx),
+                        false => this.send_text(text, links, cx),
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    /// Says why the prompt was not sent. It is in the box, or is put back there.
+    fn is_not_sent(&mut self, number: u64, why: String, cx: &mut Context<Self>) {
+        self.unsaved.not_sent = Some((number, why.clone()));
+        self.put_back(Some(why), cx);
+        cx.notify();
+    }
+
+    /// Whether the user is asked about unsaved files.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.unsaved.asks.is_some()
+    }
+
+    pub(crate) fn is_looking_or_asking(&self) -> bool {
+        self.unsaved.busy.is_some() || self.is_asking()
+    }
+
+    /// What was looked at, or asked about, is not sent for that.
+    pub(crate) fn forget_looking(&mut self) {
+        (self.unsaved.busy, self.unsaved.asks) = (None, None);
     }
 
     /// The names of the files the user is asked about, and why the last prompt was not sent.
@@ -251,6 +279,7 @@ impl AgentsPanel {
         let number = self.chat_ready(cx).map(|it| it.0);
         let asks = self.unsaved.asks.iter().filter(|it| Some(it.0) == number);
         let names = asks.flat_map(|it| &it.1).map(|it| it.name.clone());
+        let number = self.chat.read(cx).chat().map(|it| it.number);
         let not_sent = self.unsaved.not_sent.as_ref();
         let not_sent = not_sent.filter(|it| Some(it.0) == number);
         (names.collect(), not_sent.map(|it| it.1.clone()))
@@ -271,6 +300,7 @@ impl AgentsPanel {
     /// What waits for the disk is not sent: it stays where it was written.
     pub(crate) fn stop_looking(&mut self, cx: &mut Context<Self>) {
         self.unsaved.busy = None;
+        self.put_back(None, cx);
         cx.notify();
     }
 
@@ -295,6 +325,7 @@ impl AgentsPanel {
         }
         let number = its.0;
         let asked = self.unsaved.asks.take().map(|(_, files)| files);
+        self.tell_asked(cx);
         if self.chat_ready(cx).is_none_or(|(it, _)| it != number) {
             self.done_looking(its);
             return None;
@@ -324,6 +355,7 @@ impl AgentsPanel {
             Way::Ask => {
                 self.done_looking(its);
                 self.unsaved.asks = Some((number, files));
+                self.tell_asked(cx);
                 None
             }
         }
@@ -335,7 +367,10 @@ impl AgentsPanel {
         let remember = std::mem::take(&mut self.unsaved.remember);
         cx.notify();
         let value = match way {
-            Way::Ask => return self.unsaved.asks = None,
+            Way::Ask => {
+                self.unsaved.asks = None;
+                return self.put_back(None, cx);
+            }
             Way::Save => WAYS[1],
             Way::Send => WAYS[2],
         };
@@ -357,9 +392,11 @@ impl AgentsPanel {
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let (number, _) = self.chat_ready(cx)?;
+        let number = self.chat.read(cx).chat()?.number;
+        let is_ready = self.chat_ready(cx).is_some();
         let root = div().flex_none().px_3().pt_2();
-        let Some((_, files)) = self.unsaved.asks.as_ref().filter(|it| it.0 == number) else {
+        let asks = self.unsaved.asks.as_ref();
+        let Some((_, files)) = asks.filter(|it| is_ready && it.0 == number) else {
             let not_sent = self.unsaved.not_sent.as_ref().filter(|it| it.0 == number);
             return not_sent.map(|(_, why)| {
                 root.debug_selector(|| "agent-not-sent".into())

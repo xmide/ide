@@ -516,7 +516,12 @@ impl AgentsPanel {
             let problem = problem.text_color(colors.notification_error);
             problem.child(it.text).children(said)
         });
-        let asks = (chat.waiting() > 0).then(|| {
+        let asks = match self.chat.read(cx).is_message_asked {
+            _ if chat.waiting() > 0 => Some(format!("{} asks you in the chat", shown_name(agent))),
+            true => Some("Your message waits for your answer in the chat".to_owned()),
+            false => None,
+        };
+        let asks = asks.map(|asks| {
             let color = colors.notification_warning;
             div()
                 .id("agent-chat-asks")
@@ -531,7 +536,7 @@ impl AgentsPanel {
                 // In a narrow panel it goes on under it.
                 .child({
                     let text = div().flex_1().min_w_0();
-                    text.child(format!("{} asks you in the chat", shown_name(agent)))
+                    text.child(asks)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.back_to_chat(window, cx)))
         });

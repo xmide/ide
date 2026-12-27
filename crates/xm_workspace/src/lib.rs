@@ -51,6 +51,7 @@ mod agent_tools;
 mod agent_trust;
 mod agent_unsaved;
 mod agent_usage;
+mod agent_waiting;
 mod agents;
 mod agents_panel;
 mod agents_tab;

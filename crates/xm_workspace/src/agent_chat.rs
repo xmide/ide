@@ -188,6 +188,9 @@ pub(crate) struct AgentChat {
     last_number: u64,
     /// See [`Self::take_unsent`].
     pub(crate) unsent: Option<String>,
+    /// Whether the user is asked something before what waited for the agent is sent
+    /// (`agent_waiting.rs`).
+    pub(crate) is_message_asked: bool,
     /// Whether the user is asked whether to sign out.
     is_asked_out: bool,
     /// Why there is no chat, if the user should know.
@@ -443,6 +446,7 @@ impl AgentChat {
             leaving: Vec::new(),
             last_number: 0,
             unsent: None,
+            is_message_asked: false,
             is_asked_out: false,
             notice: None,
             files_version: 0,

@@ -175,7 +175,12 @@ fn a_form_of_every_kind_is_filled_in_with_the_keyboard(cx: &mut TestAppContext) 
     // To write, and to come back to it as it was.
     room.keys("escape");
     assert!(room.prompt_has_keyboard());
-    room.keys("space m o r e enter");
+    room.keys("space m o r e");
+    assert_eq!(room.written(), "a draft more");
+    // Enter there is for what is written, which waits, and answers nothing.
+    room.keys("enter");
+    assert_eq!((room.waiting(), room.written()), (1, String::new()));
+    room.click("agent-waiting-edit");
     assert_eq!(room.written(), "a draft more");
     room.cx.dispatch_action(ShowAgents);
     room.keys("down down down enter");

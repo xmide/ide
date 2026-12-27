@@ -108,7 +108,7 @@ fn can_be_written(name: &str) -> bool {
 
 /// The files that can go with a prompt, as the index of the project has them.
 #[derive(Clone, Default)]
-struct Offered {
+pub(crate) struct Offered {
     files: Arc<Vec<String>>,
     /// Those that are listed only while Go to File is to have the ignored ones too.
     hidden: Arc<HashMap<String, HiddenBy>>,
@@ -138,7 +138,7 @@ pub(crate) struct PromptFiles {
 }
 
 impl PromptFiles {
-    fn follow(&mut self, text: String, offered: Offered) {
+    pub(crate) fn follow(&mut self, text: String, offered: Offered) {
         let is_same = text == self.text;
         if is_same && offered.version == self.offered.version {
             return;
@@ -191,7 +191,7 @@ pub(crate) async fn links_to(
 }
 
 impl AgentsPanel {
-    fn offered_files(&self, cx: &App) -> Offered {
+    pub(crate) fn offered_files(&self, cx: &App) -> Offered {
         let workspace = self.workspace.upgrade();
         let index = workspace.and_then(|it| {
             let index = it.read(cx).file_index.as_ref()?;

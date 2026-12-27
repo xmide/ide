@@ -12,8 +12,9 @@
 //! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. Under it
 //! is what can be chosen in the session, as the model (`agent_options.rs`), and over it, while a
 //! `/` is written at its start, the commands of the agent (`agent_commands.rs`), or the files of
-//! the project while one is named with an `@`, which go with the prompt (`agent_files.rs`). The
-//! chat itself is that of the window (`agent_chat.rs`) and goes on while the panel is not in view.
+//! the project while one is named with an `@`, which go with the prompt (`agent_files.rs`). What
+//! is said while the agent works waits over the box (`agent_waiting.rs`). The chat itself is that
+//! of the window (`agent_chat.rs`) and goes on while the panel is not in view.
 
 use std::time::Instant;
 
@@ -38,6 +39,7 @@ use crate::agent_options::Selectors;
 use crate::agent_question::Question;
 use crate::agent_terminal::terminal_button;
 use crate::agent_unsaved::BeforePrompt;
+use crate::agent_waiting::Waiting;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
@@ -68,6 +70,7 @@ pub struct AgentsPanel {
     pub(crate) messages: Messages,
     pub(crate) prompt: Entity<Editor>,
     pub(crate) unsaved: BeforePrompt,
+    pub(crate) waiting: Waiting,
     offered: offered::Offered,
     account: account::Account,
     children: children::Children,
@@ -156,6 +159,7 @@ impl AgentsPanel {
             code_font: SharedString::default(),
             _changed: [
                 cx.observe(&chat, |this: &mut Self, _, cx| {
+                    this.follow_waiting(cx);
                     this.write_unsent(cx);
                     cx.notify();
                 }),
@@ -176,16 +180,11 @@ impl AgentsPanel {
             chat,
             prompt,
             unsaved: BeforePrompt::default(),
+            waiting: Waiting::default(),
             offered: offered::Offered::default(),
             account: account::Account::default(),
             children: children::Children::default(),
         }
-    }
-
-    /// Sends what is written, if the agent takes a prompt now, once the files with unsaved
-    /// changes are seen to (`agent_unsaved.rs`). It stays in the box until then.
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.look_before_sending(None, window, cx);
     }
 
     /// Sends `text`, which is written there, with links to the files that go with it.
@@ -193,12 +192,15 @@ impl AgentsPanel {
         let content = std::iter::once(Content::Text(text.clone())).chain(links);
         let content = content.collect();
         let sending = self.chat.update(cx, |chat, cx| chat.send(content, cx));
+        self.waiting.is_sending = true;
         let of = self.messages.of();
         cx.spawn(async move |this, cx| {
-            if !sending.await {
-                return;
-            }
+            let is_sent = sending.await;
             let _ = this.update(cx, |this, cx| {
+                this.waiting.is_sending = false;
+                if !is_sent {
+                    return;
+                }
                 // A subagent may be read by now.
                 if let Some(messages) = this.messages_of(of) {
                     messages.go_to_end();
@@ -505,6 +507,7 @@ impl AgentsPanel {
         root.children(self.render_problem(colors, cx))
             .children(self.render_account(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
+            .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx))
     }
@@ -588,6 +591,10 @@ impl AgentsPanel {
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 if !this.is_enter_held(cx) && !this.enter_command(window, cx) {
                     this.send(window, cx);
+                    if this.waiting.message.is_some() {
+                        // Held on, it does not send what comes back to the box.
+                        this.enter_down = Some(cx.background_executor().now());
+                    }
                 }
             }))
             .px_2()
@@ -608,16 +615,19 @@ impl AgentsPanel {
                     .h(height)
                     .child(self.prompt.clone()),
             );
+        let is_empty = self.prompt.read(cx).buffer().is_empty();
+        let can_wait = state == ChatState::Working && !is_empty && self.question.is_none();
         let said = match state {
             ChatState::Asking => "Waiting for your answer".into(),
             ChatState::Starting => format!("Starting {name}\u{2026}"),
             ChatState::Working if self.question.is_some() => "Waiting for your answer".into(),
+            // As Enter does. Stop says that the agent works too.
+            ChatState::Working if can_wait => "Send later".into(),
             ChatState::Working => "Working\u{2026}".into(),
             ChatState::Stopping => "Stopping\u{2026}".into(),
             ChatState::Ready if self.has_subagents_at_work(cx) => "Subagents at work".into(),
             ChatState::Ready | ChatState::Over => String::new(),
         };
-        let is_empty = self.prompt.read(cx).buffer().is_empty();
         let button = |id: &'static str, title: &'static str, is_used: bool| {
             let button = div()
                 .id(id)
@@ -652,14 +662,21 @@ impl AgentsPanel {
             _ => {
                 let is_used = state == ChatState::Ready && !is_empty;
                 button("agent-send", "Send", is_used)
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.click_send(window, cx)))
             }
         };
         let state = div()
+            .id("agent-state")
             .debug_selector(|| "agent-state".into())
             .flex_1()
             .min_w_0()
             .text_color(colors.text_muted)
+            .when(can_wait, |it| {
+                it.cursor_pointer()
+                    .hover(|it| it.underline())
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+            })
             .one_line(said);
         let news = self.render_option_news(name, colors, window, cx);
         let [first, others] = self.render_options(name, colors, window, cx);

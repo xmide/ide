@@ -34,6 +34,7 @@ mod over_window;
 mod questions;
 mod unsaved;
 mod usage;
+mod waiting;
 
 /// A window with a folder and the Agents panel, whose agents are the fake one and one that is
 /// not on this machine.
@@ -348,15 +349,20 @@ fn the_agent_is_stopped_and_can_be_left(cx: &mut TestAppContext) {
     let mut room = open_chat("stop", &[], cx);
     room.send("say one\nhold\nsay two");
     room.until(ChatState::Working);
-    // What is written while it works stays in the box.
+    // What is sent while it works waits, and is in the box again when it is stopped.
     room.send("next");
-    assert_eq!(room.written(), "next");
+    assert_eq!(room.written(), "");
     room.click("agent-stop");
+    assert_eq!(room.written(), "next");
     room.until(ChatState::Ready);
     assert_eq!(room.problem(), "Stopped.");
     assert!(room.copy_all().ends_with("one"));
+    room.cx.executor().advance_clock(Duration::from_secs(2));
+    room.click("agent-prompt");
     room.cx.simulate_keystrokes("enter");
+    room.cx.run_until_parked();
     room.until(ChatState::Ready);
+    assert_eq!(room.written(), "");
 
     let process = room.process();
     room.click("agent-leave");

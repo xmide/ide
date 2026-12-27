@@ -115,7 +115,11 @@ fn a_request_is_shown_and_answered_once_by_a_click_that_is_for_it(cx: &mut TestA
     assert_eq!(room.has_keyboard(), [true, false]);
     room.wait(HALF_SECOND * 3);
     room.cx.simulate_keystrokes("enter space escape");
-    assert_eq!((room.asked(), room.written()), (1, "a draft ".into()));
+    let waits = room
+        .panel
+        .read_with(room.cx, |it, _| it.waiting.message.is_some());
+    assert!(waits, "what was written there waits for the agent");
+    assert_eq!((room.asked(), room.written()), (1, " ".into()));
 
     room.click("agent-stop");
     room.until(ChatState::Ready);
