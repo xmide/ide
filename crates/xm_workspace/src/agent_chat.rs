@@ -183,7 +183,7 @@ fn about(call: &ToolCall, hash: &RandomState) -> (u64, Option<u64>) {
     }
     let changes = call.content.iter().filter_map(|it| match it {
         ToolContent::Diff { path, old, new } => Some((path, old, new)),
-        ToolContent::Content(_) | ToolContent::Session(_) => None,
+        ToolContent::Content(_) | ToolContent::Session(_) | ToolContent::Terminal(_) => None,
     });
     let changes: Vec<_> = changes.collect();
     let of_changes = (!changes.is_empty()).then(|| hash.hash_one(changes));

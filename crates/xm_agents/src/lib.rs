@@ -20,6 +20,7 @@
 //! - `form`: the fields of a form, and whether what is written in them is right.
 //! - `conversation`: what was said and done in one, in order.
 //! - `tool_call`: what an agent does with a tool, one of the entries of a conversation.
+//! - `printed`: what a command of a tool prints, and how it ended.
 //! - `content`: what messages and tool calls hold.
 //! - `tools`: what xmide lends to an agent (decision-127), in sets.
 //! - `served`: the sets of a session, and what the agent asked of them.
@@ -48,6 +49,7 @@ mod mcp_over_acp;
 mod options;
 mod past;
 mod platform;
+mod printed;
 mod role;
 mod served;
 mod session;
@@ -73,6 +75,7 @@ pub use installed::{
 };
 pub use options::{OptionId, OptionNews, OptionRefusal, OptionValue, Options, SessionOption};
 pub use past::{PastAbilities, PastSession, PastSessions, PastWork};
+pub use printed::{Ended, Printed, PrintedUpdate};
 pub use role::{
     EmptyTools, FolderState, Role, RoleDoubt, RoleError, RoleField, RoleFile, RoleFolder,
     RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules, RoleStart, RoleUse,

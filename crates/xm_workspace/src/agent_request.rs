@@ -165,6 +165,11 @@ impl Request {
             quoting.quote(ELSEWHERE, folder);
         }
         quoting.quote_all(title, input, content, &call.locations);
+        // It is before the user answers, and can say anything.
+        if !call.printed.is_empty() {
+            quoting.quote(NOT_HERE, "what it printed until now");
+            quoting.is_cut = true;
+        }
         let parts = std::mem::take(&mut quoting.parts);
 
         (quoting.count, quoting.room) = (0, LONGEST);
@@ -220,6 +225,9 @@ impl Request {
 
 /// Said of the folder of a subagent.
 const ELSEWHERE: &str = "It works in another folder than the chat";
+
+/// Said of what is in the conversation and not in the question.
+const NOT_HERE: &str = "There is more, that is not shown here";
 
 /// Said where a text that came without its end stops.
 const LEFT_OUT: &str = "The rest is left out";
@@ -299,7 +307,7 @@ impl<'a> Quoting<'a> {
         // With more than one change it would not be known which is meant.
         let mut changes = content.iter().filter_map(|it| match it {
             ToolContent::Diff { old, new, .. } => Some((old.as_deref(), new.as_str())),
-            ToolContent::Content(_) | ToolContent::Session(_) => None,
+            ToolContent::Content(_) | ToolContent::Session(_) | ToolContent::Terminal(_) => None,
         });
         let change = changes.next().filter(|_| changes.next().is_none());
         const GIVEN: &str = "What the tool is given";
@@ -336,9 +344,11 @@ impl<'a> Quoting<'a> {
                     self.quote("There is more, that xmide cannot show", kind);
                     self.is_cut = true;
                 }
+                // That something was printed there is said once, in `new`.
+                ToolContent::Terminal(_) => {}
                 // The tool has it in the conversation.
                 ToolContent::Content(Content::Picture(_)) => {
-                    self.quote("There is more, that is not shown here", "a picture");
+                    self.quote(NOT_HERE, "a picture");
                     self.is_cut = true;
                 }
                 // Only a name: a place or a text that is the same is still said as what it is.
@@ -460,6 +470,7 @@ mod tests {
             input: input.collect(),
             content: Default::default(),
             locations: Vec::new(),
+            printed: Vec::new(),
         }
     }
 
@@ -721,6 +732,16 @@ mod tests {
         edit.content = [ToolContent::Session("b\u{202e}".into())].into();
         let expected = ("It is about the session", quoted(&["b\u{fffd}"]));
         assert!(shown(&ask(&edit)).contains(&expected));
+        // Where a command prints says nothing of what is asked.
+        edit.content = [ToolContent::Terminal("t".into())].into();
+        assert!(!ask(&edit).is_cut && !format!("{:?}", ask(&edit)).contains("cannot show"));
+        // But it may have said there what is to be known, whatever the content names.
+        for content in [edit.content.clone(), Default::default()] {
+            let mut edit = edit.clone();
+            (edit.content, edit.printed) = (content, vec![xm_agents::Printed::default()]);
+            let expected = (NOT_HERE, quoted(&["what it printed until now"]));
+            assert!(shown(&ask(&edit)).contains(&expected) && ask(&edit).is_cut);
+        }
         // One that is called as a place does not stand for it.
         let mut named = call(ToolKind::Other, "Look", &[]);
         named.content = [ToolContent::Session("/etc/secret".into())].into();

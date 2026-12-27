@@ -1,19 +1,20 @@
 //! What came out of a tool an agent used, as the conversation shows it: the files it changes, each
-//! as the lines that differ, and what it printed. It is made in the background, and drawn by
-//! `agent_tool_parts.rs`; and where a change is in its file as that is now.
+//! as the lines that differ, and what it printed, also while it does. It is made in the background,
+//! and drawn by `agent_tool_parts.rs`; and where a change is in its file as that is now.
 //!
 //! The agent gives the text of a change before and after, which may be all of the file or a part
 //! of it: nothing says which. So no line has a number here, and where a click leads is looked for
 //! in the file. What it says is not changed, but for the characters that are not seen, which have
 //! a sign, and the escape sequences of an output, which are taken out as a terminal does.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::SharedString;
-use xm_agents::{Content, ToolContent};
+use xm_agents::{Content, Printed, ToolContent};
 use xm_diff::{WhiteSpace, compare};
 
 use crate::agent_messages::{LINK_LENGTH, words};
@@ -37,6 +38,8 @@ pub(crate) type Key = (bool, usize);
 /// What is to be made of what came out of a tool.
 pub(crate) struct Work {
     pub content: Arc<[ToolContent]>,
+    /// What its commands printed so far.
+    pub printed: Vec<Printed>,
     /// The parts that the user opened.
     pub open: HashSet<Key>,
     /// Whether it runs a command: what that printed last is shown then, and not first.
@@ -60,6 +63,10 @@ pub(crate) struct Part {
     pub is_end: bool,
     /// How many lines that are the same are left out after them.
     pub left_out: usize,
+    /// That something before them is not kept, in the words of xmide.
+    pub not_kept: Option<String>,
+    /// How the command ended, and whether that is not as it should.
+    pub ended: Option<(String, bool)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -103,19 +110,96 @@ impl Work {
                 ..Part::default()
             });
         }
+        // What the content does not name is all there is, or it has all of that in its own way, as
+        // Codex when a piece was lost: then only how the command ended is not said. A shorter text
+        // is of something else, as of Claude that the command was stopped.
+        let is_named = |id: &str| {
+            let mut all = self.content.iter();
+            all.any(|it| matches!(it, ToolContent::Terminal(it) if it == id))
+        };
+        let texts = self.content.iter().filter_map(|it| match it {
+            ToolContent::Content(Content::Text(text)) => Some(text.len()),
+            _ => None,
+        });
+        let longest = texts.max();
+        let others = self.printed.iter().filter(|it| !is_named(&it.terminal));
+        parts.extend(others.enumerate().filter_map(|(index, it)| {
+            let part = self.empty(self.content.len() + index, (false, counts[0] + 1 + index));
+            match longest.is_none_or(|longest| longest < it.text.len()) {
+                true => Self::printed(it, part),
+                false => ended(it).map(|ended| Part {
+                    ended: Some(ended),
+                    ..part
+                }),
+            }
+        }));
         parts
+    }
+
+    fn empty(&self, content: usize, key: Key) -> Part {
+        Part {
+            content,
+            key,
+            is_open: self.open.contains(&key),
+            ..Part::default()
+        }
+    }
+
+    /// The lines of what was printed, the first ones or the last. `None` if there are none.
+    fn output(text: &str, is_end: bool, part: Part) -> Option<Part> {
+        let text = text.trim_end();
+        if text.is_empty() {
+            return None;
+        }
+        let all = text.split('\n').count();
+        let is_end = is_end && !part.is_open && all > FEW;
+        let skipped = if is_end { all - FEW } else { 0 };
+        let most = if part.is_open { MOST } else { FEW };
+        let lines = text.split('\n').skip(skipped).take(most);
+        let lines = lines.map(|line| Line::new(LineKind::Same, &erased(overwritten(line)), &[]));
+        Some(Part {
+            lines: lines.collect(),
+            all,
+            is_end,
+            ..part
+        })
+    }
+
+    /// What a command printed, and how it ended. `None` if there is nothing of either.
+    fn printed(it: &Printed, part: Part) -> Option<Part> {
+        let (content, key, ended) = (part.content, part.key, ended(it));
+        let text = without_escapes(&it.text);
+        // Of very many lines the last ones too.
+        let text = text.trim_end();
+        let over = text
+            .rmatch_indices('\n')
+            .nth(MOST - 1)
+            .map(|(at, _)| at + 1);
+        let (before, text) = text.split_at(over.unwrap_or(0));
+        let over = over.map(|_| before.matches('\n').count());
+        let left_out = over.map_or(it.left_out, |over| Some(over + it.left_out.unwrap_or(0)));
+        let part = Part {
+            not_kept: left_out.map(|lines| match lines {
+                0 => "The start of the line is not kept".into(),
+                1 => "The first line is not kept".into(),
+                _ => format!("The first {lines} lines are not kept"),
+            }),
+            ..part
+        };
+        let printed = Self::output(text, true, part);
+        let only_ended = || Part {
+            content,
+            key,
+            ..Part::default()
+        };
+        let part = printed.or_else(|| ended.is_some().then(only_ended))?;
+        Some(Part { ended, ..part })
     }
 
     /// `None` for an output with nothing in it.
     fn part(&self, content: usize, key: Key, it: &ToolContent) -> Option<Part> {
-        let is_open = self.open.contains(&key);
-        let most = if is_open { MOST } else { FEW };
-        let part = Part {
-            content,
-            key,
-            is_open,
-            ..Part::default()
-        };
+        let part = self.empty(content, key);
+        let most = if part.is_open { MOST } else { FEW };
         Some(match it {
             ToolContent::Content(Content::Unsupported(kind)) => Part {
                 note: Some(format!("[{}: not shown yet]", words(kind, 40))),
@@ -130,21 +214,11 @@ impl Work {
             },
             ToolContent::Content(Content::Text(text)) => {
                 let text = without_escapes(text);
-                let text = unfenced(&text).trim_end();
-                if text.is_empty() {
-                    return None;
-                }
-                let all = text.split('\n').count();
-                let is_end = self.is_command && !is_open && all > FEW;
-                let skipped = if is_end { all - FEW } else { 0 };
-                let lines = text.split('\n').skip(skipped).take(most);
-                let lines = lines.map(|line| Line::new(LineKind::Same, overwritten(line), &[]));
-                Part {
-                    lines: lines.collect(),
-                    all,
-                    is_end,
-                    ..part
-                }
+                return Self::output(unfenced(&text), self.is_command, part);
+            }
+            ToolContent::Terminal(id) => {
+                let printed = self.printed.iter().find(|it| it.terminal == *id)?;
+                return Self::printed(printed, part);
             }
             ToolContent::Diff { path, old, new } => {
                 let (before, after) = sides(old.as_deref(), new);
@@ -332,10 +406,40 @@ impl Line {
     }
 }
 
+/// How a command ended, as far as the agent says, and whether that is not as it should.
+fn ended(printed: &Printed) -> Option<(String, bool)> {
+    let ended = printed.ended.as_ref()?;
+    let signal = ended.signal.as_ref().map(|it| words(it, 40));
+    let said = match (ended.code, signal) {
+        (Some(code), Some(signal)) => format!("Ended by {signal}, with exit code {code}"),
+        (Some(code), None) => format!("Ended with exit code {code}"),
+        (None, Some(signal)) => format!("Ended by {signal}"),
+        (None, None) => return None,
+    };
+    Some((said, ended.code != Some(0) || ended.signal.is_some()))
+}
+
 /// What a terminal shows in the end of a line that was written over, as those of a progress are.
 fn overwritten(line: &str) -> &str {
     let line = line.trim_end_matches('\r');
     line.rsplit('\r').next().unwrap_or(line)
+}
+
+/// The same with what a backspace takes out, as those of something that turns while one waits.
+fn erased(line: &str) -> Cow<'_, str> {
+    // It only goes back: nothing was written over the last ones yet.
+    let line = line.trim_end_matches('\u{8}');
+    if !line.contains('\u{8}') {
+        return line.into();
+    }
+    let left = line.chars().fold(String::new(), |mut left, it| {
+        match it {
+            '\u{8}' => drop(left.pop()),
+            it => left.push(it),
+        }
+        left
+    });
+    left.into()
 }
 
 /// `text` without the fence of Markdown around it, if there is one around all of it: agents put
@@ -515,6 +619,8 @@ fn find(
 mod tests {
     use std::time::Instant;
 
+    use xm_agents::Ended;
+
     use super::*;
 
     fn diff(old: Option<&str>, new: &str) -> ToolContent {
@@ -532,10 +638,119 @@ mod tests {
     fn parts(content: Vec<ToolContent>, open: &[Key], is_command: bool) -> Vec<Part> {
         let work = Work {
             content: content.into(),
+            printed: Vec::new(),
             open: open.iter().copied().collect(),
             is_command,
         };
         work.parts()
+    }
+
+    fn printed(terminal: &str, text: &str, ended: Option<(Option<i64>, &str)>) -> Printed {
+        Printed {
+            terminal: terminal.into(),
+            text: text.into(),
+            ended: ended.map(|(code, signal)| Ended {
+                code,
+                signal: (!signal.is_empty()).then(|| signal.into()),
+            }),
+            ..Printed::default()
+        }
+    }
+
+    /// The lines of each part, and how it ended.
+    fn told(content: Vec<ToolContent>, printed: &[Printed]) -> Vec<(Vec<String>, String)> {
+        let work = Work {
+            content: content.into(),
+            printed: printed.to_vec(),
+            open: HashSet::new(),
+            is_command: false,
+        };
+        let told = |it: &Part| {
+            let ended = it.ended.clone().unwrap_or_default();
+            let mark = if ended.1 { "!" } else { "" };
+            (drawn(it), format!("{mark}{}", ended.0))
+        };
+        work.parts().iter().map(told).collect()
+    }
+
+    #[test]
+    fn what_a_command_prints_is_where_its_terminal_is() {
+        let terminal = |id: &str| ToolContent::Terminal(id.into());
+        let line = |text: &str, ended: &str| (vec![format!(" {text}")], ended.to_owned());
+        let one = printed("a", "\u{1b}[31mone\u{1b}[0m\r\n", None);
+        let two = printed("b", "10%\r90%", Some((Some(0), "")));
+        let all = [one, two];
+        // Nothing says where.
+        let expected = [line("one", ""), line("90%", "Ended with exit code 0")];
+        assert_eq!(told(vec![], &all), expected);
+        let content = vec![text("before"), terminal("b"), terminal("c"), terminal("a")];
+        let named = [line("before", ""), expected[1].clone(), expected[0].clone()];
+        assert_eq!(told(content, &all), named);
+        // The content has another text of it: it is not there twice.
+        let ended = (vec![], "Ended with exit code 0".to_owned());
+        let whole = "one is long enough";
+        assert_eq!(told(vec![text(whole)], &all), [line(whole, ""), ended]);
+        // It says something else, and what was printed is not gone for that.
+        let expected = [line("no", ""), expected[0].clone(), expected[1].clone()];
+        assert_eq!(told(vec![text("no")], &all), expected);
+        for (code, signal, said) in [
+            (Some(3), "", "!Ended with exit code 3"),
+            (None, "SIG\u{202e}", "!Ended by SIG\u{fffd}"),
+            (Some(0), "KILL", "!Ended by KILL, with exit code 0"),
+        ] {
+            let printed = printed("a", " \n", Some((code, signal)));
+            assert_eq!(
+                told(vec![terminal("a")], &[printed]),
+                [(vec![], said.into())]
+            );
+        }
+        // The agent does not know.
+        assert_eq!(told(vec![], &[printed("a", "", Some((None, "")))]), []);
+    }
+
+    #[test]
+    fn the_end_of_what_a_command_prints_is_shown_and_what_is_not_kept_is_said() {
+        let lines: String = (0..100).map(|it| format!("{it}\n")).collect();
+        let part = |left_out, is_open: bool| {
+            let printed = vec![Printed {
+                left_out,
+                ..printed("a", &lines, None)
+            }];
+            let work = Work {
+                content: Arc::default(),
+                printed,
+                open: is_open.then_some((false, 1)).into_iter().collect(),
+                is_command: false,
+            };
+            work.parts().remove(0)
+        };
+        let closed = part(Some(7), false);
+        let (first, not_kept) = (drawn(&closed).remove(0), closed.not_kept.unwrap());
+        assert_eq!((&*first, closed.lines.len(), closed.all), (" 88", FEW, 100));
+        assert_eq!(not_kept, "The first 7 lines are not kept");
+        assert!(closed.is_end && part(None, false).not_kept.is_none());
+        let not_kept = part(Some(0), true).not_kept;
+        assert_eq!(not_kept.unwrap(), "The start of the line is not kept");
+        assert_eq!(part(None, true).lines.len(), 100);
+        // Of too many to be shown it is the end too.
+        let many: String = (0..MOST + 5).map(|it| format!("{it}\n")).collect();
+        let work = Work {
+            content: Arc::default(),
+            printed: vec![printed("a", &many, None)],
+            open: [(false, 1)].into(),
+            is_command: false,
+        };
+        let part = &work.parts()[0];
+        assert_eq!(
+            (part.lines.len(), part.all, part.lines[0].text.as_ref()),
+            (MOST, MOST, "5")
+        );
+        let not_kept = part.not_kept.as_deref();
+        assert_eq!(not_kept, Some("The first 5 lines are not kept"));
+        // Something that turns.
+        let turning = printed("a", "a |\u{8}/\u{8}-\u{8}\n\u{8}\u{8}b", None);
+        let expected = vec![" a -".to_owned(), " b".to_owned()];
+        assert_eq!(told(vec![], &[turning]), [(expected, String::new())]);
     }
 
     /// The lines of a part as they are drawn, with what differs between brackets.

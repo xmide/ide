@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::content::{Content, HELD, take, take_list, take_text};
+use crate::printed::PrintedUpdate;
 use crate::tool_call::{ToolCall, ToolCallUpdate, ToolStatus};
 
 mod session_message;
@@ -384,6 +385,7 @@ impl Conversation {
             // How it ends is still said.
             (update.title, update.name, update.input) = (None, None, None);
             (update.content, update.locations) = (None, None);
+            update.printed.retain(PrintedUpdate::is_end);
         }
         let index = match known {
             Some(index) => index,
@@ -725,7 +727,7 @@ mod tests {
                 diff("/a.rs", Some("a"), "b"),
                 diff("/b.rs", None, "new"),
                 unsupported("diff"),
-                unsupported("terminal"),
+                ToolContent::Terminal("t".into()),
                 ToolContent::Content(Content::Picture(crate::Picture {
                     data: std::sync::Arc::new("x".into()),
                     is_too_large: false,
@@ -734,6 +736,7 @@ mod tests {
             ]
             .into(),
             locations: vec![location("/a.rs", Some(3)), location("/b.rs", None)],
+            printed: Vec::new(),
         };
         assert_eq!(tool_call(&conversation, 0), &expected);
 
@@ -868,6 +871,48 @@ mod tests {
             conversation.apply(json!({"sessionUpdate": "tool_call", "toolCallId": id}));
         }
         assert!(conversation.is_full() && conversation.entries.len() < 100);
+    }
+
+    fn printed(kind: &str, terminal: &str, data: &str) -> Value {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": terminal,
+            "_meta": {kind: {"terminal_id": terminal, "data": data, "exit_code": 1}}})
+    }
+
+    #[test]
+    fn what_a_command_prints_takes_room_and_how_it_ended_is_said_without() {
+        let mut conversation = Conversation::with_room_for(10_000);
+        // Of a tool that was not announced.
+        for _ in 0..100 {
+            let whole = printed("terminal_output", "1", &"x".repeat(6000));
+            assert_eq!(conversation.apply(whole), Some(0));
+        }
+        assert!(!conversation.is_full());
+        assert_eq!(conversation.size, 3 * HELD + 3 + 6000);
+        conversation.apply(printed("terminal_output_delta", "1", &"y".repeat(6000)));
+        assert!(conversation.is_full());
+        conversation.apply(printed("terminal_exit", "1", ""));
+        let its = &tool_call(&conversation, 0).printed[0];
+        let code = its.ended.as_ref().and_then(|it| it.code);
+        assert_eq!((its.text.len(), code), (6000, Some(1)));
+        // One that is longer than there is room for takes what is kept of it.
+        let mut conversation = Conversation::with_room_for(1024 * 1024);
+        let long = "x\n".repeat(1024 * 1024);
+        conversation.apply(printed("terminal_output_delta", "1", &long));
+        assert!(!conversation.is_full() && conversation.size > 500 * 1024);
+    }
+
+    #[test]
+    fn many_commands_that_print_many_lines_take_time_in_proportion() {
+        let mut conversation = Conversation::default();
+        let ids: Vec<_> = (0..10).map(|it| it.to_string()).collect();
+        let line = format!("{}\n", "a line that is long ".repeat(5));
+        let started = Instant::now();
+        for index in 0..300_000 {
+            conversation.apply(printed("terminal_output_delta", &ids[index % 10], &line));
+        }
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert!(conversation.size < 10 * 600 * 1024 && !conversation.is_full());
     }
 
     #[test]

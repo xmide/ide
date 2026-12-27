@@ -1017,7 +1017,15 @@ impl Sessions {
         });
         // It keeps what it is about, as another may come for the same tool call.
         let call = to_ask.and_then(|entry| match session.conversation.entries()[entry].kind() {
-            EntryKind::ToolCall(call) => Some((entry, call.clone())),
+            // What it printed grows, and is in the conversation: here it is only that it did.
+            EntryKind::ToolCall(call) => {
+                let mut call = call.clone();
+                call.printed.retain(|it| !it.text.is_empty());
+                call.printed
+                    .iter_mut()
+                    .for_each(|it| it.text = String::new());
+                Some((entry, call))
+            }
             _ => None,
         });
         self.last_number += 1;

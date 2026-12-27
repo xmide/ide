@@ -25,7 +25,7 @@ use xm_text::Selection;
 use xm_theme::ThemeColors;
 
 use crate::agent_changes::{FEW, Key, Line, MOST, Part, Place, Work, place_of};
-use crate::agent_chat::tool_call;
+use crate::agent_chat::{Chat, tool_call};
 use crate::agent_messages::{Row, SMALL_SIZE};
 use crate::agents_panel::AgentsPanel;
 use crate::compared_text::{ADDED, ADDED_WORDS, LineKind, REMOVED, REMOVED_WORDS};
@@ -44,6 +44,9 @@ const PATH_LENGTH: usize = 200;
 #[derive(Default)]
 pub(crate) struct Tool {
     content: Arc<[ToolContent]>,
+    /// How much was said of what its commands print. The text is copied when parts are made of it:
+    /// it can grow a thousand times between two of these.
+    printed: u64,
     is_command: bool,
     /// The parts that the user opened.
     open: HashSet<Key>,
@@ -62,7 +65,9 @@ impl Tool {
     pub fn follow(&mut self, call: &ToolCall) {
         let is_command = call.kind == ToolKind::Execute;
         let is_same = Arc::ptr_eq(&self.content, &call.content) || self.content == call.content;
-        self.is_stale |= !is_same || is_command != self.is_command;
+        let printed = call.printed.iter().map(|it| it.revision).sum();
+        self.is_stale |= !is_same || printed != self.printed || is_command != self.is_command;
+        self.printed = printed;
         self.content = call.content.clone();
         self.is_command = is_command;
     }
@@ -143,14 +148,21 @@ impl AgentsPanel {
     /// background.
     pub(crate) fn work_out_tools(&mut self, cx: &mut Context<Self>) {
         let of = self.messages.of();
-        for (entry, tool) in self.messages.tools() {
-            if !tool.is_stale || tool.making.is_some() {
+        let all = self.messages.tools();
+        let stale = all.filter(|(_, it)| it.is_stale && it.making.is_none());
+        let stale: Vec<_> = stale.map(|(entry, _)| entry).collect();
+        for entry in stale {
+            let seen = self.chat.read(cx).chat().and_then(Chat::seen);
+            let call = seen.and_then(|it| tool_call(it, entry));
+            let printed = call.map(|it| it.printed.clone()).unwrap_or_default();
+            let Some(tool) = self.messages.tool_mut(entry) else {
                 continue;
-            }
+            };
             tool.is_stale = false;
             let is_toggled = std::mem::take(&mut tool.is_toggled);
             let work = Work {
                 content: tool.content.clone(),
+                printed,
                 open: tool.open.clone(),
                 is_command: tool.is_command,
             };
@@ -242,6 +254,7 @@ impl AgentsPanel {
             let side = if is_top { "top" } else { "end" };
             let said = match part.is_open {
                 true => "Show less".into(),
+                false if part.not_kept.is_some() => format!("Show the last {}", lines(part.all)),
                 false => format!("Show all {}", lines(part.all)),
             };
             let id = format!("agent-fold-{side}-{entry}-{content}");
@@ -285,6 +298,13 @@ impl AgentsPanel {
             .text_size(px(11.0))
             .when(!is_file, |it| it.text_color(colors.text_muted))
             .children(drawn);
+        let not_kept = part.not_kept.clone().filter(|_| is_first);
+        let ended = part.ended.clone().filter(|_| is_last);
+        let ended = ended.map(|(said, is_bad)| {
+            muted(said)
+                .debug_selector(|| format!("agent-ended-{entry}-{content}"))
+                .when(is_bad, |it| it.text_color(colors.notification_error))
+        });
         let is_end_of_box = row.1 == tool.row_count();
         let drawn = tool_box(false, is_end_of_box, &colors)
             .debug_selector(|| format!("agent-message-{entry}-{}", row.1))
@@ -295,11 +315,13 @@ impl AgentsPanel {
             .children(note.map(muted))
             .children(session)
             .children(picture)
+            .children(not_kept.map(muted))
             .children(is_at_top.then(|| fold(true)))
             .child(code)
             .children((is_last && part.left_out > 0).then(|| muted(same_lines(part.left_out))))
             .children(more)
-            .children(is_at_end.then(|| fold(false)));
+            .children(is_at_end.then(|| fold(false)))
+            .children(ended);
         Some(drawn.into_any_element())
     }
 
@@ -340,7 +362,7 @@ impl AgentsPanel {
         let named = named.and_then(|it| Some((it.line? as usize).saturating_sub(1)));
         let find = move |text: &str| match &made_of[content] {
             ToolContent::Diff { old, new, .. } => place_of(text, old.as_deref(), new, at, named),
-            ToolContent::Content(_) | ToolContent::Session(_) => (Place::Unknown(None), false),
+            _ => (Place::Unknown(None), false),
         };
         let _ = self.workspace.update(cx, |it, cx| {
             it.open_change_of_agent(path, find, window, cx);

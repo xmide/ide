@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::content::{Content, HELD, take, take_list, take_text};
+use crate::printed::{Printed, PrintedUpdate};
 
 /// How many things a tool may be given to be told apart; with more, they are one text of JSON.
 const MAX_INPUTS: usize = 100;
@@ -31,6 +32,8 @@ pub struct ToolCall {
     pub content: Arc<[ToolContent]>,
     /// The files it reads or changes.
     pub locations: Vec<ToolLocation>,
+    /// What its commands print, each in its terminal.
+    pub printed: Vec<Printed>,
 }
 
 /// One of the things a tool is given.
@@ -95,6 +98,9 @@ pub enum ToolContent {
     /// The agent's name for a session that it does something with, as waiting for a child. It is
     /// only to be shown: `Sessions::linked` says which one it is, if it is there.
     Session(String),
+    /// Where what a command prints is shown: the agent's name for a terminal, one of
+    /// [`ToolCall::printed`] if something was said of it.
+    Terminal(String),
 }
 
 /// A place in a file.
@@ -116,6 +122,8 @@ pub struct ToolCallUpdate {
     pub input: Option<Vec<ToolInput>>,
     pub content: Option<Arc<[ToolContent]>>,
     pub locations: Option<Vec<ToolLocation>>,
+    /// What its commands printed since.
+    pub printed: Vec<PrintedUpdate>,
 }
 
 impl ToolCall {
@@ -130,6 +138,7 @@ impl ToolCall {
             input: Vec::new(),
             content: Arc::default(),
             locations: Vec::new(),
+            printed: Vec::new(),
         }
     }
 
@@ -149,6 +158,8 @@ impl ToolCall {
         set(&mut self.status, update.status);
         set(&mut self.content, update.content);
         set(&mut self.locations, update.locations);
+        let printed = update.printed.into_iter();
+        printed.for_each(|it| it.apply(&mut self.printed));
     }
 
     /// How much of what it takes goes when `update` is applied.
@@ -161,7 +172,8 @@ impl ToolCall {
             .locations
             .as_ref()
             .map_or(&[][..], |_| &self.locations);
-        size([title, name.unwrap_or("")], input, content, locations)
+        let printed = update.printed.iter().map(|it| it.replaces(&self.printed));
+        size([title, name.unwrap_or("")], input, content, locations) + printed.sum::<usize>()
     }
 
     /// What a copy of it takes.
@@ -172,12 +184,14 @@ impl ToolCall {
     /// What it takes, without its id and itself.
     pub(crate) fn size(&self) -> usize {
         let words = [&*self.title, self.name.as_deref().unwrap_or_default()];
-        size(words, &self.input, &self.content, &self.locations)
+        let printed = self.printed.iter().map(Printed::size);
+        size(words, &self.input, &self.content, &self.locations) + printed.sum::<usize>()
     }
 }
 
 impl ToolCallUpdate {
-    /// Has what was said `later` too, but for what `call` says already, and how far it is.
+    /// Has what was said `later` too, but for what `call` says already, how far it is and what its
+    /// commands print.
     /// Returns whether that makes it another.
     pub(crate) fn add(&mut self, later: Self, call: &ToolCall) -> bool {
         fn set<T: PartialEq>(field: &mut Option<T>, later: Option<T>, call: Option<&T>) -> bool {
@@ -205,6 +219,8 @@ impl ToolCallUpdate {
     pub(crate) fn read(mut said: Value) -> Option<Self> {
         let content = take_list(&mut said, "content");
         let locations = take_list(&mut said, "locations");
+        let meta = said.get_mut("_meta");
+        let printed = meta.map(PrintedUpdate::read_all).unwrap_or_default();
         Some(Self {
             id: take_text(&mut said, "toolCallId")?,
             title: take_text(&mut said, "title"),
@@ -217,6 +233,7 @@ impl ToolCallUpdate {
             status: said["status"].as_str().and_then(ToolStatus::read),
             content: content.map(|it| it.into_iter().filter_map(ToolContent::read).collect()),
             locations: locations.map(|it| it.into_iter().filter_map(ToolLocation::read).collect()),
+            printed,
         })
     }
 
@@ -228,7 +245,7 @@ impl ToolCallUpdate {
             self.input.as_deref().unwrap_or_default(),
             self.content.as_deref().unwrap_or_default(),
             self.locations.as_deref().unwrap_or_default(),
-        )
+        ) + self.printed.iter().map(PrintedUpdate::size).sum::<usize>()
     }
 }
 
@@ -353,6 +370,7 @@ impl ToolContent {
                 })
             }
             "session" => take_text(&mut said, "sessionId").map(Self::Session),
+            "terminal" => take_text(&mut said, "terminalId").map(Self::Terminal),
             _ => None,
         };
         Some(read.unwrap_or(Self::Content(Content::Unsupported(kind))))
@@ -361,7 +379,7 @@ impl ToolContent {
     fn size(&self) -> usize {
         match self {
             Self::Content(content) => content.size(),
-            Self::Session(id) => HELD + id.len(),
+            Self::Session(id) | Self::Terminal(id) => HELD + id.len(),
             Self::Diff { path, old, new } => {
                 let old = old.as_ref().map_or(0, String::len);
                 HELD + path.as_os_str().len() + old + new.len()
