@@ -26,9 +26,9 @@ use crate::go_to_line::read_only_text;
 use crate::icon_button::icon_button;
 use crate::window_frame::frame_background;
 use crate::{
-    AttachToProcess, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles, HideBottomPanel,
-    Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer, RefreshTests, RenameEntry,
-    ReplaceInFiles, RunTestsWithCoverage, ShowAgents, ShowBottomPanel, StartDebugging,
+    AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow, DeleteEntry, FindInFiles,
+    HideBottomPanel, Minimise, NewFile, NewFolder, NewTerminal, RefreshExplorer, RefreshTests,
+    RenameEntry, ReplaceInFiles, RunTestsWithCoverage, ShowAgents, ShowBottomPanel, StartDebugging,
     StartDebuggingWith, StopWatchingTests, ToggleCommandPalette, ToggleExcludedFiles,
     WatchAllTests, Workspace, Zoom,
 };
@@ -197,7 +197,10 @@ impl Render for DockWindow {
                 })
             }
             PanelDock::Secondary => {
-                on::<ShowAgents>(root, &workspace, |it, w, cx| it.show_agents(w, cx))
+                let root = on::<ShowAgents>(root, &workspace, |it, w, cx| it.show_agents(w, cx));
+                on::<ChangeAgentOptions>(root, &workspace, |it, w, cx| {
+                    it.change_agent_options(w, cx);
+                })
             }
         };
         root.relative()

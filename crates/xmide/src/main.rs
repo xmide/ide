@@ -110,6 +110,7 @@ fn default_keymap() -> Keymap {
         .bind("ctrl-cmd-i", "workspace.show_agents")
         .bind_in(prompt, "enter", "workspace.send_prompt")
         .bind_in(prompt, "shift-enter", "editor.newline")
+        .bind_in(prompt, "cmd-.", "workspace.change_agent_options")
 }
 
 /// Registers every built-in action and installs the default keymap.

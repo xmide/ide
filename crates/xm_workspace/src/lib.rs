@@ -37,6 +37,7 @@ mod agent_install;
 mod agent_launch;
 mod agent_link;
 mod agent_messages;
+mod agent_options;
 mod agent_question;
 mod agent_request;
 mod agent_roles;
@@ -432,6 +433,8 @@ actions!(
         ShowAgents,
         /// Sends what is written in the Agents panel.
         SendPrompt,
+        /// What can be chosen in the chat with an agent, as its model or its mode.
+        ChangeAgentOptions,
         ToggleBottomDock,
         NewTerminal,
         ToggleCommandPalette,
@@ -585,6 +588,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.send_prompt",
         "Agents: Send the Prompt",
         SendPrompt,
+    )?;
+    registry.register(
+        "workspace.change_agent_options",
+        "Agents: Change the Model, the Mode or Another Option",
+        ChangeAgentOptions,
     )?;
     registry.register(
         "workspace.toggle_bottom_dock",

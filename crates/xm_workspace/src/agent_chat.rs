@@ -26,8 +26,9 @@ use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
     AUTH_REQUIRED, AgentEvent, AgentSpec, Asked, AuthWork, Change, Content, Elicitation,
-    ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, Permission,
-    PermissionId, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent,
+    ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, OptionId, Options,
+    Permission, PermissionId, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall,
+    ToolContent,
 };
 use xm_markdown::harmless;
 
@@ -204,6 +205,12 @@ impl Chat {
             SessionState::Working | SessionState::WaitingForUser => ChatState::Working,
             SessionState::Idle => ChatState::Ready,
         }
+    }
+
+    /// What can be chosen in the session, while there is one.
+    pub fn options(&self) -> Option<&Options> {
+        let is_going = !matches!(self.state(), ChatState::Starting | ChatState::Over);
+        self.session().filter(|_| is_going).map(Session::options)
     }
 
     /// The session, if what the agent asks in it can be answered.
@@ -731,6 +738,27 @@ impl AgentChat {
         let running = chat.running.as_mut()?;
         cx.notify();
         Some((&mut running.sessions, running.key))
+    }
+
+    /// Asks the agent of the chat with this number for another value of an option.
+    pub fn set_option(&mut self, number: u64, id: &OptionId, value: &str, cx: &mut Context<Self>) {
+        let chat = self.chat_mut(number).filter(|it| it.options().is_some());
+        if let Some(running) = chat.and_then(|it| it.running.as_mut())
+            && let Some(key) = running.key
+        {
+            running.sessions.set_option(key, id, value);
+            cx.notify();
+        }
+    }
+
+    /// The user has seen which options changed, or were refused.
+    pub fn forget_option_news(&mut self, cx: &mut Context<Self>) {
+        if let Some(running) = self.chat.as_mut().and_then(|it| it.running.as_mut())
+            && let Some(key) = running.key
+        {
+            running.sessions.forget_option_news(key);
+            cx.notify();
+        }
     }
 
     /// Tells the agent to stop what it does.

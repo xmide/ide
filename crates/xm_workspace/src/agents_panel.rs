@@ -8,8 +8,9 @@
 //! (`agents_panel/offered.rs`), and has the way to the Agents screen for the others. With one it
 //! has the conversation (`agent_messages.rs`), what went wrong if something did, the ways to sign
 //! in when the user has to (`agents_panel/account.rs`), what the agent asks (`agent_question.rs`),
-//! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. The chat
-//! itself is that of the window (`agent_chat.rs`) and goes on while the panel is not in view.
+//! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. Under it
+//! is what can be chosen in the session, as the model (`agent_options.rs`). The chat itself is that
+//! of the window (`agent_chat.rs`) and goes on while the panel is not in view.
 
 use std::time::Instant;
 
@@ -28,6 +29,7 @@ use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Chat, ChatState};
 use crate::agent_install::{install_button, install_line};
 use crate::agent_messages::Messages;
+use crate::agent_options::Selectors;
 use crate::agent_question::Question;
 use crate::agent_terminal::terminal_button;
 use crate::agent_unsaved::BeforePrompt;
@@ -67,6 +69,8 @@ pub struct AgentsPanel {
     pub(crate) question: Option<Question>,
     pub(crate) questions: usize,
     pub(crate) question_focus: FocusHandle,
+    /// What can be chosen in the session.
+    pub(crate) selectors: Selectors,
     /// When Enter came last to a question, or again since, until it is up or another key is down.
     pub(crate) enter_down: Option<Instant>,
     /// The font of code, as of this draw.
@@ -131,6 +135,7 @@ impl AgentsPanel {
             question: None,
             questions: 0,
             question_focus: cx.focus_handle(),
+            selectors: Selectors::default(),
             enter_down: None,
             code_font: SharedString::default(),
             _changed: [
@@ -607,14 +612,21 @@ impl AgentsPanel {
             .min_w_0()
             .text_color(colors.text_muted)
             .one_line(said);
+        let news = self.render_option_news(name, colors, window, cx);
+        let [first, others] = self.render_options(name, colors, window, cx);
         let last = div()
             .flex()
             .items_center()
             .gap_2()
+            .children(first)
+            // It has what those leave it: Stop says that the agent works too.
             .child(state)
             .child(button);
         let root = div().flex_none().p_3().pt_2().flex().flex_col().gap_2();
-        root.child(field).child(last)
+        root.child(field)
+            .children(news)
+            .children(others)
+            .child(last)
     }
 }
 
@@ -644,6 +656,7 @@ impl Render for AgentsPanel {
         let window_id = window.window_handle().window_id();
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
         self.follow_question(window, cx);
+        self.follow_options(window, cx);
         let content: AnyElement = match self.chat.read(cx).chat().is_some() {
             true => self.render_chat(&colors, window, cx).into_any_element(),
             false => self.render_agents(&colors, cx),
