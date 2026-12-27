@@ -157,6 +157,8 @@ impl Agents {
             args: args.to_vec(),
             env,
             cwd: folder.to_path_buf(),
+            // Until the panel draws them.
+            subagents: false,
         })
     }
 

@@ -5,8 +5,11 @@
 //! - `pieces <n> <text>`: says the text so many times.
 //! - `update <json>`: sends this `session/update`, whatever it is: tool calls, plans, messages
 //!   with an id, and what no client knows.
+//! - `in <session> <json>`: sends this one of another session, as of one that it made for a
+//!   subagent.
 //! - `ask <json>`: asks for permission for this tool call, and says the outcome. The answers to
-//!   choose from are its `options`, if it has them.
+//!   choose from are its `options`, if it has them, and it is of the session `sessionId`, if it
+//!   has that.
 //! - `also <json>`: the same, and goes on with what follows without the outcome.
 //! - `elicit <json>`: asks the user for this (`elicitation/create`), of its session unless it
 //!   says of what, and says the answer.
@@ -246,6 +249,11 @@ impl Sessions {
                     }
                 }
                 "update" => session.update(&json(rest)),
+                "in" => {
+                    let (other, update) = rest.split_once(' ').expect("a session and an update");
+                    let params = json!({"sessionId": other, "update": json(update)});
+                    notify("session/update", params);
+                }
                 "ask" => {
                     session.ask(json(rest));
                     session.waits = session.asked.last().cloned();
@@ -318,7 +326,9 @@ impl Session {
         ]);
         let its = call.get_mut("options").map(Value::take);
         let options = its.unwrap_or(usual);
-        let params = json!({"sessionId": self.id, "toolCall": call, "options": options});
+        let of = call.get_mut("sessionId").map(Value::take);
+        let of = of.unwrap_or_else(|| self.id.clone().into());
+        let params = json!({"sessionId": of, "toolCall": call, "options": options});
         send(
             &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
             "params": params}),

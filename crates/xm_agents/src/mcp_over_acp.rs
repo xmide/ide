@@ -88,7 +88,7 @@ pub(crate) fn check_size(id: &RequestId, said: &Value) -> Result<(), ResponseErr
 }
 
 /// What is left of `room` after `value`, which is not looked at any further when it is too much.
-fn room_left(value: &Value, room: usize) -> Option<usize> {
+pub(crate) fn room_left(value: &Value, room: usize) -> Option<usize> {
     // As much as a number may take, or the marks around something.
     let room = room.checked_sub(16)?;
     match value {

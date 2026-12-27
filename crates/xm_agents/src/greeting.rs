@@ -160,9 +160,10 @@ fn text(value: &Value, field: &str) -> Option<String> {
 
 /// What `initialize` is asked with. A capability is declared when xmide does something with it
 /// (decision-121): the program of the agent is run in a terminal, to sign in, the user is asked
-/// what an agent wants of them, with a page or a form, and an option can be a switch.
-pub(crate) fn params() -> Value {
-    json!({
+/// what an agent wants of them, with a page or a form, and an option can be a switch. That
+/// `subagents` are sessions of their own is said for who follows them.
+pub(crate) fn params(subagents: bool) -> Value {
+    let mut params = json!({
         "protocolVersion": PROTOCOL_VERSION,
         "clientCapabilities": {
             "auth": {"terminal": true},
@@ -174,7 +175,11 @@ pub(crate) fn params() -> Value {
             "title": "xmide",
             "version": env!("CARGO_PKG_VERSION"),
         },
-    })
+    });
+    if subagents {
+        params["clientCapabilities"]["subagents"] = json!({});
+    }
+    params
 }
 
 #[cfg(test)]

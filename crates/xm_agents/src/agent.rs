@@ -49,6 +49,11 @@ pub struct AgentSpec {
     pub env: Vec<(String, String)>,
     /// The folder the agent runs in. Its sessions each have their own.
     pub cwd: PathBuf,
+    /// Whether it is told that its subagents are followed, each as a session of its own
+    /// ([`Child`](crate::Child)). It then shows them nowhere else, and asks for them what the user
+    /// has to answer: only for who draws them. What it says that one session told another
+    /// (`session_message`) is not kept yet, and has to be before xmide says this.
+    pub subagents: bool,
 }
 
 /// Without the values of the variables: a key of the user can be one.
@@ -60,6 +65,7 @@ impl fmt::Debug for AgentSpec {
             .field("args", &self.args)
             .field("env", &names)
             .field("cwd", &self.cwd)
+            .field("subagents", &self.subagents)
             .finish()
     }
 }
@@ -162,9 +168,13 @@ impl Agent {
         let connection = inner.connection.get_or_init(|| connection);
 
         let greeted = inner.clone();
-        connection.request("initialize", greeting::params(), move |answer| {
-            greeted.greeted(answer);
-        });
+        connection.request(
+            "initialize",
+            greeting::params(spec.subagents),
+            move |answer| {
+                greeted.greeted(answer);
+            },
+        );
         Ok(Self { inner })
     }
 

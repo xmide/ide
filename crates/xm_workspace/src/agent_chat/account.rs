@@ -363,6 +363,7 @@ mod tests {
             args: vec!["acp".into(), "a  b".into(), "--login\u{202e}".into()],
             env: vec![("MY_KEY".into(), "hush".into())],
             cwd: "/work".into(),
+            subagents: false,
         };
         let added = [
             ("PATH".into(), "/tmp".into()),

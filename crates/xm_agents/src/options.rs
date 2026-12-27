@@ -99,6 +99,8 @@ pub struct Options {
     config: Vec<SessionOption>,
     modes: Option<SessionOption>,
     is_cut: bool,
+    /// How much the options take, as [`MAX_SIZE`] counts it.
+    size: usize,
     /// What was asked for and is not answered, in order.
     asked: Vec<Asked>,
     /// The mode it said last that it took, which it may tell of after that.
@@ -271,6 +273,13 @@ impl Options {
 
     pub fn get(&self, id: &OptionId) -> Option<&SessionOption> {
         self.iter().find(|it| it.id == *id)
+    }
+
+    /// How much they take, more or less, but for what was asked for and what changed.
+    pub(crate) fn size(&self) -> usize {
+        // The mode can be another since they were read.
+        let modes = self.config.iter().filter(|it| it.is_mode);
+        self.size + modes.map(|it| it.current.len()).sum::<usize>()
     }
 
     /// Whether there are more, for which there was no room.
@@ -504,6 +513,7 @@ impl Options {
         let options = listed.filter_map(|it| SessionOption::read(it, &mut room));
         self.config = options.filter(|it| ids.insert(it.id.clone())).collect();
         self.is_cut = is_long || room == 0;
+        self.size = MAX_SIZE - room;
     }
 
     /// Each option as it is now, to be compared with what comes.

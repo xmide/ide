@@ -7,8 +7,9 @@ use serde_json::Value;
 use xm_process::Exit;
 use xm_process::rpc::{RequestId, ResponseError};
 
+use crate::child::Child;
 use crate::commands::AgentCommands;
-use crate::content::take_text;
+use crate::content::{HELD, take_text};
 use crate::conversation::Conversation;
 use crate::elicitation::{Elicitation, ElicitationId};
 use crate::options::Options;
@@ -21,8 +22,12 @@ pub struct Session {
     pub(crate) folder: PathBuf,
     /// The agent's name for it, once it has made it.
     pub(crate) id: Option<String>,
+    /// What its parent says of it, if the agent made it for a subagent.
+    pub(crate) child: Option<Child>,
+    /// Whether it has more children than are kept.
+    pub(crate) leaves_out_children: bool,
     pub(crate) conversation: Conversation,
-    /// The prompt that is not answered yet.
+    /// The prompt that is not answered yet, or the work of a child, which is given it by others.
     pub(crate) turn: Option<Turn>,
     pub(crate) last_answer: Option<Result<StopReason, ResponseError>>,
     pub(crate) permissions: Vec<Permission>,
@@ -177,6 +182,18 @@ pub enum PermissionKind {
     Other,
 }
 
+impl Permission {
+    /// What it takes of the size of the conversation while it waits.
+    pub(crate) fn size(&self) -> usize {
+        let options = self
+            .options
+            .iter()
+            .map(|it| HELD + it.id.len() + it.name.len());
+        let asked = self.request.to_string().len() + options.sum::<usize>();
+        asked + self.call.whole_size() + self.since.size()
+    }
+}
+
 impl PermissionOption {
     pub(crate) fn read(mut said: Value) -> Option<Self> {
         let id = take_text(&mut said, "optionId")?;
@@ -199,6 +216,8 @@ impl Session {
         Self {
             folder: folder.to_path_buf(),
             id: None,
+            child: None,
+            leaves_out_children: false,
             conversation: Conversation::default(),
             turn: None,
             last_answer: None,
@@ -211,7 +230,13 @@ impl Session {
         }
     }
 
-    /// The folder it works in.
+    /// Whether the agent said of more children under it than are kept. Nothing is known of those:
+    /// not whether they work, and what they ask is refused.
+    pub fn leaves_out_children(&self) -> bool {
+        self.leaves_out_children
+    }
+
+    /// The folder it works in. That of a child can be another than that of its parent.
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -225,11 +250,14 @@ impl Session {
         &self.options
     }
 
-    /// What the agent does for a prompt that starts with `/`.
+    /// What the agent does for a prompt that starts with `/`. There is none in a child, which nobody
+    /// prompts.
     pub fn commands(&self) -> &AgentCommands {
         &self.commands
     }
 
+    /// How it is going, without its children. One that is a child takes no prompt, and is
+    /// [`SessionState::Idle`] also if nobody knows what it does: [`Self::activity`] says that.
     pub fn state(&self) -> SessionState {
         match &self.over {
             Some(Over::Ended) => SessionState::Ended,
@@ -254,8 +282,9 @@ impl Session {
         self.turn.as_ref().is_some_and(|turn| turn.cancelled)
     }
 
-    /// How the last prompt ended. It says nothing of the session, which takes another one after
-    /// an error too. `None` while one is worked on, and if the agent ended before it answered.
+    /// How the last prompt ended, or the last work of a child, if that is said. It says nothing of
+    /// the session, which takes another one after an error too. `None` while one is worked on, and
+    /// if the agent ended before it answered.
     pub fn last_answer(&self) -> Option<&Result<StopReason, ResponseError>> {
         self.last_answer.as_ref()
     }
@@ -325,7 +354,7 @@ impl Session {
             is_other = true;
             permission.revision += 1;
             self.conversation.release(permission.held);
-            let size = permission.call.whole_size() + permission.since.size();
+            let size = permission.size();
             let has_room = self.conversation.hold(size);
             permission.held = if has_room { size } else { 0 };
         }
@@ -360,7 +389,11 @@ impl Session {
         self.permissions.clear();
         self.elicitations.clear();
         self.served.stop();
-        self.conversation.cancel_tool_calls(true)
+        match self.child {
+            // How the work of a child ended nobody knows, and the protocol wants no guess.
+            Some(_) => Vec::new(),
+            None => self.conversation.cancel_tool_calls(true),
+        }
     }
 }
 
@@ -401,10 +434,9 @@ mod tests {
         let EntryKind::ToolCall(call) = session.conversation.entries()[0].kind() else {
             panic!("not a tool call");
         };
-        let (call, held) = (call.clone(), call.whole_size());
-        assert!(session.conversation.hold(held));
+        let call = call.clone();
         let id = PermissionId(1);
-        session.permissions.push(Permission {
+        let mut permission = Permission {
             id,
             entry: 0,
             call: call.clone(),
@@ -412,8 +444,12 @@ mod tests {
             revision: 0,
             options: Vec::new(),
             request: RequestId::from_value(json!(1)).unwrap(),
-            held,
-        });
+            held: 0,
+        };
+        permission.held = permission.size();
+        let held = permission.held;
+        assert!(session.conversation.hold(held));
+        session.permissions.push(permission);
         // Many times: what was said before makes room for what is said now, and what is asked
         // stays.
         for more in 0..10 {

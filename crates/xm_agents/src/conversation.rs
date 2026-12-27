@@ -175,6 +175,16 @@ impl Conversation {
         }
     }
 
+    /// How much is held, more or less.
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// It may hold so much from now on. One that is full stays so.
+    pub(crate) fn set_room(&mut self, max_size: usize) {
+        self.max_size = max_size;
+    }
+
     /// What comes from here on is of a new turn.
     pub(crate) fn start_turn(&mut self) {
         self.turn = self.entries.len();

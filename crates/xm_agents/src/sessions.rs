@@ -29,10 +29,13 @@
 //! [`Sessions::receive`], or after several ([`Sessions::take_tool_requests`]), and answers now or
 //! later ([`Sessions::answer_tool`]).
 //!
+//! The agent can make sessions under those that were asked for, for its subagents. They have a key
+//! and are followed, answered and stopped as the others ([`Sessions::children`]).
+//!
 //! The account of the user is of the agent and not of a session ([`Sessions::auth`]), and so is
 //! what the agent asks while it signs them in ([`Sessions::asked_outside`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -58,6 +61,8 @@ use crate::session::{
 };
 use crate::tool_call::ToolCallUpdate;
 use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
+
+mod children;
 
 /// The code of an answer to a request that makes no sense.
 const INVALID_PARAMS: i64 = -32602;
@@ -124,6 +129,13 @@ pub struct Sessions {
     ready: bool,
     exit: Option<Exit>,
     sessions: BTreeMap<SessionKey, Session>,
+    /// The sessions by the agent's names for them.
+    ids: HashMap<String, SessionKey>,
+    /// Whether the agent was told that its subagents are followed.
+    follows_children: bool,
+    /// How much the children hold, as each was last counted, and how much they may.
+    children_size: usize,
+    children_room: usize,
     /// The number of the last session, question, request for a tool, attempt to sign in or option
     /// that was asked for.
     last_number: u64,
@@ -175,6 +187,10 @@ impl Sessions {
             ready: false,
             exit: None,
             sessions: BTreeMap::new(),
+            ids: HashMap::new(),
+            follows_children: spec.subagents,
+            children_size: 0,
+            children_room: children::MAX_SIZE,
             last_number: 0,
             early: EarlyUpdates::default(),
             auth: Auth::default(),
@@ -194,15 +210,29 @@ impl Sessions {
         self.sessions.get(&key)
     }
 
-    /// The sessions that were not closed, those that are over too, in the order they were made.
+    /// The sessions that were asked for and not closed, those that are over too, in the order they
+    /// were made. Each can have [`Self::children`].
     pub fn iter(&self) -> impl Iterator<Item = (SessionKey, &Session)> {
-        self.sessions.iter().map(|(key, session)| (*key, session))
+        let sessions = self.sessions.iter().map(|(key, session)| (*key, session));
+        sessions.filter(|(_, it)| it.child.is_none())
     }
 
     /// What is to be drawn again since this was last asked, the sessions in order and the
-    /// entries of each too.
+    /// entries of each too. A session changes with those under it, as it may be busy with them.
     pub fn take_changes(&mut self) -> BTreeSet<Change> {
-        std::mem::take(&mut self.changes)
+        let changes = std::mem::take(&mut self.changes);
+        let mut all = changes.clone();
+        for change in changes {
+            if let Change::Session(key) = change {
+                let mut above = self.with_parents(key).skip(1);
+                // Those over one that is there already come with it.
+                while above
+                    .next()
+                    .is_some_and(|it| all.insert(Change::Session(it)))
+                {}
+            }
+        }
+        all
     }
 
     /// Asks the agent for a session that works in `folder`, now or as soon as it is ready. The
@@ -253,7 +283,8 @@ impl Sessions {
 
     /// Sends the agent what the user says, which becomes an entry of the conversation. Returns
     /// whether it did: only a session that the agent made and that works on no other prompt
-    /// takes one, and what it holds must be of the kinds that can be sent.
+    /// takes one, also while its children work, and no child does. What it holds must be of the
+    /// kinds that can be sent.
     #[must_use]
     pub fn prompt(&mut self, key: SessionKey, content: Vec<Content>) -> bool {
         let blocks: Option<Vec<_>> = content.iter().map(Content::write).collect();
@@ -261,7 +292,9 @@ impl Sessions {
             return false;
         };
         let session = self.sessions.get_mut(&key);
-        let Some(session) = session.filter(|it| it.over.is_none() && it.turn.is_none()) else {
+        let Some(session) =
+            session.filter(|it| it.over.is_none() && it.turn.is_none() && it.child.is_none())
+        else {
             return false;
         };
         let Some(id) = &session.id else {
@@ -285,10 +318,10 @@ impl Sessions {
     /// Asks the agent for another value of an option of a session, by its id, whatever the session
     /// does now. The option is as it was until the agent answers ([`Session::options`]). Returns
     /// whether it was asked: not for a value that it has or was asked for already, nor for one
-    /// that the agent does not give.
+    /// that the agent does not give, nor in a child, which the protocol does not allow.
     pub fn set_option(&mut self, key: SessionKey, id: &OptionId, value: &str) -> bool {
         let session = self.sessions.get_mut(&key);
-        let Some(session) = session.filter(|it| it.over.is_none()) else {
+        let Some(session) = session.filter(|it| it.over.is_none() && it.child.is_none()) else {
             return false;
         };
         let number = self.last_number + 1;
@@ -316,9 +349,14 @@ impl Sessions {
 
     /// Tells the agent to stop what it does in a session, also what goes on after a prompt was
     /// answered. What it asked is answered as cancelled, and the tool calls that were not
-    /// finished are taken for cancelled at once. A prompt ends when the agent answers it.
+    /// finished are taken for cancelled at once. A prompt ends when the agent answers it, and the
+    /// work of a child when the agent says so. Nothing is done to a child that is not stopped
+    /// alone ([`Session::can_stop`]).
+    ///
+    /// The children of the session that go on keep what they ask, as the protocol has it. That goes
+    /// when the agent says that they were stopped too ([`Self::cancel_with_children`]).
     pub fn cancel(&mut self, key: SessionKey) {
-        let Some(session) = self.sessions.get_mut(&key).filter(|it| it.over.is_none()) else {
+        let Some(session) = self.sessions.get_mut(&key).filter(|it| it.can_stop()) else {
             return;
         };
         let Some(id) = &session.id else {
@@ -329,6 +367,14 @@ impl Sessions {
         if let Some(turn) = &mut session.turn {
             turn.cancelled = true;
         }
+        self.put_down(key);
+    }
+
+    /// The work of a session is cancelled: so is what it asked, and what its tools did not finish.
+    fn put_down(&mut self, key: SessionKey) {
+        let Some(session) = self.sessions.get_mut(&key) else {
+            return;
+        };
         for permission in std::mem::take(&mut session.permissions) {
             session.conversation.release(permission.held);
             self.agent.respond(&permission.request, Ok(cancelled()));
@@ -343,9 +389,38 @@ impl Sessions {
     }
 
     /// Ends a session, whatever it is doing, and gives back what it was. The agent forgets it if
-    /// it can, and is told to stop working on it if not.
+    /// it can, and is told to stop working on it if not. Its children go with it: one is not closed
+    /// by itself.
     pub fn close(&mut self, key: SessionKey) -> Option<Session> {
+        if self.get(key)?.child.is_some() {
+            return None;
+        }
+        // Before their parent: it is the agent that ends them when it closes that, if it does.
+        for child in self.descendants(key) {
+            if !self.can_close() {
+                self.cancel(child);
+            }
+            self.remove(child);
+        }
+        let session = self.remove(key);
+        self.forget_early();
+        // Nobody can draw what is not here.
+        self.changes.retain(|change| match change {
+            Change::Session(of) | Change::Entry(of, _) => self.sessions.contains_key(of),
+            Change::Auth => true,
+        });
+        session
+    }
+
+    /// Takes a session out and ends it.
+    fn remove(&mut self, key: SessionKey) -> Option<Session> {
         let mut session = self.sessions.remove(&key)?;
+        if let Some(id) = &session.id {
+            self.ids.remove(id);
+        }
+        if let Some(child) = &session.child {
+            self.children_size -= child.counted;
+        }
         if session.over.is_none() {
             self.stop_serving(&mut session.served);
             for permission in &session.permissions {
@@ -355,29 +430,27 @@ impl Sessions {
                 let answer = ElicitationAnswer::Cancel.write();
                 self.agent.respond(&asked.request, Ok(answer));
             }
-            if let Some(id) = &session.id {
+            if let Some(id) = session.id.as_ref().filter(|_| session.child.is_none()) {
                 self.leave(id);
             }
             session.end(Over::Ended);
         }
-        self.forget_early();
-        // Nobody can draw what is not here.
-        self.changes.retain(|change| match change {
-            Change::Session(of) | Change::Entry(of, _) => *of != key,
-            Change::Auth => true,
-        });
         Some(session)
     }
 
     fn leave(&self, id: &str) {
         let params = json!({"sessionId": id});
-        let details = self.agent.details();
-        if details.is_some_and(|it| it.supports("sessionCapabilities.close")) {
+        if self.can_close() {
             // Whatever it answers, the session is not used again.
             self.agent.request("session/close", params, |_| {});
         } else {
             self.agent.notify("session/cancel", params);
         }
+    }
+
+    fn can_close(&self) -> bool {
+        let details = self.agent.details();
+        details.is_some_and(|it| it.supports("sessionCapabilities.close"))
     }
 
     /// Answers what the agent asked with one of the options it gave, by its id. Without one, or
@@ -395,7 +468,7 @@ impl Sessions {
             |id| json!({"outcome": {"outcome": "selected", "optionId": id}}),
         );
         self.agent.respond(&permission.request, Ok(outcome));
-        self.changes.insert(Change::Session(key));
+        self.changed(key, None);
     }
 
     /// Says no to what the agent asked, this time only. If it gave no such option it is answered
@@ -442,18 +515,21 @@ impl Sessions {
         answer: impl FnOnce(&Wanted) -> Value,
     ) -> bool {
         let of_session = key.and_then(|it| self.sessions.get_mut(&it)?.take_elicitation(id));
-        let (asked, change) = match (of_session, key) {
-            (Some(asked), Some(key)) => (asked, Change::Session(key)),
+        let asked = match (of_session, key) {
+            (Some(asked), Some(key)) => {
+                self.changed(key, None);
+                asked
+            }
             _ => {
                 let Some(at) = self.outside.iter().position(|(_, it)| it.id == id) else {
                     return false;
                 };
-                (self.outside.remove(at).1, Change::Auth)
+                self.changes.insert(Change::Auth);
+                self.outside.remove(at).1
             }
         };
         self.agent
             .respond(&asked.request, Ok(answer(&asked.wanted)));
-        self.changes.insert(change);
         true
     }
 
@@ -668,10 +744,17 @@ impl Sessions {
         match id {
             Ok(id) => {
                 session.id = Some(id.clone());
-                for update in self.early.take(&id) {
-                    self.changes.extend(session.apply(key, update));
+                self.ids.insert(id.clone(), key);
+                // Of this one, and of the children that are told of there.
+                let mut told_of = VecDeque::from([(key, id)]);
+                while let Some((key, id)) = told_of.pop_front() {
+                    for update in self.early.take(&id) {
+                        told_of.extend(self.heard(key, update));
+                    }
                 }
-                session.options.start(&mut said);
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.options.start(&mut said);
+                }
             }
             Err(failure) => {
                 session.over = Some(Over::Failed(failure));
@@ -736,21 +819,44 @@ impl Sessions {
         let Some((id, update)) = id.zip(take(&mut params, "update")) else {
             return;
         };
-        let session = self.key_of(&id).and_then(|key| {
-            let session = self.sessions.get_mut(&key)?;
-            Some((key, session))
-        });
-        if let Some((key, session)) = session {
-            self.changes.extend(session.apply(key, update));
-            // What was said of them since cannot be shown.
-            let asked = session.permissions.iter();
-            let lost: Vec<_> = asked.filter(|it| it.held == 0).map(|it| it.id).collect();
-            for id in lost {
-                self.answer(key, id, None);
-            }
+        if let Some(key) = self.key_of(&id) {
+            self.heard(key, update);
         } else if self.is_making_one() {
             self.early.keep(id, update);
         }
+    }
+
+    /// An update of a session. Gives back a child that it tells of and that is new, with the
+    /// agent's name for it.
+    fn heard(&mut self, key: SessionKey, update: Value) -> Option<(SessionKey, String)> {
+        if update["sessionUpdate"] == "subagent_update" {
+            return self.child_said(key, update);
+        }
+        let room = self.share_room(key);
+        let kind = update["sessionUpdate"].as_str();
+        // Nobody prompts a child, so its commands are not offered, nor kept.
+        if room.is_some() && kind == Some("available_commands_update") {
+            return None;
+        }
+        let is_option = matches!(kind, Some("config_option_update" | "current_mode_update"));
+        // Nothing else says no to more of these, which are kept beside the conversation.
+        if is_option && room.is_some_and(|room| mcp_over_acp::room_left(&update, room).is_none()) {
+            return None;
+        }
+        let session = self.sessions.get_mut(&key)?;
+        self.changes.extend(session.apply(key, update));
+        if is_option && session.child.is_some() {
+            // Nobody chooses in it.
+            session.options.forget_news();
+        }
+        // What was said of them since cannot be shown.
+        let asked = session.permissions.iter();
+        let lost: Vec<_> = asked.filter(|it| it.held == 0).map(|it| it.id).collect();
+        for id in lost {
+            self.answer(key, id, None);
+        }
+        self.share_room(key);
+        None
     }
 
     /// A permission request. The error is for the agent: it asked about nothing.
@@ -759,6 +865,7 @@ impl Sessions {
         let key = key.ok_or_else(|| wrong("unknown session"))?;
         let call = take(&mut params, "toolCall").and_then(ToolCallUpdate::read);
         let call = call.ok_or_else(|| wrong("no tool call"))?;
+        self.share_room(key);
         let Some(session) = self.sessions.get_mut(&key) else {
             return Err(wrong("unknown session"));
         };
@@ -782,21 +889,23 @@ impl Sessions {
             EntryKind::ToolCall(call) => Some((entry, call.clone())),
             _ => None,
         });
-        let call = call.filter(|(_, call)| session.conversation.hold(call.whole_size()));
-        match call {
-            Some((entry, call)) => {
-                self.last_number += 1;
-                session.permissions.push(Permission {
-                    id: PermissionId(self.last_number),
-                    entry,
-                    held: call.whole_size(),
-                    call,
-                    since: ToolCallUpdate::default(),
-                    revision: 0,
-                    options,
-                    request: request.clone(),
-                });
-            }
+        self.last_number += 1;
+        let permission = call.map(|(entry, call)| Permission {
+            id: PermissionId(self.last_number),
+            entry,
+            held: 0,
+            call,
+            since: ToolCallUpdate::default(),
+            revision: 0,
+            options,
+            request: request.clone(),
+        });
+        let permission = permission.map(|mut it| {
+            it.held = it.size();
+            it
+        });
+        match permission.filter(|it| session.conversation.hold(it.held)) {
+            Some(permission) => session.permissions.push(permission),
             None => self.agent.respond(request, Ok(cancelled())),
         }
         self.changed(key, entry);
@@ -833,6 +942,9 @@ impl Sessions {
             return None;
         }
         let key = id.and_then(|id| self.key_of(&id));
+        if let Some(key) = key {
+            self.share_room(key);
+        }
         let Some((key, session)) = key.and_then(|it| Some((it, self.sessions.get_mut(&it)?)))
         else {
             return Some(Err(wrong("unknown session")));
@@ -847,6 +959,7 @@ impl Sessions {
             return cancel;
         }
         session.elicitations.push(asked);
+        self.share_room(key);
         None
     }
 
@@ -889,21 +1002,23 @@ impl Sessions {
             Ok(envelope) => envelope,
             Err(error) => return Some(Err(error)),
         };
-        let mut sessions = self.sessions.iter_mut();
+        let mut sessions = self.sessions.iter();
         let is_its = |it: &Session| it.over.is_none() && it.served.has(&envelope.server);
-        let Some((key, session)) = sessions.find(|(_, it)| is_its(it)) else {
+        let Some(key) = sessions.find(|(_, it)| is_its(it)).map(|(key, _)| *key) else {
             return Some(Err(mcp_over_acp::unknown_server()));
         };
-        // An agent that names another session is not to be answered for this one. The sessions of
-        // subagents are to be let in here when xmide follows them.
-        if envelope.session.is_some() && envelope.session != session.id {
+        // An agent that names another session is not to be answered for this one. What a session
+        // is lent, those under it may use.
+        let of = envelope.session.as_deref().map(|it| self.key_of(it));
+        if of.is_some_and(|of| !of.is_some_and(|of| self.with_parents(of).any(|it| it == key))) {
             return Some(Err(mcp_over_acp::wrong(
                 "the server is not of that session",
             )));
         }
         self.last_number += 1;
         let request = ToolRequestId(self.last_number);
-        session.served.ask(*key, request, id, envelope)
+        let session = self.sessions.get_mut(&key)?;
+        session.served.ask(key, request, id, envelope)
     }
 
     /// Answers what waits for a tool as cancelled, and nothing is served from then on.
@@ -961,16 +1076,16 @@ impl Sessions {
     }
 
     fn changed(&mut self, key: SessionKey, entries: impl IntoIterator<Item = usize>) {
+        self.share_room(key);
         self.changes.insert(Change::Session(key));
         let entries = entries.into_iter().map(|entry| Change::Entry(key, entry));
         self.changes.extend(entries);
     }
 
-    /// The session the agent calls `id`. There are few.
+    /// The session the agent calls `id`.
     fn key_of(&self, id: &str) -> Option<SessionKey> {
-        let mut sessions = self.sessions.iter();
-        let found = sessions.find(|(_, it)| it.over.is_none() && it.id.as_deref() == Some(id));
-        found.map(|(key, _)| *key)
+        let key = *self.ids.get(id)?;
+        self.get(key).filter(|it| it.over.is_none()).map(|_| key)
     }
 
     fn is_making_one(&self) -> bool {

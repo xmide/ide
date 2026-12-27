@@ -103,7 +103,7 @@ impl Elicitation {
             Wanted::Page { url, name } => url.len() + name.len(),
             Wanted::Form(form) => form.size(),
         };
-        HELD + self.message.len() + wanted
+        HELD + self.request.to_string().len() + self.message.len() + wanted
     }
 }
 

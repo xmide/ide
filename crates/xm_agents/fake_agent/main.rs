@@ -56,6 +56,7 @@
 //! - `_tell`: sends the client the notification `method` with `params` of the parameters.
 //! - `_go_on`: once each `authenticate` that waits has signed the user in.
 //! - `_sessions`: with what each session that is open was asked for with.
+//! - `_told`: with the sessions it was told to cancel or to close, each after the word, in order.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
 //! Any other it answers as a method that is not known.
@@ -84,6 +85,8 @@ struct Agent {
     signing_in: Vec<Value>,
     asked: Option<String>,
     sessions: script::Sessions,
+    /// The sessions it was told to cancel or to close.
+    told: Vec<String>,
 }
 
 fn send(message: &Value) {
@@ -184,6 +187,11 @@ impl Agent {
 
     fn receive(&mut self, message: Value) {
         let (id, params) = (&message["id"], &message["params"]);
+        if let Some(what @ ("session/cancel" | "session/close")) = message["method"].as_str() {
+            let session = params["sessionId"].as_str().expect("a session");
+            let what = what.trim_start_matches("session/");
+            self.told.push(format!("{what} {session}"));
+        }
         match message["method"].as_str() {
             None if message["id"].as_str() == self.asked.as_deref() && !id.is_null() => {
                 self.asked = None;
@@ -261,6 +269,7 @@ impl Agent {
             Some("session/cancel") => self.sessions.cancel(params),
             Some("session/close") if !self.told("--no-close") => self.sessions.close(id, params),
             Some("_sessions") => respond(id, self.sessions.open()),
+            Some("_told") => respond(id, json!(self.told)),
             Some("_outcomes") => respond(id, self.sessions.outcomes()),
             Some("_echo") => respond(id, params.clone()),
             Some("_start") => {
@@ -385,6 +394,7 @@ fn main() {
         signing_in: Vec::new(),
         asked: None,
         sessions: script::Sessions::default(),
+        told: Vec::new(),
     };
     let json = |name| -> Value {
         let value = agent.value(name).unwrap_or("null");
