@@ -7,6 +7,7 @@ use serde_json::Value;
 use xm_process::Exit;
 use xm_process::rpc::{RequestId, ResponseError};
 
+use crate::agent::Call;
 use crate::child::Child;
 use crate::commands::AgentCommands;
 use crate::content::{HELD, take_text};
@@ -45,6 +46,18 @@ pub struct Session {
     /// What xmide lends to it.
     pub(crate) served: Served,
     pub(crate) over: Option<Over>,
+    pub(crate) title: Option<String>,
+    /// While the agent opens it again, from before. It has no [`Self::id`] until then, and so takes
+    /// nothing from the user.
+    pub(crate) loading: Option<Loading>,
+    pub(crate) lacks_history: bool,
+}
+
+/// A session of before that the agent was asked for, or will be.
+pub(crate) struct Loading {
+    pub id: String,
+    /// The request, once it is sent.
+    pub call: Option<Call>,
 }
 
 #[derive(Default)]
@@ -61,7 +74,7 @@ pub(crate) enum Over {
 /// How a session is going.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
-    /// The agent has not made it yet.
+    /// The agent has not made it yet, or not opened it again ([`Session::is_loading`]).
     Starting,
     /// It takes a prompt. The agent may still report something, as what a subagent does.
     Idle,
@@ -239,6 +252,9 @@ impl Session {
             usage: Usage::default(),
             served: Served::default(),
             over: None,
+            title: None,
+            loading: None,
+            lacks_history: false,
         }
     }
 
@@ -254,6 +270,33 @@ impl Session {
     /// again and is not counted ([`Child::was_let_go`]).
     pub fn children_let_go(&self) -> usize {
         self.children_let_go
+    }
+
+    /// The agent's name for it, also while it is opened again.
+    pub(crate) fn name(&self) -> Option<&String> {
+        let loading = self.loading.as_ref().map(|it| &it.id);
+        self.id.as_ref().or(loading)
+    }
+
+    /// What the agent calls it, for a person. It gives one a while after it was made, or never. Of a
+    /// child its parent says that ([`Child::title`]).
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Whether it is one of before and the agent is still saying what was said in it. That is no
+    /// work, and no news to the user. A message of the user in it is not [`Message::sent`]: that
+    /// they wrote it is the word of the agent.
+    ///
+    /// [`Message::sent`]: crate::Message::sent
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Whether it is one of before that was opened without its conversation: the agent knows what
+    /// was said in it, and cannot say it.
+    pub fn lacks_history(&self) -> bool {
+        self.lacks_history
     }
 
     /// The folder it works in. That of a child can be another than that of its parent.
@@ -431,7 +474,7 @@ impl Session {
     /// Nothing more comes. Returns the entries that changed.
     pub(crate) fn end(&mut self, over: Over) -> Vec<usize> {
         self.over = Some(over);
-        self.turn = None;
+        (self.turn, self.loading) = (None, None);
         self.permissions.clear();
         self.elicitations.clear();
         self.served.stop();

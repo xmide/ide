@@ -91,6 +91,10 @@ impl Sessions {
     /// The session that the agent calls `id` and says something of, or asks something in: a child
     /// that was let go is there again then, without what it wrote.
     pub(super) fn known(&mut self, id: &str) -> Option<SessionKey> {
+        if self.leaving.contains_key(id) {
+            // It is said in the one that was closed, not in the same one opened again.
+            return None;
+        }
         let key = self.key_of(id).or_else(|| self.bring_back(id))?;
         self.heard_of(key);
         Some(key)
@@ -110,7 +114,8 @@ impl Sessions {
     }
 
     /// Whether there may be one more child in the session `parent`. If there are as many as may be
-    /// one is let go: of those that the agent says have nothing to do, that have no child there,
+    /// one is let go: of those that the agent says have nothing to do, or
+    /// said nothing of but when it opened the session again, that have no child there,
     /// ask nothing and are not read by the user, the one it was silent of for longest.
     pub(super) fn make_room(&mut self, parent: SessionKey) -> bool {
         let Some(root) = self.with_parents(parent).last() else {
@@ -131,7 +136,8 @@ impl Sessions {
         let served = self.get(root).map(|it| &it.served);
         let can = |key: &SessionKey| {
             let kind = self.get(*key).map(|it| it.activity().kind);
-            kind == Some(ActivityKind::Idle)
+            let is_history = child(key).is_some_and(|it| it.is_history);
+            (kind == Some(ActivityKind::Idle) || is_history)
                 && needed.binary_search(key).is_err()
                 && !served.is_some_and(|it| it.is_waited_for_by(*key))
         };
@@ -148,7 +154,7 @@ impl Sessions {
     fn let_go_of(&mut self, root: SessionKey, key: SessionKey) -> Option<()> {
         let session = self.remove(key)?;
         let (id, child) = session.id.zip(session.child)?;
-        let parent = self.get(child.parent)?.id.clone()?;
+        let parent = self.get(child.parent)?.name()?.clone();
         self.let_go.put(
             id,
             Gone {

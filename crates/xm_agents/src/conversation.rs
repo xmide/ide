@@ -139,6 +139,8 @@ pub struct Conversation {
     plan: Option<usize>,
     /// Where the last turn starts.
     turn: usize,
+    /// Whether it is said again from before. Then each message of the user starts a turn.
+    replays: bool,
     /// The last message sent, while the agent may be saying it back.
     said_back: Option<SaidBack>,
     made_ids: u64,
@@ -158,6 +160,7 @@ impl Default for Conversation {
             tool_calls: HashMap::new(),
             plan: None,
             turn: 0,
+            replays: false,
             said_back: None,
             made_ids: 0,
             size: 0,
@@ -199,6 +202,18 @@ impl Conversation {
     /// What comes from here on is of a new turn.
     pub(crate) fn start_turn(&mut self) {
         self.turn = self.entries.len();
+    }
+
+    /// What comes from here on was said before.
+    pub(crate) fn start_replay(&mut self) {
+        self.replays = true;
+    }
+
+    /// All of that has come. No tool of that time is still at work: gives back those that the agent
+    /// did not say had finished, which are cancelled now.
+    pub(crate) fn end_replay(&mut self) -> Vec<usize> {
+        self.replays = false;
+        self.cancel_tool_calls(true)
     }
 
     /// The user says something to the agent. Returns the index of the entry.
@@ -279,6 +294,9 @@ impl Conversation {
             return None;
         }
         self.size += size;
+        if self.replays && kind == MessageKind::User {
+            self.start_turn();
+        }
         let id = match key {
             Some(key) => {
                 let id = MessageId::Given(key.1.clone());

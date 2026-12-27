@@ -48,7 +48,7 @@ impl Sessions {
     /// Which way a message in the conversation of a session goes. It can be known later than the
     /// message. A session that sent one is not always the parent, and nothing here says so.
     pub fn way_of(&self, key: SessionKey, message: &SessionMessage) -> Way {
-        let Some(its) = self.get(key).and_then(|it| it.id.as_deref()) else {
+        let Some(its) = self.get(key).and_then(Session::name) else {
             return Way::Unknown;
         };
         let linked = |id: &str| self.linked(key, id);
@@ -110,7 +110,8 @@ impl Sessions {
     /// brought it can go on after its answer. Not what it still says of what was stopped.
     pub(super) fn goes_on_by_itself(&self, key: SessionKey) -> bool {
         let is_news = |it: &Session| {
-            let is_done = it.child.is_none() && it.turn.is_none() && it.last_answer.is_some();
+            // Also without a prompt before, in one of before that is open again.
+            let is_done = it.child.is_none() && it.turn.is_none() && !it.is_loading();
             is_done && !it.is_stopped && !it.goes_on
         };
         self.get(key).is_some_and(is_news) && self.children(key).next().is_some()
@@ -124,8 +125,9 @@ impl Sessions {
     /// the agent had not said yet. What those ask is refused all the same, now and until the
     /// session is given work again: a prompt, or of a child what the agent gives it.
     pub fn cancel_with_children(&mut self, key: SessionKey) {
-        let session = self.sessions.get_mut(&key).filter(|it| it.can_stop());
-        let Some(session) = session else {
+        let is_open = !self.is_loading(key);
+        let session = self.sessions.get_mut(&key);
+        let Some(session) = session.filter(|it| is_open && it.can_stop()) else {
             return;
         };
         session.is_stopped = true;
@@ -156,10 +158,19 @@ impl Sessions {
             None if self.let_go.has(&id) => self.bring_back(&id)?,
             None => self.adopt(parent, &id)?,
         };
+        let is_replaying = self.is_replaying(parent);
         let child = self.sessions.get_mut(&key)?;
         // One of another session, or no child: nothing said here is of it.
         if child.child()?.parent != parent {
             return None;
+        }
+        if is_replaying {
+            // How it was then. The agent says again how it is, once the session is open.
+            let said = update.as_object_mut();
+            let removed = said.map(|it| (it.remove("capabilities"), it.remove("state")));
+            if matches!(removed, Some((_, Some(_)))) {
+                child.conversation.start_turn();
+            }
         }
         let was_cancelled = child.hear_of_itself(&mut update);
         self.heard_of(key);
@@ -185,9 +196,11 @@ impl Sessions {
     /// The agent has just said something of a child, or in it.
     pub(super) fn heard_of(&mut self, key: SessionKey) {
         self.last_number += 1;
+        let is_history = self.is_replaying(key);
         let child = self.sessions.get_mut(&key).and_then(|it| it.child.as_mut());
         if let Some(child) = child {
             child.heard_at = self.last_number;
+            child.is_history = is_history;
         }
     }
 

@@ -46,15 +46,16 @@ pub struct PastAbilities {
 pub struct PastSession {
     pub(crate) id: String,
     pub(crate) folder: PathBuf,
-    title: Option<String>,
-    updated: Option<Timestamp>,
+    pub(crate) title: Option<String>,
+    pub(crate) updated: Option<Timestamp>,
 }
 
 /// What is done about one, or went wrong.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PastWork {
     Deleting,
-    /// It was not deleted, or nobody knows: the agent ended before it answered.
+    Renaming,
+    /// It was not deleted or renamed, or nobody knows: the agent ended before it answered.
     Failed(Failure),
 }
 
@@ -150,10 +151,16 @@ impl PastSessions {
         self.works.get(&past.id)
     }
 
+    /// Whether the agent was asked to change one and has not answered.
+    pub(crate) fn is_changing(&self, id: &str) -> bool {
+        let work = self.works.get(id);
+        work.is_some_and(|it| !matches!(it, PastWork::Failed(_)))
+    }
+
     /// Starts again, for a folder.
     pub(crate) fn start(&mut self, folder: &Path) {
         let mut works = std::mem::take(&mut self.works);
-        works.retain(|_, it| *it == PastWork::Deleting);
+        works.retain(|_, it| !matches!(it, PastWork::Failed(_)));
         *self = Self {
             folder: Some(folder.to_owned()),
             works,
@@ -209,6 +216,11 @@ impl PastSessions {
         true
     }
 
+    /// The one that the agent calls so, if it was found.
+    pub(crate) fn find(&mut self, id: &str) -> Option<&mut PastSession> {
+        self.found.iter_mut().find(|it| it.id == id)
+    }
+
     /// One was deleted. An answer that is on its way can still have it.
     pub(crate) fn remove(&mut self, id: String) {
         self.found.retain(|it| it.id != id);
@@ -250,12 +262,12 @@ impl Page {
 }
 
 /// A title as the agent gave it to the session `id`. Some give that for want of another.
-fn title(said: String, id: &str) -> Option<String> {
+pub(crate) fn title(said: String, id: &str) -> Option<String> {
     let said = cut(said, LONGEST_TITLE);
     Some(said).filter(|it| !it.trim().is_empty() && it.trim() != id)
 }
 
-fn time(said: &str) -> Option<Timestamp> {
+pub(crate) fn time(said: &str) -> Option<Timestamp> {
     said.parse().ok()
 }
 

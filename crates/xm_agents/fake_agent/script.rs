@@ -25,7 +25,7 @@
 //! - `stubborn`: from here on, being cancelled only ends a `hold`: the lines that follow are done.
 //! - `stop <reason>`: answers the prompt with this reason and does nothing more.
 //! - `fail <message>`: answers the prompt with an error, in which `\n` is a line break, and does
-//!   nothing more.
+//!   nothing more. One that was being opened again is not open then.
 //! - `settle`: does what it was asked with `session/set_config_option` or `session/set_mode` and
 //!   held, with `--set=hold`.
 //! - `print <n>`: prints a line of so many letters on its standard error.
@@ -34,7 +34,8 @@
 //! - `delete <name>`, `rename <name> <name>`: does that to a file of it.
 //! - `exit`: the agent ends, with code 3.
 //!
-//! After the last line the prompt is answered, if it was not.
+//! After the last line the prompt is answered, if it was not. One of before does such a script while
+//! it is opened again, and what is answered then is the request for that.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -71,6 +72,8 @@ struct Session {
     links: Vec<Value>,
     /// The id of the prompt that was not answered.
     prompt: Option<Value>,
+    /// Whether that is the request to open it again, which its script is for then.
+    is_opening: bool,
     /// The ids of what it asked the client, and the one whose answer it waits for.
     asked: Vec<String>,
     waits: Option<String>,
@@ -86,22 +89,7 @@ impl Sessions {
     /// that nobody asked for.
     pub fn create(&mut self, id: &Value, params: Value, early: bool, same_id: bool) {
         let number = if same_id { 1 } else { self.made.len() + 1 };
-        let session = Session {
-            id: format!("fake-{number}"),
-            folder: params["cwd"].clone(),
-            params,
-            options: self.offered.clone(),
-            is_open: true,
-            lines: VecDeque::new(),
-            links: Vec::new(),
-            prompt: None,
-            asked: Vec::new(),
-            waits: None,
-            count: 0,
-            holds: false,
-            stubborn: false,
-            cancelled: false,
-        };
+        let session = Session::new(format!("fake-{number}"), params, self.offered.clone());
         if early {
             session.say("agent_message_chunk", "early");
             let update = json!({"sessionUpdate": "agent_message_chunk",
@@ -146,6 +134,36 @@ impl Sessions {
         respond(id, answer);
     }
 
+    /// Opens one of before, and does its script before it says so.
+    pub fn open_kept(&mut self, id: &Value, params: &Value) {
+        let kept = self
+            .kept
+            .iter()
+            .find(|it| it["sessionId"] == params["sessionId"]);
+        let Some(kept) = kept.cloned() else {
+            return refuse(id, -32002, "Resource not found");
+        };
+        if let Some(at) = self.find(params) {
+            // The client did not close it, as it cannot.
+            self.made[at].is_open = false;
+        }
+        let name = kept["sessionId"].as_str().expect("a name").to_owned();
+        let mut session = Session::new(name, params.clone(), self.offered.clone());
+        let script = kept["script"].as_str().unwrap_or_default();
+        session.lines = script.lines().map(str::to_string).collect();
+        (session.prompt, session.is_opening) = (Some(id.clone()), true);
+        self.made.push(session);
+        self.run(self.made.len() - 1);
+    }
+
+    /// Nobody waits any more for one to be opened with this request. Which one, if it is one.
+    pub fn give_up(&mut self, id: &Value) -> Option<String> {
+        let is_it = |it: &&Session| it.is_opening && it.prompt.as_ref() == Some(id);
+        let name = self.made.iter().find(is_it)?.id.clone();
+        self.cancel(&json!({"sessionId": name}));
+        Some(name)
+    }
+
     pub fn delete(&mut self, id: &Value, params: &Value) {
         let count = self.kept.len();
         self.kept
@@ -153,6 +171,20 @@ impl Sessions {
         match self.kept.len() < count {
             true => respond(id, json!({})),
             false => refuse(id, -32002, "Resource not found"),
+        }
+    }
+
+    /// Its titles have no spaces around them, and one that is empty is refused.
+    pub fn rename(&mut self, id: &Value, params: &Value) {
+        let title = params["title"].as_str().expect("a title").trim();
+        let mut kept = self.kept.iter_mut();
+        match kept.find(|it| it["sessionId"] == params["sessionId"]) {
+            Some(_) if title.is_empty() => refuse(id, -32602, "it needs a name"),
+            Some(kept) => {
+                kept["title"] = title.into();
+                respond(id, json!({"title": title}));
+            }
+            None => refuse(id, -32002, "Resource not found"),
         }
     }
 
@@ -262,7 +294,9 @@ impl Sessions {
         session.asked.retain(|id| !is_it(id));
         session.waits.take_if(|id| is_it(id));
         let answer = answer.get("result").unwrap_or(&answer["error"]);
-        session.say("agent_message_chunk", &answer.to_string());
+        if session.is_open {
+            session.say("agent_message_chunk", &answer.to_string());
+        }
         self.outcomes.push(answer.clone());
         self.run(at);
         true
@@ -335,6 +369,7 @@ impl Sessions {
                     session.lines.clear();
                 }
                 "fail" => {
+                    session.is_open &= !session.is_opening;
                     if let Some(prompt) = session.prompt.take() {
                         refuse(&prompt, -32603, &rest.replace("\\n", "\n"));
                     }
@@ -350,6 +385,26 @@ impl Sessions {
 }
 
 impl Session {
+    fn new(id: String, params: Value, options: Value) -> Self {
+        Self {
+            id,
+            folder: params["cwd"].clone(),
+            params,
+            options,
+            is_open: true,
+            lines: VecDeque::new(),
+            links: Vec::new(),
+            prompt: None,
+            is_opening: false,
+            asked: Vec::new(),
+            waits: None,
+            count: 0,
+            holds: false,
+            stubborn: false,
+            cancelled: false,
+        }
+    }
+
     fn update(&self, update: &Value) {
         notify(
             "session/update",
@@ -426,8 +481,19 @@ impl Session {
         } else {
             "end_turn"
         });
-        if let Some(prompt) = self.prompt.take() {
-            respond(&prompt, json!({"stopReason": reason}));
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        match std::mem::take(&mut self.is_opening) {
+            true if self.cancelled => {
+                self.is_open = false;
+                refuse(&prompt, -32800, "Request cancelled");
+            }
+            true => respond(
+                &prompt,
+                self.options.as_object().cloned().unwrap_or_default().into(),
+            ),
+            false => respond(&prompt, json!({"stopReason": reason})),
         }
     }
 }

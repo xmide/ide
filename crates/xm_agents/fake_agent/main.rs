@@ -38,8 +38,9 @@
 //!   it does, and only says so. `fallback`: it tells that it took the first value, and says that it
 //!   did what it was asked. `hold`: it does nothing until a script says `settle`.
 //! - `--then=<json>`: after that it has these in place of its options with the same ids.
-//! - `--kept=<json>`: keeps these sessions from before, each as `session/list` says it. It deletes
-//!   them, but with `--keeps`.
+//! - `--kept=<json>`: keeps these sessions from before, each as `session/list` says it, with the
+//!   script that it does when it is opened again as its `script`. It loads them, and with `--resume`
+//!   does not, and only resumes them. It deletes and renames them, but with `--keeps`.
 //! - `--no-past`: says that it can only list them.
 //! - `--page=<n>`: lists so many of them at a time.
 //! - `--list=<how>`: how it does that. `refuse`: not. `wrong`: it answers with no list. `hold`: it
@@ -63,7 +64,8 @@
 //! - `_tell`: sends the client the notification `method` with `params` of the parameters.
 //! - `_go_on`: once each `authenticate` that waits has signed the user in.
 //! - `_sessions`: with what each session that is open was asked for with.
-//! - `_told`: with the sessions it was told to cancel or to close, each after the word, in order.
+//! - `_told`: with the sessions it was told to cancel, to close, to load, to resume or not to open
+//!   any more (`give up`), each after the word, in order.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
 //! Any other it answers as a method that is not known.
@@ -92,7 +94,7 @@ struct Agent {
     signing_in: Vec<Value>,
     asked: Option<String>,
     sessions: script::Sessions,
-    /// The sessions it was told to cancel or to close.
+    /// The sessions it was told to cancel, to close or to open, or not to.
     told: Vec<String>,
 }
 
@@ -194,7 +196,10 @@ impl Agent {
 
     fn receive(&mut self, message: Value) {
         let (id, params) = (&message["id"], &message["params"]);
-        if let Some(what @ ("session/cancel" | "session/close")) = message["method"].as_str() {
+        if let Some(
+            what @ ("session/cancel" | "session/close" | "session/load" | "session/resume"),
+        ) = message["method"].as_str()
+        {
             let session = params["sessionId"].as_str().expect("a session");
             let what = what.trim_start_matches("session/");
             self.told.push(format!("{what} {session}"));
@@ -216,6 +221,8 @@ impl Agent {
                     self.waiting.remove(at);
                     refuse(cancelled, -32800, "Request cancelled");
                 }
+                let given_up = self.sessions.give_up(cancelled);
+                self.told.extend(given_up.map(|it| format!("give up {it}")));
                 if self.value("--authenticate=") != Some("deaf") {
                     for id in self.signing_in.extract_if(.., |id| id == cancelled) {
                         refuse(&id, -32800, "Request cancelled");
@@ -281,8 +288,13 @@ impl Agent {
                     .map(|it| it.parse().expect("a number"));
                 self.sessions.list(id, params, &how, size.unwrap_or(100));
             }
-            Some("session/delete") if self.told("--keeps") => refuse(id, -32603, "it is kept"),
+            Some("session/load") if !self.told("--resume") => self.sessions.open_kept(id, params),
+            Some("session/resume") if self.told("--resume") => self.sessions.open_kept(id, params),
+            Some("session/delete" | "session/set_title") if self.told("--keeps") => {
+                refuse(id, -32603, "it is kept");
+            }
             Some("session/delete") => self.sessions.delete(id, params),
+            Some("session/set_title") => self.sessions.rename(id, params),
             Some("session/cancel") => self.sessions.cancel(params),
             Some("session/close") if !self.told("--no-close") => self.sessions.close(id, params),
             Some("_sessions") => respond(id, self.sessions.open()),
@@ -349,11 +361,17 @@ impl Agent {
         }
         let mut can = json!({"list": {}, "close": {}});
         if self.value("--kept=").is_some() && !self.told("--no-past") {
-            can["delete"] = json!({});
+            for name in ["delete", "title"] {
+                can[name] = json!({});
+            }
+        }
+        if self.told("--resume") {
+            can["resume"] = json!({});
         }
         if self.told("--no-close") {
             can["close"] = Value::Null;
         }
+        let loads = !self.told("--resume") && !self.told("--no-past");
         let mcp = json!({"http": true, "acp": self.told("--tools")});
         let mut auth = json!({});
         if self.value("--account=").is_some() && !self.told("--no-logout") {
@@ -365,7 +383,7 @@ impl Agent {
         let version = self.value("--version=").unwrap_or("1");
         let answer = json!({
             "protocolVersion": version.parse::<u64>().expect("a number"),
-            "agentCapabilities": {"loadSession": !self.told("--no-past"), "mcpCapabilities": mcp,
+            "agentCapabilities": {"loadSession": loads, "mcpCapabilities": mcp,
                 "sessionCapabilities": can, "auth": auth},
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "0.1"},
             "authMethods": [

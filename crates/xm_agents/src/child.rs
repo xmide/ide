@@ -37,6 +37,8 @@ pub struct Child {
     pub(crate) counted: usize,
     /// When the agent said something of it or in it last, as a number that is higher each time.
     pub(crate) heard_at: u64,
+    /// Whether that was only while its session was opened again. It is then of before.
+    pub(crate) is_history: bool,
     was_let_go: bool,
 }
 
@@ -89,6 +91,7 @@ impl Child {
             folder: None,
             counted: 0,
             heard_at: 0,
+            is_history: false,
             was_let_go: false,
         }
     }
@@ -127,6 +130,12 @@ impl Child {
             was_let_go: true,
             ..self
         }
+    }
+
+    /// Whether all that the agent said of it is of before: its session was opened again, and nobody
+    /// knows whether it is still there. Nothing says that it works.
+    pub fn is_history(&self) -> bool {
+        self.is_history
     }
 
     /// How much its texts hold, in bytes.
@@ -202,7 +211,9 @@ impl Session {
     /// Whether it can be told to stop by itself (`Sessions::cancel`). Of a child the agent says so,
     /// and can take it back.
     pub fn can_stop(&self) -> bool {
-        self.over.is_none() && self.child.as_ref().is_none_or(|it| it.can_stop)
+        self.over.is_none()
+            && self.loading.is_none()
+            && self.child.as_ref().is_none_or(|it| it.can_stop)
     }
 
     /// How it is going. Of a session with children it is only its own: `Sessions::is_busy` looks

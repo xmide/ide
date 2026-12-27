@@ -98,7 +98,7 @@ fn what_an_agent_can_do_with_the_sessions_it_keeps_is_known_before() {
         load: true,
         resume: false,
         delete: true,
-        rename: false,
+        rename: true,
     };
     let owner = start("can", json!([]), &[]);
     assert_eq!(owner.sessions.past_abilities(), Some(all));
@@ -107,7 +107,7 @@ fn what_an_agent_can_do_with_the_sessions_it_keeps_is_known_before() {
     let mut owner = listed("can", json!([kept("a", "A")]), &["--no-past"]);
     let past = owner.past(0);
     let abilities = owner.sessions.past_abilities().unwrap();
-    assert!(!abilities.delete && !abilities.load);
+    assert!(!abilities.delete && !abilities.load && !abilities.rename);
     assert!(!owner.sessions.delete_past(&past));
     assert_eq!(owner.work(&past), None);
 }
