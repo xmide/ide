@@ -290,6 +290,15 @@ impl AgentsPanel {
         })
     }
 
+    /// What is asked was out of view until now: nothing that comes in the next half second is for
+    /// it.
+    pub(crate) fn ask_anew(&mut self, cx: &App) {
+        if let Some(question) = &mut self.question {
+            question.since = cx.background_executor().now();
+            (question.is_pressed, question.chosen) = (false, None);
+        }
+    }
+
     /// Whether the question that is drawn can be answered now: it has been there for long enough,
     /// and it is still what the agent asks.
     pub(crate) fn can_answer(&self, cx: &App) -> bool {
@@ -875,7 +884,13 @@ impl Workspace {
             .items_center()
             .gap_1()
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.show_agents(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                // Also when a subagent is read there.
+                let show = |it: &mut AgentsPanel, window: &mut Window, cx: &mut Context<_>| {
+                    window.focus(&it.focus_handle(cx));
+                };
+                this.in_agents_panel(show, window, cx);
+            }))
             .child(icon(Icon::TriangleAlert, px(13.0), color))
             .child(format!("{name} waits for your answer"));
         Some(status)

@@ -3,7 +3,14 @@
 //! One line over the conversation says how many there are, how many need the user and how many run.
 //! It opens the list of them, each under the one that started it, with how it goes in a word.
 //!
+//! One that is chosen there is read in the place of the chat, with
+//! its name over it and whose it is. The box of the prompt is not there then, as nobody writes to a
+//! subagent, nor is what the agent asks in the chat: a line says that it waits. Escape and the
+//! button go to the chat, from whichever subagent, to where that was read.
+//!
 //! The names are the agent's, and in the font of code. Those that read the same have a number.
+
+use std::fmt::Display;
 
 use gpui::{
     AnyElement, App, Context, Corner, Div, FocusHandle, Focusable, KeyDownEvent, Pixels, Render,
@@ -18,7 +25,9 @@ use super::AgentsPanel;
 use crate::Workspace;
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{Chat, Name, Subagent};
-use crate::agent_messages::SMALL_SIZE;
+use crate::agent_messages::{Messages, Of, SMALL_SIZE};
+use crate::agents::shown_name;
+use crate::icon_button::row_button;
 
 const ROW_HEIGHT: Pixels = px(24.0);
 const LIST_WIDTH: Pixels = px(320.0);
@@ -31,6 +40,8 @@ const MOST_INDENTS: usize = 5;
 #[derive(Default)]
 pub(super) struct Children {
     pub(super) list: Option<List>,
+    /// The messages of the chat as they were read, while a subagent is.
+    pub(super) aside: Option<Messages>,
 }
 
 /// The list, while it is open.
@@ -105,22 +116,116 @@ impl AgentsPanel {
         chat.is_some_and(Chat::has_subagents_at_work)
     }
 
-    /// Closes the list when there is nothing to list any more, as in another chat.
+    /// The messages of this conversation, if it is read or was before the subagent that is.
+    pub(crate) fn messages_of(&mut self, of: Of) -> Option<&mut Messages> {
+        let mut all = std::iter::once(&mut self.messages).chain(&mut self.children.aside);
+        all.find(|it| it.of() == of)
+    }
+
+    /// Closes the list when there is nothing to list any more, as in another chat, and has the
+    /// messages of the conversation that is seen.
     pub(super) fn follow_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut is_lost = false;
         if self.rows(cx).is_empty()
             && let Some(list) = self.children.list.take()
-            && list.focus.contains_focused(window, cx)
         {
-            // The keys that come next are for what is not there any more.
+            is_lost = list.focus.contains_focused(window, cx);
+        }
+        let (chat, read) = (self.chat.read(cx).chat(), self.messages.of());
+        let of = chat.map(|it| (it.number, it.open_subagent().map(|it| it.key)));
+        if of.is_none_or(|it| it.0 != read.0) {
+            self.children.aside = None;
+            is_lost |= of.is_none() && self.messages.focus().contains_focused(window, cx);
+        } else if let Some(of) = of.filter(|it| *it != read) {
+            is_lost |= self.messages.focus().contains_focused(window, cx);
+            let aside = self.children.aside.take_if(|it| it.of() == of);
+            let next = aside.unwrap_or_else(|| Messages::new_of(of, cx));
+            let before = std::mem::replace(&mut self.messages, next);
+            if read.1.is_none() {
+                self.children.aside = Some(before);
+            }
+            // However the chat came in view again.
+            if of.1.is_none() {
+                self.ask_anew(cx);
+            }
+        }
+        // The keys that come next are for what is not there any more. Nor is the prompt while a
+        // subagent is read, or a question, whoever gives them the keyboard.
+        let unseen = [self.prompt.focus_handle(cx), self.question_focus.clone()];
+        let is_unseen = |it: &FocusHandle| it.contains_focused(window, cx);
+        if of.is_some_and(|it| it.1.is_some()) && (is_lost || unseen.iter().any(is_unseen)) {
+            window.focus(self.messages.focus());
+        } else if is_lost {
             window.focus(&self.focus_handle);
         }
     }
 
-    /// Opens the list, at the first that needs the user.
+    /// Opens a subagent, or the chat if that is not there.
+    pub(super) fn go_to_session(
+        &mut self,
+        key: SessionKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.children.list = None;
+        self.chat
+            .update(cx, |it, cx| it.open_subagent(Some(key), cx));
+        let chat = self.chat.read(cx).chat();
+        if chat.is_none_or(|it| it.open_subagent().is_none()) {
+            // And one that is not there is not opened when it comes later.
+            return self.back_to_chat(window, cx);
+        }
+        self.follow_subagents(window, cx);
+        window.focus(self.messages.focus());
+    }
+
+    /// To where it was read. The keyboard is not given to a question: the key that comes next was
+    /// for the subagent.
+    fn back_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.update(cx, |it, cx| it.open_subagent(None, cx));
+        self.follow_subagents(window, cx);
+        window.focus(&self.prompt.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Before something is done that is of the chat, and would not be seen.
+    pub(crate) fn leave_subagent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_reading() {
+            self.back_to_chat(window, cx);
+        }
+    }
+
+    pub(super) fn is_reading(&self) -> bool {
+        self.messages.of().1.is_some()
+    }
+
+    /// Reads all texts again, also those that are not in view now.
+    pub(super) fn read_again(&mut self) {
+        let all = std::iter::once(&mut self.messages).chain(&mut self.children.aside);
+        all.for_each(Messages::read_again);
+    }
+
+    /// The keys that nothing in the panel took, while a subagent is read.
+    pub(super) fn reading_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One that is held closed the list.
+        if self.is_reading() && event.keystroke.key == "escape" && !event.is_held {
+            self.back_to_chat(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Opens the list, at the one that is read or else the first that needs the user.
     pub(crate) fn open_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let needs_user = |it: &Subagent| it.kind == ActivityKind::Waiting;
-        let at = rows.iter().position(needs_user).unwrap_or(0);
+        let open = self.messages.of().1;
+        let at = rows.iter().position(|it| Some(it.key) == open);
+        let at = at.or_else(|| rows.iter().position(needs_user)).unwrap_or(0);
         let Some(chosen) = rows.get(at).map(|it| it.key) else {
             return;
         };
@@ -189,6 +294,14 @@ impl AgentsPanel {
                 }
                 return cx.stop_propagation();
             }
+            "enter" => {
+                // Not the one that is held since it opened the list.
+                if let Some(at) = at.filter(|_| !event.is_held) {
+                    let key = rows[at].key;
+                    self.go_to_session(key, window, cx);
+                }
+                return cx.stop_propagation();
+            }
             _ => return,
         };
         list.chosen = rows.get(to).map(|it| it.key);
@@ -199,7 +312,10 @@ impl AgentsPanel {
 
     /// A name in one line, as much of it as there is room for, and its number.
     fn render_name(&self, name: Name, colors: &ThemeColors) -> Div {
-        let text = div().min_w_0().one_line(name.text);
+        self.with_number(div().min_w_0().one_line(name.text.clone()), name, colors)
+    }
+
+    fn with_number(&self, text: Div, name: Name, colors: &ThemeColors) -> Div {
         let text = text.when(name.is_its, |it| it.font_family(self.code_font.clone()));
         let nth = name.nth.map(|nth| {
             let nth = div().flex_none().child(format!("#{nth}"));
@@ -208,7 +324,7 @@ impl AgentsPanel {
         div().min_w_0().flex().gap_1().child(text).children(nth)
     }
 
-    fn render_state(at: usize, it: &Subagent, colors: &ThemeColors) -> Div {
+    fn render_state(at: impl Display, it: &Subagent, colors: &ThemeColors) -> Div {
         let (word, sign) = it.state;
         let color = color_of(it, colors);
         let line = div().flex_none().flex().items_center().gap_1();
@@ -218,7 +334,31 @@ impl AgentsPanel {
             .child(word)
     }
 
-    /// The line that says how many there are.
+    /// What is over the one that is read: the way back, all of its name, how it goes and whose it
+    /// is.
+    fn render_read(&self, colors: &ThemeColors, cx: &Context<Self>) -> Option<Div> {
+        let chat = self.chat.read(cx).chat()?;
+        let (it, name) = (chat.open_subagent()?, chat.whole_name()?);
+        let text = div().min_w_0().child(name.text.clone());
+        let name = self.with_number(text, name, colors).flex_1();
+        let back = "Back to the Chat".to_owned();
+        let back = row_button("agent-back".into(), back, Icon::ArrowLeft, cx);
+        let back = back.on_click(cx.listener(|this, _, window, cx| this.back_to_chat(window, cx)));
+        let line = div().flex().gap_1().child(back).child(name);
+        let state = Self::render_state("read", it, colors);
+        let whose = div()
+            .flex()
+            .gap_1()
+            .pl(px(24.0))
+            .text_size(px(11.0))
+            .text_color(colors.text_muted)
+            .child(div().flex_none().child("Subagent of"))
+            .child(self.render_name(chat.name_of(it.parent), colors));
+        let root = div().debug_selector(|| "agent-read".into()).px_2().pb_1();
+        Some(root.child(line.child(state)).child(whose))
+    }
+
+    /// The line that says how many there are, and what is over the one that is read.
     pub(super) fn render_subagents(
         &self,
         colors: &ThemeColors,
@@ -273,12 +413,9 @@ impl AgentsPanel {
             let start = div().absolute().bottom_0().left_2();
             start.child(deferred(place.child(list)).with_priority(1))
         });
-        let root = div()
-            .relative()
-            .flex_none()
-            .border_b_1()
-            .border_color(colors.border);
-        Some(root.child(line).children(list))
+        let line = div().relative().child(line).children(list);
+        let root = div().flex_none().border_b_1().border_color(colors.border);
+        Some(root.child(line).children(self.render_read(colors, cx)))
     }
 
     fn render_subagent_list(
@@ -338,7 +475,6 @@ impl AgentsPanel {
                 .id(SharedString::from(format!("{key:?}")))
                 .debug_selector(|| format!("agent-subagent-{at}"))
                 .w_full()
-                .cursor_default()
                 .h(ROW_HEIGHT)
                 .gap_2()
                 .pl(px(10.0) + INDENT * it.depth.min(MOST_INDENTS) as f32)
@@ -353,9 +489,56 @@ impl AgentsPanel {
                     };
                     cx.new(|_| whole).into()
                 })
+                // It is of this one, wherever the row is when the button goes up.
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to_session(key, window, cx);
+                }))
                 .into_any_element()
         });
         rows.collect()
+    }
+
+    /// What is in the place of the prompt while a subagent is read.
+    pub(super) fn render_reading(
+        &self,
+        agent: &SharedString,
+        colors: &ThemeColors,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let chat = self.chat.read(cx).chat()?;
+        chat.open_subagent()?;
+        let problem = chat.subagent_problem().map(|it| {
+            let said = it.said.map(|it| {
+                let said = div().font_family(self.code_font.clone()).child(it);
+                said.text_color(colors.text_muted)
+            });
+            let problem = div().debug_selector(|| "agent-read-problem".into());
+            let problem = problem.text_color(colors.notification_error);
+            problem.child(it.text).children(said)
+        });
+        let asks = (chat.waiting() > 0).then(|| {
+            let color = colors.notification_warning;
+            div()
+                .id("agent-chat-asks")
+                .debug_selector(|| "agent-chat-asks".into())
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_color(color)
+                .cursor_pointer()
+                .hover(|it| it.underline())
+                .child(icon(Icon::TriangleAlert, px(12.0), color))
+                // In a narrow panel it goes on under it.
+                .child({
+                    let text = div().flex_1().min_w_0();
+                    text.child(format!("{} asks you in the chat", shown_name(agent)))
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.back_to_chat(window, cx)))
+        });
+        let note = div().text_color(colors.text_muted);
+        let note = note.child("You can only read this. Escape goes back to the chat.");
+        let root = div().flex_none().px_3().py_2().flex().flex_col().gap_1();
+        Some(root.children(problem).children(asks).child(note))
     }
 }
 
@@ -364,6 +547,12 @@ impl Workspace {
     pub(crate) fn has_subagents(&self, cx: &App) -> bool {
         let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
         chat.is_some_and(|it| !it.subagents().is_empty())
+    }
+
+    /// Whether a subagent is read in the place of the chat.
+    pub(crate) fn is_subagent_read(&self, cx: &App) -> bool {
+        let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
+        chat.is_some_and(|it| it.open_subagent().is_some())
     }
 
     /// Shows the Agents panel, with the list of the subagents of the chat open.

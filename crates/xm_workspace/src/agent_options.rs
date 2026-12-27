@@ -968,7 +968,7 @@ impl Workspace {
         );
     }
 
-    /// Shows the Agents panel, where it is, and does something there.
+    /// Shows the Agents panel, where it is, with the chat, and does something there.
     pub(crate) fn in_agents_panel(
         &mut self,
         act: fn(&mut AgentsPanel, &mut Window, &mut Context<AgentsPanel>),
@@ -991,6 +991,7 @@ impl Workspace {
                 if is_out && !it.focus_handle.contains_focused(window, cx) {
                     window.focus(&it.focus_handle(cx));
                 }
+                it.leave_subagent(window, cx);
                 act(it, window, cx);
             });
         }

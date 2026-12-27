@@ -193,7 +193,8 @@ impl Workspace {
 
     /// Shows the Agents panel, with the use of the chat in a line, or without that if it is there.
     pub fn show_agent_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_seen = self.is_secondary_dock_shown()
+        let is_seen = !self.is_subagent_read(cx)
+            && self.is_secondary_dock_shown()
             && self.active_secondary_panel() == Some(&AgentsPanel::ID.into());
         self.in_agents_panel(
             match is_seen {

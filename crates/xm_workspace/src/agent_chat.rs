@@ -142,8 +142,7 @@ pub(crate) struct Chat {
     login: Login,
     /// How many times the agent has signed the user in.
     pub sign_ins: usize,
-    /// Each after the one that started it.
-    subagents: Vec<Subagent>,
+    subagents: children::Subagents,
 }
 
 /// What the user answered to a request.
@@ -153,6 +152,14 @@ pub(crate) struct Answer {
     pub name: SharedString,
     /// What it was the answer to ([`about`]).
     about: (u64, Option<u64>),
+}
+
+/// The tool call that an entry of a session is.
+pub(crate) fn tool_call(session: &Session, entry: usize) -> Option<&ToolCall> {
+    match session.conversation().entries().get(entry)?.kind() {
+        EntryKind::ToolCall(call) => Some(call),
+        _ => None,
+    }
 }
 
 /// What a tool call says that it is about: its title, its kind and what the tool is given; and
@@ -376,10 +383,7 @@ impl Chat {
 
     /// The tool call that an entry is.
     pub fn tool_call(&self, entry: usize) -> Option<&ToolCall> {
-        match self.session()?.conversation().entries().get(entry)?.kind() {
-            EntryKind::ToolCall(call) => Some(call),
-            _ => None,
-        }
+        tool_call(self.session()?, entry)
     }
 
     /// What the entry of a tool call is about now.
@@ -486,7 +490,7 @@ impl AgentChat {
             failed_before: 0,
             login: Login::None,
             sign_ins: 0,
-            subagents: Vec::new(),
+            subagents: children::Subagents::default(),
         });
         cx.spawn(async move |this, cx| {
             let trust = asked.recv().await.unwrap_or(AgentTrust::NotAsked);

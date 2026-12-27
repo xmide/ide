@@ -168,7 +168,7 @@ impl AgentsPanel {
                     }
                 }),
                 cx.observe_global::<CodeHighlighter>(|this, cx| {
-                    this.messages.read_again();
+                    this.read_again();
                     cx.notify();
                 }),
                 keys,
@@ -193,12 +193,16 @@ impl AgentsPanel {
         let content = std::iter::once(Content::Text(text.clone())).chain(links);
         let content = content.collect();
         let sending = self.chat.update(cx, |chat, cx| chat.send(content, cx));
+        let of = self.messages.of();
         cx.spawn(async move |this, cx| {
             if !sending.await {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                this.messages.go_to_end();
+                // A subagent may be read by now.
+                if let Some(messages) = this.messages_of(of) {
+                    messages.go_to_end();
+                }
                 this.prompt.update(cx, |prompt, cx| {
                     // What was typed meanwhile is of the next one.
                     if prompt.buffer().text() == text {
@@ -416,9 +420,9 @@ impl AgentsPanel {
     ) -> Div {
         let chat = self.chat.clone();
         chat.update(cx, |chat, cx| {
-            if let Some((chat, session)) = chat.chat().and_then(|it| Some((it, it.session()?))) {
-                self.messages
-                    .follow(chat.number, session.conversation(), cx);
+            if let Some((chat, session)) = chat.chat().and_then(|it| Some((it, it.seen()?))) {
+                let of = (chat.number, chat.open_subagent().map(|it| it.key));
+                self.messages.follow(of, session.conversation(), cx);
             }
         });
         self.work_out_tools(cx);
@@ -476,23 +480,29 @@ impl AgentsPanel {
             .child(div().flex_1().min_w_0().one_line(name.clone()))
             .children(self.render_account_button(cx))
             .children(terminal)
-            .child(
+            // Over a subagent it would seem to close only that.
+            .children((!self.is_reading()).then(|| {
                 row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.chat.update(cx, AgentChat::leave);
                         window.focus(&this.focus_handle);
                     }),
-                ),
-            );
-        div()
+                )
+            }));
+        let root = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(header)
             .children(self.render_subagents(colors, window, cx))
-            .child(messages)
-            .children(self.render_problem(colors, cx))
+            .child(messages);
+        // Nothing there that seems to be for the subagent, or to be asked by it.
+        if let Some(reading) = self.render_reading(&name, colors, cx) {
+            let account = self.render_account(colors, cx);
+            return root.children(account).child(reading);
+        }
+        root.children(self.render_problem(colors, cx))
             .children(self.render_account(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
@@ -717,6 +727,7 @@ impl Render for AgentsPanel {
         };
         div()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::reading_key))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 if event.keystroke.key == "enter" {
                     this.enter_down = None;

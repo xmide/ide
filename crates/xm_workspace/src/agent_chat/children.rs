@@ -1,16 +1,16 @@
 //! The subagents of a chat: the sessions that its agent made under that of the chat, as the panel
-//! lists them.
+//! lists them, and the one whose conversation is seen in the place of the chat's, to be read.
 //!
 //! What they are called and what is said of them are words of the agent's. How each goes is what
 //! the agent said last, or what follows from what is known here, and the row says which.
 
 use std::collections::{BTreeSet, HashMap};
 
-use gpui::SharedString;
+use gpui::{Context, SharedString};
 use xm_agents::{ActivityKind, Change, Session, SessionKey, Sessions, StopReason};
 use xm_icons::Icon;
 
-use super::Chat;
+use super::{AgentChat, Chat, ChatState, Problem};
 #[cfg(test)]
 use super::{Content, EntryKind};
 use crate::agent_messages::words;
@@ -18,10 +18,23 @@ use crate::agent_messages::words;
 /// How much is shown of a name, and of what is said of a subagent, in letters.
 const NAME_LENGTH: usize = 80;
 const DESCRIPTION_LENGTH: usize = 300;
+/// And of the name of the one that is read.
+const WHOLE_LENGTH: usize = 200;
+
+/// The subagents of a chat.
+#[derive(Default)]
+pub(crate) struct Subagents {
+    /// Each after the one that started it.
+    rows: Vec<Subagent>,
+    /// The one whose conversation is seen.
+    open: Option<SessionKey>,
+}
 
 /// A subagent as it is listed.
 pub(crate) struct Subagent {
     pub key: SessionKey,
+    /// The session that started it.
+    pub parent: SessionKey,
     /// How many of them are over it.
     pub depth: usize,
     /// In the words of the agent, on one line. Empty if there is nothing to read in them.
@@ -43,6 +56,16 @@ pub(crate) struct Name {
     pub is_its: bool,
     /// Which it is of those that read the same.
     pub nth: Option<usize>,
+}
+
+/// What is said here of a tool call beside what the agent said of it.
+#[derive(Default)]
+pub(crate) struct ToolNow {
+    pub is_asked: bool,
+    /// What is unfinished will stay so.
+    pub is_given_up: bool,
+    /// What the user answered.
+    pub answer: Option<SharedString>,
 }
 
 impl Subagent {
@@ -71,6 +94,7 @@ impl Subagent {
         };
         Some(Self {
             key,
+            parent: child.parent(),
             depth,
             text: its(child.title(), NAME_LENGTH).unwrap_or_default(),
             nth: None,
@@ -131,19 +155,98 @@ fn rows_under(sessions: &Sessions, root: SessionKey) -> Vec<Subagent> {
 impl Chat {
     /// All of its subagents, each after the one that started it.
     pub fn subagents(&self) -> &[Subagent] {
-        &self.subagents
+        &self.subagents.rows
+    }
+
+    /// The one whose conversation is seen in the place of the chat's, while it is there.
+    pub fn open_subagent(&self) -> Option<&Subagent> {
+        let key = self.subagents.open?;
+        self.subagents.rows.iter().find(|it| it.key == key)
+    }
+
+    /// The session whose conversation is seen.
+    pub fn seen(&self) -> Option<&Session> {
+        match self.open_subagent() {
+            Some(it) => self.running.as_ref()?.sessions.get(it.key),
+            None => self.session(),
+        }
+    }
+
+    /// The name of the one that is read, more of it than fits in a row.
+    pub fn whole_name(&self) -> Option<Name> {
+        let mut name = self.open_subagent()?.name();
+        let title = self.seen().and_then(|it| it.child()?.title());
+        if let Some(title) = title.filter(|_| name.is_its) {
+            name.text = words(title, WHOLE_LENGTH).into();
+        }
+        Some(name)
+    }
+
+    /// Whether the agent goes on in what is seen.
+    pub fn is_seen_going(&self) -> bool {
+        match self.open_subagent() {
+            Some(it) => it.kind == ActivityKind::Running,
+            None => self.state() == ChatState::Working,
+        }
+    }
+
+    pub fn seen_tool(&self, entry: usize) -> ToolNow {
+        let Some(open) = self.open_subagent() else {
+            return ToolNow {
+                is_asked: self.asked().iter().any(|it| it.entry == entry),
+                is_given_up: self.is_given_up(entry),
+                answer: self.answers.get(&entry).map(|it| it.name.clone()),
+            };
+        };
+        let asked = self.seen().map_or(&[][..], Session::permissions);
+        let last = self.seen().and_then(Session::last_answer);
+        let is_cut_off = matches!(last, Some(Err(_) | Ok(StopReason::Cancelled)));
+        ToolNow {
+            is_asked: asked.iter().any(|it| it.entry == entry),
+            // Nobody said that it was cancelled.
+            is_given_up: open.kind == ActivityKind::Ended || is_cut_off && !open.is_at_work(),
+            answer: None,
+        }
+    }
+
+    /// What a session of the chat is called.
+    pub fn name_of(&self, key: SessionKey) -> Name {
+        let mut rows = self.subagents.rows.iter();
+        let row = rows.find(|it| it.key == key);
+        let of_chat = || Name {
+            text: "the chat".into(),
+            is_its: false,
+            nth: None,
+        };
+        row.map_or_else(of_chat, Subagent::name)
+    }
+
+    /// What there is to know of the one that is read.
+    pub fn subagent_problem(&self) -> Option<Problem> {
+        let session = self.open_subagent().and_then(|_| self.seen())?;
+        if self.state() == ChatState::Over {
+            let text = format!("{} is over. The chat says why.", self.name);
+            return Some(text.into());
+        }
+        if session.conversation().is_full() {
+            let full =
+                "This subagent is full: what comes is not kept, and what it asks is refused.";
+            return Some(full.to_owned().into());
+        }
+        let error = session.last_answer()?.as_ref().err()?;
+        Some(Problem::said("It failed.".into(), &error.to_string()))
     }
 
     /// Whether one works or waits, also when the prompt was answered.
     pub fn has_subagents_at_work(&self) -> bool {
-        self.subagents.iter().any(Subagent::is_at_work)
+        self.subagents.rows.iter().any(Subagent::is_at_work)
     }
 
     /// How many letters they have written.
     #[cfg(test)]
     pub fn length_of_subagents(&self) -> usize {
         let sessions = &self.running.as_ref().unwrap().sessions;
-        let keys = self.subagents.iter().map(|it| it.key);
+        let keys = self.subagents.rows.iter().map(|it| it.key);
         let entries = keys.flat_map(|it| sessions.get(it).unwrap().conversation().entries());
         let texts = entries.flat_map(|it| match it.kind() {
             EntryKind::Message(message) => &message.content[..],
@@ -162,7 +265,7 @@ impl Chat {
     }
 
     /// Takes in that these are others. Whether something that is seen is: nothing is drawn again for
-    /// each letter that a subagent writes.
+    /// each letter that is written in a conversation that is not.
     pub(super) fn take_changes(&mut self, changes: &BTreeSet<Change>) -> bool {
         let own = self.running.as_ref().and_then(|it| it.key);
         for change in changes {
@@ -175,9 +278,43 @@ impl Chat {
         if let (Some(running), Some(own)) = (&self.running, own)
             && changes.iter().any(|it| matches!(it, Change::Session(_)))
         {
-            self.subagents = rows_under(&running.sessions, own);
+            self.subagents.rows = rows_under(&running.sessions, own);
         }
-        let is_seen = |it: &Change| !matches!(it, Change::Entry(key, _) if Some(*key) != own);
+        let seen = self.open_subagent().map(|it| it.key).or(own);
+        let is_seen = |it: &Change| !matches!(it, Change::Entry(key, _) if Some(*key) != seen);
         changes.iter().any(is_seen)
+    }
+}
+
+impl AgentChat {
+    /// Has the conversation of a subagent seen in the place of the chat's, or without one that of
+    /// the chat again.
+    pub fn open_subagent(&mut self, key: Option<SessionKey>, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat {
+            chat.subagents.open = key;
+            cx.notify();
+        }
+    }
+
+    /// As when an entry of the chat's own session, or of the first subagent, is another.
+    #[cfg(test)]
+    pub fn hear_entry(&mut self, is_own: bool, cx: &mut Context<Self>) {
+        let chat = self.chat.as_mut().unwrap();
+        let own = chat.running.as_ref().and_then(|it| it.key).unwrap();
+        let key = if is_own {
+            own
+        } else {
+            chat.subagents.rows[0].key
+        };
+        if chat.take_changes(&BTreeSet::from([Change::Entry(key, 0)])) {
+            cx.notify();
+        }
+    }
+
+    /// As when they are not kept any more.
+    #[cfg(test)]
+    pub fn let_go_of_subagents(&mut self, cx: &mut Context<Self>) {
+        self.chat.as_mut().unwrap().subagents.rows.clear();
+        cx.notify();
     }
 }

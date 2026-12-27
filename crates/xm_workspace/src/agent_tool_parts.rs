@@ -25,7 +25,7 @@ use xm_text::Selection;
 use xm_theme::ThemeColors;
 
 use crate::agent_changes::{FEW, Key, Line, MOST, Part, Place, Work, place_of};
-use crate::agent_chat::Chat;
+use crate::agent_chat::tool_call;
 use crate::agent_messages::{Row, SMALL_SIZE};
 use crate::agents_panel::AgentsPanel;
 use crate::compared_text::{ADDED, ADDED_WORDS, LineKind, REMOVED, REMOVED_WORDS};
@@ -54,7 +54,7 @@ pub(crate) struct Tool {
     made_of: Arc<[ToolContent]>,
     /// The parts are not of what there is now.
     is_stale: bool,
-    making: Option<Task<()>>,
+    pub making: Option<Task<()>>,
 }
 
 impl Tool {
@@ -133,6 +133,7 @@ impl AgentsPanel {
     /// Makes the parts of the tools that are not of what came out of them last, in the
     /// background.
     pub(crate) fn work_out_tools(&mut self, cx: &mut Context<Self>) {
+        let of = self.messages.of();
         for (entry, tool) in self.messages.tools() {
             if !tool.is_stale || tool.making.is_some() {
                 continue;
@@ -149,22 +150,26 @@ impl AgentsPanel {
             tool.making = Some(cx.spawn(async move |this, cx| {
                 let parts = cx.background_spawn(async move { work.parts() }).await;
                 let _ = this.update(cx, |this, cx| {
+                    let Some(messages) = this.messages_of(of) else {
+                        return;
+                    };
                     if is_toggled {
-                        this.messages.stay();
+                        messages.stay();
                     }
-                    if let Some(tool) = this.messages.tool_mut(entry) {
+                    if let Some(tool) = messages.tool_mut(entry) {
                         (tool.parts, tool.made_of) = (parts, made_of);
                     }
-                    this.messages.measure_entry(entry);
+                    messages.measure_entry(entry);
                     #[cfg(test)]
                     {
-                        this.messages.made += 1;
+                        messages.made += 1;
                     }
                     cx.notify();
                 });
                 cx.background_executor().timer(PAUSE).await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(tool) = this.messages.tool_mut(entry) {
+                    let messages = this.messages_of(of);
+                    if let Some(tool) = messages.and_then(|it| it.tool_mut(entry)) {
                         tool.making = None;
                         if tool.is_stale {
                             cx.notify();
@@ -300,7 +305,7 @@ impl AgentsPanel {
                 .count()
         };
         let chat = self.chat.read(cx).chat();
-        let call = chat.and_then(|it| it.tool_call(entry));
+        let call = chat.and_then(|it| tool_call(it.seen()?, entry));
         let locations = call.iter().flat_map(|it| &it.locations);
         let locations: Vec<_> = locations.filter(|it| is_it(&it.path)).collect();
         // Which is of which change is known only if there is one for each.
@@ -318,10 +323,13 @@ impl AgentsPanel {
         });
     }
 
-    /// The folder the agent works in.
-    fn folder(&self, cx: &gpui::App) -> PathBuf {
+    /// The folder that the agent, or the subagent that is read, works in.
+    pub(crate) fn folder(&self, cx: &gpui::App) -> PathBuf {
         let chat = self.chat.read(cx).chat();
-        chat.map(|it: &Chat| it.folder.clone()).unwrap_or_default()
+        match chat.and_then(|it| it.seen().filter(|_| it.open_subagent().is_some())) {
+            Some(subagent) => subagent.folder().to_owned(),
+            None => chat.map(|it| it.folder.clone()).unwrap_or_default(),
+        }
     }
 }
 

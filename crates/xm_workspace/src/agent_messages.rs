@@ -23,11 +23,13 @@ use gpui::{
     ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, SharedString,
     Window, div, prelude::*, px,
 };
-use xm_agents::{Content, Conversation, EntryKind, Message, MessageKind, ToolCall, ToolStatus};
+use xm_agents::{
+    Content, Conversation, EntryKind, Message, MessageKind, SessionKey, ToolCall, ToolStatus,
+};
 use xm_icons::{Icon, icon};
 use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
 
-use crate::agent_chat::{Chat, ChatState};
+use crate::agent_chat::Chat;
 use crate::agent_text::{Part, cut};
 use crate::agent_tool_parts::{Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
@@ -50,11 +52,15 @@ const MOST_BLOCKS: usize = 2000;
 pub(crate) enum Voice {
     /// The user, who sent it from here.
     You,
-    /// The agent, which says that the user wrote it: it can say so of anything.
+    /// The agent, which says that the user wrote it: it can say so of anything. In a subagent
+    /// nobody did.
     ToldOfYou,
     Agent,
     Thought,
 }
+
+/// The conversation that some rows are of: that of this chat, or of a subagent of it.
+pub(crate) type Of = (u64, Option<SessionKey>);
 
 /// A row: an entry of the conversation, and which of its pieces.
 pub(crate) type Row = (usize, usize);
@@ -81,8 +87,7 @@ struct Known {
 }
 
 pub(crate) struct Messages {
-    /// The chat they are of.
-    chat: u64,
+    of: Of,
     entries: Vec<Known>,
     /// All of them, in order.
     rows: Vec<Row>,
@@ -123,6 +128,14 @@ pub(crate) fn voice_of(message: &Message) -> Voice {
         MessageKind::User => Voice::ToldOfYou,
         MessageKind::Agent => Voice::Agent,
         MessageKind::Thought => Voice::Thought,
+    }
+}
+
+/// What is over a message that the agent says is of the user and that was not sent from here.
+pub(crate) fn who_wrote(of: Of) -> &'static str {
+    match of.1 {
+        None => "The agent says you wrote:",
+        Some(_) => "The agent says it was told:",
     }
 }
 
@@ -179,7 +192,7 @@ impl Known {
 impl Messages {
     pub fn new(cx: &App) -> Self {
         Self {
-            chat: 0,
+            of: (0, None),
             entries: Vec::new(),
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Bottom, MEASURED_BEYOND),
@@ -197,13 +210,24 @@ impl Messages {
         }
     }
 
-    /// Has the rows of `conversation` as it is now: that of the chat with this number.
-    pub fn follow(&mut self, chat: u64, conversation: &Conversation, cx: &mut App) {
-        if self.chat != chat {
+    /// Those of this conversation, before any is followed.
+    pub fn new_of(of: Of, cx: &App) -> Self {
+        Self {
+            of,
+            ..Self::new(cx)
+        }
+    }
+
+    pub fn of(&self) -> Of {
+        self.of
+    }
+
+    /// Has the rows of `conversation` as it is now, which is that of `of`.
+    pub fn follow(&mut self, of: Of, conversation: &Conversation, cx: &mut App) {
+        if self.of != of {
             *self = Self {
-                chat,
                 focus: self.focus.clone(),
-                ..Self::new(cx)
+                ..Self::new_of(of, cx)
             };
         }
         // The end came in view, as when a thought was closed: it stays so.
@@ -548,7 +572,7 @@ impl AgentsPanel {
     pub(crate) fn copy_messages(&mut self, cx: &mut Context<Self>) {
         let chat = self.chat.clone();
         chat.update(cx, |chat, cx| {
-            let session = chat.chat().and_then(Chat::session);
+            let session = chat.chat().and_then(Chat::seen);
             let conversation = session.map(|it| it.conversation());
             if let Some(text) = conversation.and_then(|it| self.messages.copied(it, cx)) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -592,13 +616,13 @@ impl AgentsPanel {
         let drawn = row.and_then(|row| {
             chat.update(cx, |chat, cx| {
                 let chat = chat.chat()?;
-                let conversation = chat.session()?.conversation();
+                let conversation = chat.seen()?.conversation();
                 let is_last = row.0 + 1 == conversation.entries().len();
                 Some(match conversation.entries().get(row.0)?.kind() {
                     EntryKind::Message(message) => {
                         let voice = voice_of(message);
                         let text = self.messages.text(row, conversation, cx);
-                        let is_going = is_last && chat.state() == ChatState::Working;
+                        let is_going = is_last && chat.is_seen_going();
                         Drawn::Message(voice, text, is_going)
                     }
                     EntryKind::ToolCall(_) if row.1 > 0 => Drawn::ToolPart,
@@ -607,16 +631,16 @@ impl AgentsPanel {
                             "" => "A tool",
                             title => title,
                         };
-                        let is_asked = chat.asked().iter().any(|it| it.entry == row.0);
+                        let now = chat.seen_tool(row.0);
                         Drawn::Tool {
                             title: words(title, TITLE_LENGTH),
-                            state: match is_asked {
+                            state: match now.is_asked {
                                 true => ("Waiting for you", Icon::TriangleAlert),
-                                false => state_of(call, chat.is_given_up(row.0)),
+                                false => state_of(call, now.is_given_up),
                             },
                             is_failed: call.status == ToolStatus::Failed,
-                            is_asked,
-                            answer: chat.answers.get(&row.0).map(|it| it.name.clone()),
+                            is_asked: now.is_asked,
+                            answer: now.answer,
                         }
                     }
                     EntryKind::SessionMessage(_) | EntryKind::Plan(_) => return None,
@@ -641,7 +665,7 @@ impl AgentsPanel {
                         .debug_selector(|| format!("agent-told-{}", row.0))
                         .text_size(SMALL_SIZE)
                         .text_color(xm_theme::colors(cx).text_muted)
-                        .child("The agent says you wrote:")
+                        .child(who_wrote(self.messages.of))
                 });
                 let text = div().debug_selector(|| name).child(text);
                 outer.children(said).child(text)

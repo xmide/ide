@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::ShowSubagents;
 
+mod reading;
+
 const LINE: &str = "agent-subagents";
 const LIST: &str = "agent-subagent-list";
 
@@ -59,6 +61,25 @@ impl Room<'_> {
         };
         let read = |it: &Chat| it.subagents().iter().map(line).collect();
         self.chat(read).unwrap()
+    }
+
+    /// The key comes again, as it is held.
+    fn hold(&mut self, key: &str) {
+        self.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: true,
+        });
+    }
+
+    fn until_drawn(&mut self, name: &'static str) {
+        for _ in 0..500 {
+            if self.is_drawn(name) {
+                return;
+            }
+            self.cx.executor().advance_clock(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no {name}");
     }
 
     fn line(&mut self) -> String {
