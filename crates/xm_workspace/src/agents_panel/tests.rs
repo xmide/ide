@@ -247,12 +247,17 @@ impl Room<'_> {
     }
 }
 
+/// Whether a process still runs. One that was killed and that nobody has waited for yet does not,
+/// though the system knows it: `kill -0` finds it until the thread of its program looks again.
 fn is_there(process: u32) -> bool {
-    let kill = std::process::Command::new("kill")
-        .args(["-0", &process.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status();
-    kill.unwrap().success()
+    let asked = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &process.to_string()])
+        .output()
+        .unwrap();
+    // Nothing is said of one that is gone. That it could not be asked is not that.
+    assert!(asked.stderr.is_empty(), "{asked:?}");
+    let state = String::from_utf8(asked.stdout).unwrap();
+    !matches!(state.trim().chars().next(), None | Some('Z'))
 }
 
 #[gpui::test]
