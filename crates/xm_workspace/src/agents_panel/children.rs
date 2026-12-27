@@ -10,6 +10,7 @@
 //!
 //! The names are the agent's, and in the font of code. Those that read the same have a number.
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use gpui::{
@@ -156,17 +157,43 @@ pub(crate) fn in_words(chat: &Chat) -> [Option<String>; 3] {
         1 => "1 subagent".into(),
         count => format!("{count} subagents"),
     };
-    let waiting = match count(ActivityKind::Waiting) {
-        0 => None,
-        1 => Some("1 needs you".into()),
-        count => Some(format!("{count} need you")),
-    };
+    let waiting = need_you(count(ActivityKind::Waiting));
     let running = Some(count(ActivityKind::Running)).filter(|it| *it > 0);
     [
         (!rows.is_empty()).then_some(all),
         waiting,
         running.map(|it| format!("{it} running")),
     ]
+}
+
+fn need_you(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 needs you".into()),
+        count => Some(format!("{count} need you")),
+    }
+}
+
+/// How these go: how many need the user, and how many there are of each other state, those first
+/// that are at work or failed.
+pub(crate) fn how_they_go(rows: &[Subagent]) -> [Option<String>; 2] {
+    const FIRST: [&str; 4] = ["Running", "Refused", "Stopping", "Failed"];
+    let (waiting, others): (Vec<_>, Vec<_>) =
+        (rows.iter()).partition(|it| it.kind == ActivityKind::Waiting);
+    let mut counts = BTreeMap::new();
+    for it in others {
+        let word = it.state.0;
+        let place = FIRST.iter().position(|it| *it == word);
+        *counts
+            .entry((place.unwrap_or(FIRST.len()), word))
+            .or_insert(0) += 1;
+    }
+    let counts = counts.into_iter();
+    let counts: Vec<_> = counts
+        .map(|((_, word), count)| format!("{count} {}", word.to_lowercase()))
+        .collect();
+    let others = (!counts.is_empty()).then(|| counts.join(", "));
+    [need_you(waiting.len()), others]
 }
 
 impl AgentsPanel {

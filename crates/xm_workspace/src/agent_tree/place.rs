@@ -7,7 +7,7 @@
 //! that column, down. A branch stays in its column, and a new one goes to the end of the shortest,
 //! where it moves nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -56,9 +56,11 @@ impl<K> Placement<K> {
 }
 
 /// Places `rows`, each with how many are over it, right after the one it is under or those under
-/// that. The branches that are in `before` stay in their columns.
+/// that. What is under one that is `folded` has no place. The branches that are in `before` stay in
+/// their columns.
 pub(super) fn place<K: Copy + Eq + Hash>(
     rows: &[(K, usize)],
+    folded: &HashSet<K>,
     columns: usize,
     before: &HashMap<K, usize>,
 ) -> Placement<K> {
@@ -82,6 +84,14 @@ pub(super) fn place<K: Copy + Eq + Hash>(
         }
         open.push(at);
     }
+    let mut next = 0;
+    cells.retain(|it| {
+        let is_placed = it.at >= next;
+        if is_placed && folded.contains(&it.key) {
+            next = it.at + it.under + 1;
+        }
+        is_placed
+    });
     let mut placed = Placement {
         columns: vec![Vec::new(); columns.max(1)],
         branches: HashMap::new(),
@@ -116,6 +126,15 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    /// With nothing folded.
+    fn place(
+        rows: &[(u32, usize)],
+        columns: usize,
+        before: &HashMap<u32, usize>,
+    ) -> Placement<u32> {
+        super::place(rows, &HashSet::new(), columns, before)
+    }
 
     /// The key of each card, by its column and row.
     fn drawn(it: &Placement<u32>) -> Vec<Vec<u32>> {
@@ -164,7 +183,7 @@ mod tests {
         let next = place(&rows, 1, &next.branches);
         assert_eq!(drawn(&next), [[4, 2, 5, 6, 7, 3, 8]]);
         assert_eq!(drawn(&place(&rows, 0, &HashMap::new())).len(), 1);
-        assert_eq!(place::<u32>(&[], 3, &HashMap::new()).used(), 0..1);
+        assert_eq!(place(&[], 3, &HashMap::new()).used(), 0..1);
         // Those that are left in the middle are all there is.
         let left = place(&[(2, 0)], 3, &HashMap::from([(1, 0), (2, 1), (3, 2)]));
         assert_eq!(left.used(), 1..2);
@@ -232,5 +251,23 @@ mod tests {
             }
             before = placed;
         }
+    }
+
+    #[test]
+    fn what_is_under_a_folded_one_has_no_place_and_is_counted() {
+        let rows = [(1, 0), (2, 1), (3, 2), (4, 2), (5, 1), (6, 0), (7, 1)];
+        let folded = |keys: &[u32]| {
+            let keys = keys.iter().copied().collect();
+            super::place(&rows, &keys, 1, &HashMap::new())
+        };
+        let placed = folded(&[2]);
+        assert_eq!(drawn(&placed), [[1, 2, 5, 6, 7]]);
+        // Each is known by where it is among all, and the line goes on to what is after it.
+        let two = cell(&placed, 2);
+        assert_eq!((two.at, two.under, two.goes_on), (1, 2, 0b11));
+        assert_eq!((cell(&placed, 5).at, cell(&placed, 1).under), (4, 4));
+        // One that is folded in another, one with nothing under it, and all.
+        assert_eq!(drawn(&folded(&[1, 2, 7])), [[1, 6, 7]]);
+        assert_eq!(drawn(&folded(&[1, 6])), [[1, 6]]);
     }
 }

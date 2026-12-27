@@ -5,10 +5,10 @@ use super::*;
 use crate::tests::let_go_of_enter;
 use crate::{MoveTabToNewWindow, ShowAgentTree};
 
-const HALF_SECOND: Duration = Duration::from_millis(500);
-const ASKING: &str = "agent-tree-asking";
+pub(super) const HALF_SECOND: Duration = Duration::from_millis(500);
+pub(super) const ASKING: &str = "agent-tree-asking";
 
-fn under(over: &str, id: &str) -> String {
+pub(super) fn under(over: &str, id: &str) -> String {
     let said = json!({"title": id, "state": {"state": "running"}});
     told(over, id, said)
 }
@@ -23,14 +23,14 @@ impl Room<'_> {
     }
 
     /// Whether the chosen card is among those that are drawn.
-    fn is_chosen_in_view(&mut self) -> bool {
+    pub(super) fn is_chosen_in_view(&mut self) -> bool {
         let tree = self.tree();
         let (row, shown) = tree.read_with(self.cx, |it, _| it.chosen_row());
         shown.contains(&row)
     }
 
     /// The tab with these subagents, whose cards take a click.
-    fn open_tree(&mut self, script: &str) {
+    pub(super) fn open_tree(&mut self, script: &str) {
         self.does(script);
         self.cx.dispatch_action(ShowAgentTree);
         self.cx.run_until_parked();

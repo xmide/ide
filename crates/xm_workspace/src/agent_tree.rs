@@ -12,8 +12,11 @@
 //! One card is chosen, with the pointer or the keyboard, and stays so. A click or Enter opens its
 //! conversation in the Agents panel, where also what it asks is answered. A card that has just come
 //! where it is takes no click: that was for what was there before.
+//!
+//! What is under a card is folded by the user only: its card says then how many those are and how
+//! they go. It is kept until there is another chat or the tab is closed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -30,7 +33,7 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::Workspace;
 use crate::agent_chat::{AgentChat, Chat, DESCRIPTION_LENGTH, Name};
-use crate::agents_panel::{Whole, in_words, name_in_line, not_there, state_in_word};
+use crate::agents_panel::{Whole, how_they_go, in_words, name_in_line, not_there, state_in_word};
 use crate::custom_editors::CustomEditorView;
 use crate::icon_button::Tooltip;
 
@@ -79,6 +82,10 @@ pub(crate) struct AgentTree {
     /// When all of them moved last, as in a tab that is wider now.
     moved: Option<Instant>,
     pub(crate) chosen: Card,
+    /// Those that say what is under them in place of having it drawn there.
+    folded: HashSet<SessionKey>,
+    /// Whether they were folded or unfolded since the cards were placed.
+    is_folded_anew: bool,
     /// The one that the button went down on, if the click is for it.
     pressed: Option<Card>,
     /// The rows that are in view.
@@ -114,6 +121,8 @@ impl AgentTree {
             spots: HashMap::new(),
             moved: None,
             chosen: None,
+            folded: HashSet::new(),
+            is_folded_anew: false,
             pressed: None,
             shown: 0..0,
             area: Bounds::default(),
@@ -155,10 +164,12 @@ impl AgentTree {
             self.placement = Placement::default();
             self.spots.clear();
             (self.chosen, self.pressed) = (None, None);
+            self.folded.clear();
         }
         let rows = chat.subagents().iter().map(|it| (it.key, it.depth));
         let is_same = self.placement.columns.len() == columns;
-        if is_same && rows.clone().eq(self.rows.iter().copied()) {
+        let is_folded_anew = std::mem::take(&mut self.is_folded_anew);
+        if is_same && !is_folded_anew && rows.clone().eq(self.rows.iter().copied()) {
             return;
         }
         let old = std::mem::replace(&mut self.rows, rows.collect());
@@ -166,7 +177,7 @@ impl AgentTree {
             true => std::mem::take(&mut self.placement.branches),
             false => HashMap::new(),
         };
-        self.placement = place(&self.rows, columns, &branches);
+        self.placement = place(&self.rows, &self.folded, columns, &branches);
         #[cfg(test)]
         {
             self.made[0] += 1;
@@ -185,17 +196,14 @@ impl AgentTree {
             (card, (place, since.map_or(now, |it| it.1)))
         });
         self.spots = spots.collect();
-        if self.shown.end > self.placement.rows() + 1 {
+        let is_scrolled = self.scroll.0.borrow().base_handle.offset().y < px(0.0);
+        if is_scrolled && self.shown.end > self.placement.rows() + 1 {
             // It is shorter than what was in view: it is scrolled.
             self.moved = Some(now);
         }
         let was_at = before.get(&self.chosen).map(|it| it.0);
-        // In the place of one that is gone, the one that had started it.
-        while let Some(key) = self.chosen
-            && !self.spots.contains_key(&self.chosen)
-        {
-            self.chosen = over(&old, key);
-        }
+        // In the place of one that is gone or folded, the one that had started it.
+        self.chosen = self.drawn(&old, self.chosen);
         let is_at = self.spots.get(&self.chosen).map(|it| it.0);
         // The first and the last row can be in view in part.
         let is_whole = |row: usize| self.shown.start < row && row + 1 < self.shown.end;
@@ -206,6 +214,61 @@ impl AgentTree {
             self.bring_in_view();
             self.moved = Some(now);
         }
+    }
+
+    /// This card or, if it is not drawn, the nearest over it that is.
+    fn drawn(&self, rows: &[(SessionKey, usize)], mut card: Card) -> Card {
+        while let Some(key) = card
+            && !self.spots.contains_key(&card)
+        {
+            card = over(rows, key);
+        }
+        card
+    }
+
+    fn cell(&self, key: SessionKey) -> Option<&Cell<SessionKey>> {
+        let mut cells = self.placement.columns.iter().flatten();
+        cells.find(|it| it.key == key)
+    }
+
+    /// The branches that have something under them.
+    fn branches(&self) -> impl Iterator<Item = SessionKey> {
+        let pairs = self.rows.windows(2);
+        pairs.filter_map(|it| (it[0].1 == 0 && it[1].1 > 0).then_some(it[0].0))
+    }
+
+    /// Whether what is under a card is folded. Of the chat, whether all branches are.
+    fn is_folded(&self, card: Card) -> bool {
+        match card {
+            Some(key) => self.folded.contains(&key),
+            None => self.branches().all(|it| self.folded.contains(&it)),
+        }
+    }
+
+    /// Folds what is under a card, or unfolds it. Of the chat, all branches: they are placed anew.
+    fn fold(&mut self, card: Card, cx: &mut Context<Self>) {
+        match (card, self.is_folded(card)) {
+            (Some(key), true) => {
+                self.folded.remove(&key);
+            }
+            (Some(key), false) if self.cell(key).is_some_and(|it| it.under > 0) => {
+                self.folded.insert(key);
+            }
+            (Some(_), false) => return,
+            (None, true) => self.folded.clear(),
+            (None, false) => {
+                let all: Vec<_> = self.branches().collect();
+                self.folded.extend(all);
+            }
+        }
+        if card.is_none() {
+            self.placement.branches.clear();
+        }
+        // This card stays where it is. What was chosen can be in it now, or go out of view.
+        self.chosen = card;
+        self.is_folded_anew = true;
+        self.follow(cx);
+        cx.notify();
     }
 
     fn bring_in_view(&self) {
@@ -252,8 +315,8 @@ impl AgentTree {
     }
 
     /// The card that a key leads to: up and down in the column, where the first that one started is
-    /// right under it; to the left the one that started it, and from one that the chat did, and to
-    /// the right, the column beside.
+    /// right under it, or as many as are in view; to the left the one that started it, and from one
+    /// that the chat did, and to the right, the column beside.
     fn next(&self, key: &str) -> Option<Card> {
         let ((column, row), _) = *self.spots.get(&self.chosen)?;
         let card = |column: usize, row: usize| {
@@ -261,9 +324,16 @@ impl AgentTree {
             let cell = cells.get(row.min(cells.len().checked_sub(1)?))?;
             Some(Some(cell.key))
         };
+        // As many as have room, less one that stays in view.
+        let page = (self.area.size.height / (GAP + CARD_HEIGHT)) as usize;
+        let page = page.saturating_sub(1).max(1);
         let chosen = match (key, self.chosen) {
             ("home", _) => return Some(None),
-            ("end", _) => return self.rows.last().map(|it| Some(it.0)),
+            ("end", _) => {
+                let last = self.rows.last().map(|it| it.0);
+                return Some(self.drawn(&self.rows, last));
+            }
+            ("pagedown", None) => return card(self.placement.used().start, page - 1),
             ("down", None) => return self.rows.first().map(|it| Some(it.0)),
             (_, chosen) => chosen?,
         };
@@ -271,6 +341,9 @@ impl AgentTree {
             "up" if row == 1 => Some(None),
             "up" => card(column, row - 2),
             "down" => card(column, row),
+            "pageup" if row <= page => Some(None),
+            "pageup" => card(column, row - page - 1),
+            "pagedown" => card(column, row + page - 1),
             "right" => (column + 1..self.placement.columns.len()).find_map(|it| card(it, row - 1)),
             "left" => match over(&self.rows, chosen) {
                 Some(it) => Some(Some(it)),
@@ -289,7 +362,13 @@ impl AgentTree {
             "enter" if !event.is_held => self.open(self.chosen, true, window, cx),
             "enter" => {}
             "n" => self.go_to_asking(cx),
-            key @ ("up" | "down" | "left" | "right" | "home" | "end") => {
+            "space" if !event.is_held => {
+                self.fold(self.chosen, cx);
+                // Also with nothing to fold: it is drawn now, not when something else changes.
+                self.choose(self.chosen, cx);
+            }
+            "space" => {}
+            key @ ("up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown") => {
                 if let Some(card) = self.next(key) {
                     self.choose(card, cx);
                 }
@@ -299,14 +378,24 @@ impl AgentTree {
         cx.stop_propagation();
     }
 
-    /// Chooses the next subagent that needs the user, and brings it in view.
+    /// Chooses the next subagent that needs the user, and brings it in view: what it is in is
+    /// unfolded.
     fn go_to_asking(&mut self, cx: &mut Context<Self>) {
+        self.follow(cx);
         let rows = self.chat.read(cx).chat().map_or(&[][..], Chat::subagents);
         let at = rows.iter().position(|it| Some(it.key) == self.chosen);
         let (before, after) = rows.split_at(at.map_or(0, |it| it + 1));
         let mut all = after.iter().chain(before);
         if let Some(it) = all.find(|it| it.kind == ActivityKind::Waiting) {
-            self.choose(Some(it.key), cx);
+            let card = Some(it.key);
+            while let Some(key) = self.drawn(&self.rows, card)
+                && Some(key) != card
+            {
+                self.folded.remove(&key);
+                self.is_folded_anew = true;
+                self.follow(cx);
+            }
+            self.choose(card, cx);
         }
     }
 
@@ -317,7 +406,12 @@ impl AgentTree {
         let (name, said, state) = match card {
             Some(key) => {
                 let it = its(key)?;
-                let state = format!("{}. {}", it.state.0, it.why);
+                let mut state = format!("{}. {}", it.state.0, it.why);
+                let folded = self.cell(key).map(|it| self.folded_in(chat, it));
+                let folded: Vec<_> = folded.into_iter().flatten().flatten().collect();
+                if !folded.is_empty() {
+                    state += &format!(" Folded under it: {}.", folded.join(", "));
+                }
                 (chat.longer_name(it), chat.given(it, WHOLE_LENGTH), state)
             }
             None => (name_of(chat), [None, None], chat.own_state().0.into()),
@@ -344,7 +438,10 @@ impl AgentTree {
                 .text_color(color)
                 .cursor_pointer()
                 .hover(|it| it.underline())
-                .tooltip(|_, cx| cx.new(|_| Tooltip("Go to the next one (N)".into())).into())
+                .tooltip(|_, cx| {
+                    cx.new(|_| Tooltip("Go to the next one (N), and unfold what it is in".into()))
+                        .into()
+                })
                 .on_click(cx.listener(|this, _, _, cx| this.go_to_asking(cx)))
                 .child(icon(Icon::TriangleAlert, px(12.0), color))
                 .child(text)
@@ -476,7 +573,24 @@ impl AgentTree {
             .text_size(px(11.0))
             .text_color(colors.text_muted)
             .child(whose)
-            .children((under > 0).then(|| div().flex_none().child(format!("{under} under it"))));
+            .children((under > 0).then(|| self.render_toggle(card, under, &id, colors, cx)));
+        let [asking, others] = its.map_or([None, None], |(cell, _)| self.folded_in(chat, cell));
+        let is_asked = asking.is_some();
+        let folded = (is_asked || others.is_some()).then(|| {
+            let color = colors.notification_warning;
+            let line = div().debug_selector(|| format!("agent-card-folded-{id}"));
+            line.min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_color(colors.text_muted)
+                .children(asking.map(|it| {
+                    let its = div().flex_none().flex().items_center().gap_1();
+                    let sign = icon(Icon::TriangleAlert, px(11.0), color);
+                    its.text_color(color).child(sign).child(it)
+                }))
+                .children(others.map(|it| div().min_w_0().one_line(it)))
+        });
         let [said, last] = said;
         let said = said.map(|it| {
             let said = div().debug_selector(|| format!("agent-card-said-{id}"));
@@ -484,17 +598,22 @@ impl AgentTree {
             let room = width - PADDING * 2.0 - px(2.0);
             let its = |it: String| div().min_w_0().font_family(font.clone()).one_line(it);
             let lines = match last {
+                // One of the two lines is for those that are folded.
+                _ if folded.is_some() => [its(it.into()), div()],
                 None => in_two_lines(&it, room, font, cx).map(its),
                 Some(last) => {
                     let line = div().flex().gap_1().text_color(colors.text_muted);
                     [its(it.into()), line.child("Last:").child(its(last.into()))]
                 }
             };
-            said.mt_1()
-                .line_height(SAID_LINE)
-                .text_size(SAID_SIZE)
-                .children(lines)
+            said.children(lines)
         });
+        let third = div()
+            .mt_1()
+            .line_height(SAID_LINE)
+            .text_size(SAID_SIZE)
+            .children(said)
+            .children(folded);
         let is_chosen = self.chosen == card;
         let hovered = colors.list_selection_background;
         let this = cx.weak_entity();
@@ -512,7 +631,7 @@ impl AgentTree {
             .border_1()
             .border_color(match state.0 {
                 _ if is_chosen => colors.accent,
-                "Needs you" => colors.notification_warning,
+                word if is_asked || word == "Needs you" => colors.notification_warning,
                 _ => colors.surface_border,
             })
             .when(is_chosen, |it| it.bg(hovered))
@@ -538,7 +657,54 @@ impl AgentTree {
             })
             .child(first)
             .child(second)
-            .children(said)
+            .child(third)
+    }
+
+    /// How those go that are folded under a card, if they are.
+    fn folded_in(&self, chat: &Chat, cell: &Cell<SessionKey>) -> [Option<String>; 2] {
+        let its = chat.subagents().get(cell.at + 1..=cell.at + cell.under);
+        let its = its.filter(|_| self.folded.contains(&cell.key));
+        its.map_or([None, None], how_they_go)
+    }
+
+    /// How many are under a card, which folds and unfolds them: of the chat, all branches.
+    fn render_toggle(
+        &self,
+        card: Card,
+        under: usize,
+        id: &str,
+        colors: &ThemeColors,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = format!("agent-card-fold-{id}");
+        let count = div().flex_none().id(SharedString::from(id.clone()));
+        let text = format!("{under} under it");
+        if card.is_none() && self.branches().next().is_none() {
+            return count.child(text);
+        }
+        let (sign, title) = match (self.is_folded(card), card) {
+            (true, None) => (Icon::ChevronRight, "Unfold all (Space)"),
+            (true, _) => (Icon::ChevronRight, "Unfold what is under it (Space)"),
+            (false, None) => (Icon::ChevronDown, "Fold all branches (Space)"),
+            (false, _) => (Icon::ChevronDown, "Fold what is under it (Space)"),
+        };
+        let hovered = colors.border;
+        count
+            .debug_selector(|| id)
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(3.0))
+            .hover(move |it| it.bg(hovered))
+            .tooltip(move |_, cx| cx.new(|_| Tooltip(title.into())).into())
+            // The button went down on the card too. The click is for one of the two.
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.pressed.take() == Some(card) {
+                    this.fold(card, cx);
+                }
+            }))
+            .child(icon(sign, px(11.0), colors.text_muted))
+            .child(text)
     }
 }
 
