@@ -32,6 +32,7 @@
 mod activity_bar;
 mod agent_changes;
 mod agent_chat;
+mod agent_commands;
 mod agent_form;
 mod agent_import;
 mod agent_install;

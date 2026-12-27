@@ -21,6 +21,7 @@ use crate::{
 
 mod account;
 mod changes;
+mod commands;
 mod forms;
 mod install;
 mod keyboard;

@@ -12,6 +12,7 @@
 //! - `early`: what is said of a session before it is known to be there.
 //! - `session`: one of them: its state, how its last prompt ended, what it asks the user.
 //! - `options`: what can be chosen in one, as its model and its mode.
+//! - `commands`: what it does for a prompt that starts with `/`.
 //! - `elicitation`: what an agent asks the user beside that: to open a page, or to fill in a form.
 //! - `form`: the fields of a form, and whether what is written in them is right.
 //! - `conversation`: what was said and done in one, in order.
@@ -30,6 +31,7 @@
 
 mod agent;
 mod auth;
+mod commands;
 mod content;
 mod conversation;
 mod early;
@@ -50,6 +52,7 @@ mod tools;
 
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
 pub use auth::{AUTH_REQUIRED, Auth, AuthWork, SignedIn};
+pub use commands::{AgentCommand, AgentCommands};
 pub use content::Content;
 pub use conversation::{
     Conversation, Entry, EntryKind, Message, MessageId, MessageKind, PlanItem, PlanPriority,

@@ -9,8 +9,9 @@
 //! has the conversation (`agent_messages.rs`), what went wrong if something did, the ways to sign
 //! in when the user has to (`agents_panel/account.rs`), what the agent asks (`agent_question.rs`),
 //! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. Under it
-//! is what can be chosen in the session, as the model (`agent_options.rs`). The chat itself is that
-//! of the window (`agent_chat.rs`) and goes on while the panel is not in view.
+//! is what can be chosen in the session, as the model (`agent_options.rs`), and over it, while a
+//! `/` is written at its start, the commands of the agent (`agent_commands.rs`). The chat itself is
+//! that of the window (`agent_chat.rs`) and goes on while the panel is not in view.
 
 use std::time::Instant;
 
@@ -20,13 +21,14 @@ use gpui::{
     WeakEntity, Window, div, list, prelude::*, px,
 };
 use xm_agents::SessionState;
-use xm_editor::{Editor, EditorOptions};
+use xm_editor::{Editor, EditorEvent, EditorOptions};
 use xm_icons::Icon;
 use xm_markdown::{CodeHighlighter, harmless};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Chat, ChatState};
+use crate::agent_commands::Commands;
 use crate::agent_install::{install_button, install_line};
 use crate::agent_messages::Messages;
 use crate::agent_options::Selectors;
@@ -71,11 +73,13 @@ pub struct AgentsPanel {
     pub(crate) question_focus: FocusHandle,
     /// What can be chosen in the session.
     pub(crate) selectors: Selectors,
+    /// The commands of the agent, while one is written.
+    pub(crate) commands: Commands,
     /// When Enter came last to a question, or again since, until it is up or another key is down.
     pub(crate) enter_down: Option<Instant>,
     /// The font of code, as of this draw.
     pub(crate) code_font: SharedString,
-    _changed: [Subscription; 5],
+    _changed: [Subscription; 6],
 }
 
 impl AgentsPanel {
@@ -136,6 +140,7 @@ impl AgentsPanel {
             questions: 0,
             question_focus: cx.focus_handle(),
             selectors: Selectors::default(),
+            commands: Commands::default(),
             enter_down: None,
             code_font: SharedString::default(),
             _changed: [
@@ -146,6 +151,11 @@ impl AgentsPanel {
                 cx.observe(&agents, |_, _, cx| cx.notify()),
                 // It may be higher now.
                 cx.observe(&prompt, |_, _, cx| cx.notify()),
+                cx.subscribe(&prompt, |this, _, event, cx| {
+                    if matches!(event, EditorEvent::Edited) {
+                        this.command_written(cx);
+                    }
+                }),
                 cx.observe_global::<CodeHighlighter>(|this, cx| {
                     this.messages.read_again();
                     cx.notify();
@@ -536,11 +546,14 @@ impl AgentsPanel {
             height
         });
         let has_keyboard = self.prompt.focus_handle(cx).is_focused(window);
-        let field = div()
+        let commands = self.render_commands(colors, window, cx);
+        let field = Self::command_keys(div(), cx)
             .debug_selector(|| "agent-prompt".into())
+            .relative()
+            .children(commands)
             .key_context("AgentPrompt")
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
-                if !this.is_enter_held(cx) {
+                if !this.is_enter_held(cx) && !this.enter_command(window, cx) {
                     this.send(window, cx);
                 }
             }))
@@ -657,6 +670,7 @@ impl Render for AgentsPanel {
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
         self.follow_question(window, cx);
         self.follow_options(window, cx);
+        self.follow_commands(window, cx);
         let content: AnyElement = match self.chat.read(cx).chat().is_some() {
             true => self.render_chat(&colors, window, cx).into_any_element(),
             false => self.render_agents(&colors, cx),

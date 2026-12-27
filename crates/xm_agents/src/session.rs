@@ -7,6 +7,7 @@ use serde_json::Value;
 use xm_process::Exit;
 use xm_process::rpc::{RequestId, ResponseError};
 
+use crate::commands::AgentCommands;
 use crate::content::take_text;
 use crate::conversation::Conversation;
 use crate::elicitation::{Elicitation, ElicitationId};
@@ -27,6 +28,7 @@ pub struct Session {
     pub(crate) permissions: Vec<Permission>,
     pub(crate) elicitations: Vec<Elicitation>,
     pub(crate) options: Options,
+    pub(crate) commands: AgentCommands,
     /// What xmide lends to it.
     pub(crate) served: Served,
     pub(crate) over: Option<Over>,
@@ -203,6 +205,7 @@ impl Session {
             permissions: Vec::new(),
             elicitations: Vec::new(),
             options: Options::default(),
+            commands: AgentCommands::default(),
             served: Served::default(),
             over: None,
         }
@@ -220,6 +223,11 @@ impl Session {
     /// What can be chosen in it. There is nothing before the agent has made it.
     pub fn options(&self) -> &Options {
         &self.options
+    }
+
+    /// What the agent does for a prompt that starts with `/`.
+    pub fn commands(&self) -> &AgentCommands {
+        &self.commands
     }
 
     pub fn state(&self) -> SessionState {
@@ -281,7 +289,7 @@ impl Session {
     /// Applies an update of the agent's. Returns what is to be drawn again, of the session that
     /// is `key`.
     pub(crate) fn apply(&mut self, key: SessionKey, mut update: Value) -> Vec<Change> {
-        if self.options.hear(&mut update) {
+        if self.options.hear(&mut update) || self.commands.hear(&mut update) {
             return vec![Change::Session(key)];
         }
         let was_full = self.conversation.is_full();

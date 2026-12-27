@@ -25,10 +25,10 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AUTH_REQUIRED, AgentEvent, AgentSpec, Asked, AuthWork, Change, Content, Elicitation,
-    ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, OptionId, Options,
-    Permission, PermissionId, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall,
-    ToolContent,
+    AUTH_REQUIRED, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Change, Content,
+    Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
+    OptionId, Options, Permission, PermissionId, Session, SessionKey, SessionState, Sessions,
+    StopReason, ToolCall, ToolContent,
 };
 use xm_markdown::harmless;
 
@@ -175,7 +175,7 @@ pub(crate) struct AgentChat {
     leaving: Vec<Running>,
     last_number: u64,
     /// See [`Self::take_unsent`].
-    unsent: Option<String>,
+    pub(crate) unsent: Option<String>,
     /// Whether the user is asked whether to sign out.
     is_asked_out: bool,
     /// Why there is no chat, if the user should know.
@@ -207,10 +207,20 @@ impl Chat {
         }
     }
 
+    /// The session, once the agent has made it and until it is over.
+    fn going(&self) -> Option<&Session> {
+        let is_going = !matches!(self.state(), ChatState::Starting | ChatState::Over);
+        self.session().filter(|_| is_going)
+    }
+
     /// What can be chosen in the session, while there is one.
     pub fn options(&self) -> Option<&Options> {
-        let is_going = !matches!(self.state(), ChatState::Starting | ChatState::Over);
-        self.session().filter(|_| is_going).map(Session::options)
+        self.going().map(Session::options)
+    }
+
+    /// What the agent does for a prompt that starts with `/`, while there is a session.
+    pub fn commands(&self) -> Option<&AgentCommands> {
+        self.going().map(Session::commands)
     }
 
     /// The session, if what the agent asks in it can be answered.
