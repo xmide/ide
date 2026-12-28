@@ -3,6 +3,7 @@
 use gpui::{App, Context, EntityId, PromptLevel, Task, Window};
 
 use crate::Workspace;
+use crate::closing_agents::{Closing, all_windows, ask_before_closing};
 
 impl Workspace {
     /// Closes the tab showing `view` (`entity.entity_id()`). If its editor has unsaved
@@ -118,13 +119,13 @@ impl Workspace {
     }
 
     /// Close Folder: the window is left as a new one, without a folder or tabs. The user is
-    /// first asked about every text with unsaved changes, and nothing is closed if they
-    /// cancel. What is open is remembered, to open it again with the folder.
+    /// first asked about every text with unsaved changes and about the agents at work, and
+    /// nothing is closed if they cancel. What is open is remembered, to open it again with the folder.
     pub fn close_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.is_none() {
             return;
         }
-        let asking = self.ask_about_changes(window, cx);
+        let asking = self.ask_before_closing(Closing::Folder, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             if !asking.await {
                 return;
@@ -200,44 +201,24 @@ impl Workspace {
         })
     }
 
-    /// The system asks this when the user closes the window. With unsaved changes the
-    /// answer is no for now: the user is asked about them, and unless they cancel the window
-    /// closes itself afterwards.
+    /// The system asks this when the user closes the window. With unsaved changes or agents at
+    /// work the answer is no for now: the user is asked about them, and unless they cancel the
+    /// window closes itself afterwards.
     pub(crate) fn window_should_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.modified_views(cx).is_empty() {
-            self.stop_language_servers(cx);
-            self.stop_debug_sessions(cx);
-            self.end_agents(cx);
-            self.forget_project_roots(cx);
-            self.forget_repositories(cx);
-            self.forget_test_roots(cx);
-            self.forget_run_roots(cx);
-            self.stop_runs(cx);
-            self.close_decorated(cx);
-            self.forget_made_edits();
-            self.close_detached_windows(window, cx);
+        if !self.asks_before_closing(cx) {
+            self.end_work_of_window(window, cx);
             return true;
         }
-        let asking = self.ask_about_changes(window, cx);
+        let asking = self.ask_before_closing(Closing::Window, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             if asking.await {
                 workspace
                     .update_in(cx, |workspace, window, cx| {
-                        workspace.stop_language_servers(cx);
-                        workspace.stop_debug_sessions(cx);
-                        workspace.end_agents(cx);
-                        workspace.forget_project_roots(cx);
-                        workspace.forget_repositories(cx);
-                        workspace.forget_test_roots(cx);
-                        workspace.forget_run_roots(cx);
-                        workspace.stop_runs(cx);
-                        workspace.close_decorated(cx);
-                        workspace.forget_made_edits();
-                        workspace.close_detached_windows(window, cx);
+                        workspace.end_work_of_window(window, cx);
                         window.remove_window();
                     })
                     .ok();
@@ -245,6 +226,20 @@ impl Workspace {
         })
         .detach();
         false
+    }
+
+    fn end_work_of_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_language_servers(cx);
+        self.stop_debug_sessions(cx);
+        self.end_agents(cx);
+        self.forget_project_roots(cx);
+        self.forget_repositories(cx);
+        self.forget_test_roots(cx);
+        self.forget_run_roots(cx);
+        self.stop_runs(cx);
+        self.close_decorated(cx);
+        self.forget_made_edits();
+        self.close_detached_windows(window, cx);
     }
 
     /// Closes the tab showing `view`, whatever state it is in and without asking. A pane
@@ -263,36 +258,22 @@ impl Workspace {
     }
 }
 
-/// Quits the application, unless the user cancels when asked about a tab with unsaved
-/// changes: then every tab stays open. This is what a Quit command should call instead of
-/// `App::quit`.
+/// Quits the application, unless the user cancels when asked about a tab with unsaved changes, or
+/// about the agents at work in all windows: then every tab stays open. This is what a Quit command
+/// should call instead of `App::quit`.
 pub fn quit(cx: &mut App) {
-    let windows: Vec<_> = cx
-        .windows()
-        .into_iter()
-        .filter_map(|window| window.downcast::<Workspace>())
-        .collect();
+    let asking = ask_before_closing(Closing::Application, None, cx);
     cx.spawn(async move |cx| {
-        for window in &windows {
-            let Ok(asking) = window.update(cx, |workspace, window, cx| {
-                // The question may be in a window that is behind another.
-                if !workspace.modified_views(cx).is_empty() {
-                    window.activate_window();
-                }
-                workspace.ask_about_changes(window, cx)
-            }) else {
-                // The window is gone already.
-                continue;
-            };
-            if !asking.await {
-                return;
+        if !asking.await {
+            return;
+        }
+        let _ = cx.update(|cx| {
+            // Only now that none of them stays.
+            for window in all_windows(cx) {
+                let _ = window.update(cx, |workspace, _, _| workspace.forget_made_edits());
             }
-        }
-        // Only now that none of them stays.
-        for window in windows {
-            let _ = window.update(cx, |workspace, _, _| workspace.forget_made_edits());
-        }
-        cx.update(|cx| cx.quit()).ok();
+            cx.quit();
+        });
     })
     .detach();
 }

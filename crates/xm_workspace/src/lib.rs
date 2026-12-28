@@ -83,6 +83,7 @@ mod changed_lines;
 mod changes_files;
 mod changes_page;
 mod close;
+mod closing_agents;
 mod command_palette;
 mod commands;
 mod commits_tab;

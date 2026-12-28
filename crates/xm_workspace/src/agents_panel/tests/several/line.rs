@@ -348,6 +348,7 @@ fn a_place_with_a_draft_stays_when_its_chat_is_left_with_the_cross_or_with_the_f
     room.workspace.update_in(room.cx, |it, window, cx| {
         it.close_folder(window, cx);
     });
+    room.answer("ssh-yes");
     // That of the one that was shown stays, as there is always one.
     assert_eq!(room.states(), ["Draft", "No agent yet", "Draft"]);
     // New Chat stays there, though there are others without an agent.

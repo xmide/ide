@@ -6,6 +6,7 @@ use super::*;
 
 mod account;
 mod beside;
+mod closing;
 mod leaving;
 mod line;
 mod stop_all;
@@ -181,7 +182,8 @@ fn all_end(count: usize, way: Way, cx: &mut TestAppContext) {
         Way::FolderLeft => room.workspace.update_in(room.cx, |it, window, cx| {
             it.close_folder(window, cx);
         }),
-        Way::WindowClosed => assert!(room.cx.simulate_close()),
+        // One of them is at work.
+        Way::WindowClosed => assert!(!room.cx.simulate_close()),
         Way::Quit => TestAppContext::update(room.cx, |cx| cx.shutdown()),
         Way::TrustTaken => {
             let trusted = TrustedFolders::new(Some(&room.sessions.0));
@@ -190,6 +192,9 @@ fn all_end(count: usize, way: Way, cx: &mut TestAppContext) {
                 cx.default_global::<crate::agent_trust::AgentsAsked>();
             });
         }
+    }
+    if matches!(way, Way::WindowClosed | Way::FolderLeft) {
+        room.answer("ssh-yes");
     }
     if matches!(way, Way::WindowClosed | Way::Quit) {
         // Nobody is there to wait for them.

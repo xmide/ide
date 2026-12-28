@@ -228,11 +228,13 @@ pub(crate) fn ask_in(
     let _ = main.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
             let nobodys = nobodys.or(workspace.leave_wait(Some(by), window, cx));
-            if workspace.ssh_question.is_some() {
-                return workspace.waiting_questions.push_back(asked);
-            }
-            if !is_in_use {
+            let is_shown = workspace.ssh_question.is_none();
+            // The user closes or leaves something, and sees what is asked before that.
+            if !is_in_use && (is_shown || by == AskedBy::Xmide) {
                 window.activate_window();
+            }
+            if !is_shown {
+                return workspace.waiting_questions.push_back(asked);
             }
             workspace.show_asked(asked, nobodys, window, cx);
         });

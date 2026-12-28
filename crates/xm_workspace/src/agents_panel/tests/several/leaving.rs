@@ -207,7 +207,9 @@ fn it_goes_when_what_it_says_is_not_so_any_more(cx: &mut TestAppContext) {
     room.workspace.update_in(room.cx, |it, window, cx| {
         it.close_folder(window, cx);
     });
-    assert_eq!(room.asked_over(), None);
+    // What is asked now is about the folder.
+    room.answer(YES);
+    assert_eq!((room.asked_over(), room.state()), (None, None));
 }
 
 #[gpui::test]
@@ -256,7 +258,9 @@ fn the_window_closes_over_the_question(cx: &mut TestAppContext) {
     let process = room.process();
     let _processes = Processes(vec![process]);
     room.is_asked_at_work();
-    assert!(room.cx.simulate_close());
+    assert!(!room.cx.simulate_close());
+    // What is asked now is about the window.
+    room.answer(YES);
     assert!(!is_there(process));
 }
 

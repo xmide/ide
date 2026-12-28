@@ -32,9 +32,10 @@ use xm_ssh::QuestionKind;
 use xm_theme::ThemeColors;
 
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{AgentChat, ChatState, FAILED, Name};
+use crate::agent_chat::{AgentChat, Chat, ChatState, FAILED, Name};
 use crate::agent_terminal::tell;
 use crate::agents_panel::{NEEDS_YOU, Whole, name_in_line, state_in_word};
+use crate::closing_agents::look_at_question;
 use crate::files::in_open_window;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
@@ -150,10 +151,16 @@ impl One {
 
     /// What the user is asked before the chat with this number is left, if they are.
     fn leave_in_words(&self, number: u64, cx: &App) -> Option<Words> {
-        let chat = self.chat.read(cx);
+        let its = self.chat.read(cx).chat();
+        let (needs, has_message) = self.waits(cx);
+        let its = its.filter(|it| it.number == number)?;
+        its.leave_in_words(needs, has_message)
+    }
+
+    /// How many answers it needs, and whether a message waits to be sent.
+    fn waits(&self, cx: &App) -> (usize, bool) {
         let has_message = self.panel.read(cx).waiting.message.is_some();
-        let its = chat.chat().filter(|it| it.number == number)?;
-        its.leave_in_words(chat.needs_user(), has_message)
+        (self.chat.read(cx).needs_user(), has_message)
     }
 
     /// Whether nothing is lost without it.
@@ -206,6 +213,16 @@ impl AgentChats {
         &self.all[self.shown].chat
     }
 
+    /// The chats that ask before they are left, each with how many answers it needs and whether a
+    /// message waits to be sent.
+    pub fn going<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = (&'a Chat, usize, bool)> {
+        self.all.iter().filter_map(|it| {
+            let (chat, (needs, has_message)) = (it.chat.read(cx).chat()?, it.waits(cx));
+            let asks = chat.asks_before_it_ends(needs, has_message);
+            asks.then_some((chat, needs, has_message))
+        })
+    }
+
     /// All that may have an agent, also those that were left and have no place any more.
     pub fn chats(&self) -> impl Iterator<Item = &Entity<AgentChat>> {
         self.all.iter().chain(&self.ending).map(|it| &it.chat)
@@ -234,6 +251,7 @@ impl AgentChats {
         {
             self.ask_no_more(cx);
         }
+        cx.defer(look_at_question);
         let Some(at) = self.place_of(chat.entity_id()) else {
             return;
         };
@@ -251,7 +269,7 @@ impl AgentChats {
     }
 
     /// Takes back the question whether to leave a chat: what it says is not so any more.
-    fn ask_no_more(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ask_no_more(&mut self, cx: &mut Context<Self>) {
         if let Some(asked) = self.leaving.take() {
             asked.answered.close();
             cx.defer(withdraw_unheard);

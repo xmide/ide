@@ -13,13 +13,24 @@ use crate::shown_folder::ShownFolder;
 use crate::ssh_question::Words;
 
 impl Chat {
-    /// What the user is asked before it is left, if they are. `needs` is how many answers it needs
-    /// of them, and `has_message` whether something waits to be sent.
-    pub fn leave_in_words(&self, needs: usize, has_message: bool) -> Option<Words> {
+    /// Whether something would be lost with it, so that the user is asked before it is ended.
+    pub fn asks_before_it_ends(&self, needs: usize, has_message: bool) -> bool {
         let is_going = matches!(self.state(), ChatState::Working | ChatState::Ready);
         // One that is sent now is at work in a moment.
         let is_at_work = self.can_stop() || self.is_sending;
-        if !is_going || !is_at_work && needs == 0 && !has_message {
+        is_going && (is_at_work || needs > 0 || has_message)
+    }
+
+    /// Whether its agent says so.
+    pub fn can_be_opened_again(&self) -> bool {
+        let keeps = self.past_abilities();
+        keeps.is_some_and(|it| it.list && (it.load || it.resume))
+    }
+
+    /// What the user is asked before it is left, if they are. `needs` is how many answers it needs
+    /// of them, and `has_message` whether something waits to be sent.
+    pub fn leave_in_words(&self, needs: usize, has_message: bool) -> Option<Words> {
+        if !self.asks_before_it_ends(needs, has_message) {
             return None;
         }
         let agent = shown_name(&self.name);
@@ -48,8 +59,7 @@ impl Chat {
         if has_message {
             said.push("Your message that waits is not sent: it goes back to the box.".into());
         }
-        let keeps = self.past_abilities();
-        if keeps.is_some_and(|it| it.list && (it.load || it.resume)) {
+        if self.can_be_opened_again() {
             said.push(format!(
                 "\n\n{agent} says that it keeps its chats: this one can be opened again from its \
                  past chats."
