@@ -48,6 +48,7 @@ mod agent_picture_files;
 mod agent_picture_large;
 mod agent_pictures;
 mod agent_plan;
+mod agent_problems;
 mod agent_prompt_pictures;
 mod agent_question;
 mod agent_quota;

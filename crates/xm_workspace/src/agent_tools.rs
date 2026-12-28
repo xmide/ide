@@ -9,7 +9,8 @@
 //! that is off counts at once, also for a chat at work and its subagents. When it cannot be read
 //! what the user said, nothing is lent.
 //!
-//! There is one tool: which files are open. An agent is told of those of its session's folder, by
+//! There are two tools: which files are open, and what is wrong in the files (`agent_problems.rs`),
+//! which has to ask the disk first and is answered a moment later. An agent is told of those of its session's folder, by
 //! where they really are, which is what the user trusted (decision-123). Of others it is told
 //! nothing, not even that there are any. A subagent can work in a folder of its own, which is what
 //! the agent says of it and nobody trusted: it is told of that one if it is in the session's, as a
@@ -19,17 +20,22 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use gpui::{App, EntityId};
-use serde_json::json;
-use xm_agents::{Content, Session, Sessions, Tool, ToolSet};
+use gpui::{App, AppContext, EntityId, Task};
+use serde_json::{Map, Value, json};
+use xm_agents::{Content, Session, Sessions, Tool, ToolRequestId, ToolSet};
 use xm_project::AgentOptions;
 
+use crate::agent_problems::{Looked, PROBLEMS, look, problems_tool};
 use crate::file_tab::OpenFile;
 use crate::{AgentKey, Agents, Workspace};
 
 /// The set of what the editor knows.
 const EDITOR: &str = "xmide-editor";
 const OPEN_FILES: &str = "open_files";
+
+/// Why nothing is told of a folder, in words for the agent.
+pub(crate) const OUTSIDE: &str = "You work outside the folder that the user opened this chat in, and \
+    xmide tells nothing of the files there.";
 
 /// How many files are told at most: a model reads all of them.
 const MOST_FILES: usize = 200;
@@ -76,11 +82,12 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
     vec![LentSet {
         set: ToolSet {
             name: EDITOR.into(),
-            tools: vec![open_files],
+            tools: vec![open_files, problems_tool()],
         },
         title: "The editor",
         what: "The agent can see which files of its folder you have open, which one you look at and \
-            which have changes that are not saved.",
+            which have changes that are not saved, and the errors and warnings in that folder, whose \
+            words can have parts of the code, also of what is not saved.",
         starts_on: true,
     }]
 }
@@ -108,6 +115,13 @@ fn is_lent(name: &str, key: &AgentKey, cx: &mut App) -> Result<(), &'static str>
     }
 }
 
+/// What an agent asked for the problems is answered once this is known: see
+/// [`Workspace::answer_agent_problems`].
+pub struct AskedProblems {
+    pub id: ToolRequestId,
+    pub(crate) looked: Task<Result<Looked, String>>,
+}
+
 impl Workspace {
     /// What an agent that works in the folder of a window is lent, if its session starts or is
     /// opened again now.
@@ -117,9 +131,16 @@ impl Workspace {
             .collect()
     }
 
-    /// Answers what the agent `key` asked of those tools in `sessions`. It only looks at what is in
-    /// memory.
-    pub fn answer_agent_tools(&mut self, key: &AgentKey, sessions: &mut Sessions, cx: &mut App) {
+    /// Answers what the agent `key` asked of those tools in `sessions`, from what is in memory. Gives
+    /// back what the disk is asked for first.
+    #[must_use]
+    pub fn answer_agent_tools(
+        &mut self,
+        key: &AgentKey,
+        sessions: &mut Sessions,
+        cx: &mut App,
+    ) -> Vec<AskedProblems> {
+        let mut later = Vec::new();
         for asked in sessions.take_tool_requests() {
             let trusted = sessions.get(asked.lent_to).map(Session::folder);
             let is_lent = is_lent(&asked.set, key, cx);
@@ -128,26 +149,69 @@ impl Workspace {
                 (EDITOR, OPEN_FILES, Some(trusted)) if is_in(trusted, &asked.folder) => {
                     Ok(self.open_files_in(&asked.folder, cx))
                 }
-                (EDITOR, OPEN_FILES, Some(_)) => Err("You work outside the folder that the user \
-                    opened this chat in, and xmide does not tell what is open there."
-                    .to_owned()),
+                (EDITOR, OPEN_FILES, Some(_)) => Err(OUTSIDE.to_owned()),
+                (EDITOR, PROBLEMS, Some(trusted)) => {
+                    match self.look_for_problems(trusted, &asked.folder, &asked.arguments, cx) {
+                        Ok(looked) => {
+                            later.push(AskedProblems {
+                                id: asked.id,
+                                looked,
+                            });
+                            continue;
+                        }
+                        Err(why) => Err(why.to_owned()),
+                    }
+                }
                 _ => Err("xmide does not have this tool any more.".to_owned()),
             };
             let answer = answer.map(|text| vec![Content::Text(text)]);
             sessions.answer_tool(asked.id, answer);
         }
+        later
+    }
+
+    fn look_for_problems(
+        &self,
+        trusted: &Path,
+        folder: &Path,
+        arguments: &Map<String, Value>,
+        cx: &App,
+    ) -> Result<Task<Result<Looked, String>>, &'static str> {
+        if self.machine().is_some() {
+            return Err(
+                "The folder that is open in xmide is on another machine than you, so xmide \
+                knows nothing of the problems in your files.",
+            );
+        }
+        let path = match arguments.get("path") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(path)) => path.clone(),
+            Some(_) => return Err("The argument \"path\" is not a text."),
+        };
+        let (trusted, folder) = (trusted.to_owned(), folder.to_owned());
+        let files = self.files_with_problems();
+        Ok(cx.background_spawn(async move { look(&trusted, &folder, &path, files) }))
+    }
+
+    /// Answers the agent `key` with the problems, once it was `looked` which files they are of. The
+    /// user may have switched the tools off meanwhile.
+    pub(crate) fn answer_agent_problems(
+        &mut self,
+        key: &AgentKey,
+        sessions: &mut Sessions,
+        id: ToolRequestId,
+        looked: Result<Looked, String>,
+        cx: &mut App,
+    ) {
+        let is_lent = is_lent(EDITOR, key, cx).map_err(str::to_owned);
+        let answer = is_lent.and(looked).map(|it| self.problems_in(&it, cx));
+        sessions.answer_tool(id, answer.map(|text| vec![Content::Text(text)]));
     }
 
     /// The open files that are in `folder`, a real path, as the tool gives them.
     fn open_files_in(&mut self, folder: &Path, cx: &App) -> String {
         self.forget_closed_tabs(cx);
         let active = self.area.pane.read(cx).active_id();
-        let is_unsaved = |view: &EntityId| {
-            let document = self.view_document(*view, cx);
-            let data = self.editor_data.get(view);
-            document.is_some_and(|it| it.read(cx).is_modified())
-                || data.is_some_and(|it| it.read(cx).is_modified())
-        };
         // The paths of another machine are not of this one, where the agent is.
         let files = self.open_files.iter().filter(|_| self.machine().is_none());
         let files = files.filter_map(|file| {
@@ -165,7 +229,7 @@ impl Workspace {
                 Some(path) => listed.push(json!({
                     "path": path,
                     "active": is_active,
-                    "unsaved": file.views.iter().any(is_unsaved),
+                    "unsaved": self.is_unsaved(file, cx),
                 })),
                 None => left_out += 1,
             }
@@ -173,8 +237,19 @@ impl Workspace {
         json!({"files": listed, "left_out": left_out}).to_string()
     }
 
+    /// Whether `file` has changes in the editor that the disk does not have.
+    pub(crate) fn is_unsaved(&self, file: &OpenFile, cx: &App) -> bool {
+        let is_unsaved = |view: &EntityId| {
+            let document = self.view_document(*view, cx);
+            let data = self.editor_data.get(view);
+            document.is_some_and(|it| it.read(cx).is_modified())
+                || data.is_some_and(|it| it.read(cx).is_modified())
+        };
+        file.views.iter().any(is_unsaved)
+    }
+
     /// Where `file` really is, if that is in `folder`: a link in the folder can lead out of it.
-    fn place_in(&self, folder: &Path, file: &OpenFile) -> Option<PathBuf> {
+    pub(crate) fn place_in(&self, folder: &Path, file: &OpenFile) -> Option<PathBuf> {
         let path = self.real_path(&file.path).unwrap_or(&file.path);
         // One that is not there any more is only what it is called.
         is_in(folder, path).then(|| path.to_owned())
@@ -192,14 +267,13 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
-    use gpui::{Entity, TestAppContext, VisualTestContext};
-    use serde_json::Value;
+    use gpui::{Context, Entity, TestAppContext, VisualTestContext};
     use xm_agents::{AgentEvent, AgentSpec};
     use xm_project::LocalFiles;
 
     use super::*;
     use crate::agents::tests::{agent as declared, key};
-    use crate::tests::{TestFolder, fake_program, open_workspace};
+    use crate::tests::{TestFolder, fake_agent, open_workspace};
     use xm_agents::{Installed, InstalledAgent};
 
     /// An agent of which nothing was changed.
@@ -365,6 +439,47 @@ mod tests {
         assert_eq!(listed(&workspace, &folder, cx), nothing);
     }
 
+    /// Answers what was asked, also what the disk is asked for first.
+    fn answer_all(
+        workspace: &Entity<Workspace>,
+        key: &AgentKey,
+        sessions: &mut Sessions,
+        cx: &mut VisualTestContext,
+    ) {
+        let later = workspace.update(cx, |it, cx| it.answer_agent_tools(key, sessions, cx));
+        for asked in later {
+            let looked = cx.executor().block_test(asked.looked);
+            workspace.update(cx, |it, cx| {
+                it.answer_agent_problems(key, sessions, asked.id, looked, cx);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn the_problems_are_not_looked_for_on_another_machine_nor_by_what_is_no_path(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = TestFolder::new("agent-tools-elsewhere", &["a.txt"]);
+        let folder = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        let why = |arguments: Value, cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |it, cx| {
+                let arguments = arguments.as_object().unwrap();
+                it.look_for_problems(&folder, &folder, arguments, cx).err()
+            })
+        };
+        for right in [json!({}), json!({"path": null}), json!({"path": "a.txt"})] {
+            assert_eq!(why(right, cx), None);
+        }
+        assert!(why(json!({"path": 3}), cx).unwrap().contains("not a text"));
+        let opened = workspace.update_in(cx, |it, window, cx| {
+            it.open_remote_folder(Arc::new(LocalFiles), "ana@build", &folder, window, cx)
+        });
+        cx.run_until_parked();
+        cx.executor().block_test(opened).unwrap().unwrap();
+        assert!(why(json!({}), cx).unwrap().contains("another machine"));
+    }
+
     /// From the agent to the window and back.
     #[gpui::test]
     fn an_agent_asks_which_files_are_open(cx: &mut TestAppContext) {
@@ -372,7 +487,7 @@ mod tests {
         let folder = folder.0.canonicalize().unwrap();
         let (workspace, cx) = open_workspace(cx);
         open(&workspace, &folder.join("a.txt"), cx);
-        let program = fake_program("xm_agents", "xm-agents-fake-agent");
+        let program = fake_agent();
         let spec = AgentSpec {
             program: program.to_str().unwrap().into(),
             args: vec!["--tools".into()],
@@ -388,7 +503,7 @@ mod tests {
         let mut answer = |sessions: &mut Sessions, id: &str| loop {
             let news = news.recv_timeout(Duration::from_secs(20)).unwrap();
             let event = sessions.receive(news);
-            workspace.update(cx, |it, cx| it.answer_agent_tools(&key, sessions, cx));
+            answer_all(&workspace, &key, sessions, cx);
             if let Some(AgentEvent::Notification { params, .. }) = event
                 && params["id"] == id
             {
@@ -398,8 +513,14 @@ mod tests {
         // It asks for the tools of each server when the session is made.
         let list = answer(&mut sessions, "ask-1");
         assert_eq!(list["tools"][0]["name"], OPEN_FILES);
+        assert_eq!(list["tools"][1]["name"], PROBLEMS);
         let server = format!("{EDITOR}:1");
-        for (tool, id) in [(OPEN_FILES, "ask-2"), ("no_such_tool", "ask-3")] {
+        let tools = [
+            (OPEN_FILES, "ask-2"),
+            ("no_such_tool", "ask-3"),
+            (PROBLEMS, "ask-4"),
+        ];
+        for (tool, id) in tools {
             let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientCapabilities": {}});
             let used = json!({"serverId": server, "requestId": id, "method": "tools/call",
@@ -412,6 +533,9 @@ mod tests {
                 let expected = json!({"files": [file(&folder.join("a.txt"), true, false)],
                     "left_out": 0});
                 assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
+            } else if tool == PROBLEMS {
+                let text = result["content"][0]["text"].as_str().unwrap();
+                assert!(text.contains("No language server looks at it"), "{text}");
             } else {
                 assert!(result.is_null(), "it is refused: {result}");
             }
@@ -431,7 +555,7 @@ mod tests {
         for name in files {
             open(&workspace, &root.join(name), cx);
         }
-        let program = fake_program("xm_agents", "xm-agents-fake-agent");
+        let program = fake_agent();
         let spec = AgentSpec {
             program: program.to_str().unwrap().into(),
             args: vec!["--tools".into()],
@@ -447,7 +571,7 @@ mod tests {
         let answer = |sessions: &mut Sessions, id: &str, cx: &mut VisualTestContext| loop {
             let news = news.recv_timeout(Duration::from_secs(20)).unwrap();
             let event = sessions.receive(news);
-            workspace.update(cx, |it, cx| it.answer_agent_tools(&its, sessions, cx));
+            answer_all(&workspace, &its, sessions, cx);
             if let Some(AgentEvent::Notification { params, .. }) = event
                 && params["id"] == id
             {
@@ -486,6 +610,15 @@ mod tests {
         let folders = folders.into_iter().chain(refused);
         for (at, (folder, expected, options, refused)) in folders.enumerate() {
             set_options(options, cx);
+            // The problems there, or why not.
+            let files = workspace.read_with(cx, |it, _| it.files_with_problems());
+            let looked = look(&app, &folder, "", files);
+            let is_outside = !folder.canonicalize().is_ok_and(|it| it.starts_with(&app));
+            assert_eq!(
+                looked.is_err_and(|it| it == OUTSIDE),
+                is_outside,
+                "{folder:?}"
+            );
             let expected = if refused.is_some() {
                 Value::Null
             } else {
@@ -520,6 +653,37 @@ mod tests {
                 assert_eq!(json!(paths), expected);
             }
         }
+        // They are switched off while the disk is asked.
+        set_options(Ok(switched(true)), cx);
+        let child = json!({"sessionUpdate": "subagent_update", "sessionId": "b", "cwd": tree});
+        let said = json!({"method": "session/update",
+            "params": {"sessionId": "fake-1", "update": child}});
+        sessions.agent().request("_tell", said, |_| {});
+        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}});
+        let used = json!({"serverId": format!("{EDITOR}:1"), "requestId": "off",
+            "sessionId": "b", "method": "tools/call",
+            "params": {"name": PROBLEMS, "arguments": {}, "_meta": meta}});
+        let asked = json!({"method": "mcp/message", "params": used, "id": "off"});
+        sessions.agent().request("_ask", asked, |_| {});
+        let later = loop {
+            sessions.receive(news.recv_timeout(Duration::from_secs(20)).unwrap());
+            let ask = |it: &mut Workspace, cx: &mut Context<Workspace>| {
+                it.answer_agent_tools(&its, &mut sessions, cx).pop()
+            };
+            if let Some(asked) = workspace.update(cx, ask) {
+                break asked;
+            }
+        };
+        let looked = cx.executor().block_test(later.looked);
+        assert!(looked.is_ok());
+        set_options(Ok(switched(false)), cx);
+        workspace.update(cx, |it, cx| {
+            it.answer_agent_problems(&its, &mut sessions, later.id, looked, cx);
+        });
+        let result = answer(&mut sessions, "off", cx);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("switched these tools off"), "{text}");
         sessions.agent().end();
     }
 }

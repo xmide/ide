@@ -7858,7 +7858,7 @@ fn a_view_tab_with_a_state_is_remembered_and_handed_back_to_its_owner(cx: &mut T
 
 /// Waits until the project roots of the workspace are `expected`, as (path, owner/kind).
 /// The file index lists on a thread of its own and hears from the system when it does.
-fn expect_project_roots(
+pub(crate) fn expect_project_roots(
     workspace: &Entity<Workspace>,
     expected: &[(&str, &str)],
     cx: &mut gpui::VisualTestContext,
@@ -8187,7 +8187,7 @@ fn the_owner_of_a_project_is_told_once_when_no_window_has_it(cx: &mut TestAppCon
 
 /// A program another crate has for its tests, built into the target folder this test was
 /// built in, where most of it is built already.
-pub(crate) fn fake_program(package: &str, name: &str) -> std::path::PathBuf {
+fn fake_program(package: &str, name: &str) -> std::path::PathBuf {
     // This test is `<target>/debug/deps/xm_workspace-<hash>`.
     let test = std::env::current_exe().unwrap();
     let debug = test.parent().and_then(|deps| deps.parent()).unwrap();
@@ -12401,7 +12401,7 @@ pub(crate) fn told(cx: &mut gpui::VisualTestContext) -> Vec<String> {
 
 /// A project with `a.card` open, and `b.card` beside it, whose language server is started
 /// with `args` and ready.
-fn open_cards<'a>(
+pub(crate) fn open_cards<'a>(
     name: &str,
     args: &[&str],
     cx: &'a mut TestAppContext,

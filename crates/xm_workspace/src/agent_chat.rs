@@ -731,9 +731,24 @@ impl AgentChat {
                 // What the agent asked of the tools it was lent (decision-127).
                 if let Some(running) = &mut chat.running {
                     let (agent, sessions) = (&running.agent, &mut running.sessions);
-                    let _ = self
+                    let later = self
                         .workspace
                         .update(cx, |it, cx| it.answer_agent_tools(agent, sessions, cx));
+                    for asked in later.into_iter().flatten() {
+                        cx.spawn(async move |this, cx| {
+                            let looked = asked.looked.await;
+                            let _ = this.update(cx, |this, cx| {
+                                let workspace = this.workspace.clone();
+                                let running = this.chat_mut(number)?.running.as_mut()?;
+                                let (agent, sessions) = (&running.agent, &mut running.sessions);
+                                let answer = |it: &mut Workspace, cx: &mut Context<Workspace>| {
+                                    it.answer_agent_problems(agent, sessions, asked.id, looked, cx);
+                                };
+                                workspace.update(cx, answer).ok()
+                            });
+                        })
+                        .detach();
+                    }
                     if is_ready {
                         let takes = sessions.takes_tools();
                         Agents::global(cx).update(cx, |it, cx| {

@@ -1324,3 +1324,14 @@ fn whether_an_agent_takes_the_tools_is_known_once_it_ran(cx: &mut TestAppContext
         assert_eq!(it.takes_tools(&key), Some(false))
     });
 }
+
+#[gpui::test]
+fn the_agent_of_a_chat_is_told_the_problems(cx: &mut TestAppContext) {
+    let mut room = open_chat("lent-problems", &["--tools"], cx);
+    room.say("use problems");
+    let copied = room.copy_all();
+    assert!(
+        copied.contains("No language server looks at it"),
+        "{copied}"
+    );
+}
