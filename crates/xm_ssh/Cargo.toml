@@ -15,5 +15,8 @@ xm_project.workspace = true
 # The sshd that the tests start, for the tests of other crates.
 test-server = []
 
+[dev-dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

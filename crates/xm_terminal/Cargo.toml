@@ -8,5 +8,8 @@ publish = false
 alacritty_terminal.workspace = true
 xm_process.workspace = true
 
+[dev-dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

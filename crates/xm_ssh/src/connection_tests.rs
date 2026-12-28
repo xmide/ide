@@ -4,6 +4,8 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
 
+use rustix::io::{FdFlags, fcntl_setfd};
+
 use super::*;
 use crate::test_server::{Server, run};
 
@@ -87,6 +89,26 @@ fn a_user_a_host_and_a_port_connect_and_the_last_copy_or_quitting_closes() {
     assert!(!is_running(masters[0]) && !is_running(masters[1]));
     assert!(!first.is_open() && !second.is_open());
     assert_eq!(server.sockets(), 0);
+}
+
+#[test]
+fn what_ssh_got_from_us_it_closes() {
+    let Some(server) = Server::start("inherited") else {
+        return;
+    };
+    // As a pipe is on macOS for a moment after it was made: all that is started has it.
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    fcntl_setfd(&writer, FdFlags::empty()).unwrap();
+    let connection = server.open("test").unwrap();
+    let files = crate::SftpFiles::open(&connection).unwrap();
+    drop(writer);
+    let (send, end) = std::sync::mpsc::channel();
+    thread::spawn(move || send.send(reader.read(&mut [0])));
+    // Another test may have started something then that ends in a moment.
+    let end = end.recv_timeout(Duration::from_secs(20));
+    assert!(matches!(end, Ok(Ok(0))), "ssh holds it open: {end:?}");
+    assert!(connection.is_open());
+    drop(files);
 }
 
 /// What a program of this machine prints.

@@ -9147,6 +9147,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "russh-sftp",
+ "rustix 1.1.6",
  "tokio",
  "xm_process",
  "xm_project",
@@ -9165,6 +9166,7 @@ name = "xm_terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "rustix 1.1.6",
  "xm_process",
 ]
 

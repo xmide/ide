@@ -36,7 +36,7 @@ pub(crate) fn login_shell(shell: &OsStr, line: &str, interactive: bool) -> Comma
     command
 }
 
-/// To be called before this process forks.
+/// To be called before this process forks, for two things that macOS leaves to us.
 ///
 /// Each fork of macOS runs a function of its library `notify` in the new process, before anything
 /// of ours. When another thread is just then using that library for the first time, as the watcher
@@ -45,8 +45,31 @@ pub(crate) fn login_shell(shell: &OsStr, line: &str, interactive: bool) -> Comma
 /// for the thread that does, and once prepared it stays so. It takes a microsecond or two the
 /// first time, and next to nothing after.
 ///
-/// What else forks in the IDE is a terminal, in the dependency that starts it. It asks for the
-/// name of the user first, which uses that library too.
+/// And the first time it has each process that is forked from then on begin with [`keep_files`].
+/// macOS marks a pipe, a socket or a terminal as not to be inherited only after it was made (Linux
+/// does both at once, also for the terminals of our dependency). A program that another thread
+/// starts in between has it open too, and as long as that one lives the pipe has no end: who reads
+/// to it, as `Command::output` does, never comes back.
+///
+/// Safe by it is what is forked, whoever does it:
+/// - what is started after `own_group` or `own_session`: agents, language servers, debug adapters,
+///   sidecars, what the user runs, and what `run_briefly` runs;
+/// - the terminals, whose library forks.
+///
+/// What else is started goes by `posix_spawn`, which runs nothing of ours, and may still inherit:
+/// - `ssh`, of which some live on, closes first of all what it got. One in the `PATH` that is a
+///   script and starts the real one without `exec` does not;
+/// - `docker` holds it until its command ends: a moment, but longer for the list of a large
+///   folder, and without end if what it talks to does not answer. So does `open` of GPUI, for a
+///   moment.
+///
+/// Until then who waits for that pipe waits. That may be a start after `own_group` too, and so the
+/// window: the standard library waits for the end of a pipe to know whether the program runs.
+///
+/// Something else that lives on needs `own_group` or `own_session`. All could be forked, but that
+/// is dear: with 2 GB of memory in use and 40 threads at work it held the others for a tenth of a
+/// second (decision-144). TASK-784 is to have the system start them with nothing inherited, in
+/// place of the forks of `own_group` and `own_session`.
 #[cfg(target_os = "macos")]
 pub(crate) fn before_fork() {
     #[expect(unsafe_code, reason = "declared as in notify.h of macOS")]
@@ -56,10 +79,53 @@ pub(crate) fn before_fork() {
     }
     // The answer is of no interest.
     notify_is_valid_token(0);
+
+    static HANDLER: std::sync::Once = std::sync::Once::new();
+    HANDLER.call_once(|| {
+        #[expect(
+            unsafe_code,
+            reason = "`keep_files` does only what is safe after a fork"
+        )]
+        // It fails only without memory. Then it is as without it.
+        unsafe {
+            libc::pthread_atfork(None, None, Some(keep_files));
+        }
+    });
+}
+
+/// In a process that was just forked: marks all its files but the first three as not to be
+/// inherited by the program that it will run.
+///
+/// They are not closed: the standard library and that of the terminal still use some. Both say
+/// after this which are the first three, and what is given on purpose, with `pre_exec`, can still
+/// be. Nothing is, today.
+///
+/// Only calls of the system are safe here: no memory may be asked for, and no lock waited for.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "they take numbers, and one that is no file is refused"
+)]
+extern "C" fn keep_files() {
+    unsafe {
+        let error = *libc::__error();
+        // Without room for a list it says how much one would take, which is a little more than up
+        // to the last file that is open. The limit of files may be far more.
+        let (own, list) = (libc::getpid(), libc::PROC_PIDLISTFDS);
+        let room = libc::proc_pidinfo(own, list, 0, std::ptr::null_mut(), 0);
+        let last = match usize::try_from(room) {
+            Ok(room @ 1..) => (room / size_of::<libc::proc_fdinfo>()) as libc::c_int,
+            _ => libc::getdtablesize(),
+        };
+        for file in 3..last {
+            libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        *libc::__error() = error;
+    }
 }
 
 /// Nothing is known to be needed on other systems.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn before_fork() {}
 
 /// Whether there is a program at `path` that this user can be expected to run.
@@ -105,9 +171,16 @@ pub(crate) fn is_program(path: &Path) -> bool {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use std::fs::File;
+    use std::io::ErrorKind;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::Barrier;
     use std::time::{Duration, Instant};
+
+    use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
 
     /// Set in the processes the test starts: how many microseconds the other thread waits.
     const LATER: &str = "XM_TEST_FIRST_USE_LATER";
@@ -123,6 +196,72 @@ mod tests {
         unsafe {
             notify_register_check(c"xmide.test".as_ptr(), &raw mut token);
         }
+    }
+
+    /// Which of `files` a shell has that is started with `own`: what it was given and is open.
+    fn inherited(files: &[i32], own: impl Fn(&mut Command)) -> Vec<i32> {
+        let script = "for it in \"$@\"; do [ -e /dev/fd/$it ] && echo $it; done; exit 0";
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", script, "sh"]);
+        shell.args(files.iter().map(ToString::to_string));
+        own(&mut shell);
+        let output = shell.stdin(Stdio::null()).output().unwrap();
+        let printed = String::from_utf8(output.stdout).unwrap();
+        printed.lines().map(|it| it.parse().unwrap()).collect()
+    }
+
+    /// As one is for a moment after it was made.
+    fn unmark(file: impl AsFd) -> i32 {
+        fcntl_setfd(&file, FdFlags::empty()).unwrap();
+        file.as_fd().as_raw_fd()
+    }
+
+    #[test]
+    fn what_is_forked_inherits_nothing_that_is_not_marked_yet() {
+        crate::raise_open_files();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let (socket, _other) = UnixStream::pair().unwrap();
+        let terminal = File::open("/dev/ptmx").unwrap();
+        // One with a high number, and none between.
+        let far = fcntl_dupfd_cloexec(&reader, 2000).unwrap();
+        let files = [
+            unmark(&reader),
+            unmark(&writer),
+            unmark(&socket),
+            unmark(&terminal),
+            unmark(&far),
+        ];
+        assert!(files[4] >= 2000);
+        // `posix_spawn`, which runs nothing of ours: this is the fault.
+        assert_eq!(inherited(&files, |_| {}), files);
+        assert!(inherited(&files, crate::own_group).is_empty());
+        assert!(inherited(&files, crate::own_session).is_empty());
+        // What is not there is still said, by the pipe of the standard library.
+        let mut none = Command::new("/no/such/program");
+        crate::own_group(&mut none);
+        assert_eq!(none.spawn().unwrap_err().kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn what_is_given_on_purpose_is_still_inherited() {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let given = reader.as_raw_fd();
+        let give = |command: &mut Command| {
+            crate::own_group(command);
+            #[expect(unsafe_code, reason = "it makes one call of the system")]
+            unsafe {
+                command.pre_exec(move || {
+                    libc::fcntl(given, libc::F_SETFD, 0);
+                    Ok(())
+                });
+            }
+        };
+        assert_eq!(inherited(&[given], give), [given]);
+        // As is our own output, with one that is told nothing of it.
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", "[ -e /dev/fd/1 ] && [ -e /dev/fd/2 ]"]);
+        crate::own_group(&mut shell);
+        assert!(shell.status().unwrap().success());
     }
 
     #[test]

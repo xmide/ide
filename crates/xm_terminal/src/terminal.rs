@@ -242,6 +242,7 @@ impl Terminal {
             let _alone = OPENING
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            xm_process::before_fork();
             tty::new(&pty_options, options.size.window(), 0)?
         };
         let leader = platform::leader(&pty).filter(|_| options.by_force);
@@ -580,7 +581,9 @@ impl EventListener for Listener {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{process::Command, time::Instant};
+    use std::{os::fd::AsRawFd, process::Command, time::Instant};
+
+    use rustix::io::{FdFlags, fcntl_setfd};
 
     use super::*;
     use crate::{Color, Cursor};
@@ -669,6 +672,23 @@ mod tests {
                 _ => continue,
             }
         }
+    }
+
+    #[test]
+    fn a_program_inherits_nothing_but_its_terminal() {
+        // As a pipe is on macOS for a moment after it was made.
+        let (reader, _writer) = std::io::pipe().unwrap();
+        fcntl_setfd(&reader, FdFlags::empty()).unwrap();
+        let file = reader.as_raw_fd();
+        let script = format!("[ -e /dev/fd/{file} ] && echo it has it || echo it has not");
+        let (terminal, events) = start(&script, size(80, 10));
+        let screen = wait_for(&terminal, &events, |it| it.line_text(0).starts_with("it"));
+        // On Linux none is so for a moment, and nothing is done.
+        let expected = match cfg!(target_os = "macos") {
+            true => "it has not",
+            false => "it has it",
+        };
+        assert_eq!(screen.line_text(0), expected);
     }
 
     fn is_there(process: &str) -> bool {

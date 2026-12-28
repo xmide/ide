@@ -63,8 +63,15 @@ pub fn own_session(command: &mut Command) {
     before_exec(command, true);
 }
 
+/// To be called before a library starts a program by itself. If it forks for that, the program
+/// inherits nothing of this process but its input and output, as after [`own_group`].
+pub fn before_fork() {
+    platform::before_fork();
+}
+
 /// Has the process forked, which takes about a millisecond more than without it, and what the
-/// IDE writes next in its memory is copied.
+/// IDE writes next in its memory is copied. With much memory and many threads that is far more,
+/// and the window waits too: see [`platform::before_fork`].
 ///
 /// The signals that ask a process to end are as by default in it. An IDE that was started with
 /// `&` from a script, or with `nohup`, ignores some, and what it starts would too: a shell
