@@ -18,9 +18,8 @@ use xm_process::rpc::RequestError;
 use super::{Change, Kind, News, SessionKey, Sessions};
 use crate::content::{take, take_text};
 use crate::past::{self, Page, PastAbilities, PastSession, PastSessions, PastWork};
-use crate::served::Served;
 use crate::session::{Failure, Loading, Over, Session};
-use crate::tools::ToolSet;
+use crate::user_servers::Given;
 
 /// The code of an answer about something that is not there.
 const NOT_FOUND: i64 = -32002;
@@ -74,10 +73,10 @@ impl Sessions {
         }
     }
 
-    /// Opens a session that the agent keeps, to be lent `sets` as a new one is. The user has
+    /// Opens a session that the agent keeps, `given` what a new one would be. The user has
     /// accepted that the agent works in its folder. One that is open already is given back as it
     /// is. `None` if the agent cannot, or if it is being deleted.
-    pub fn open_past(&mut self, past: &PastSession, sets: Vec<ToolSet>) -> Option<SessionKey> {
+    pub fn open_past(&mut self, past: &PastSession, given: impl Into<Given>) -> Option<SessionKey> {
         if let Some(key) = self.key_of(&past.id) {
             // The protocol does not list children, nor may one be opened.
             return self.get(key)?.child.is_none().then_some(key);
@@ -90,7 +89,7 @@ impl Sessions {
         self.last_number += 1;
         let key = SessionKey(self.last_number);
         let mut session = Session::new(&past.folder);
-        session.served = Served::new(key, sets);
+        session.give(key, given.into());
         session.title.clone_from(&past.title);
         session.lacks_history = !self.can(|it| it.load);
         if !session.lacks_history {

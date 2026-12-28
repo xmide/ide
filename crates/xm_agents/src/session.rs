@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 use xm_process::Exit;
@@ -14,10 +15,12 @@ use crate::content::{HELD, take_text};
 use crate::conversation::Conversation;
 use crate::elicitation::{Elicitation, ElicitationId};
 use crate::options::Options;
+use crate::secrets::Secrets;
 use crate::served::Served;
 use crate::sessions::{Change, SessionKey};
 use crate::tool_call::{ToolCall, ToolCallUpdate};
 use crate::usage::Usage;
+use crate::user_servers::{self, AddressKind, Given, LeftOut, UserServer};
 
 /// A session of an agent.
 pub struct Session {
@@ -47,6 +50,13 @@ pub struct Session {
     is_usage_old: bool,
     /// What xmide lends to it.
     pub(crate) served: Served,
+    /// The user's own servers, until the agent is asked for it.
+    pub(crate) servers: Vec<UserServer>,
+    /// What is to be hidden in each error that the agent answers in it, from then on.
+    pub(crate) secrets: Arc<Secrets>,
+    /// The names of those that the agent was told of, and those that it was not.
+    pub(crate) told_servers: Vec<String>,
+    pub(crate) left_out: Vec<LeftOut>,
     pub(crate) over: Option<Over>,
     pub(crate) title: Option<String>,
     /// While the agent opens it again, from before. It has no [`Self::id`] until then, and so takes
@@ -254,6 +264,10 @@ impl Session {
             usage: Usage::default(),
             is_usage_old: false,
             served: Served::default(),
+            servers: Vec::new(),
+            secrets: Arc::default(),
+            told_servers: Vec::new(),
+            left_out: Vec::new(),
             over: None,
             title: None,
             loading: None,
@@ -266,6 +280,35 @@ impl Session {
     /// ask is refused.
     pub fn leaves_out_children(&self) -> bool {
         self.leaves_out_children
+    }
+
+    /// Keeps what it is to be given, as the session `key`, until the agent is asked for it.
+    pub(crate) fn give(&mut self, key: SessionKey, given: Given) {
+        self.served = Served::new(key, given.tools);
+        self.servers = given.servers;
+    }
+
+    /// What it is asked for with as its servers, of an agent that `takes` some kinds: the sets of
+    /// xmide first, and then those of the user.
+    pub(crate) fn choose_servers(&mut self, takes: impl Fn(AddressKind) -> bool) -> Vec<Value> {
+        let servers = std::mem::take(&mut self.servers);
+        let (servers, left_out) = user_servers::choose(servers, self.served.names(), takes);
+        self.told_servers = servers.iter().map(|it| it.name.clone()).collect();
+        self.left_out = left_out;
+        self.secrets = Arc::new(Secrets::new(servers.iter().flat_map(UserServer::values)));
+        let all = self.served.declarations();
+        all.chain(servers.iter().map(UserServer::declare)).collect()
+    }
+
+    /// The names of the user's own servers that the agent was told of when it was asked for this
+    /// session. Whether it reached them is not known.
+    pub fn told_servers(&self) -> &[String] {
+        &self.told_servers
+    }
+
+    /// Those that it was not told of, and why. Known once the agent was asked for the session.
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
     }
 
     /// How many of those under it had nothing to do and were let go, to make room for others. What

@@ -66,7 +66,8 @@ use crate::session::{
     SessionState, StopReason, Turn,
 };
 use crate::tool_call::ToolCallUpdate;
-use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
+use crate::tools::{ToolRequest, ToolRequestId};
+use crate::user_servers::{AddressKind, Given};
 
 mod children;
 mod let_go;
@@ -287,13 +288,14 @@ impl Sessions {
         self.create_with_tools(folder, Vec::new())
     }
 
-    /// The same, for a session that is lent `sets`, if the agent says that it takes them on this
-    /// connection. One that does not is not told of them (TASK-294).
-    pub fn create_with_tools(&mut self, folder: &Path, sets: Vec<ToolSet>) -> SessionKey {
+    /// The same, for a session that is given the tools of xmide, if the agent says that it takes
+    /// them on this connection (one that does not is not told of them: TASK-294), and the user's
+    /// own servers but those that it would not take ([`Session::left_out`]).
+    pub fn create_with_tools(&mut self, folder: &Path, given: impl Into<Given>) -> SessionKey {
         self.last_number += 1;
         let key = SessionKey(self.last_number);
         let mut session = Session::new(folder);
-        session.served = Served::new(key, sets);
+        session.give(key, given.into());
         let mut is_asked_for = false;
         if let Some(exit) = &self.exit {
             session.over = Some(over(exit));
@@ -326,8 +328,12 @@ impl Sessions {
         if !takes_tools {
             session.served.stop();
         }
+        let details = self.agent.details();
+        let takes = |kind: AddressKind| details.is_some_and(|it| kind.is_taken_by(it));
+        let servers = session.choose_servers(takes);
+        let secrets = session.secrets.clone();
         let (send, folder) = (self.send.clone(), session.folder.to_str());
-        let mut params = json!({"cwd": folder, "mcpServers": session.served.declarations()});
+        let mut params = json!({"cwd": folder, "mcpServers": servers});
         if let Some(loading) = &mut session.loading {
             let id = loading.id.clone();
             params["sessionId"] = id.clone().into();
@@ -336,12 +342,12 @@ impl Sessions {
                 false => "session/load",
             };
             loading.call = Some(self.agent.request(method, params, move |answer| {
-                send(News(Kind::Loaded(key, id, answer)));
+                send(News(Kind::Loaded(key, id, secrets.hide_in(answer))));
             }));
             return;
         }
         self.agent.request("session/new", params, move |answer| {
-            send(News(Kind::Created(key, answer)));
+            send(News(Kind::Created(key, secrets.hide_in(answer))));
         });
     }
 
@@ -365,6 +371,7 @@ impl Sessions {
             return false;
         };
         let params = json!({"sessionId": id, "prompt": blocks});
+        let secrets = session.secrets.clone();
         session.turn = Some(Turn::default());
         (session.is_stopped, session.goes_on) = (false, false);
         session.last_answer = None;
@@ -390,7 +397,7 @@ impl Sessions {
                 if let Some(refusal) = quota::take_refusal(&mut answer) {
                     send(News(Kind::QuotaExceeded(key, refusal)));
                 }
-                send(News(Kind::Answered(key, id, answer)));
+                send(News(Kind::Answered(key, id, secrets.hide_in(answer))));
             });
         true
     }
@@ -413,9 +420,9 @@ impl Sessions {
         };
         self.last_number = number;
         params["sessionId"] = its.into();
-        let send = self.send.clone();
+        let (send, secrets) = (self.send.clone(), session.secrets.clone());
         self.agent.request(method, params, move |answer| {
-            send(News(Kind::OptionSet(key, number, answer)));
+            send(News(Kind::OptionSet(key, number, secrets.hide_in(answer))));
         });
         self.changes.insert(Change::Session(key));
         true

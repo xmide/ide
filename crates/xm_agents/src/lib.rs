@@ -24,6 +24,8 @@
 //! - `printed`: what a command of a tool prints, and how it ended.
 //! - `content`: what messages and tool calls hold.
 //! - `tools`: what xmide lends to an agent (decision-127), in sets.
+//! - `user_servers`: the user's own servers, which the agent is told of beside that.
+//! - `secrets`: what is taken out of an error before anybody reads it.
 //! - `served`: the sets of a session, and what the agent asked of them.
 //! - `mcp`: what a server of the Model Context Protocol answers for a set.
 //! - `mcp_over_acp`: how that travels on the connection with the agent, which is a draft.
@@ -62,12 +64,14 @@ mod platform;
 mod printed;
 mod quota;
 mod role;
+mod secrets;
 mod served;
 mod session;
 mod sessions;
 mod tool_call;
 mod tools;
 mod usage;
+mod user_servers;
 
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
 pub use auth::{AUTH_REQUIRED, Auth, AuthWork, SignedIn};
@@ -107,5 +111,6 @@ pub use tool_call::{
 };
 pub use tools::{Tool, ToolRequest, ToolRequestId, ToolSet};
 pub use usage::{Cost, Usage};
+pub use user_servers::{AddressKind, Given, LeftOut, Reached, UserServer, WhyLeftOut};
 pub use xm_process::rpc::{RequestError, RequestId, ResponseError};
 pub use xm_process::{Exit, STOP_TIMEOUT, SearchPath, StartError, UserShell};

@@ -16,6 +16,11 @@
 //! - `--tools`: says that it takes tools over this connection, and as Claude's adapter asks each
 //!   server of a new session for its tools before it answers that the session is made.
 //! - `--eager`: with `--tools`, also uses the tool that has the name of the server before that.
+//! - `--no-http`, `--sse`: says that it does not take servers with an address, or also the older
+//!   kind of them.
+//! - `--quote`: refuses `session/new`, `session/load` and `session/resume` with an error that has
+//!   all its servers in it: each value, the JSON of them, and that as a text in JSON.
+//! - `--quote-later`: makes the session, and refuses each prompt and option in this way.
 //! - `--signed-out`: answers `session/new` with the error of one who has to sign in.
 //! - `--account=<file>`: the user is signed in while this file is there. Without it a session is
 //!   refused as with `--signed-out`. `authenticate` makes the file, and `logout` deletes it.
@@ -132,6 +137,20 @@ fn refuse(id: &Value, code: i64, message: &str) {
     send(&json!({"jsonrpc": "2.0", "id": id, "error": error}));
 }
 
+/// Refuses as one who says all that it was given with the session.
+fn quote(id: &Value, servers: &Value) {
+    let named = |it: &Value| [&it["env"], &it["headers"]].map(Value::clone);
+    let all = servers.as_array().into_iter().flatten().flat_map(named);
+    let all = all.flat_map(|it| it.as_array().cloned().unwrap_or_default());
+    let values: Vec<_> = all
+        .map(|it| it["value"].as_str().unwrap().to_owned())
+        .collect();
+    let message = format!("cannot use {} of {servers}", values.join(" and "));
+    let data = json!({"servers": servers, "text": json!(servers.to_string()).to_string()});
+    let error = json!({"code": -32603, "message": message, "data": data});
+    send(&json!({"jsonrpc": "2.0", "id": id, "error": error}));
+}
+
 fn notify(method: &str, params: Value) {
     send(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
 }
@@ -216,6 +235,12 @@ impl Agent {
             self.told.push(format!("{what} {session}"));
         }
         match message["method"].as_str() {
+            Some("session/new" | "session/load" | "session/resume") if self.told("--quote") => {
+                quote(id, &params["mcpServers"]);
+            }
+            Some("session/prompt" | "session/set_mode") if self.told("--quote-later") => {
+                quote(id, &self.sessions.open()[0]["mcpServers"]);
+            }
             None if message["id"].as_str() == self.asked.as_deref() && !id.is_null() => {
                 self.asked = None;
                 let result = &message["result"];
@@ -244,7 +269,7 @@ impl Agent {
                 let params = params.clone();
                 let takes_tools = self.told("--tools");
                 let servers = params["mcpServers"].as_array().into_iter().flatten();
-                for server in servers.filter(|_| takes_tools) {
+                for server in servers.filter(|it| takes_tools && it["type"] == "acp") {
                     let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
                         "io.modelcontextprotocol/clientCapabilities": {}});
                     let asked = json!({"serverId": server["serverId"], "requestId": "first",
@@ -416,7 +441,8 @@ impl Agent {
             }
         }
         let loads = !self.told("--resume") && !self.told("--no-past");
-        let mcp = json!({"http": true, "acp": self.told("--tools")});
+        let mcp = json!({"http": !self.told("--no-http"), "sse": self.told("--sse"),
+            "acp": self.told("--tools")});
         let mut auth = json!({});
         if self.value("--account=").is_some() && !self.told("--no-logout") {
             auth["logout"] = json!({});

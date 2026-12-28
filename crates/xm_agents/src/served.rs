@@ -56,11 +56,14 @@ impl Served {
     }
 
     /// What the session is asked for with.
-    pub fn declarations(&self) -> Value {
+    pub fn declarations(&self) -> impl Iterator<Item = Value> {
         let servers = self.servers.iter();
-        servers
-            .map(|it| binding::declare(&it.id, &it.set.name))
-            .collect()
+        servers.map(|it| binding::declare(&it.id, &it.set.name))
+    }
+
+    /// The names that the agent knows the sets by.
+    pub fn names(&self) -> Vec<String> {
+        self.servers.iter().map(|it| it.set.name.clone()).collect()
     }
 
     pub fn has(&self, server: &str) -> bool {
