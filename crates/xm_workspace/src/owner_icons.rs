@@ -7,7 +7,7 @@ use gpui::{App, Div, Global, Hsla, Pixels, RenderImage, SharedString, div, img, 
 use xm_theme::Appearance;
 
 /// The icon of an owner of contributions, such as a plugin, for each kind of theme.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OwnerIcon {
     pub light: Arc<RenderImage>,
     pub dark: Arc<RenderImage>,

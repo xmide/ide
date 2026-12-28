@@ -201,6 +201,28 @@ fn is_said_instead(name: &str, args: &[&str], said: &str, cx: &mut TestAppContex
     assert_eq!(room.problem(), "");
 }
 
+/// The agent runs, so its list can be used until it ends (`tests/listed.rs`).
+#[gpui::test]
+fn one_is_opened_from_the_list_of_an_agent_that_is_gone(cx: &mut TestAppContext) {
+    let all = [("a", json!("One"), "say of before")];
+    let mut room = open_list("past-list-gone", &all, &[], cx);
+    room.until_past(1);
+    room.agent_goes();
+    room.lasts(Duration::from_secs(2));
+    assert!(room.is_listing() && room.gone().is_some());
+    room.click("agent-past-0");
+    room.until(ChatState::Ready);
+    assert!(room.copy_all().contains("of before"));
+    room.send("exit");
+    room.until(ChatState::Over);
+    // Past Chats does nothing until it is back.
+    room.click("agent-start-again");
+    assert!(room.copy_all().contains("of before"));
+    room.agent_comes("The fake");
+    room.click("agent-start-again");
+    assert!(room.is_listing() && room.gone().is_none());
+}
+
 #[gpui::test]
 fn an_agent_with_no_past_chats_says_so(cx: &mut TestAppContext) {
     is_said_instead("past-none", &[], "The fake has no past chats in ", cx);

@@ -543,14 +543,14 @@ impl AgentsPanel {
                 this.select_all_messages(cx);
             }))
             .child(list(self.messages.list(), rows).size_full());
-        let Some((name, agent, state)) = self.chat.read_with(cx, |it, _| {
+        let Some((name, agent, icon, state)) = self.chat.read_with(cx, |it, _| {
+            let icon = |it: &Chat| it.icon().cloned();
             it.chat()
-                .map(|it| (it.name.clone(), it.agent.clone(), it.state()))
+                .map(|it| (it.name.clone(), it.agent.clone(), icon(it), it.state()))
         }) else {
             return div();
         };
         let agents = Agents::global(cx);
-        let icon = agents.read(cx).icon(&agent);
         let terminal = terminal_button(agents.read(cx), &agent, self.workspace.clone(), cx);
         // With several it is in the line over this.
         let chats = self.workspace.upgrade();
@@ -566,7 +566,7 @@ impl AgentsPanel {
             .py(px(6.0))
             .border_b_1()
             .border_color(colors.border)
-            .child(render_icon(icon, &name, px(16.0), colors.text, cx))
+            .child(render_icon(icon.as_ref(), &name, px(16.0), colors.text, cx))
             .child(div().flex_1().min_w_0().one_line(name.clone()))
             .children(self.render_account_button(cx))
             .children(terminal)
@@ -587,6 +587,7 @@ impl AgentsPanel {
             return root
                 .children(self.render_past(colors, cx))
                 .children(self.render_problem(colors, cx))
+                .children(self.render_gone(colors, cx))
                 .children(self.render_account(colors, cx))
                 .children(self.render_question(&name, colors, window, cx));
         }
@@ -611,6 +612,7 @@ impl AgentsPanel {
         }
         let root = root
             .children(self.render_problem(colors, cx))
+            .children(self.render_gone(colors, cx))
             .children(self.render_account(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
             .children(self.render_waiting(&name, state, colors, window, cx))
@@ -664,6 +666,14 @@ impl AgentsPanel {
             .children(problem.said.map(|it| of_agent("agent-said", it)))
             .children(printed.map(|it| of_agent("agent-printed", it)));
         Some(problem)
+    }
+
+    /// That its agent is not in the list any more.
+    fn render_gone(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
+        let said = self.chat.read(cx).chat()?.gone()?;
+        let note = div().debug_selector(|| "agent-gone".into());
+        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
+        Some(note.child(said))
     }
 
     /// That another chat is at work in the folder too. Nothing is asked by it.
@@ -755,8 +765,9 @@ impl AgentsPanel {
             .child(self.render_add_pictures(cx));
         let is_empty = self.has_nothing_to_send(cx) || self.attached.is_reading();
         let chat = self.chat.read(cx).chat();
-        let (is_of_before, is_full) = (
+        let (is_of_before, is_gone, is_full) = (
             chat.is_some_and(Chat::is_of_before),
+            chat.is_some_and(Chat::is_agent_gone),
             chat.is_some_and(Chat::is_full),
         );
         let can_wait = state == ChatState::Working && !is_empty && self.question.is_none();
@@ -806,7 +817,7 @@ impl AgentsPanel {
                     true => "Past Chats",
                     false => "Start Again",
                 };
-                button("agent-start-again", title, true).on_click(cx.listener(
+                button("agent-start-again", title, !is_gone).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.chat.update(cx, AgentChat::start_again);
                         window.focus(&this.focus_handle(cx));

@@ -83,7 +83,7 @@ impl Account {
     }
 
     /// How it goes, in the words of xmide.
-    fn in_words(chat: &Chat, name: &str) -> String {
+    pub(super) fn in_words(chat: &Chat, name: &str) -> String {
         let auth = chat.auth();
         match (auth.and_then(Auth::work), chat.login()) {
             (Some(AuthWork::SigningIn), _) if chat.waiting() == 0 => {
@@ -94,6 +94,9 @@ impl Account {
             (None, Login::Going) => {
                 "You are asked about it, or sign in in a terminal: close that to give up.".into()
             }
+            (None, Login::Done) if chat.is_agent_gone() => format!(
+                "You signed in, but {name} would have to be started again to know it, and cannot be."
+            ),
             (None, Login::Done) => format!(
                 "You signed in. {name} has to be started again to know it, which ends this chat."
             ),
@@ -186,7 +189,7 @@ impl AgentsPanel {
         let is_out = chat.auth().map(Auth::said) == Some(SignedIn::No);
         let action = if chat.auth().is_some_and(|it| it.work().is_some()) {
             Some(("agent-stop-auth", "Stop", AgentChat::stop_auth as Act))
-        } else if chat.login() == Login::Done {
+        } else if chat.login() == Login::Done && !chat.is_agent_gone() {
             Some((
                 "agent-account-again",
                 "Start Again",

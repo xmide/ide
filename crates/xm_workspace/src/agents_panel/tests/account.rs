@@ -10,6 +10,7 @@ use crate::AgentTrust;
 use crate::agent_chat::{AgentChat, Login};
 use crate::agent_launch::Part;
 use crate::agents::tests::key;
+use crate::agents_panel::account::Account;
 use crate::tests::told;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -365,6 +366,27 @@ fn the_program_of_the_agent_signs_in_in_a_terminal_and_it_is_connected_again(
     room.choose("agent-account-again");
     assert_ne!(room.number(), second);
     room.until(ChatState::Ready);
+    fs::remove_file(&account).unwrap();
+}
+
+/// It goes while its login program is in the terminal (`tests/listed.rs`).
+#[gpui::test]
+fn who_signs_in_to_an_agent_that_is_gone_is_not_told_to_start_it_again(cx: &mut TestAppContext) {
+    let (mut room, account) = open_signed_out("login-gone", &["--late-refusal"], cx);
+    room.until(ChatState::Ready);
+    room.send("say hello");
+    room.until_chat("the no", |it| it.auth().unwrap().said() == SignedIn::No);
+    let first = room.number();
+    room.agent_goes();
+    room.lasts(Duration::from_secs(2));
+    room.log_in("o k enter");
+    room.until_login(Login::Done);
+    // Nothing is lost by starting it again, so that is tried. The chat stays, with what it says.
+    assert_eq!((room.number(), room.written()), (first, "say hello".into()));
+    let said = room.chat(|it| Account::in_words(it, "The fake")).unwrap();
+    assert!(said.ends_with("to know it, and cannot be."), "{said}");
+    assert!(room.cx.debug_bounds("agent-gone").is_some());
+    assert!(room.cx.debug_bounds("agent-account-again").is_none());
     fs::remove_file(&account).unwrap();
 }
 

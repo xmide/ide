@@ -41,7 +41,7 @@ use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
 use crate::tabs::{TabState, tab, tab_row, tab_strip};
-use crate::{AgentKey, Agents, AgentsPanel, NotificationLevel, Workspace};
+use crate::{AgentsPanel, NotificationLevel, OwnerIcon, Workspace};
 
 /// How high the line of the chats is, and how wide each in it: the same for all, so that what one
 /// says does not move the others under the pointer.
@@ -74,7 +74,7 @@ struct One {
 #[derive(Clone, PartialEq)]
 struct Said {
     /// `None` while none was chosen.
-    agent: Option<(AgentKey, SharedString)>,
+    agent: Option<(SharedString, Option<OwnerIcon>)>,
     name: Name,
     state: (&'static str, Icon),
     /// How many answers it needs, and how many of them its agent waits for.
@@ -119,7 +119,7 @@ impl Said {
         let own = it.own_state();
         let is_at_work = it.state() == ChatState::Ready && it.has_subagents_at_work();
         Self {
-            agent: Some((it.agent.clone(), it.name.clone())),
+            agent: Some((it.name.clone(), it.icon().cloned())),
             name: it.own_name(NAME_LENGTH),
             state: match needs {
                 [0, _] if is_at_work && own.0 != FAILED => ("Running", Icon::Play),
@@ -346,7 +346,7 @@ impl AgentChats {
     pub fn who_asks(&self) -> Option<String> {
         let mut asking = self.all.iter().filter(|it| it.said.needs[0] > 0);
         let first = &asking.next()?.said;
-        let (_, name) = first.agent.as_ref()?;
+        let (name, _) = first.agent.as_ref()?;
         Some(match (first.needs[1], asking.count()) {
             (0, 0) => format!("Your message to {name} waits for your answer"),
             (_, 0) => format!("{name} waits for your answer"),
@@ -360,11 +360,7 @@ impl AgentChats {
         let colors = xm_theme::colors(cx);
         let window_id = window.window_handle().window_id();
         let code_font = EditorOptions::of_window(window_id, None, cx).font_family;
-        let agents = Agents::global(cx);
-        let all = (0..self.all.len()).map(|at| {
-            let agents = agents.read(cx);
-            self.render_one(at, &code_font, agents, &colors, cx)
-        });
+        let all = (0..self.all.len()).map(|at| self.render_one(at, &code_font, &colors, cx));
         let row = tab_row("agent-chats", px(6.0), &self.line).children(all);
         // How wide it is, is known only here.
         let this = cx.weak_entity();
@@ -394,7 +390,6 @@ impl AgentChats {
         &self,
         at: usize,
         code_font: &SharedString,
-        agents: &Agents,
         colors: &ThemeColors,
         cx: &App,
     ) -> Stateful<Div> {
@@ -407,7 +402,7 @@ impl AgentChats {
         let icon = said
             .agent
             .as_ref()
-            .map(|(key, name)| render_icon(agents.icon(key), name, px(16.0), colors.text, cx));
+            .map(|(name, icon)| render_icon(icon.as_ref(), name, px(16.0), colors.text, cx));
         let words = div()
             .flex_1()
             .min_w_0()
@@ -417,7 +412,7 @@ impl AgentChats {
                 said.state,
                 colors,
             ));
-        let agent = said.agent.as_ref().map(|it| format!("{}: ", it.1));
+        let agent = said.agent.as_ref().map(|it| format!("{}: ", it.0));
         let whole = Whole {
             name: said.name.clone(),
             over: None,

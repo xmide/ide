@@ -218,7 +218,7 @@ impl AgentChat {
         let program = AgentProgram {
             key: key.clone(),
             name: format!("Signing in to {name}").into(),
-            icon: agents.read(cx).icon(&key).cloned(),
+            icon: self.chat().and_then(Chat::icon).cloned(),
             program: spec.program,
             args: spec.args,
             // The last of a name counts.

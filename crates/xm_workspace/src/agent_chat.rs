@@ -39,12 +39,13 @@ use crate::agent_changes::without_escapes;
 use crate::agent_messages::words;
 use crate::agent_trust::AgentsAsked;
 use crate::shown_folder::{folder_name, shortened};
-use crate::{AgentKey, AgentTrust, Agents, Workspace};
+use crate::{AgentKey, AgentTrust, Agents, NoLaunch, Workspace};
 
 mod account;
 mod beside;
 mod children;
 mod leaving;
+mod listed;
 mod past;
 
 pub(crate) use account::Login;
@@ -163,6 +164,7 @@ pub(crate) struct Chat {
     /// What is said of others at work in its folder, and of which it was said (`beside.rs`).
     beside: Option<String>,
     said_beside: HashSet<beside::Other>,
+    listed: listed::Listed,
     /// As if more had been said in it than is kept.
     #[cfg(test)]
     pub seems_full: bool,
@@ -528,6 +530,9 @@ impl AgentChat {
         cx.observe_global::<AgentsAsked>(Self::look_at_trust)
             .detach();
         Self::join_all(cx);
+        let agents = Agents::global(cx);
+        cx.observe(&agents, |this, _, cx| this.follow_agent(cx))
+            .detach();
         // Quitting drops nothing. The first that hears of it ends them all.
         cx.on_app_quit(|this, cx| {
             this.end_all(cx);
@@ -603,9 +608,11 @@ impl AgentChat {
             past_rows: Vec::new(),
             beside: None,
             said_beside: HashSet::new(),
+            listed: listed::Listed::default(),
             #[cfg(test)]
             seems_full: false,
         });
+        self.follow_agent(cx);
         cx.spawn(async move |this, cx| {
             let trust = asked.recv().await.unwrap_or(AgentTrust::NotAsked);
             let _ = this.update(cx, |this, cx| this.answered(number, trust, cx));
@@ -615,9 +622,13 @@ impl AgentChat {
     }
 
     /// The same agent again, in a new conversation. One of before is in its list, which is of the
-    /// agent that runs: that is asked for again.
+    /// agent that runs: that is asked for again. If the agent is gone the chat stays and says so.
     pub fn start_again(&mut self, cx: &mut Context<Self>) {
+        let agents = Agents::global(cx);
         if let Some(chat) = &self.chat {
+            if agents.read(cx).agent(&chat.agent).is_none() {
+                return self.say_gone(cx);
+            }
             let aim = match chat.is_of_before() {
                 true => Aim::Past,
                 false => Aim::New,
@@ -663,7 +674,12 @@ impl AgentChat {
         let agents = Agents::global(cx);
         let (send, news) = async_channel::unbounded();
         let spec = agents.read(cx).launch(&chat.agent, &chat.folder);
-        let spec = spec.map_err(|error| format!("{}: {error}.", chat.name));
+        let is_gone = matches!(spec, Err(NoLaunch::Gone));
+        let spec = spec.map_err(|error| match error {
+            // The chat says why.
+            NoLaunch::Gone => format!("{} was not started.", chat.name),
+            _ => format!("{}: {error}.", chat.name),
+        });
         let started = spec.and_then(|spec| {
             let send = move |news| drop(send.try_send(news));
             let sessions = Sessions::start(&spec, send).map_err(|error| error.to_string())?;
@@ -671,7 +687,13 @@ impl AgentChat {
         });
         let (spec, sessions) = match started {
             Ok(started) => started,
-            Err(problem) => return chat.problem = Some(problem),
+            Err(problem) => {
+                chat.problem = Some(problem);
+                if is_gone {
+                    self.say_gone(cx);
+                }
+                return;
+            }
         };
         let number = chat.number;
         chat.running = Some(Running {

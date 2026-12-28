@@ -31,6 +31,7 @@ mod install;
 mod keyboard;
 mod large_picture;
 mod links;
+mod listed;
 mod notices;
 mod offered;
 mod options;
