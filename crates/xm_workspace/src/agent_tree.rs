@@ -39,7 +39,7 @@ use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::Workspace;
-use crate::agent_chat::{Chat, DESCRIPTION_LENGTH, FAILED, NAME_LENGTH, Name, Subagent};
+use crate::agent_chat::{AgentChat, Chat, DESCRIPTION_LENGTH, FAILED, NAME_LENGTH, Name, Subagent};
 use crate::agent_chats::AgentChats;
 use crate::agents_panel::{
     NEEDS_YOU, State, Whole, asking_and_others, how_they_go, in_states, in_words, name_in_line,
@@ -65,6 +65,9 @@ const SAID_SIZE: f32 = 11.0;
 const MARGIN: Pixels = px(14.0);
 /// What a card has before and after its texts.
 const PADDING: Pixels = px(10.0);
+/// How wide a card is at least that has Stop on it, in the normal size: with less its name has no
+/// room, and in the end the state has none.
+const FOR_STOP: f32 = 190.0;
 /// How far the fingers scroll on a trackpad, with Command, for each next size.
 const FOR_A_SIZE: Pixels = px(80.0);
 /// Once they have left it, it goes on by itself, with less than this between its events.
@@ -101,6 +104,16 @@ impl One<'_> {
         let its = self.chat.subagents().iter();
         let its = its.map(|it| (self.of(Some(it.key)), it.state));
         std::iter::once((self.card(), self.state)).chain(its)
+    }
+}
+
+impl One<'_> {
+    /// Those that can be told to stop.
+    fn stops(&self) -> impl Iterator<Item = Card> {
+        let own = self.chat.can_stop().then(|| self.card());
+        let its = self.chat.subagents().iter();
+        let its = its.filter(|it| self.chat.can_stop_subagent(it));
+        own.into_iter().chain(its.map(|it| self.of(Some(it.key))))
     }
 }
 
@@ -164,6 +177,10 @@ pub(crate) struct AgentTree {
     /// When all of them moved last, as in a tab that is wider now.
     moved: Option<Instant>,
     pub(crate) chosen: Option<Card>,
+    /// When one was chosen last by something else than the user.
+    was_led: Option<Instant>,
+    /// Those that can be told to stop, and since when.
+    stops: HashMap<Card, Instant>,
     /// Those that say what is under them in place of having it drawn there.
     folded: HashSet<Card>,
     filter: Option<Filter>,
@@ -183,6 +200,7 @@ pub(crate) struct AgentTree {
     stayed: Option<(Point<Pixels>, Pixels, Option<Card>, f32)>,
     /// The one that the button went down on, if the click is for it.
     pressed: Option<Card>,
+    pressed_at: Instant,
     /// The rows that are in view.
     shown: Range<usize>,
     /// Where the cards are drawn. Nothing until it is known.
@@ -220,6 +238,8 @@ impl AgentTree {
             spots: HashMap::new(),
             moved: None,
             chosen: None,
+            was_led: None,
+            stops: HashMap::new(),
             folded: HashSet::new(),
             filter: None,
             is_folded_anew: false,
@@ -230,6 +250,7 @@ impl AgentTree {
             went_on: None,
             stayed: None,
             pressed: None,
+            pressed_at: cx.background_executor().now(),
             shown: 0..0,
             area: Bounds::default(),
             code_font: SharedString::default(),
@@ -262,6 +283,9 @@ impl AgentTree {
                 // It can be folded in another, or not be shown by the filter.
                 chosen = self.nearest(&self.rows, card).or(self.chosen);
             }
+            // The cards can be scrolled by it, under the pointer.
+            let now = Some(cx.background_executor().now());
+            (self.was_led, self.moved) = (now, now);
             self.choose(chosen, cx);
         }
     }
@@ -335,6 +359,17 @@ impl AgentTree {
         all.filter(|it| it.0.0 == NEEDS_YOU).map(|it| it.1).sum()
     }
 
+    #[cfg(test)]
+    pub(crate) fn card_at_row(&self, at: usize) -> Card {
+        self.rows[at].0
+    }
+
+    /// As the key for Stop.
+    #[cfg(test)]
+    pub(crate) fn press_stop(&mut self, cx: &mut Context<Self>) {
+        self.stop_chosen(cx);
+    }
+
     /// What is beside the pointer at this card.
     #[cfg(test)]
     pub(crate) fn whole_of(&self, at: usize, cx: &App) -> Whole {
@@ -382,6 +417,10 @@ impl AgentTree {
         if chats.is_empty() {
             return;
         }
+        let now = cx.background_executor().now();
+        let stops = chats.iter().flat_map(One::stops);
+        let stops = stops.map(|it| (it, *self.stops.get(&it).unwrap_or(&now)));
+        self.stops = stops.collect();
         let ids = chats.iter().map(|it| it.id);
         if !ids.clone().eq(self.drawn.iter().copied()) {
             let before = std::mem::replace(&mut self.drawn, ids.collect());
@@ -398,7 +437,7 @@ impl AgentTree {
                 self.root = root;
                 // Its place too if there is nothing else, and what begins a branch, are others now.
                 self.placement = Placement::default();
-                self.moved = Some(cx.background_executor().now());
+                self.moved = Some(now);
             }
         }
         if let Some(Filter { state, kept, .. }) = &mut self.filter {
@@ -426,7 +465,6 @@ impl AgentTree {
         {
             self.made[0] += 1;
         }
-        let now = cx.background_executor().now();
         // The chat is over the middle of the columns that have something.
         let used = self.placement.used();
         let root = self.root.map(|it| (it, (used.start + used.end, 0)));
@@ -453,7 +491,10 @@ impl AgentTree {
         let first = || self.rows.iter().map(|it| it.0).find(|it| self.is_drawn(it));
         let seen = || self.shown_card(cx).filter(|it| self.is_drawn(it));
         let chosen = self.chosen.and_then(|it| self.nearest(&old, it));
-        self.chosen = chosen.or(self.root).or_else(seen).or_else(first);
+        let chosen = chosen.or(self.root).or_else(seen).or_else(first);
+        if std::mem::replace(&mut self.chosen, chosen) != chosen {
+            self.was_led = Some(now);
+        }
         let is_at = place(self.chosen, &self.spots);
         if before.is_empty() {
             // The tab was opened: the chat that is shown can be far down.
@@ -580,6 +621,12 @@ impl AgentTree {
         let room = self.area.size.width - MARGIN * 2.0;
         let width = room / self.placement.columns.len().max(1) as f32;
         width.min(px(self.size().width[1]))
+    }
+
+    /// Whether there is room for Stop on a card that is so wide.
+    fn has_button(&self, width: Pixels) -> bool {
+        let size = self.size();
+        size.says == Says::Given && width >= px(FOR_STOP * size.by)
     }
 
     /// Whether all of it is in view in a size, without scrolling.
@@ -811,6 +858,36 @@ impl AgentTree {
         self.spots.get(&card).is_some_and(|it| is_old(it.1)) && self.moved.is_none_or(is_old)
     }
 
+    /// Tells the agent of this card to stop it, with what is under it. Not if that could not be
+    /// seen yet when the key or the button went down.
+    fn stop(&mut self, card: Card, pressed: Instant, cx: &mut Context<Self>) {
+        self.chosen = Some(card);
+        let since = self.stops.get(&card);
+        if since.is_some_and(|it| pressed.duration_since(*it) >= NOT_YET) {
+            let its = |it: &&Entity<AgentChat>| it.entity_id() == card.chat.0;
+            let chat = self.chats.read(cx).in_order().find(its).cloned();
+            if let Some(chat) = chat {
+                chat.update(cx, |it, cx| it.stop_of(card.chat.1, card.key, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Stops the chosen one if it is in view, or else brings it there. Not one that was just chosen
+    /// by something else than the user.
+    fn stop_chosen(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let is_led = |it: Instant| now.duration_since(it) < NOT_YET;
+        let Some(card) = self.chosen.filter(|_| !self.was_led.is_some_and(is_led)) else {
+            return;
+        };
+        let row = self.spots.get(&card).map(|it| it.0.1);
+        match row.is_some_and(|it| self.shown.contains(&it)) {
+            true => self.stop(card, now, cx),
+            false => self.choose(Some(card), cx),
+        }
+    }
+
     /// The card that a key leads to: up and down in the column, where the first that one started is
     /// right under it, or as many as are in view; to the left the one that started it, and from one
     /// that the chat did, and to the right, the column beside.
@@ -864,6 +941,9 @@ impl AgentTree {
                 self.is_all_asked = false;
                 self.resize(NORMAL, None, cx);
             }
+            // As macOS has it for what is to stop. One that is held stops one.
+            "." if held.secondary() && !event.is_held => self.stop_chosen(cx),
+            "." if held.secondary() => {}
             _ if held.modified() => return,
             "f" => self.show_all(cx),
             "s" => self.next_state(cx),
@@ -930,7 +1010,10 @@ impl AgentTree {
         };
         let (name, said, mut state) = match it {
             Some(it) => {
-                let state = format!("{}. {}", it.state.0, it.why);
+                let mut state = format!("{}. {}", it.state.0, it.why);
+                if chat.is_never_stopped_alone(it) {
+                    state += " Its agent does not let it be stopped alone.";
+                }
                 (chat.longer_name(it), chat.given(it, WHOLE_LENGTH), state)
             }
             None if self.root.is_some() => {
@@ -951,6 +1034,14 @@ impl AgentTree {
                 state += &format!(" {why}");
             }
         }
+        // Where there is no button on it.
+        let level = self.cell(card).map_or(0, |it| it.level);
+        let width = self.width() - px(self.size().step) * (level + 1) as f32;
+        if !self.has_button(width)
+            && let Some(stop) = self.how_to_stop(card, cx)
+        {
+            state += &format!(" {stop}");
+        }
         let over = it.filter(|_| !is_whose_seen);
         Some(Whole {
             name,
@@ -959,6 +1050,15 @@ impl AgentTree {
             state,
             code_font: self.code_font.clone(),
         })
+    }
+
+    /// What Stop does with this card and what is under it, if it is there.
+    pub(crate) fn how_to_stop(&self, card: Card, cx: &App) -> Option<String> {
+        self.stops.get(&card)?;
+        let chats = self.chats(cx);
+        let one = chats.iter().find(|it| it.id == card.chat)?;
+        let words = one.chat.stop_in_words(card.key)?;
+        Some(format!("{words} (Command .)"))
     }
 
     /// How many chats there are, from two on, and how many subagents.
@@ -1199,11 +1299,14 @@ impl AgentTree {
         // Under each other in a column, chats are told from subagents.
         let is_chat = it.is_none() && cell.is_some();
         let first = first.child(name.when(is_chat, |it| it.font_weight(FontWeight::SEMIBOLD)));
+        // Before the state, which so stays where it is. A smaller card has no room for it.
+        let has_stop = self.has_button(width) && self.stops.contains_key(&card);
+        let stop = has_stop.then(|| self.render_stop(card, &id, colors, cx));
         // The smaller it is, the more is in the place of what is less.
         let (first, second, folded) = match (size.says, folded) {
             (Says::Nothing, _) => (first, state, None),
             (Says::Whose, Some(it)) => (first.child(state), it, None),
-            (_, it) => (first.child(state), whose, it),
+            (_, it) => (first.children(stop).child(state), whose, it),
         };
         let toggle =
             (under > 0).then(|| self.render_toggle(card, under, &id, is_asked, colors, cx));
@@ -1268,6 +1371,7 @@ impl AgentTree {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     this.pressed = this.is_settled(card, cx).then_some(card);
+                    this.pressed_at = cx.background_executor().now();
                 }),
             )
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
@@ -1292,6 +1396,39 @@ impl AgentTree {
     fn folded_in(&self, chats: &[One], cell: &Cell<Card>) -> [Option<String>; 2] {
         let under = its(chats, cell).filter(|_| self.folded.contains(&cell.key));
         under.map_or([None, None], |it| how_they_go(it.2))
+    }
+
+    fn render_stop(
+        &self,
+        card: Card,
+        id: &str,
+        colors: &ThemeColors,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = format!("agent-card-stop-{id}");
+        let (hovered, this) = (colors.border, cx.weak_entity());
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(|| id)
+            .flex_none()
+            .px_1()
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(colors.surface_border)
+            .text_size(px(11.0 * self.size().by))
+            .hover(move |it| it.bg(hovered))
+            .tooltip(move |_, cx| {
+                let how = this.upgrade();
+                let how = how.and_then(|it| it.read(cx).how_to_stop(card, cx));
+                cx.new(|_| Tooltip(how.unwrap_or_default().into())).into()
+            })
+            // As with what folds: the click is for one of the two.
+            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                if this.pressed.take() == Some(card) && click.click_count() == 1 {
+                    this.stop(card, this.pressed_at, cx);
+                }
+            }))
+            .child("Stop")
     }
 
     /// How many are under a card, which folds and unfolds them: of the chat, all branches.

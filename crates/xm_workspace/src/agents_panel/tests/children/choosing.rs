@@ -349,10 +349,8 @@ fn what_is_cut_on_a_card_is_whole_beside_the_pointer(cx: &mut TestAppContext) {
     };
     let (its, [first, last], state) = whole(&mut room, Some(0));
     assert_eq!((its, first), (name.trim().into(), task.trim().into()));
-    assert_eq!(
-        (last, state),
-        ("And that".into(), "Running. The agent says so.".into())
-    );
+    let how = "Running. The agent says so. Its agent does not let it be stopped alone.";
+    assert_eq!((last, state), ("And that".into(), how.into()));
     let of_chat = whole(&mut room, None);
     assert_eq!((&of_chat.0[..], &of_chat.2[..]), ("The fake", "Idle"));
 

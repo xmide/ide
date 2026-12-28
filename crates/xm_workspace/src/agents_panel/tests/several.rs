@@ -7,6 +7,7 @@ use super::*;
 mod account;
 mod beside;
 mod line;
+mod stopping;
 mod tree;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);

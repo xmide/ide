@@ -252,10 +252,7 @@ impl AgentsPanel {
     /// agent does with what they bring.
     pub(super) fn can_stop_subagents(&self, cx: &App) -> bool {
         let chat = self.chat.read(cx).chat();
-        chat.is_some_and(|it| {
-            let may_go_on = it.may_subagents_go_on() || it.may_go_on();
-            may_go_on && it.state() == ChatState::Ready
-        })
+        chat.is_some_and(|it| it.can_stop() && it.state() == ChatState::Ready)
     }
 
     /// The messages of this conversation, if it is read or was before the subagent that is.

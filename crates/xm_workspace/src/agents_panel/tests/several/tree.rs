@@ -8,7 +8,7 @@ const NEW: &str = "agent-new-chat";
 const ASKING: &str = "agent-tree-asking";
 const FOLD_ALL: &str = "agent-tree-fold-all";
 const FAKE: &str = "agent-acme-fake";
-const CARDS: [&str; 7] = [
+pub(super) const CARDS: [&str; 7] = [
     "agent-card-0",
     "agent-card-1",
     "agent-card-2",
@@ -19,7 +19,7 @@ const CARDS: [&str; 7] = [
 ];
 
 /// A line of a script: the session `over` says how its subagent `id` goes.
-fn goes(over: &str, id: &str, state: &str) -> String {
+pub(super) fn goes(over: &str, id: &str, state: &str) -> String {
     let state = json!({"state": state, "stopReason": "end_turn"});
     let said = json!({"sessionUpdate": "subagent_update", "sessionId": id, "title": id,
         "state": state});
@@ -27,12 +27,12 @@ fn goes(over: &str, id: &str, state: &str) -> String {
 }
 
 /// a with b under it, and c.
-fn some() -> String {
+pub(super) fn some() -> String {
     goes("fake-1", "a", "running") + &goes("a", "b", "running") + &goes("fake-1", "c", "idle")
 }
 
 impl Room<'_> {
-    fn does_in(&mut self, panel: &Entity<AgentsPanel>, script: &str) {
+    pub(super) fn does_in(&mut self, panel: &Entity<AgentsPanel>, script: &str) {
         self.of(panel, |room| {
             room.say_and_leave(script.trim_end());
             room.until(ChatState::Ready);
@@ -40,7 +40,7 @@ impl Room<'_> {
     }
 
     /// The tab with the tree, whose cards take a click.
-    fn open_the_tree(&mut self) -> Entity<AgentTree> {
+    pub(super) fn open_the_tree(&mut self) -> Entity<AgentTree> {
         self.cx.dispatch_action(ShowAgentTree);
         self.go_by(HALF_SECOND);
         let tree = self
@@ -71,7 +71,7 @@ impl Room<'_> {
     }
 
     /// The chosen card, as in [`Self::placed_in`].
-    fn chosen_in(&mut self, tree: &Entity<AgentTree>) -> String {
+    pub(super) fn chosen_in(&mut self, tree: &Entity<AgentTree>) -> String {
         self.cx.run_until_parked();
         let (at, name) = tree.read_with(self.cx, |it, cx| it.chosen_one(cx)).unwrap();
         format!("{at}{name}")

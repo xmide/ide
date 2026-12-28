@@ -561,9 +561,70 @@ impl Chat {
 
     /// Whether the one that is read can be told to stop by itself, and is not about to.
     pub fn can_stop_read(&self) -> bool {
-        let is_going = self.open_subagent().is_some_and(Subagent::may_go_on);
-        let can_stop = |it: &Session| it.can_stop() && !it.is_cancelling();
-        is_going && self.seen().is_some_and(can_stop)
+        let open = self.open_subagent();
+        open.is_some_and(|it| self.can_stop_subagent(it))
+    }
+
+    pub fn can_stop_subagent(&self, it: &Subagent) -> bool {
+        let running = self.running.as_ref().filter(|_| it.may_go_on());
+        let session = running.and_then(|running| running.sessions.get(it.key));
+        session.is_some_and(|it| it.can_stop() && !it.is_cancelling())
+    }
+
+    /// Whether it may be at work and has no Stop, as its agent does not say that it can be stopped.
+    pub fn is_never_stopped_alone(&self, it: &Subagent) -> bool {
+        let running = self.running.as_ref().filter(|_| it.may_go_on());
+        let session = running.and_then(|running| running.sessions.get(it.key));
+        session.is_some_and(|it| !it.can_stop())
+    }
+
+    /// Whether Stop is there for the agent of the chat, with all under it: also when the prompt was
+    /// answered, for as long as something may go on.
+    pub fn can_stop(&self) -> bool {
+        match self.state() {
+            ChatState::Working => true,
+            ChatState::Ready => self.may_subagents_go_on() || self.may_go_on(),
+            _ => false,
+        }
+    }
+
+    /// What Stop does with a subagent or, without one, with the chat, and with those under it, as far
+    /// as that is known. `None` if the subagent is gone.
+    pub fn stop_in_words(&self, key: Option<SessionKey>) -> Option<String> {
+        let rows = &self.subagents.rows;
+        let (who, under) = match key {
+            None => ("chat", &rows[..]),
+            Some(key) => {
+                let at = rows.iter().position(|it| it.key == key)?;
+                let under = &rows[at + 1..];
+                let end = under.iter().position(|it| it.depth <= rows[at].depth);
+                ("subagent", &under[..end.unwrap_or(under.len())])
+            }
+        };
+        let sessions = &self.running.as_ref()?.sessions;
+        let can_stop = |it: &&Subagent| sessions.get(it.key).is_some_and(Session::can_stop);
+        let going = under.iter().filter(|it| it.may_go_on());
+        let (told, all) = (going.clone().filter(can_stop).count(), going.count());
+        let rest = match (all, all - told) {
+            (0, _) => String::new(),
+            (1, 0) => " 1 under it may be at work, and is told to stop too.".into(),
+            (_, 0) => format!(" {all} under it may be at work, and are told to stop too."),
+            (1, _) => {
+                " 1 under it may be at work: it cannot be told to stop, and may go on.".into()
+            }
+            (_, _) if told == 0 => format!(
+                " {all} under it may be at work: they cannot be told to stop, and may go on."
+            ),
+            (_, others) => format!(
+                " {all} under it may be at work: {told} can be told to stop too, and {others} may \
+                 go on."
+            ),
+        };
+        let more = match key.is_none() && self.leaves_out_subagents() {
+            true => " So may others, which are not shown.",
+            false => "",
+        };
+        Some(format!("Stop this {who}.{rest}{more}"))
     }
 
     /// What is said once the agent was told to stop, and did: not more than is known of its
@@ -651,9 +712,26 @@ impl AgentChat {
 
     /// Tells the agent to stop the subagent that is read, with those under it.
     pub fn stop_read(&mut self, cx: &mut Context<Self>) {
-        let chat = self.chat.as_ref().filter(|it| it.can_stop_read());
-        if let Some(key) = chat.and_then(|it| Some(it.open_subagent()?.key)) {
-            self.stop_session(key, cx);
+        let chat = self.chat.as_ref();
+        let read = chat.and_then(|it| Some((it.number, it.open_subagent()?.key)));
+        if let Some((number, key)) = read {
+            self.stop_of(number, Some(key), cx);
+        }
+    }
+
+    /// Tells the agent to stop a subagent of the chat with this number or, without one, the chat
+    /// itself, with those under it, if that can be now.
+    pub fn stop_of(&mut self, number: u64, key: Option<SessionKey>, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat_mut(number) else {
+            return;
+        };
+        let mut rows = chat.subagents.rows.iter();
+        match key {
+            None if chat.can_stop() => self.stop(cx),
+            Some(key) if rows.any(|it| it.key == key && chat.can_stop_subagent(it)) => {
+                self.stop_session(key, cx);
+            }
+            _ => {}
         }
     }
 
