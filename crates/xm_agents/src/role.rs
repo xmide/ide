@@ -17,6 +17,7 @@ mod template;
 mod toml;
 mod write;
 
+pub(crate) use list::place_of_user;
 pub use list::{FolderState, Role, RoleDoubt, RoleFolder, RoleId, RoleList, RoleRules, RoleUse};
 pub use plan::{EmptyTools, RoleKeys, RolePlan, RoleStart};
 pub use template::RoleTemplate;

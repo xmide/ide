@@ -199,6 +199,14 @@
 //! new = { mode = "subagent" }  # optional: what every new file is given
 //!                              # colours, with keys.colour: "hex" or a list of names
 //!
+//! [contributes.agents.instructions]  # optional: the files with instructions that the agent
+//!                              # reads by itself (decision-145), each ending in .md
+//! user = [".codex/AGENTS.override.md"]  # in the user's folder: it reads all that are there
+//! user-fallback = [".codex/AGENTS.md"]  # optional: read if none of user is there
+//! user-variable = "CODEX_HOME"  # optional: the variable that has the folder of user
+//! project = ["AGENTS.override.md"]  # in a project, as user; one of the two is needed
+//! project-fallback = ["AGENTS.md"]  # optional
+//!
 //! [contributes.decorations]    # optional, once: the files whose text the plugin decorates
 //!                              # in the text editor (decision-33), by language, by name or both
 //! languages = ["rust"]         # ids of languages, of this plugin or of any other
@@ -307,10 +315,12 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+mod agent_instructions;
 mod agent_roles;
 mod agents;
 mod suggestions;
 
+pub use agent_instructions::AgentInstructionsContribution;
 pub use agent_roles::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,
     AgentRoleOwner, AgentRolesContribution,

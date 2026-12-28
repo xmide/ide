@@ -11,8 +11,8 @@ use serde::Deserialize;
 use super::agents::check_variable;
 use super::{ManifestError, invalid, is_hidden};
 
-/// How long the path of a folder may be, in characters.
-const LONGEST_FOLDER: usize = 200;
+/// How long the path of a folder or a file may be, in characters.
+const LONGEST_PATH: usize = 200;
 /// How many keys a new file may be given, and how long the text of each may be.
 const MOST_NEW: usize = 20;
 const LONGEST_NEW: usize = 200;
@@ -299,7 +299,7 @@ fn check_keys(
 }
 
 /// Each of `items`, the list at `field`, must be one that `check` takes, and there once.
-fn check_list(
+pub(super) fn check_list(
     field: &str,
     items: &[String],
     check: impl Fn(String, &str) -> Result<(), ManifestError>,
@@ -317,18 +317,29 @@ fn check_list(
 /// `folder` must be a path of plain names that ends in one agents have for this, so that no
 /// manifest can name another: neither `../.ssh` nor `.ssh` alone.
 fn check_folder(field: String, folder: &str) -> Result<(), ManifestError> {
-    if folder.len() > LONGEST_FOLDER {
-        let message = format!("must be at most {LONGEST_FOLDER} characters");
+    check_plain_path(&field, folder)?;
+    let names: Vec<&str> = folder.split('/').collect();
+    if names.len() < 2 || !matches!(names.last(), Some(&("agents" | "agent"))) {
+        let message = format!("{folder:?} must be a folder called agents or agent, in another one");
         return Err(invalid(field, message));
     }
-    let wrong = |why: String| Err(invalid(&*field, format!("{folder:?} {why}")));
+    Ok(())
+}
+
+/// `path` must be names with `/` between them that mean the same everywhere and lead nowhere else.
+pub(super) fn check_plain_path(field: &str, path: &str) -> Result<(), ManifestError> {
+    if path.len() > LONGEST_PATH {
+        let message = format!("must be at most {LONGEST_PATH} characters");
+        return Err(invalid(field, message));
+    }
+    let wrong = |why: String| Err(invalid(field, format!("{path:?} {why}")));
     // What is not here means something to a shell or a system (~, $, \, :), or is not seen.
     let is_plain = |it: char| it.is_ascii_alphanumeric() || "._-+@ ".contains(it);
-    if let Some(odd) = folder.chars().find(|it| *it != '/' && !is_plain(*it)) {
+    if let Some(odd) = path.chars().find(|it| *it != '/' && !is_plain(*it)) {
         let code = u32::from(odd);
         return wrong(format!("cannot have {odd:?} (U+{code:04X}) in a name"));
     }
-    let names: Vec<&str> = folder.split('/').collect();
+    let names: Vec<&str> = path.split('/').collect();
     if names.contains(&"") {
         return wrong("must be names with one / between them, and none before or after".into());
     }
@@ -340,9 +351,6 @@ fn check_folder(field: String, folder: &str) -> Result<(), ManifestError> {
         return wrong(
             "cannot have . or .. for a name, nor one that ends in a dot or a space".into(),
         );
-    }
-    if names.len() < 2 || !matches!(names.last(), Some(&("agents" | "agent"))) {
-        return wrong("must be a folder called agents or agent, in another one".into());
     }
     Ok(())
 }

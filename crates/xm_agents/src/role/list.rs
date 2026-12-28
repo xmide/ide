@@ -186,6 +186,32 @@ impl Stamp {
     }
 }
 
+/// Where `path`, in the folder of the user, is: in `home`, or where a variable moves it, given with
+/// its name and its value. That has what is before the last name of `path`.
+///
+/// # Errors
+/// Why it is not known, for the user, with what is known of it.
+pub(crate) fn place_of_user(
+    path: &str,
+    home: Option<&Path>,
+    variable: Option<(&str, OsString)>,
+) -> Result<PathBuf, (PathBuf, String)> {
+    let path = Path::new(path);
+    let moved = variable.filter(|(_, it)| !it.is_empty());
+    match (moved, home.filter(|it| it.is_absolute())) {
+        (Some((name, moved)), _) => {
+            let place = Path::new(&moved).join(path.file_name().unwrap_or_default());
+            match place.is_absolute() {
+                true => Ok(place),
+                // The agent would start from where it runs, or fail: there is no one place.
+                false => Err((place, format!("{name} does not have a whole path"))),
+            }
+        }
+        (None, Some(home)) => Ok(home.join(path)),
+        (None, None) => Err((path.into(), "the folder of the user is not known".into())),
+    }
+}
+
 impl RoleRules {
     /// The folder of the user, if the agent has one: in `home`, or where `variable`, the value
     /// of [`Self::user_variable`] in the environment of the agent, moves it. One that is empty is
@@ -198,22 +224,9 @@ impl RoleRules {
         home: Option<&Path>,
         variable: Option<OsString>,
     ) -> Option<Result<PathBuf, (PathBuf, String)>> {
-        let user = Path::new(self.user.as_ref()?);
-        let last = user.file_name()?;
-        let moved = variable.filter(|it| !it.is_empty());
-        Some(match (moved, home.filter(|it| it.is_absolute())) {
-            (Some(moved), _) => {
-                let folder = Path::new(&moved).join(last);
-                let name = self.user_variable.as_deref().unwrap_or_default();
-                match folder.is_absolute() {
-                    true => Ok(folder),
-                    // The agent would start from where it runs, or fail: there is no one place.
-                    false => Err((folder, format!("{name} does not have a whole path"))),
-                }
-            }
-            (None, Some(home)) => Ok(home.join(user)),
-            (None, None) => Err((user.into(), "the folder of the user is not known".into())),
-        })
+        let name = self.user_variable.as_deref().unwrap_or_default();
+        let user = self.user.as_ref()?;
+        Some(place_of_user(user, home, variable.map(|it| (name, it))))
     }
 
     /// How long the ending is that `name` has, the longest of those of a role. `None` if it has

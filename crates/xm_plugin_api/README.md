@@ -1288,6 +1288,53 @@ with `keys.colour`: `"hex"` for any as `#rrggbb`, or the list of their names. `n
 texts that every new file is given, at most 20, each a line of at most 200 characters:
 `{ mode = "subagent" }`.
 
+Most agents read files with instructions by themselves when they start, as `CLAUDE.md` or
+`AGENTS.md`. `instructions` says which (decision-145), so that the IDE can show the user which there
+are. It is a table of the agent too, here that of Claude:
+
+```toml
+[contributes.agents.instructions]
+user = [".claude/CLAUDE.md"]            # in the user's folder
+user-variable = "CLAUDE_CONFIG_DIR"     # optional: if set, it is the folder of the files of user
+project = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]   # in each folder of the project
+project-fallback = ["AGENTS.md", ".claude/AGENTS.md"]   # optional: all read if none of project is there
+```
+
+`user` and `project` are the files that the agent reads all of, if they are there; one of the two is
+needed. `user-fallback` and `project-fallback` are those it reads, all of them too, only where there
+is none of the first ones. So an agent that takes one file and not both has the one that goes first
+in `project` and the other in the fallback:
+
+| | `user` | `user-fallback` | `project` | `project-fallback` |
+|---|---|---|---|---|
+| Codex | `.codex/AGENTS.override.md` | `.codex/AGENTS.md` | `AGENTS.override.md` | `AGENTS.md` |
+| OpenCode | `.config/opencode/AGENTS.md` | `.claude/CLAUDE.md` | `AGENTS.md` | `CLAUDE.md` |
+| Copilot CLI | `.copilot/copilot-instructions.md` | | `.github/copilot-instructions.md`, `AGENTS.md`, `CLAUDE.md`, ... | |
+
+A file is names with `/` between them, as a folder of `roles`, and ends in `.md`. One of the user is
+in a folder, and none is called `._` and something, as those that macOS adds on some disks. Each list
+has at most 8. The files of `user` have to be in one folder for `user-variable`; one of
+`user-fallback` moves with them if it is in that folder too, and stays where it is if it is in
+another. Name also the files that other agents read: `AGENTS.md` is in the list of each.
+
+The IDE looks at whether the files are there and how long they are, and opens none by itself. It
+never says that one was used, as there is more that cannot be said here. Leave it out, and do not
+name something near it in its place:
+
+- files in the folders above the project, which most agents read, some only up to the root of the
+  repository, and below it. The rule is that of one folder: a `CLAUDE.md` above the project keeps
+  Claude from reading the `AGENTS.md` in it;
+- folders with any number of files, as `.claude/rules` or `.github/instructions`;
+- what a file includes, as with `@path`;
+- what the settings of the agent name, leave out or change, as `project_doc_fallback_filenames`;
+- a second variable, as `XDG_CONFIG_HOME`, which moves the folder of OpenCode as
+  `OPENCODE_CONFIG_DIR` does;
+- a third choice, for when there is none of the fallback either. A fallback is not a list of which
+  the first that is there is taken: all that it names are said to be read.
+
+A version of the IDE from before this table refuses the manifest, and names the key, so the plugin
+does not load there. Nothing in the application looks for the files yet.
+
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.
 

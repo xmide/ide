@@ -45,6 +45,7 @@ mod elicitation;
 mod form;
 mod greeting;
 mod installed;
+mod instructions;
 mod mcp;
 mod mcp_over_acp;
 mod options;
@@ -74,6 +75,10 @@ pub use form::{Choice, Field, FieldKind, Filled, Form, Format, Limits, Pattern, 
 pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_VERSION};
 pub use installed::{
     AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,
+};
+pub use instructions::{
+    InstructionFile, InstructionList, InstructionPlace, InstructionRule, InstructionRules,
+    InstructionState,
 };
 pub use options::{OptionId, OptionNews, OptionRefusal, OptionValue, Options, SessionOption};
 pub use past::{PastAbilities, PastSession, PastSessions, PastWork};

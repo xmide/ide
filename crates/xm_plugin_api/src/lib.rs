@@ -16,14 +16,15 @@ mod manifest;
 #[cfg(feature = "guest")]
 pub use guest::bindings::export_plugin;
 pub use manifest::{
-    API_VERSION, ATTACH_VARIABLES, AgentAdapterContribution, AgentContribution, AgentRoleColours,
-    AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys, AgentRoleOwner,
-    AgentRolesContribution, AttachFields, CONFIGURATION_VARIABLES, Capability, CommandContribution,
-    DebugAdapterContribution, DebugConfiguration, DebugRequest, DebuggerContribution,
-    EditorContribution, EditorPriority, ExcludesContribution, GrammarContribution, ICONS,
-    LanguageContribution, LanguageServerContribution, LaunchFields, MANIFEST_FILE,
-    MAX_VIEW_BUTTONS, Manifest, ManifestError, PROBLEM_PARTS, ProblemSeverity,
-    ProblemsContribution, ProfileMeasure, ProfilerContribution, ProjectContribution, ScmAction,
-    ScmActionOn, ScmContribution, ScmName, SettingContribution, SettingKind, SettingValue,
-    SuggestionsContribution, ViewButton, ViewContribution, ViewLocation,
+    API_VERSION, ATTACH_VARIABLES, AgentAdapterContribution, AgentContribution,
+    AgentInstructionsContribution, AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat,
+    AgentRoleId, AgentRoleKeys, AgentRoleOwner, AgentRolesContribution, AttachFields,
+    CONFIGURATION_VARIABLES, Capability, CommandContribution, DebugAdapterContribution,
+    DebugConfiguration, DebugRequest, DebuggerContribution, EditorContribution, EditorPriority,
+    ExcludesContribution, GrammarContribution, ICONS, LanguageContribution,
+    LanguageServerContribution, LaunchFields, MANIFEST_FILE, MAX_VIEW_BUTTONS, Manifest,
+    ManifestError, PROBLEM_PARTS, ProblemSeverity, ProblemsContribution, ProfileMeasure,
+    ProfilerContribution, ProjectContribution, ScmAction, ScmActionOn, ScmContribution, ScmName,
+    SettingContribution, SettingKind, SettingValue, SuggestionsContribution, ViewButton,
+    ViewContribution, ViewLocation,
 };

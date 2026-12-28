@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::agent_instructions::{
+    AgentInstructionsContribution, RawInstructions, check_instructions,
+};
 use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
 use super::{
     Capability, ManifestError, check_icon, check_install, check_local_id, check_program,
@@ -34,6 +37,8 @@ pub struct AgentContribution {
     pub env: BTreeMap<String, String>,
     /// Where the files of its subagents are, if it has them.
     pub roles: Option<AgentRolesContribution>,
+    /// The files with instructions that it reads by itself, if its plugin names them.
+    pub instructions: Option<AgentInstructionsContribution>,
     /// The command that gets the program, one line, shown to the user.
     pub install: Option<String>,
     /// The program that speaks the protocol for an agent whose own does not.
@@ -107,6 +112,7 @@ pub(super) struct RawAgent {
     args: Option<Vec<String>>,
     env: Option<BTreeMap<String, String>>,
     roles: Option<RawRoles>,
+    instructions: Option<RawInstructions>,
     install: Option<String>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
@@ -179,6 +185,11 @@ fn check_agent(
         check_roles(&field, roles)
     });
     let roles = roles.transpose()?;
+    let instructions = agent.instructions.map(|its| {
+        let field = |key: &str| field(&format!("instructions.{key}"));
+        check_instructions(&field, its)
+    });
+    let instructions = instructions.transpose()?;
     let adapter = agent.adapter.map(|adapter| {
         let field = |key: &str| field(&format!("adapter.{key}"));
         check_adapter(&field, adapter)
@@ -202,6 +213,7 @@ fn check_agent(
         args,
         env,
         roles,
+        instructions,
         install: agent.install,
         adapter,
         own_interface,
