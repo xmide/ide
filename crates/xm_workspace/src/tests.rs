@@ -2126,18 +2126,16 @@ fn the_explorer_follows_the_folder_while_the_window_is_active(cx: &mut TestAppCo
     assert_eq!(explorer_rows(&explorer, cx), ["docs/", "src/", "  main.rs"]);
 
     // The system reports changes when it gets to them, and the workspace looks for its
-    // reports every `WATCH_INTERVAL` of the test's clock: wait for both, for a while. A
-    // long while: with the machine busy the system takes seconds to begin a watch.
+    // reports every `WATCH_INTERVAL` of the test's clock.
     let rows_become = |expected: &[&str], cx: &mut gpui::VisualTestContext| {
-        for _ in 0..1200 {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        let rows = |cx: &mut gpui::VisualTestContext| {
             cx.executor().advance_clock(project::WATCH_INTERVAL);
             cx.run_until_parked();
-            if explorer_rows(&explorer, cx) == expected {
-                return;
-            }
-        }
-        panic!("the explorer shows {:?}", explorer_rows(&explorer, cx));
+            explorer_rows(&explorer, cx)
+        };
+        wait_for("the rows of the explorer", cx, rows, |rows| {
+            rows == expected
+        });
     };
     // In the root, and in a directory that was expanded.
     std::fs::write(folder.0.join("notes.txt"), "").unwrap();
@@ -5682,23 +5680,18 @@ fn an_open_file_follows_the_file_while_the_window_is_active(cx: &mut TestAppCont
     std::fs::write(folder.0.join("src/main.rs"), "fn main() {}\n").unwrap();
     std::fs::write(outside.0.join("notes.txt"), "noted\n").unwrap();
     let expected = ["fn main() {}\n", "noted\n"];
-    // For a long while: with the machine busy the system takes seconds to begin a watch.
-    for _ in 0..1200 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let texts = |cx: &mut gpui::VisualTestContext| {
         cx.executor().advance_clock(project::WATCH_INTERVAL);
         cx.run_until_parked();
-        let texts = workspace.read_with(cx, |workspace, cx| {
+        workspace.read_with(cx, |workspace, cx| {
             let text = |file: &file_tab::OpenFile| {
                 let editor = workspace.editor_of(file.views[0], cx).unwrap();
                 editor.read(cx).buffer().text()
             };
             workspace.open_files.iter().map(text).collect::<Vec<_>>()
-        });
-        if texts == expected {
-            return;
-        }
-    }
-    panic!("the files were not read again");
+        })
+    };
+    wait_for("the open files", cx, texts, |texts| *texts == expected);
 }
 
 /// The rows of the Go to File popup, or `None` if it is closed.
@@ -5720,15 +5713,13 @@ fn expect_finder_rows(
     workspace: &Entity<Workspace>,
     cx: &mut gpui::VisualTestContext,
 ) {
-    for _ in 0..200 {
-        cx.run_until_parked();
-        if finder_rows(workspace, cx).is_some_and(|rows| rows == expected) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let rows = |cx: &mut gpui::VisualTestContext| {
         cx.executor().advance_clock(project::WATCH_INTERVAL);
-    }
-    panic!("the popup shows {:?}", finder_rows(workspace, cx));
+        cx.run_until_parked();
+        finder_rows(workspace, cx)
+    };
+    let is_done = |rows: &Option<Vec<String>>| rows.as_ref().is_some_and(|it| it == expected);
+    wait_for("the rows of the popup", cx, rows, is_done);
 }
 
 #[gpui::test]
@@ -12336,6 +12327,27 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
 /// their files (TASK-667). Only a test that fails waits so long.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// Waits until what `read` gives is `done`, and returns it. `read` also does what brings it
+/// nearer. For what a thread or the system does in its own time, as the list of a folder's
+/// files: how often it was looked at says nothing about how long that takes. One that fails
+/// says what it saw last.
+fn wait_for<T: std::fmt::Debug>(
+    what: &str,
+    cx: &mut gpui::VisualTestContext,
+    mut read: impl FnMut(&mut gpui::VisualTestContext) -> T,
+    done: impl Fn(&T) -> bool,
+) -> T {
+    let start = std::time::Instant::now();
+    loop {
+        let seen = read(cx);
+        if done(&seen) {
+            return seen;
+        }
+        assert!(start.elapsed() < PATIENCE, "{what}: {seen:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Does what the workspace does every `WATCH_INTERVAL` until `done` says so.
 pub(crate) fn wait_until(
     workspace: &Entity<Workspace>,
@@ -17955,23 +17967,19 @@ fn a_project_that_is_deleted_is_not_asked_about_again(cx: &mut TestAppContext) {
     // Does what the workspace does every `WATCH_INTERVAL` until both were asked about all of
     // `expected`, and gives what they were asked.
     let settle = |cx: &mut gpui::VisualTestContext, expected: &[&std::path::PathBuf]| {
-        let start = std::time::Instant::now();
-        loop {
+        let all_asked = |cx: &mut gpui::VisualTestContext| {
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_test_roots(cx);
                 workspace.sync_run_roots(cx);
             });
             cx.run_until_parked();
-            let has_all =
-                |asked: &Vec<std::path::PathBuf>| expected.iter().all(|root| asked.contains(root));
-            if asked.borrow().iter().all(has_all) {
-                return std::mem::take(&mut *asked.borrow_mut());
-            }
-            let asked = asked.borrow();
-            assert!(start.elapsed().as_secs() < 10, "asked {asked:?}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+            asked.borrow().clone()
+        };
+        let has_all =
+            |asked: &Vec<std::path::PathBuf>| expected.iter().all(|root| asked.contains(root));
+        wait_for("what is asked", cx, all_asked, |it| it.iter().all(has_all));
+        std::mem::take(&mut *asked.borrow_mut())
     };
     settle(cx, &[&home, &boxed]);
 
@@ -18158,8 +18166,7 @@ fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppC
     };
     let settle = |cx: &mut gpui::VisualTestContext,
                   done: &dyn Fn(&[TestRequest], usize) -> bool| {
-        let start = std::time::Instant::now();
-        loop {
+        let requests = |cx: &mut gpui::VisualTestContext| {
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_test_roots(cx);
@@ -18167,17 +18174,12 @@ fn the_tests_of_the_project_roots_are_asked_of_their_providers(cx: &mut TestAppC
             cx.run_until_parked();
             let mut requests = asked.borrow().clone();
             requests.dedup();
-            let known = roots(cx).len();
-            if done(&requests, known) {
-                asked.borrow_mut().clear();
-                return requests;
-            }
-            assert!(
-                start.elapsed().as_secs() < 10,
-                "asked {requests:?}, {known} roots"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+            (requests, roots(cx).len())
+        };
+        let what = "what is asked, and how many roots there are";
+        let (requests, _) = wait_for(what, cx, requests, |(asked, known)| done(asked, *known));
+        asked.borrow_mut().clear();
+        requests
     };
     let discover = |path: &str| TestRequest::Discover {
         root: match path {
@@ -19117,8 +19119,7 @@ fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
     // every `WATCH_INTERVAL` has made `done` true.
     let settle = |cx: &mut gpui::VisualTestContext,
                   done: &dyn Fn(&[RunDiscovery], usize) -> bool| {
-        let start = std::time::Instant::now();
-        loop {
+        let requests = |cx: &mut gpui::VisualTestContext| {
             workspace.update(cx, |workspace, cx| {
                 workspace.refresh_project_roots(cx);
                 workspace.sync_run_roots(cx);
@@ -19126,17 +19127,12 @@ fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
             cx.run_until_parked();
             let mut requests = asked.borrow().clone();
             requests.dedup();
-            let known = roots(cx).len();
-            if done(&requests, known) {
-                asked.borrow_mut().clear();
-                return requests;
-            }
-            assert!(
-                start.elapsed().as_secs() < 10,
-                "asked {requests:?}, {known} roots"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+            (requests, roots(cx).len())
+        };
+        let what = "what is asked, and how many roots there are";
+        let (requests, _) = wait_for(what, cx, requests, |(asked, known)| done(asked, *known));
+        asked.borrow_mut().clear();
+        requests
     };
     let discover = |path: &str| RunDiscovery {
         root: match path {
@@ -24281,20 +24277,16 @@ fn the_filter_of_the_explorer_shows_the_files_with_a_name_and_their_folders(
         workspace.open_folder(&folder.0, window, cx).unwrap()
     });
     // The files are listed on a thread of their own.
-    for _ in 0..400 {
-        cx.run_until_parked();
-        let listed = workspace.read_with(cx, |workspace, _| {
-            workspace
-                .file_index
-                .as_ref()
-                .map(|index| index.files().len())
-        });
-        if listed == Some(files.len()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    let listed = |cx: &mut gpui::VisualTestContext| {
         cx.executor().advance_clock(project::WATCH_INTERVAL);
-    }
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            let index = workspace.file_index.as_ref();
+            index.map(|index| index.files().to_vec())
+        })
+    };
+    let is_whole = |it: &Option<Vec<String>>| it.as_ref().is_some_and(|it| it.len() == files.len());
+    wait_for("the files of the folder", cx, listed, is_whole);
     // One folder open, as the user left it.
     cx.simulate_click(explorer_row(1), gpui::Modifiers::default());
     let before = ["docs/", "src/", "  util/", "  main.rs", "readme.md"];

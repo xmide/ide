@@ -1,6 +1,10 @@
 //! The parts of the project crate that depend on the operating system.
 
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+#[cfg(unix)]
+use std::time::UNIX_EPOCH;
 use std::{env, io};
 
 /// The folder where this user's applications keep their data, as the system defines it.
@@ -49,6 +53,23 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
+}
+
+/// Whether a file was written, or put in its place, since then. The system keeps when it was last
+/// changed in any way, which who gives it an older time does not hide, as `cp -p` and `tar` do.
+#[cfg(unix)]
+pub(crate) fn is_changed_since(about: &Metadata, since: SystemTime) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let since = since.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let since = (since.as_secs() as i64, i64::from(since.subsec_nanos()));
+    (about.ctime(), about.ctime_nsec()) >= since
+}
+
+/// Whether a file was written since then, by the time it has: one that is given an older time
+/// was not.
+#[cfg(not(unix))]
+pub(crate) fn is_changed_since(about: &Metadata, since: SystemTime) -> bool {
+    about.modified().is_ok_and(|it| it >= since)
 }
 
 /// Whether [`move_to_trash`] can work on this system.

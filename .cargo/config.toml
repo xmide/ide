@@ -1,0 +1,3 @@
+[target.'cfg(target_os = "macos")']
+# Tests run from a folder with few files: see there.
+runner = ".cargo/run.sh"

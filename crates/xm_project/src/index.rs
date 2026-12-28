@@ -17,6 +17,10 @@
 //! the user's own rules for all their projects, or of those in a folder above: they count
 //! where something is read again.
 //!
+//! The system can take its time to begin a watch, over a minute on a busy Mac: one service there
+//! begins those of all programs, one after the other. The list does not wait for that: without a
+//! watch it is made once, and again when what happens is heard of.
+//!
 //! It also tells what changed ([`FileIndex::take_changes`]), for whoever keeps something about
 //! the files: what is in one list and not in the other was created or deleted, and what the
 //! system reports as written, and is in both, was changed.
@@ -30,17 +34,20 @@
 //! ([`find_roots`](crate::find_roots)).
 
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, Thread};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ignore::WalkBuilder;
 use notify::event::ModifyKind;
 
 use crate::excludes::Excludes;
 use crate::names::{FileNames, is_of_added};
+use crate::platform::is_changed_since;
 use crate::watch::note_limit;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -50,6 +57,10 @@ const SETTLE_TIME: Duration = Duration::from_millis(200);
 
 /// With more than this that came or went, the whole folder is listed again.
 const MANY: usize = 1000;
+
+/// How long a list waits for the watch that is asked for before it. Most begin in a few
+/// milliseconds, and the folder is read only once then.
+const WATCH_TIME: Duration = Duration::from_millis(200);
 
 /// How often to look whether a folder of the project that was not there is back.
 const MISSING_LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -81,8 +92,7 @@ pub struct FileIndex {
     lister: Option<Thread>,
 }
 
-/// The system's watch on the folders. Only the thread that lists has it: beginning one can
-/// take seconds.
+/// The system's watch on the folders.
 #[derive(Default)]
 struct Watch {
     /// `None` if the system refused it whole.
@@ -93,6 +103,77 @@ struct Watch {
     refused: HashSet<PathBuf>,
     /// The added ones that were not there.
     missing: Vec<PathBuf>,
+}
+
+/// Asks for the watch on a thread of its own each time: the answer can take long. For the thread
+/// that lists.
+struct Asking {
+    /// `None` while it is being asked for.
+    watch: Option<Watch>,
+    /// It comes back here, and whether it watches one that it did not, or another is missing.
+    answers: Receiver<(Watch, bool)>,
+    sender: Sender<(Watch, bool)>,
+    /// When it was asked for.
+    since: SystemTime,
+    /// A list did not wait for it: what happens since then is not told of.
+    is_late: bool,
+    /// The folders may be others than those that are being asked for.
+    is_again: bool,
+}
+
+impl Asking {
+    fn new() -> Self {
+        let (sender, answers) = mpsc::channel();
+        Self {
+            watch: Some(Watch::default()),
+            answers,
+            sender,
+            since: SystemTime::now(),
+            is_late: false,
+            is_again: false,
+        }
+    }
+
+    /// Asks for the watch of the folders there are now. Wakes this thread when it is there.
+    fn ask(&mut self, state: &Arc<State>) {
+        let Some(mut watch) = self.watch.take() else {
+            self.is_again = true;
+            return;
+        };
+        if !self.is_late {
+            self.since = SystemTime::now();
+        }
+        let (state, sender, lister) = (state.clone(), self.sender.clone(), thread::current());
+        thread::spawn(move || {
+            let is_other = state.watch_folders(&mut watch, &lister);
+            // The index may be gone, and the watch goes with it.
+            let _ = sender.send((watch, is_other));
+            lister.unpark();
+        });
+    }
+
+    /// Takes what was asked for, if it is there within `time`. If it is late, all is to be listed
+    /// again when something is watched that was not, or is missing.
+    fn take(&mut self, time: Duration, state: &State) {
+        if self.watch.is_some() {
+            return;
+        }
+        let Ok((watch, is_other)) = self.answers.recv_timeout(time) else {
+            self.is_late = true;
+            return;
+        };
+        self.watch = Some(watch);
+        if self.is_late && is_other {
+            state.touch_since(self.since);
+            state.is_unheard.store(true, Ordering::Release);
+            state.dirty.store(true, Ordering::Release);
+        }
+        // Until the others are watched too.
+        self.is_late &= self.is_again;
+        if std::mem::take(&mut self.is_again) {
+            state.dirty.store(true, Ordering::Release);
+        }
+    }
 }
 
 /// The directories whose changes matter, as absolute paths.
@@ -146,6 +227,9 @@ struct State {
     dirty: AtomicBool,
     /// The index is gone: the thread is to end.
     stopped: AtomicBool,
+    /// While a test holds it, the system does not get to beginning a watch.
+    #[cfg(test)]
+    busy: Mutex<()>,
 }
 
 impl FileIndex {
@@ -164,26 +248,10 @@ impl FileIndex {
         // The system reports changes with real paths; `root` may go through a link.
         let root = root.as_ref();
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let state = Arc::new(State {
-            root,
-            added: Mutex::default(),
-            is_missing_one: AtomicBool::new(false),
-            is_refused: AtomicBool::new(false),
-            is_unheard: AtomicBool::new(false),
-            include_ignored: AtomicBool::new(include_ignored),
-            excludes: Mutex::new(Arc::new(excludes)),
-            files: Mutex::default(),
-            hidden: Mutex::default(),
-            entries: Mutex::default(),
-            directories: Mutex::default(),
-            touched: Mutex::default(),
-            changes: Mutex::default(),
-            changed: AtomicU64::new(0),
-            version: AtomicU64::new(0),
-            stale: Mutex::default(),
-            dirty: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-        });
+        Self::listing(Arc::new(State::new(root, include_ignored, excludes)))
+    }
+
+    fn listing(state: Arc<State>) -> Self {
         let listing = state.clone();
         let lister = thread::spawn(move || listing.keep_listing());
         Self {
@@ -195,26 +263,8 @@ impl FileIndex {
     /// An index of `root` that lists nothing itself: its files are those it is given
     /// ([`Self::give`]). For a folder that is not on this machine's disk.
     pub fn given(root: impl AsRef<Path>) -> Self {
-        let state = Arc::new(State {
-            root: root.as_ref().to_path_buf(),
-            added: Mutex::default(),
-            is_missing_one: AtomicBool::new(false),
-            is_refused: AtomicBool::new(false),
-            is_unheard: AtomicBool::new(false),
-            include_ignored: AtomicBool::new(false),
-            excludes: Mutex::default(),
-            files: Mutex::default(),
-            hidden: Mutex::default(),
-            entries: Mutex::default(),
-            directories: Mutex::default(),
-            touched: Mutex::default(),
-            changes: Mutex::default(),
-            changed: AtomicU64::new(0),
-            version: AtomicU64::new(0),
-            stale: Mutex::default(),
-            dirty: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-        });
+        let root = root.as_ref().to_path_buf();
+        let state = Arc::new(State::new(root, false, Vec::new()));
         Self {
             state,
             lister: None,
@@ -387,6 +437,31 @@ impl Drop for FileIndex {
 }
 
 impl State {
+    fn new(root: PathBuf, include_ignored: bool, excludes: Vec<String>) -> Self {
+        Self {
+            root,
+            added: Mutex::default(),
+            is_missing_one: AtomicBool::new(false),
+            is_refused: AtomicBool::new(false),
+            is_unheard: AtomicBool::new(false),
+            include_ignored: AtomicBool::new(include_ignored),
+            excludes: Mutex::new(Arc::new(excludes)),
+            files: Mutex::default(),
+            hidden: Mutex::default(),
+            entries: Mutex::default(),
+            directories: Mutex::default(),
+            touched: Mutex::default(),
+            changes: Mutex::default(),
+            changed: AtomicU64::new(0),
+            version: AtomicU64::new(0),
+            stale: Mutex::default(),
+            dirty: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            #[cfg(test)]
+            busy: Mutex::default(),
+        }
+    }
+
     /// What the thread does: list, if files may have come or gone, and note what changed;
     /// wait for a change, wait for things to settle, again.
     fn keep_listing(self: &Arc<Self>) {
@@ -394,7 +469,7 @@ impl State {
         let mut listed = false;
         // The added folders that the list before this one had.
         let mut added: Arc<Vec<PathBuf>> = Arc::default();
-        let mut watch = Watch::default();
+        let mut asking = Asking::new();
         // When the folders that were refused were last asked for.
         let mut asked = Instant::now();
         while !stopped() {
@@ -414,7 +489,8 @@ impl State {
                 let listing = match all {
                     true => {
                         // Before they are read: what happens after is told.
-                        self.watch_folders(&mut watch);
+                        asking.ask(self);
+                        asking.take(WATCH_TIME, self);
                         asked = Instant::now();
                         self.list()
                     }
@@ -449,6 +525,14 @@ impl State {
                     && lock(&self.touched).is_empty()
             };
             while quiet() && !stopped() {
+                asking.take(Duration::ZERO, self);
+                let Some(watch) = &asking.watch else {
+                    thread::park();
+                    continue;
+                };
+                if !quiet() {
+                    break;
+                }
                 let is_refused = !watch.refused.is_empty();
                 match (watch.missing.is_empty(), is_refused) {
                     (true, false) => thread::park(),
@@ -458,14 +542,13 @@ impl State {
                     // Nothing says that it is back: its watch ended with it.
                     (false, _) => thread::park_timeout(MISSING_LOOK_INTERVAL),
                 }
-                let is_due = is_refused && asked.elapsed() >= REFUSED_INTERVAL;
-                if is_due {
-                    asked = Instant::now();
-                }
-                // What changed until it was watched was not told of.
-                let is_back = watch.missing.iter().any(|it| it.is_dir());
-                if is_back || is_due && self.watch_folders(&mut watch) {
+                if watch.missing.iter().any(|it| it.is_dir()) {
                     self.dirty.store(true, Ordering::Release);
+                } else if is_refused && asked.elapsed() >= REFUSED_INTERVAL {
+                    asked = Instant::now();
+                    asking.ask(self);
+                    // No list waits for this one.
+                    asking.is_late = true;
                 }
             }
             thread::sleep(SETTLE_TIME);
@@ -547,6 +630,22 @@ impl State {
         }
         lock(&self.touched).extend(touched);
         true
+    }
+
+    /// Counts the files that were written since then as changed, by the times each one has.
+    fn touch_since(&self, since: SystemTime) {
+        let files = lock(&self.files).clone();
+        let paths = files.iter().map(|name| self.root.join(name));
+        let written = paths.filter(|path| {
+            let is_new = |about: &Metadata| is_changed_since(about, since);
+            // A link may lead to another file now, or to one that was written.
+            let own = path.symlink_metadata();
+            own.is_ok_and(|own| {
+                is_new(&own) || own.is_symlink() && path.metadata().is_ok_and(|it| is_new(&it))
+            })
+        });
+        let written: Vec<PathBuf> = written.collect();
+        lock(&self.touched).extend(written);
     }
 
     /// Notes what happened since the entries were `before`, for [`FileIndex::take_changes`].
@@ -721,10 +820,12 @@ impl State {
     }
 
     /// Watches the folders that are there, and no others: those that were refused are asked
-    /// for again. Whether it watches one that it did not, or another is missing. Only for the
-    /// thread that lists.
-    fn watch_folders(self: &Arc<Self>, watch: &mut Watch) -> bool {
+    /// for again. Whether it watches one that it did not, or another is missing. What changes
+    /// wakes up `lister`. Only for [`Asking`].
+    fn watch_folders(self: &Arc<Self>, watch: &mut Watch, lister: &Thread) -> bool {
         let added = lock(&self.added).clone();
+        #[cfg(test)]
+        let _busy = lock(&self.busy);
         let (there, missing) = added.iter().cloned().partition(|folder| folder.is_dir());
         let mut there: Vec<PathBuf> = there;
         there.insert(0, self.root.clone());
@@ -734,7 +835,7 @@ impl State {
         self.is_missing_one.store(is_missing_one, Ordering::Release);
         let refused = std::mem::take(&mut watch.refused);
         if watch.watcher.is_none() {
-            watch.watcher = self.watcher().inspect_err(note_limit).ok();
+            watch.watcher = self.watcher(lister).inspect_err(note_limit).ok();
         }
         let Some(watcher) = &mut watch.watcher else {
             watch.refused = there.into_iter().collect();
@@ -865,9 +966,9 @@ impl State {
         Some(listing)
     }
 
-    /// Hears from the system what changes; what matters wakes up the thread that asks for this.
-    fn watcher(self: &Arc<Self>) -> notify::Result<RecommendedWatcher> {
-        let (state, lister) = (self.clone(), thread::current());
+    /// Hears from the system what changes; what matters wakes up `lister`.
+    fn watcher(self: &Arc<Self>, lister: &Thread) -> notify::Result<RecommendedWatcher> {
+        let (state, lister) = (self.clone(), lister.clone());
         notify::recommended_watcher(move |event| {
             if state.told(event) {
                 lister.unpark();
@@ -1594,6 +1695,162 @@ mod tests {
             expected.extend(names.iter().map(String::as_str));
             expect_files(&index, &expected);
         });
+    }
+
+    /// As it is on a Mac where other programs begin watches: for over a minute.
+    #[test]
+    fn the_list_does_not_wait_for_a_system_that_is_busy() {
+        let folder = TestFolder::new("index-busy", &[("a.txt", ""), ("b.txt", "")]);
+        let root = folder.0.canonicalize().unwrap();
+        let state = Arc::new(State::new(root.clone(), false, Vec::new()));
+        let busy = lock(&state.busy);
+        let index = FileIndex::listing(state.clone());
+        expect_files(&index, &["a.txt", "b.txt"]);
+
+        // Nobody tells of what comes and what is written: it is found once it is watched.
+        folder.write("b.txt", "new");
+        folder.write("c.txt", "");
+        thread::sleep(SETTLE_TIME * 2);
+        assert!(!index.take_unheard());
+        assert_eq!(index.files().len(), 2);
+        drop(busy);
+        expect_files(&index, &["a.txt", "b.txt", "c.txt"]);
+        assert!(index.take_unheard());
+        let start = Instant::now();
+        while index.changed() == 0 {
+            assert!(start.elapsed() < crate::PATIENCE);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let changes = [
+            (root.join("c.txt"), FileChange::Created),
+            (root.join("b.txt"), FileChange::Changed),
+        ];
+        assert_eq!(index.take_changes(), changes);
+        folder.write("d.txt", "");
+        expect_files(&index, &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    }
+
+    /// As `cp -p`, `tar` and who puts back the file of before leave them.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_an_older_time_that_came_before_the_watch_is_told() {
+        let all = ["given.txt", "moved.txt", "one/x", "two/x"];
+        let folder = TestFolder::new("index-older", &all.map(|it| (it, "")));
+        let away = TestFolder::new("index-older-away", &[("moved.txt", "new")]);
+        let root = folder.0.canonicalize().unwrap();
+        let link = |to: &str| std::os::unix::fs::symlink(to, root.join("link")).unwrap();
+        link("one/x");
+        let state = Arc::new(State::new(root.clone(), false, Vec::new()));
+        let busy = lock(&state.busy);
+        // Those of before count by when they were written too.
+        thread::sleep(Duration::from_millis(20));
+        let index = FileIndex::listing(state.clone());
+        let listed = ["given.txt", "link", "moved.txt", "one/x", "two/x"];
+        expect_files(&index, &listed);
+        let make_old = |path: PathBuf| {
+            let file = fs::File::options().write(true).open(path).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+            file.set_modified(time).unwrap();
+        };
+        folder.write("given.txt", "new");
+        make_old(root.join("given.txt"));
+        make_old(away.0.join("moved.txt"));
+        fs::rename(away.0.join("moved.txt"), root.join("moved.txt")).unwrap();
+        fs::remove_file(root.join("link")).unwrap();
+        link("two/x");
+        // The system may tell of what was done just before too.
+        thread::sleep(SETTLE_TIME * 2);
+        drop(busy);
+        let (start, mut changes) = (Instant::now(), Vec::new());
+        for name in ["given.txt", "link", "moved.txt"] {
+            let change = (root.join(name), FileChange::Changed);
+            while !changes.contains(&change) {
+                assert!(start.elapsed() < crate::PATIENCE, "{name}: {changes:?}");
+                thread::sleep(Duration::from_millis(5));
+                changes.extend(index.take_changes());
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_asked_for_while_the_system_is_busy_is_done() {
+        let folder = TestFolder::new("index-meanwhile", &[("a.txt", ""), ("b.log", "")]);
+        let added = TestFolder::new(
+            "index-meanwhile-added",
+            &[("one/c.txt", ""), ("two/b.txt", "")],
+        );
+        let place = added.0.canonicalize().unwrap();
+        let named = |name: &str| place.join(name).display().to_string();
+        let state = State::new(folder.0.canonicalize().unwrap(), false, Vec::new());
+        let state = Arc::new(state);
+        let busy = lock(&state.busy);
+        let index = FileIndex::listing(state.clone());
+        expect_files(&index, &["a.txt", "b.log"]);
+        index.set_excludes(vec!["*.log".into()]);
+        expect_files(&index, &["a.txt"]);
+        index.set_folders(vec![place.join("one")]);
+        expect_files(&index, &[&named("one/c.txt"), "a.txt"]);
+        // Another comes, and the first is watched while the list waits a little for that.
+        index.set_folders(vec![place.join("one"), place.join("two")]);
+        folder.write("a.txt", "new");
+        thread::sleep(SETTLE_TIME + WATCH_TIME / 8);
+        assert!(!index.take_unheard());
+        drop(busy);
+        // The first is watched now, and the second is about to be.
+        let start = Instant::now();
+        while !index.take_unheard() {
+            assert!(start.elapsed() < crate::PATIENCE);
+            thread::sleep(Duration::from_millis(1));
+        }
+        added.write("two/b.txt", "new");
+        // Both are watched, though only the first folder was asked for.
+        let mut all = ["one/c.txt", "two/b.txt"].map(named).to_vec();
+        all.push("a.txt".into());
+        for name in ["one/d.txt", "two/e.txt", "two/f.txt"] {
+            thread::sleep(SETTLE_TIME * 5);
+            added.write(name, "");
+            all.push(named(name));
+            all.sort();
+            let all: Vec<&str> = all.iter().map(String::as_str).collect();
+            expect_files(&index, &all);
+        }
+        let changes = index.take_changes();
+        for written in [index.root().join("a.txt"), place.join("two/b.txt")] {
+            let change = (written, FileChange::Changed);
+            assert!(changes.contains(&change), "{changes:?}");
+        }
+
+        // One goes, which takes the system as long, and another comes meanwhile.
+        index.set_folders(Vec::new());
+        expect_files(&index, &["a.txt"]);
+        thread::sleep(SETTLE_TIME * 5);
+        index.set_folders(vec![place.join("one")]);
+        expect_files(&index, &[&named("one/c.txt"), &named("one/d.txt"), "a.txt"]);
+        thread::sleep(SETTLE_TIME * 5);
+        let busy = lock(&state.busy);
+        index.set_folders(Vec::new());
+        expect_files(&index, &["a.txt"]);
+        index.set_folders(vec![place.join("two")]);
+        let two = ["two/b.txt", "two/e.txt", "two/f.txt"].map(named);
+        expect_files(&index, &[&two[0], &two[1], &two[2], "a.txt"]);
+        drop(busy);
+        thread::sleep(SETTLE_TIME * 5);
+        added.write("two/g.txt", "");
+        let g = named("two/g.txt");
+        expect_files(&index, &[&two[0], &two[1], &two[2], &g, "a.txt"]);
+    }
+
+    #[test]
+    fn a_watch_that_is_there_in_time_lists_nothing_again() {
+        let folder = TestFolder::new("index-in-time", &[("a.txt", "")]);
+        let state = State::new(folder.0.canonicalize().unwrap(), false, Vec::new());
+        let state = Arc::new(state);
+        let mut asking = Asking::new();
+        asking.ask(&state);
+        asking.take(crate::PATIENCE, &state);
+        assert_eq!(asking.watch.unwrap().watched.len(), 1);
+        assert!(!state.dirty.load(Ordering::Acquire));
+        assert!(!state.is_unheard.load(Ordering::Acquire));
     }
 
     /// On a disk for which `up.txt` and `UP.TXT` are the same file, the system tells of the

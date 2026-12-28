@@ -53,6 +53,8 @@ fn a_list_that_was_refused_is_watched_once_there_is_room() {
     index.set_folders(vec![added.clone(), root.join("missing")]);
     assert!(soon(|| has("added/zero") && index.is_refused()));
     assert!(take_watch_limit());
+    // The project may have been watched later than it was listed.
+    index.take_unheard();
     let version = index.version();
     std::fs::write(added.join("one"), "").unwrap();
     std::thread::sleep(Duration::from_secs(8));
