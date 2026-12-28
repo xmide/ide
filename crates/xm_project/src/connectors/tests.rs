@@ -33,6 +33,8 @@ fn program(name: &str) -> Connector {
             args: vec!["-y".into(), "a \"b\"\nc".into()],
             env: [("LOG".into(), "1".into())].into(),
             env_in_keychain: ["GITHUB_TOKEN".into(), "OTHER".into()].into(),
+            args_not_secret: BTreeSet::new(),
+            env_not_secret: BTreeMap::new(),
         },
     }
 }
@@ -43,10 +45,28 @@ fn address(url: &str, headers: &[&str]) -> Connector {
         folder: Some("/work/site".into()),
         agents: [agent_in_file("acme.agents", "one")].into(),
         server: Server::Http(Address {
-            url: url.into(),
+            url: Some(url.into()),
+            url_in_keychain: None,
             headers_in_keychain: headers.iter().map(|it| (*it).to_owned()).collect(),
         }),
     }
+}
+
+/// One whose address is in the keychain, known by `word`.
+fn secret_address(word: &str) -> Connector {
+    let mut connector = address("https://a.b", &["Authorization"]);
+    if let Server::Http(its) = &mut connector.server {
+        (its.url, its.url_in_keychain) = (None, Some(word.into()));
+    }
+    connector
+}
+
+/// `connector`, where the user overruled all that was taken for a secret.
+fn overruled(mut connector: Connector) -> Connector {
+    for one in connector.taken_for_secrets() {
+        connector.overrule(&one);
+    }
+    connector
 }
 
 /// `connector` with these arguments.
@@ -234,6 +254,10 @@ fn what_looks_like_a_secret_is_refused_without_saying_it() {
             "MY_TOKEN",
         ]),
         with_args(&["-v", "/me/.aws/credentials:/root/.aws/credentials"]),
+        with_args(&[
+            "--secret_arn",
+            "one=arn:aws:secretsmanager:eu:1:secret:db-x",
+        ]),
         with_args(&[
             "me/api-token:latest",
             "http://token:80/a",
@@ -441,4 +465,202 @@ fn what_another_window_wrote_meanwhile_is_not_undone() {
     let told = one.write(id, its, &program("mine")).unwrap_err();
     assert!(told.contains("cannot be written"), "{told}");
     assert_eq!(one.all(), all);
+}
+
+#[test]
+fn an_address_in_the_keychain_is_in_the_file_by_a_word_only() {
+    let temp = Temp::new("secret-address");
+    let kept = temp.kept();
+    for (word, name) in [
+        ("mcp.example.com", "one"),
+        ("", "two"),
+        ("Caf\u{e9} 2", "three"),
+    ] {
+        let mut connector = secret_address(word);
+        connector.name = name.into();
+        let id = kept.add(&connector).unwrap();
+        let text = fs::read_to_string(kept.0.file(&id)).unwrap();
+        assert!(text.contains(&format!("[server.http]\nurl_in_keychain = \"{word}\"\n")));
+        assert!(!text.contains("url = "), "{text}");
+        assert_eq!(kept.read(&id), Ok(connector));
+    }
+
+    // The address itself, or a part of it, in the place of the word.
+    let long = "hush".repeat(26);
+    for word in [
+        "https://a.b/hush",
+        "a.b/hush",
+        "a.b?hush",
+        "me@hush",
+        "a\nhush",
+        &long,
+    ] {
+        let told = secret_address(word).check().unwrap_err();
+        assert!(told.contains("the word for its address"), "{told}");
+        assert!(!told.contains("hush"), "{told}");
+    }
+    let mut both = address("https://a.b/hush", &[]);
+    if let Server::Http(its) = &mut both.server {
+        its.url_in_keychain = Some(String::new());
+        assert!(its.check().unwrap_err().contains("there twice"));
+        (its.url, its.url_in_keychain) = (None, None);
+    }
+    assert_eq!(both.check(), Err("it has no address".into()));
+
+    // What is put in the keychain is looked at before.
+    for address in ["https://a.b/hush/mcp", "http://hush.a.b?token=hush"] {
+        assert_eq!(check_secret_address(address), Ok(()));
+    }
+    for address in [
+        "hush",
+        "https://a.b/hush ",
+        "https://me:hush@a.b",
+        "https://a.b#hush",
+    ] {
+        assert!(!check_secret_address(address).unwrap_err().contains("hush"));
+    }
+}
+
+#[test]
+fn what_the_user_overruled_is_taken_for_the_value_it_has_and_no_other() {
+    let sorted = with_args(&["--sort-key=name", "--group-key", "city", "-c", "x.key=1"]);
+    let all = sorted.taken_for_secrets();
+    let of = |at, name: &str| TakenForSecret {
+        argument: at,
+        name: name.into(),
+        can_be_overruled: true,
+    };
+    let names = [(0, "--sort-key"), (1, "--group-key"), (4, "x.key")];
+    assert_eq!(all, names.map(|(at, name)| of(Some(at), name)));
+
+    // One by one.
+    let mut one = sorted.clone();
+    one.overrule(&all[1]);
+    assert_eq!(one.taken_for_secrets(), [all[0].clone(), all[2].clone()]);
+    assert!(one.check().unwrap_err().contains("argument 1"));
+    let done = overruled(sorted);
+    assert_eq!(done.check(), Ok(()));
+
+    // What the form asked about is not there any more, and another is in its place.
+    let mut other = with_args(&["--api-key=hush"]);
+    other.overrule(&all[0]);
+    assert!(other.check().is_err());
+
+    // The same names with other values, in one argument or in the next.
+    let with = |args: &[&str]| {
+        let mut changed = done.clone();
+        if let Server::Program { args: its, .. } = &mut changed.server {
+            *its = args.iter().map(|it| (*it).to_owned()).collect();
+        }
+        changed
+    };
+    for args in [
+        &["--sort-key=hush"][..],
+        &["--sort-key", "name"],
+        &["--group-key", "hush"],
+        &["--group-key=hush"],
+        &["--group-key"],
+        &["x.key=hush"],
+        &["--sort-key=name --api-key=hush"],
+        &["SORT_KEY=name"],
+    ] {
+        let told = with(args).check().unwrap_err();
+        assert!(
+            told.contains("argument 1 ") && !told.contains("hush"),
+            "{told}"
+        );
+    }
+    assert_eq!(with(&["-v", "x.key=1", "--sort-key=name"]).check(), Ok(()));
+
+    let variable = overruled(with_variable("SORT_KEY", "name"));
+    assert_eq!(variable.check(), Ok(()));
+    for (name, value) in [("SORT_KEY", "hush"), ("API_KEY", "name")] {
+        let mut changed = variable.clone();
+        if let Server::Program { env, .. } = &mut changed.server {
+            *env = [(name.into(), value.into())].into();
+        }
+        assert_eq!(changed.taken_for_secrets(), [of(None, name)]);
+        assert!(changed.check().is_err());
+    }
+}
+
+#[test]
+fn all_the_secrets_of_an_argument_are_named_before_it_is_overruled() {
+    let line = "tool --sort-key=name --api-key hush MY_TOKEN=hush --sort-key=other";
+    let all = with_args(&["-c", line]).taken_for_secrets();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].name, "--sort-key, --api-key, MY_TOKEN");
+}
+
+#[test]
+fn a_header_and_an_address_with_a_password_are_never_overruled() {
+    for text in [
+        "Authorization: Bearer hush",
+        "--header=X-Api-Key:hush",
+        "{\"X-Api-Key\": \"hush\"}",
+        "postgres://me:hush@host/db",
+        "--sort-key=https://hush@a.b",
+        "--sort-key=name Authorization:hush",
+    ] {
+        for connector in [with_args(&[text]), with_variable("SORT_KEY", text)] {
+            let all = connector.taken_for_secrets();
+            assert!(all.len() == 1 && !all[0].can_be_overruled, "{text}");
+            assert!(!all[0].name.contains("hush"), "{text}");
+            assert_eq!(overruled(connector).taken_for_secrets(), all);
+        }
+    }
+}
+
+#[test]
+fn what_was_overruled_by_hand_counts_and_goes_when_it_fits_nothing() {
+    let temp = Temp::new("overruled");
+    let kept = temp.kept();
+    let id = kept.add(&program("one")).unwrap();
+    let file = kept.0.file(&id);
+    let text = "name = \"one\"\n\n[server.program]\ncommand = \"npx\"\n\
+                args = [\"--sort-key=name\", \"--key\", \"a\"]\n";
+    let list = "args_not_secret = [\"--key a\", \"--sort-key=name\", \"--api-key=hush\"]\n\
+                env_not_secret = { API_KEY = \"hush\" }\n";
+    fs::write(&file, text).unwrap();
+    assert!(kept.read(&id).unwrap_err().contains("(--sort-key)"));
+    fs::write(&file, format!("{text}{list}")).unwrap();
+    let read = kept.read(&id).unwrap();
+    assert!(!format!("{read:?}").contains("hush"));
+
+    kept.write(&id, &read, &read).unwrap();
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(!written.contains("hush") && !written.contains("env_not_secret"));
+    assert_eq!(kept.read(&id), Ok(read.clone()));
+
+    // One whose value goes to the keychain leaves nothing of it, and what the form had is still
+    // what the file has.
+    let mut form = overruled(with_variable("API_KEY", "hush"));
+    kept.write(&id, &read, &form).unwrap();
+    assert!(fs::read_to_string(&file).unwrap().contains("hush"));
+    let was = form.clone();
+    if let Server::Program {
+        env,
+        env_in_keychain,
+        ..
+    } = &mut form.server
+    {
+        env.clear();
+        env_in_keychain.insert("API_KEY".into());
+    }
+    kept.write(&id, &was, &form).unwrap();
+    assert!(!fs::read_to_string(&file).unwrap().contains("hush"));
+    kept.write(&id, &form, &read).unwrap();
+}
+
+#[test]
+fn a_file_of_a_newer_xmide_is_told_as_one() {
+    let temp = Temp::new("newer");
+    let kept = temp.kept();
+    let id = kept.add(&secret_address("")).unwrap();
+    let file = kept.0.file(&id);
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("url_in_keychain", "url_in_the_cloud")).unwrap();
+    let told = kept.read(&id).unwrap_err();
+    assert!(told.contains("unknown field `url_in_the_cloud`"), "{told}");
+    assert!(told.ends_with("or a newer xmide wrote it"), "{told}");
 }

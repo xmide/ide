@@ -24,12 +24,28 @@
 //! headers_in_keychain = ["Authorization"]
 //! ```
 //!
+//! An address that is a secret itself, as one with a key in its path, is in the keychain too. In
+//! place of `url` is then `url_in_keychain`, with a word of the user to know it by, or `""`. xmide
+//! never takes that word from the address, whose host can be the secret.
+//!
 //! Secrets are in the system's keychain, and here only what they are the values of. All headers are
 //! taken for that. What looks like a secret elsewhere is refused, also in a file that was
 //! written by hand. It is told by the name before it, or by its place in an address, so **these
 //! are not noticed**: a key whose name says nothing (`-p`, `--auth`), or that is an argument of
 //! its own after one that does not start with `-`; one that is a part of the path of an address,
 //! as some services give; and a password in an address with a / that is not written as %2F.
+//!
+//! The user can overrule it for an argument or a variable. The file then has it once more, whole,
+//! so that it is refused again when its value is another:
+//!
+//! ```toml
+//! args_not_secret = ["--sort-key=name", "--group-key city"] # The second is two arguments.
+//! env_not_secret = { SORT_KEY = "name" }
+//! ```
+//!
+//! What fits nothing any more is left out when it is written again, as it can have a real secret
+//! that was moved to the keychain since. Never overruled are an address with a user or a password,
+//! and what has a secret after a name and a `:`, as headers have.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -45,6 +61,8 @@ use crate::own_agents::is_program_name;
 use crate::secret_names::{looks_like_secret, secret_in_argument};
 
 const NAME_LENGTH: usize = 40;
+/// Of the word for an address in the keychain.
+const WORD_LENGTH: usize = 100;
 /// How large a file can be, in bytes.
 const LARGEST: usize = 64 * 1024;
 
@@ -77,6 +95,12 @@ pub enum Server {
         /// The variables whose values are secret.
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         env_in_keychain: BTreeSet<String>,
+        /// Arguments that are no secrets, though they look like it: see [`Connector::overrule`].
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        args_not_secret: BTreeSet<String>,
+        /// The same for variables, each with the value for which it is so.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env_not_secret: BTreeMap<String, String>,
     },
     Http(Address),
     /// The older way, which is kept if it was imported, and never offered.
@@ -86,9 +110,24 @@ pub enum Server {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Address {
-    pub url: String,
+    /// `None` if it is in the keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// If it is there: what the user calls it, which can be empty. In the file as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_in_keychain: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub headers_in_keychain: BTreeSet<String>,
+}
+
+/// What looks like a secret in a connector, for its form to ask about. Without any value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenForSecret {
+    /// Which argument, the first being 0; `None` for a variable.
+    pub argument: Option<usize>,
+    /// The variable, or all the names in the argument that look like one of a secret.
+    pub name: String,
+    pub can_be_overruled: bool,
 }
 
 /// How an agent is written in the file of a connector.
@@ -99,6 +138,81 @@ pub fn agent_in_file(owner: &str, id: &str) -> String {
 impl Connector {
     pub fn is_for(&self, owner: &str, id: &str) -> bool {
         self.agents.contains(&agent_in_file(owner, id))
+    }
+
+    /// All that looks like a secret in the arguments and variables, and was not overruled.
+    pub fn taken_for_secrets(&self) -> Vec<TakenForSecret> {
+        let Server::Program {
+            args,
+            env,
+            args_not_secret,
+            env_not_secret,
+            ..
+        } = &self.server
+        else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        let mut look = |argument, name: Option<String>, text: &str, is_overruled: bool| {
+            let can_be_overruled = never_overruled(text).is_none();
+            if let Some(name) = name.filter(|_| !is_overruled || !can_be_overruled) {
+                all.push(TakenForSecret {
+                    argument,
+                    name,
+                    can_be_overruled,
+                });
+            }
+        };
+        for (at, arg) in args.iter().enumerate() {
+            let is_overruled = args_not_secret.contains(&with_its_value(args, at));
+            look(Some(at), secrets_in(arg), arg, is_overruled);
+        }
+        for (name, value) in env {
+            let is_one = looks_like_secret(name) || secret_in(value).is_some();
+            let is_overruled = env_not_secret.get(name) == Some(value);
+            look(None, is_one.then(|| name.clone()), value, is_overruled);
+        }
+        all
+    }
+
+    /// The user says that `what` is no secret, for the value that it has now, which will be in the
+    /// file as plain text: the form says so before. Nothing is done if it is not there any more.
+    pub fn overrule(&mut self, what: &TakenForSecret) {
+        if !self.taken_for_secrets().contains(what) {
+            return;
+        }
+        let Server::Program {
+            args,
+            env,
+            args_not_secret,
+            env_not_secret,
+            ..
+        } = &mut self.server
+        else {
+            return;
+        };
+        if let Some(at) = what.argument {
+            args_not_secret.insert(with_its_value(args, at));
+        } else if let Some(value) = env.get(&what.name) {
+            env_not_secret.insert(what.name.clone(), value.clone());
+        }
+    }
+
+    /// Without what was overruled and is not there any more.
+    fn tidied(mut self) -> Self {
+        if let Server::Program {
+            args,
+            env,
+            args_not_secret,
+            env_not_secret,
+            ..
+        } = &mut self.server
+        {
+            let all: Vec<_> = (0..args.len()).map(|at| with_its_value(args, at)).collect();
+            args_not_secret.retain(|it| all.contains(it));
+            env_not_secret.retain(|name, value| env.get(name) == Some(value));
+        }
+        self
     }
 
     /// Whether it can be kept and given to an agent.
@@ -123,11 +237,17 @@ impl Connector {
                 args,
                 env,
                 env_in_keychain,
+                ..
             } => {
                 if !command.is_absolute() && !is_program_name(command) {
                     return Err("its program is neither a whole path nor a name alone".into());
                 }
-                check_args(args)?;
+                if let Some(one) = self.taken_for_secrets().first() {
+                    return Err(one.why_refused());
+                }
+                if let Some(at) = args.iter().position(|it| it.contains('\0')) {
+                    return Err(format!("its argument {} cannot be given", at + 1));
+                }
                 check_variables(env, env_in_keychain)
             }
             Server::Http(address) | Server::Sse(address) => address.check(),
@@ -154,46 +274,75 @@ fn known_as(name: &str) -> String {
     name.to_ascii_lowercase().replace('-', "_")
 }
 
-fn check_args(args: &[String]) -> Result<(), String> {
-    for (at, arg) in args.iter().enumerate() {
-        if let Some(what) = secret_in(arg) {
-            return Err(format!(
-                "its argument {} has what looks like a secret ({what}), and all programs of this \
+impl TakenForSecret {
+    fn why_refused(&self) -> String {
+        let name = &self.name;
+        match self.argument {
+            Some(at) => format!(
+                "its argument {} has what looks like a secret ({name}), and all programs of this \
                  computer can read arguments: give it as a variable, if the server takes it so",
                 at + 1
-            ));
-        }
-        if arg.contains('\0') {
-            return Err(format!("its argument {} cannot be given", at + 1));
+            ),
+            None => {
+                format!("{name} looks like a secret, and the value of one is only in the keychain")
+            }
         }
     }
-    Ok(())
+}
+
+/// An argument as it is overruled: with the next one, if that can be its value.
+fn with_its_value(args: &[String], at: usize) -> String {
+    let its = args.get(at);
+    let has_next = its.is_some_and(|it| it.starts_with('-') && !it.contains('='));
+    let its = args.iter().skip(at).take(1 + usize::from(has_next));
+    its.cloned().collect::<Vec<_>>().join(" ")
+}
+
+/// All the names of secrets in an argument, which can be a whole line of a shell: the user has to
+/// see each before saying that it is none.
+fn secrets_in(arg: &str) -> Option<String> {
+    let mut names = vec![secret_in(arg)?];
+    let options = arg.split_whitespace().filter(|it| it.starts_with('-'));
+    let options = options.filter_map(secret_in_argument);
+    for name in options.chain(named_secrets(arg, &[':', '='])) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Some(names.join(", "))
+}
+
+/// What is a secret whatever the user says: what an address has before its host, and what follows
+/// a name and a `:`, as in a header.
+fn never_overruled(text: &str) -> Option<&str> {
+    secret_in_address(text).or_else(|| named_secrets(text, &[':']).next())
 }
 
 /// What looks like a secret in an argument, or in the value of a variable.
 fn secret_in(text: &str) -> Option<&str> {
     secret_in_argument(text)
-        .or_else(|| named_secret(text))
+        .or_else(|| named_secrets(text, &[':', '=']).next())
         .or_else(|| secret_in_address(text))
 }
 
-/// The name of a secret that has its value after it, wherever in the text: a header
+/// The names of secrets that have their value after one of `marks`, wherever in the text: a header
 /// (`Authorization: Bearer ...`), JSON (`"token": "..."`), a part of an address (`?token=...`) or
 /// of a line for a database (`;Password=...`). Not where the value is a variable that the
 /// program reads, `Authorization:${AUTH}`.
-fn named_secret(text: &str) -> Option<&str> {
+fn named_secrets<'a>(text: &'a str, marks: &'a [char]) -> impl Iterator<Item = &'a str> {
     let is_letter = |it: char| it.is_alphanumeric() || "-_.".contains(it);
-    let mut names = text.match_indices([':', '=']).filter_map(|(at, mark)| {
+    let names = text.match_indices(marks).filter_map(move |(at, mark)| {
         let before = text[..at].trim_end_matches([' ', '"', '\'', '\\']);
         let rest = before.trim_end_matches(is_letter);
         let value = text[at + 1..].trim_start_matches([' ', '"', '\'', '\\']);
         let value = value.split(['"', '&', ';', ',', '}']).next()?;
         // A file or an image of docker, and what it is there: /run/token:/token, me/token:latest.
-        let is_path = mark == ":" && rest.ends_with(['/', '\\']);
+        // Or a part of the name that AWS has for a secret: arn:aws:secretsmanager:...:secret:name.
+        let is_path = mark == ":" && rest.ends_with(['/', '\\', ':']);
         let has_value = !value.is_empty() && !value.contains("${");
         (has_value && !is_path).then_some(&before[rest.len()..])
     });
-    names.find(|it| looks_like_secret(it))
+    names.filter(|it| looks_like_secret(it))
 }
 
 /// The user or password of an address that is in a text.
@@ -226,11 +375,6 @@ fn check_variables(
         return Err(format!("{name} is there twice"));
     }
     for (name, value) in env {
-        if looks_like_secret(name) || secret_in(value).is_some() {
-            return Err(format!(
-                "{name} looks like a secret, and the value of one is only in the keychain"
-            ));
-        }
         if value.contains('\0') {
             return Err(format!("the value of {name} cannot be given"));
         }
@@ -238,27 +382,58 @@ fn check_variables(
     Ok(())
 }
 
+/// Whether an address can be put in the keychain: all but the secret in it is as for others.
+///
+/// # Errors
+/// Why not, for the user, without the address.
+pub fn check_secret_address(address: &str) -> Result<(), String> {
+    check_address(address, false)
+}
+
+fn check_address(text: &str, is_in_file: bool) -> Result<(), String> {
+    let url = Url::parse(text).ok();
+    // What is cut away or put right in reading it would be another address than the one seen.
+    let is_plain = !text.contains(|it: char| it.is_whitespace() || it.is_control());
+    let is_web = |it: &Url| ["http", "https"].contains(&it.scheme()) && it.has_host();
+    let Some(url) = url.filter(|it| is_plain && is_web(it)) else {
+        return Err("its address is not one that starts with https:// or http://".into());
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("its address has a user or a password in it: give them in a header".into());
+    }
+    if url.fragment().is_some() {
+        return Err("its address has a #, and what follows is never sent".into());
+    }
+    match url.query_pairs().find(|it| looks_like_secret(&it.0)) {
+        Some((name, _)) if is_in_file => Err(format!(
+            "{name} in its address looks like a secret: give it in a header, or keep the whole \
+             address in the keychain"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The word for an address in the keychain, which is in the file for all to read.
+fn check_word(word: &str) -> Result<(), String> {
+    let is_letter = |it: char| it.is_alphanumeric() || " -._".contains(it);
+    match word.chars().count() <= WORD_LENGTH && word.chars().all(is_letter) {
+        true => Ok(()),
+        false => Err(format!(
+            "the word for its address is to be of letters, digits, spaces, -, . and _, at most \
+             {WORD_LENGTH}: it is not kept secret, so it cannot be the address"
+        )),
+    }
+}
+
 impl Address {
     fn check(&self) -> Result<(), String> {
-        let url = Url::parse(&self.url).ok();
-        // What is cut away or put right in reading it would be another address than the one seen.
-        let is_plain = !self
-            .url
-            .contains(|it: char| it.is_whitespace() || it.is_control());
-        let is_web = |it: &Url| ["http", "https"].contains(&it.scheme()) && it.has_host();
-        let Some(url) = url.filter(|it| is_plain && is_web(it)) else {
-            return Err("its address is not one that starts with https:// or http://".into());
-        };
-        if !url.username().is_empty() || url.password().is_some() {
-            return Err("its address has a user or a password in it: give them in a header".into());
-        }
-        if url.fragment().is_some() {
-            return Err("its address has a #, and what follows is never sent".into());
-        }
-        if let Some((name, _)) = url.query_pairs().find(|it| looks_like_secret(&it.0)) {
-            return Err(format!(
-                "{name} in its address looks like a secret: give it in a header"
-            ));
+        match (&self.url, &self.url_in_keychain) {
+            (Some(url), None) => check_address(url, true)?,
+            (None, Some(word)) => check_word(word)?,
+            (None, None) => return Err("it has no address".into()),
+            (Some(_), Some(_)) => {
+                return Err("its address is there twice, in the file and in the keychain".into());
+            }
         }
         let mut names = HashSet::new();
         for name in &self.headers_in_keychain {
@@ -326,7 +501,7 @@ impl KeptConnectors {
         let connector: Connector =
             toml::from_str(&text).map_err(|error| self.wrong(id, &why_not_read(&error, &text)))?;
         connector.check().map_err(|why| self.wrong(id, &why))?;
-        Ok(connector)
+        Ok(connector.tidied())
     }
 
     /// Keeps one more, and gives its id, which no other has or had.
@@ -347,7 +522,7 @@ impl KeptConnectors {
     pub fn write(&self, id: &str, was: &Connector, connector: &Connector) -> Result<(), String> {
         let _alone = writing();
         let text = self.text_of(Some(id), connector)?;
-        if self.read(id).as_ref() != Ok(was) {
+        if self.read(id) != Ok(was.clone().tidied()) {
             return Err("it was changed or removed meanwhile, in another window or by hand".into());
         }
         self.0.write(id, &text).map_err(not_written)
@@ -373,7 +548,8 @@ impl KeptConnectors {
             return Err(has_name(&other.name));
         }
         // A path that is not Unicode cannot be written as TOML.
-        let text = toml::to_string(connector).map_err(|error| not_written(&error))?;
+        let text =
+            toml::to_string(&connector.clone().tidied()).map_err(|error| not_written(&error))?;
         match text.len() > LARGEST {
             true => Err("it is too large".into()),
             false => Ok(text),
@@ -401,9 +577,11 @@ fn not_written(error: impl std::fmt::Display) -> String {
 fn why_not_read(error: &toml::de::Error, text: &str) -> String {
     let at = error.span().map_or(0, |it| it.start);
     let line = text.bytes().take(at).filter(|it| *it == b'\n').count() + 1;
-    let names = ["unknown field", "missing field"];
     let why = error.message().trim();
-    match names.iter().any(|it| why.starts_with(it)) {
+    if why.starts_with("unknown field") {
+        return format!("line {line}: {why}. It is misspelled, or a newer xmide wrote it");
+    }
+    match why.starts_with("missing field") {
         true => format!("line {line}: {why}"),
         false => format!("line {line} is not right"),
     }
