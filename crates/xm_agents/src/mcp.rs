@@ -1,16 +1,33 @@
 //! What a server of the Model Context Protocol answers, whatever way the request came: the one
-//! that gives a [`ToolSet`]. It is of version 2026-07-28, in which nothing is greeted and each
-//! request says by itself which version it is of.
+//! that gives a [`ToolSet`]. In version 2026-07-28 nothing is greeted, and each request says by
+//! itself which version it is of. In those before it the client greets first, and what is agreed
+//! then counts for all that follows. The tools and the way to use them are the same.
 //!
-//! <https://modelcontextprotocol.io/specification/2026-07-28>
+//! <https://modelcontextprotocol.io/specification/2026-07-28>, and the same with 2025-11-25 and
+//! 2025-06-18.
 
 use serde_json::{Map, Value, json};
 
 use crate::content::{Content, take, take_text};
 use crate::tools::{Tool, ToolSet};
 
-/// The one version that is spoken.
+/// The one version that is spoken without a greeting.
 const VERSION: &str = "2026-07-28";
+
+/// What a client is told that is spoken, where it cannot greet and where it can.
+pub(crate) const WITHOUT_GREETING: &[&str] = &[VERSION];
+pub(crate) const WITH_GREETING: &[&str] = &[VERSION, "2025-11-25", "2025-06-18"];
+
+/// The version that an answer is of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Version {
+    /// 2025-06-18.
+    June2025,
+    /// 2025-11-25. What xmide answers in it is the same as in the one before.
+    November2025,
+    /// [`VERSION`].
+    July2026,
+}
 
 /// What a request says of itself, in its `_meta`.
 const REQUEST_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
@@ -19,7 +36,7 @@ const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 
 const METHOD_NOT_FOUND: i64 = -32601;
-const INVALID_PARAMS: i64 = -32602;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
 /// How much of a name that the agent made up is said back to it, in letters.
@@ -39,20 +56,44 @@ pub(crate) enum Reply {
     },
 }
 
-/// Reads a request to the server of `set`.
-pub(crate) fn reply(set: &ToolSet, method: &str, mut params: Value) -> Reply {
-    if let Err(error) = check_version(&params["_meta"]) {
+/// Reads a request to the server of `set`, which says by itself which version it is of. The client
+/// is told that `spoken` are.
+pub(crate) fn reply(set: &ToolSet, spoken: &[&str], method: &str, params: Value) -> Reply {
+    if let Err(error) = check_version(&params["_meta"], spoken) {
         return Reply::Now(Err(error));
     }
+    if method == "server/discover" {
+        let result = json!({"supportedVersions": spoken, "capabilities": {"tools": {}}});
+        return Reply::Now(Ok(kept(Version::July2026, result)));
+    }
+    reply_in(Version::July2026, set, method, params)
+}
+
+/// Whether a request says by itself which version it is of, right or wrong.
+pub(crate) fn says_its_version(params: &Value) -> bool {
+    !params["_meta"][REQUEST_VERSION].is_null()
+}
+
+/// Answers the `initialize` of a client of the versions before 2026-07-28: with the version that
+/// it wants or, if that is none of them, the newest of them, which it can take or leave.
+pub(crate) fn greet(params: &Value) -> Result<(Version, Value), Value> {
+    let (version, name) = match params["protocolVersion"].as_str() {
+        None => return Err(refusal(INVALID_PARAMS, "protocolVersion is not a text")),
+        Some("2025-06-18") => (Version::June2025, "2025-06-18"),
+        Some(_) => (Version::November2025, "2025-11-25"),
+    };
+    let result = json!({"protocolVersion": name, "capabilities": {"tools": {}},
+        "serverInfo": info()});
+    Ok((version, result))
+}
+
+/// Reads a request of `version` for what is the same in all of them: the tools.
+pub(crate) fn reply_in(version: Version, set: &ToolSet, method: &str, mut params: Value) -> Reply {
     Reply::Now(match method {
-        "server/discover" => Ok(kept(json!({
-            "supportedVersions": [VERSION],
-            "capabilities": {"tools": {}},
-        }))),
         // The list has one page, so no cursor is of it.
         "tools/list" if params["cursor"].is_null() => {
             let tools: Vec<_> = set.tools.iter().map(describe).collect();
-            Ok(kept(json!({"tools": tools})))
+            Ok(kept(version, json!({"tools": tools})))
         }
         "tools/list" => Err(refusal(INVALID_PARAMS, "Unknown cursor")),
         "tools/call" => {
@@ -72,7 +113,7 @@ pub(crate) fn reply(set: &ToolSet, method: &str, mut params: Value) -> Reply {
                 }
                 // An error that the model sees and can mend, unlike the others.
                 Some(tool) => match misfit(&tool.input, &arguments) {
-                    Some(problem) => Ok(used(Err(problem))),
+                    Some(problem) => Ok(used(version, Err(problem))),
                     None => {
                         return Reply::Use {
                             tool: name,
@@ -90,17 +131,17 @@ pub(crate) fn reply(set: &ToolSet, method: &str, mut params: Value) -> Reply {
 }
 
 /// The result of using a tool: what it gave, or why it could not, for the model to read.
-pub(crate) fn used(answer: Result<Vec<Content>, String>) -> Value {
+pub(crate) fn used(version: Version, answer: Result<Vec<Content>, String>) -> Value {
     let (content, is_error) = match answer {
         Ok(content) => (content, false),
         Err(problem) => (vec![Content::Text(problem)], true),
     };
     // The blocks are those of a prompt: that protocol took them from this one.
     let content: Vec<_> = content.iter().filter_map(Content::write).collect();
-    complete(json!({"content": content, "isError": is_error}))
+    complete(version, json!({"content": content, "isError": is_error}))
 }
 
-fn check_version(meta: &Value) -> Result<(), Value> {
+fn check_version(meta: &Value, spoken: &[&str]) -> Result<(), Value> {
     let missing = |name: &str| refusal(INVALID_PARAMS, &format!("There is no {name} in _meta"));
     match meta[REQUEST_VERSION].as_str() {
         None => Err(missing(REQUEST_VERSION)),
@@ -108,7 +149,7 @@ fn check_version(meta: &Value) -> Result<(), Value> {
         Some(VERSION) => Err(missing(CLIENT_CAPABILITIES)),
         Some(other) => {
             let mut error = refusal(UNSUPPORTED_VERSION, "Unsupported protocol version");
-            error["data"] = json!({"supported": [VERSION], "requested": start_of(other)});
+            error["data"] = json!({"supported": spoken, "requested": start_of(other)});
             Err(error)
         }
     }
@@ -137,22 +178,30 @@ fn misfit(schema: &Value, arguments: &Map<String, Value>) -> Option<String> {
     Some(format!("The argument {missing:?} is missing."))
 }
 
-fn refusal(code: i64, message: &str) -> Value {
+pub(crate) fn refusal(code: i64, message: &str) -> Value {
     json!({"code": code, "message": message})
 }
 
 /// A result that says for how long it may be kept: it may not, as it costs nothing to ask again.
-fn kept(mut result: Value) -> Value {
-    result["ttlMs"] = 0.into();
-    result["cacheScope"] = "private".into();
-    complete(result)
+fn kept(version: Version, mut result: Value) -> Value {
+    if version == Version::July2026 {
+        result["ttlMs"] = 0.into();
+        result["cacheScope"] = "private".into();
+    }
+    complete(version, result)
 }
 
-fn complete(mut result: Value) -> Value {
-    let info = json!({"name": "xmide", "version": env!("CARGO_PKG_VERSION")});
-    result["resultType"] = "complete".into();
-    result["_meta"] = json!({ SERVER_INFO: info });
+/// A result with what each one says since nothing is greeted.
+fn complete(version: Version, mut result: Value) -> Value {
+    if version == Version::July2026 {
+        result["resultType"] = "complete".into();
+        result["_meta"] = json!({ SERVER_INFO: info() });
+    }
     result
+}
+
+fn info() -> Value {
+    json!({"name": "xmide", "version": env!("CARGO_PKG_VERSION")})
 }
 
 fn start_of(name: &str) -> String {
@@ -162,6 +211,11 @@ fn start_of(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As over ACP.
+    fn reply(set: &ToolSet, method: &str, params: Value) -> Reply {
+        super::reply(set, WITHOUT_GREETING, method, params)
+    }
 
     fn set() -> ToolSet {
         let tool = |name: &str, input| Tool {

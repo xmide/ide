@@ -47,6 +47,14 @@ mod greeting;
 mod installed;
 mod instructions;
 mod mcp;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no agent is given its tools this way yet: TASK-294.3"
+    )
+)]
+mod mcp_lines;
 mod mcp_over_acp;
 mod options;
 mod past;

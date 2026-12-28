@@ -798,7 +798,7 @@ impl Sessions {
         let Some(message) = sessions.find_map(|it| it.served.take(id)) else {
             return false;
         };
-        let answer = mcp_over_acp::carry(Ok(mcp::used(answer)));
+        let answer = mcp_over_acp::carry(Ok(mcp::used(mcp::Version::July2026, answer)));
         self.agent.respond(&message, Ok(answer));
         true
     }

@@ -115,7 +115,7 @@ impl Message {
 /// The body with half characters replaced, if it has any: escapes from `\ud800` to `\udfff`
 /// that are not one of a pair. JavaScript writes them for a text that was cut inside a
 /// character, an emoji for example, and `serde_json` does not take them.
-pub(crate) fn mended(body: &[u8]) -> Option<Vec<u8>> {
+pub fn mended(body: &[u8]) -> Option<Vec<u8>> {
     // The number of the escape that starts there, if one does.
     let escape = |at: usize| {
         let digits = body.get(at..at + 6)?.strip_prefix(b"\\u")?;

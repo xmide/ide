@@ -13,7 +13,7 @@ use crate::tools::{ToolRequest, ToolRequestId, ToolSet};
 
 /// How many requests of a session may wait for their tools. More are refused, for the agent to
 /// ask again.
-const MAX_WAITING: usize = 64;
+pub(crate) const MAX_WAITING: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct Served {
@@ -90,7 +90,9 @@ impl Served {
         if self.waiting.iter().any(is_same) {
             return Some(Err(binding::wrong("requestId is of another request")));
         }
-        let (tool, arguments) = match mcp::reply(&server.set, &envelope.method, envelope.params) {
+        let spoken = mcp::WITHOUT_GREETING;
+        let reply = mcp::reply(&server.set, spoken, &envelope.method, envelope.params);
+        let (tool, arguments) = match reply {
             Reply::Now(outcome) => return Some(Ok(binding::carry(outcome))),
             Reply::Use { tool, arguments } => (tool, arguments),
         };

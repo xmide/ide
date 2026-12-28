@@ -23,7 +23,7 @@ const INVALID_PARAMS: i64 = -32602;
 
 /// How large a request may be, in bytes more or less. The arguments of a tool are written by a
 /// model, and a line of the connection can have 64 times this.
-const MAX_SIZE: usize = 1024 * 1024;
+pub(crate) const MAX_SIZE: usize = 1024 * 1024;
 
 /// What the agent asks of a server.
 pub(crate) struct Envelope {

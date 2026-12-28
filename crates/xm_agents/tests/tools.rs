@@ -250,6 +250,10 @@ fn what_makes_no_sense_is_refused_and_the_rest_goes_on() {
         let answer = owner.ask(&message);
         assert_eq!(answer["result"]["error"]["code"], code, "{answer}");
     }
+    // An agent cannot greet here, so it is not told of the versions that do.
+    let found = owner.ask(&with("method", json!("server/discover")));
+    let spoken = &found["result"]["result"]["supportedVersions"];
+    assert_eq!(*spoken, json!(["2026-07-28"]));
     assert!(owner.sessions.take_tool_requests().is_empty());
 
     let number = owner.send(&with("sessionId", json!("fake-1")), false);

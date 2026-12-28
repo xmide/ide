@@ -32,7 +32,7 @@ use serde_json::Value;
 use crate::rpc_message::{self as message, Message};
 use crate::{Error, Framing};
 
-pub use crate::rpc_message::{RequestId, ResponseError};
+pub use crate::rpc_message::{RequestId, ResponseError, mended};
 
 /// How many lines that are no messages may come one after the other: what prints more is not
 /// speaking the protocol, and would be reported without end.
