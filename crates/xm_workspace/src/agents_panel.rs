@@ -22,12 +22,12 @@
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Render, SharedString, Stateful, Subscription,
-    WeakEntity, Window, div, list, prelude::*, px,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EntityInputHandler, FocusHandle,
+    Focusable, KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Render, SharedString, Stateful,
+    Subscription, WeakEntity, Window, div, list, prelude::*, px,
 };
 use xm_agents::{Content, SessionState};
-use xm_editor::{Editor, EditorEvent, EditorOptions};
+use xm_editor::{Editor, EditorEvent, EditorOptions, MoveToBufferStart};
 use xm_icons::Icon;
 use xm_markdown::{CodeHighlighter, harmless};
 use xm_theme::{OneLine, ThemeColors};
@@ -503,6 +503,7 @@ impl AgentsPanel {
             }
         });
         self.work_out_tools(cx);
+        self.follow_things(window, cx);
         let rows = cx.processor(|this, index, window, cx| this.render_message(index, window, cx));
         let messages = div()
             .debug_selector(|| "agent-messages".into())
@@ -518,9 +519,11 @@ impl AgentsPanel {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.messages.stop_selecting()),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(|this, _, _, _| this.messages.things.scrolled()))
+            .on_key_up(cx.listener(Self::thing_key_up))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if !event.keystroke.modifiers.secondary() {
-                    return;
+                    return this.thing_key(event, window, cx);
                 }
                 match event.keystroke.key.as_str() {
                     "c" => this.copy_messages(cx),
@@ -703,6 +706,17 @@ impl AgentsPanel {
             }))
             .capture_action(cx.listener(|this, _: &xm_editor::DeleteBackward, _, cx| {
                 this.delete_before_text(cx);
+            }))
+            // To the start, where the cursor is already, and not in what is being composed.
+            .capture_action(cx.listener(|this, _: &MoveToBufferStart, window, cx| {
+                let is_there = this.prompt.update(cx, |it, cx| {
+                    let is_composed = it.marked_text_range(window, cx).is_some();
+                    !is_composed && it.selection().range() == (0..0)
+                });
+                if is_there {
+                    this.go_to_things(window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 if !this.is_enter_held(cx) && !this.enter_command(window, cx) {

@@ -34,6 +34,7 @@ use crate::agent_chat::{Chat, Heading};
 use crate::agent_notices::Told;
 use crate::agent_plan::{PlanRow, rows_of};
 use crate::agent_text::{Part, cut};
+use crate::agent_things::Things;
 use crate::agent_tool_parts::{Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
 use crate::shown_folder::{seen, shortened};
@@ -117,6 +118,8 @@ pub(crate) struct Messages {
     hovered: Option<(Row, Arc<str>)>,
     /// The thoughts, plans and compactions that the user opened.
     open: HashSet<usize>,
+    /// What can be used in it, and what is chosen of that.
+    pub(crate) things: Things,
     /// Whether the list was just put where it is, also if that is its end.
     is_placed: bool,
     /// How many parts were read so far.
@@ -246,6 +249,7 @@ impl Messages {
             pressed: None,
             hovered: None,
             open: HashSet::new(),
+            things: Things::default(),
             is_placed: false,
             #[cfg(test)]
             read: 0,
@@ -279,7 +283,10 @@ impl Messages {
         let end = end.and_then(|last| self.list.bounds_for_item(last));
         let bottom = self.list.viewport_bounds().bottom() + px(1.0);
         let is_seen = end.is_some_and(|it| it.bottom() <= bottom);
-        if !std::mem::take(&mut self.is_placed) && is_seen {
+        if self.things.is_by_key() {
+            // What comes at the end moves nothing that is seen.
+            self.stay();
+        } else if !std::mem::take(&mut self.is_placed) && is_seen {
             self.go_to_end();
         }
         for (index, entry) in conversation.entries().iter().enumerate() {
@@ -426,6 +433,11 @@ impl Messages {
         });
     }
 
+    /// Whether it stays at the end when more comes.
+    pub fn is_at_end(&self) -> bool {
+        self.list.logical_scroll_top().item_ix >= self.rows.len()
+    }
+
     /// This entry is at the top, as far as there is enough under it.
     pub fn go_to_entry(&self, entry: usize) {
         self.list.scroll_to(ListOffset {
@@ -474,6 +486,21 @@ impl Messages {
         self.hovered.as_ref().map(|it| it.1.clone())
     }
 
+    /// Whether the row at this place is a text: nothing in it is used with the keyboard.
+    pub fn is_only_text(&self, index: usize, conversation: &Conversation) -> bool {
+        let row = self.rows.get(index);
+        let entry = row.and_then(|row| Some((row, conversation.entries().get(row.0)?)));
+        let said = entry.and_then(|(row, it)| Some((row, Said::of(it.kind())?)));
+        said.is_some_and(|(row, said)| {
+            let is_line = said.has_line && row.1 == 0;
+            !is_line && self.picture(*row, said).is_none()
+        })
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
     pub fn list(&self) -> ListState {
         self.list.clone()
     }
@@ -500,8 +527,7 @@ impl Messages {
     /// What is in view stays there when the rows after it are others, also at the end.
     pub fn stay(&mut self) {
         // A list that is at its end stays there: it is told where that is instead.
-        let is_at_end = self.list.logical_scroll_top().item_ix >= self.rows.len();
-        if is_at_end {
+        if self.is_at_end() {
             let height = self.list.viewport_bounds().size.height;
             self.list.scroll_by(-height);
         }
@@ -886,6 +912,7 @@ impl AgentsPanel {
                     };
                     messages.selection = Some((start, (row, place)));
                     messages.selecting = true;
+                    messages.things.leave();
                     // The list may have moved under a pointer that did not: one that did not
                     // say where it leads does so now, and is not opened.
                     let link = pressed.link_at(event.position).map(|link| (row, link));

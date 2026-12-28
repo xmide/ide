@@ -59,7 +59,7 @@ impl Room<'_> {
             .unwrap()
     }
 
-    fn count_rows(&mut self) -> usize {
+    pub(super) fn count_rows(&mut self) -> usize {
         self.panel
             .read_with(self.cx, |it, _| it.messages.list().item_count())
     }

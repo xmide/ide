@@ -371,7 +371,11 @@ impl AgentsPanel {
             })
         };
         let (width, height) = match size {
-            None => return said("A picture\u{2026}".into()),
+            // It is there for the keyboard, which can have come to it first.
+            None => {
+                let said = said("A picture\u{2026}".into());
+                return thing(div().child(said), cx).into_any_element();
+            }
             Some(Err(why)) => return said(not_shown(&why)),
             Some(Ok(size)) => (size[0] as f32, size[1] as f32),
         };
