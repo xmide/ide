@@ -294,6 +294,16 @@ impl MadeEdit {
         kept.filter(|it| give_up(machine, &it.to)).count() > 0
     }
 
+    /// Before it is made again: the folders where it held things went with Undo, and by now
+    /// others may know their names.
+    fn hold_elsewhere(&mut self) {
+        for it in &mut self.resources {
+            if let (Some(machine), Some(from), true) = (&self.machine, &it.from, is_kept(&it.to)) {
+                it.to = place_for(&**machine, from);
+            }
+        }
+    }
+
     /// Where what was given up is now, to tell the user.
     fn given_up(&self) -> &'static str {
         match self.machine.as_ref().is_some_and(|it| it.has_trash()) {
@@ -1181,7 +1191,10 @@ impl Workspace {
         let Some(index) = index else {
             return explorer.is_some();
         };
-        let made = self.made_edits.remove(index);
+        let mut made = self.made_edits.remove(index);
+        if !undo {
+            made.hold_elsewhere();
+        }
         if let Some(directory) = made.plain_move {
             self.travel_plain_move((index, made), directory, undo, explorer, window, cx);
             return true;

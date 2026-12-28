@@ -12305,7 +12305,7 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
     // in these tests is nowhere).
     std::fs::write(path("held-until-closed.card"), "").unwrap();
     let held = || {
-        let folder = std::env::temp_dir().join(format!("xmide-kept-{}", std::process::id()));
+        let folder = std::env::temp_dir();
         let places = std::fs::read_dir(folder).into_iter().flatten().flatten();
         let mut names = places.map(|place| place.path().join("held-until-closed.card"));
         names.any(|name| name.exists())
@@ -24880,12 +24880,20 @@ impl xm_project::Files for SlowFiles {
         self.later(SLOW, xm_project::LocalFiles.create(path, directory))
     }
 
+    fn create_private(&self, path: &std::path::Path) -> xm_project::FileTask<std::io::Result<()>> {
+        self.later(SLOW, xm_project::LocalFiles.create_private(path))
+    }
+
     fn rename(
         &self,
         from: &std::path::Path,
         to: &std::path::Path,
     ) -> xm_project::FileTask<std::io::Result<()>> {
         self.later(SLOW, xm_project::LocalFiles.rename(from, to))
+    }
+
+    fn delete_empty(&self, path: &std::path::Path) -> xm_project::FileTask<std::io::Result<()>> {
+        self.later(SLOW, xm_project::LocalFiles.delete_empty(path))
     }
 
     fn is_local(&self) -> bool {
@@ -24895,9 +24903,7 @@ impl xm_project::Files for SlowFiles {
     // A folder of their own, as another machine has.
     fn holding_folder(&self) -> PathBuf {
         match self.elsewhere {
-            true => std::env::temp_dir()
-                .join("there")
-                .join(xm_project::holding_name()),
+            true => std::env::temp_dir().join(format!("xmide-kept-there-{}", std::process::id())),
             false => xm_project::LocalFiles.holding_folder(),
         }
     }
@@ -25714,6 +25720,11 @@ fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut 
     pass_time(2500, cx);
     assert_eq!(futures::FutureExt::now_or_never(done), Some(Ok(Ok(()))));
     assert_eq!((read("b.txt"), holds(&held)), (None, 1));
+    let held_at = |held: &std::path::Path| {
+        let places = std::fs::read_dir(held).into_iter().flatten().flatten();
+        places.map(|it| it.path()).collect::<Vec<_>>()
+    };
+    let first = held_at(&held);
     let explorer = explorer_of(&workspace, cx);
     explorer.update_in(cx, |explorer, window, _| explorer.focus_tree(window));
     workspace.update_in(cx, |workspace, window, cx| {
@@ -25724,6 +25735,20 @@ fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut 
         (read("b.txt").as_deref(), holds(&held)),
         (Some("new two\n"), 0)
     );
+    // Nothing is left there, and made again it is held in another folder: the name of the
+    // first may be known by now.
+    assert!(held_at(&held).is_empty());
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.travel_workspace_edit(false, window, cx));
+    });
+    pass_time(2500, cx);
+    assert_eq!((read("b.txt"), holds(&held)), (None, 1));
+    assert_ne!(held_at(&held), first);
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.travel_workspace_edit(true, window, cx));
+    });
+    pass_time(2500, cx);
+    assert_eq!(read("b.txt").as_deref(), Some("new two\n"));
     let done = apply(delete(), cx);
     pass_time(2500, cx);
     assert_eq!(futures::FutureExt::now_or_never(done), Some(Ok(Ok(()))));
@@ -25732,6 +25757,8 @@ fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut 
     // Asked for on a thread of its own.
     crate::finish_giving_up(std::time::Duration::from_secs(60));
     assert_eq!((read("b.txt"), holds(&held)), (None, 0));
+    assert!(held_at(&held).is_empty());
+    let _ = std::fs::remove_dir(&held);
     std::fs::write(root.join("b.txt"), "new two\n").unwrap();
 
     // The window is closed while they are asked: nothing is made.

@@ -43,8 +43,8 @@ pub use breakpoints::{
 pub use excludes::Excludes;
 pub use file::{FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile};
 pub use files::{
-    Delete, FileTask, Files, Folder, FolderElsewhere, HOLDING_PREFIX, Listed, LocalFiles,
-    holding_name, relocate,
+    Delete, FileTask, Files, Folder, FolderElsewhere, Listed, LocalFiles, holding_name,
+    is_holding_name, not_private, relocate,
 };
 pub use history::{
     HISTORY_DIR_VARIABLE, History, HistoryFile, HistoryLimits, MAX_VERSION_SIZE, Version,

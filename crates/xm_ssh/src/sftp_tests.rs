@@ -87,7 +87,7 @@ fn the_files_of_a_folder_are_listed_read_and_stamped_links_included() {
     // What edits delete is held in a folder of that machine, under the user's own.
     let held = files.holding_folder();
     let home = block_on(files.real_path(Path::new("."))).unwrap();
-    assert_eq!(held, home.join(".cache").join(xm_project::holding_name()));
+    assert_eq!(held, home.join(".cache"));
     let stamp = block_on(files.stamp(&root.join("text.txt"))).unwrap();
     let written = fs::metadata(root.join("text.txt"))
         .unwrap()
@@ -208,6 +208,56 @@ fn a_file_is_saved_whole_with_its_permissions_and_the_link_it_was_opened_by() {
             Err(_) => assert!(now == old, "not saved, plain: {plain}"),
         }
     }
+}
+
+#[test]
+fn a_private_folder_is_only_for_its_user_and_never_one_that_is_there() {
+    // The mask of this server takes nothing away.
+    let sftp = "Subsystem sftp internal-sftp -u 0000\n";
+    let Some(server) = Server::start_with("private", sftp) else {
+        return;
+    };
+    let (_connection, files) = files_of(&server);
+    let at = |name: &str| server.folder.join(name);
+    block_on(files.create(&at("open"), true)).unwrap();
+    block_on(files.create_private(&at("held"))).unwrap();
+    assert_eq!((mode_of(&at("open")), mode_of(&at("held"))), (0o777, 0o700));
+    // What is moved into it keeps its own, there and back.
+    fs::write(at("text"), "text").unwrap();
+    set_mode(&at("text"), 0o644);
+    block_on(files.rename(&at("text"), &at("held/text"))).unwrap();
+    assert_eq!(mode_of(&at("held/text")), 0o644);
+    // It is not deleted with something in it.
+    block_on(files.delete_empty(&at("held"))).unwrap_err();
+    assert!(at("held/text").is_file());
+    block_on(files.rename(&at("held/text"), &at("text"))).unwrap();
+    assert_eq!(mode_of(&at("text")), 0o644);
+
+    symlink(at("open"), at("link")).unwrap();
+    symlink(at("nowhere"), at("broken")).unwrap();
+    for name in ["held", "open", "link", "broken"] {
+        let made = block_on(files.create_private(&at(name)));
+        assert_eq!(kind_of(made), io::ErrorKind::AlreadyExists, "{name}");
+    }
+    assert!(!at("nowhere").exists());
+    block_on(files.delete_empty(&at("held"))).unwrap();
+    assert!(!at("held").exists());
+}
+
+#[test]
+fn a_private_folder_that_cannot_be_closed_is_not_left() {
+    let sftp = "Subsystem sftp internal-sftp -P setstat\n";
+    let Some(server) = Server::start_with("not-private", sftp) else {
+        return;
+    };
+    let (_connection, files) = files_of(&server);
+    let open = server.folder.join("open");
+    let made = block_on(files.create_private(&open));
+    assert_eq!(kind_of(made), io::ErrorKind::Unsupported);
+    assert!(!open.exists());
+    // What is not there has no real path, though the server says one.
+    let missing = block_on(files.real_path(&open));
+    assert_eq!(kind_of(missing), io::ErrorKind::NotFound);
 }
 
 #[test]

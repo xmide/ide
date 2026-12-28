@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use xm_project::{Delete, FileFormat, FileTask, Files};
 
-use crate::kept::is_kept;
+use crate::kept::{folder_of, is_kept};
 use crate::local_history::Keeper;
 
 /// Taking something from a place, if it is anywhere, to a place, if it is to be anywhere:
@@ -105,7 +105,8 @@ async fn take_steps(files: &Arc<dyn Files>, steps: &[OwnedStep]) -> Result<(), S
                 let _ = take(files, &(to.clone(), from.clone())).await;
             }
             let (from, to) = step;
-            let name = to.as_ref().or(from.as_ref());
+            // Where it would be held says nothing to the user.
+            let name = to.as_ref().filter(|to| !is_kept(to)).or(from.as_ref());
             let name = name.map(|path| path.display().to_string());
             return Err(format!("{}: {error}", name.unwrap_or_default()));
         }
@@ -116,22 +117,39 @@ async fn take_steps(files: &Arc<dyn Files>, steps: &[OwnedStep]) -> Result<(), S
 async fn take(files: &Arc<dyn Files>, (from, to): &OwnedStep) -> io::Result<()> {
     match (from, to) {
         (from, Some(to)) => {
-            if let Some(folder) = to.parent() {
-                make_folder(files, folder).await?;
+            if let Some(folder) = folder_of(to) {
+                make_folder(files, folder.parent().unwrap_or(folder), true).await?;
+                // Never one that is there: it would be somebody else's.
+                files.create_private(folder).await?;
+            } else if let Some(folder) = to.parent() {
+                make_folder(files, folder, false).await?;
             }
-            match from {
-                // Neither is ever over what is there.
-                Some(from) => files.rename(from, to).await,
-                None => files.create(to, false).await,
+            // Neither is ever over what is there.
+            let Some(from) = from else {
+                return files.create(to, false).await;
+            };
+            let moved = files.rename(from, to).await;
+            // Nothing is held any more in the folder it left, or, if it did not get there, in
+            // the one made for it. An error does not say that for sure: a move that got no
+            // answer, or whose connection was lost, may have been done or still be. So the
+            // folder goes only if it is empty. One that is gone stops a move that comes late.
+            let left = match moved {
+                Ok(()) => folder_of(from),
+                Err(_) => folder_of(to),
+            };
+            if let Some(folder) = left {
+                let _ = files.delete_empty(folder).await;
             }
+            moved
         }
         (Some(from), None) => files.delete(from, Delete::ForGood).await,
         (None, None) => Ok(()),
     }
 }
 
-/// Makes the directory at `folder` if it is not there, and those it is in.
-async fn make_folder(files: &Arc<dyn Files>, folder: &Path) -> io::Result<()> {
+/// Makes the directory at `folder` if it is not there, and those it is in: only for the user
+/// if they are `private`.
+async fn make_folder(files: &Arc<dyn Files>, folder: &Path, private: bool) -> io::Result<()> {
     let mut missing = Vec::new();
     for folder in folder.ancestors() {
         if files.real_path(folder).await.is_ok() {
@@ -140,7 +158,162 @@ async fn make_folder(files: &Arc<dyn Files>, folder: &Path) -> io::Result<()> {
         missing.push(folder);
     }
     for folder in missing.into_iter().rev() {
-        files.create(folder, true).await?;
+        match private {
+            true => files.create_private(folder).await?,
+            false => files.create(folder, true).await?,
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the files of a test are of this disk"
+)]
+mod tests {
+    use std::fs;
+
+    use futures::executor::block_on;
+    use xm_project::{FileStamp, Listed, LocalFiles, OpenError};
+
+    use super::*;
+    use crate::kept::place_for;
+
+    /// When a move is done that is said to have failed.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Done {
+        AtOnce,
+        /// Just before the folder made for it is deleted.
+        Late,
+        /// Just after.
+        TooLate,
+    }
+
+    /// Files whose moves are done, and said not to be.
+    struct Failing(Done, std::sync::Mutex<Vec<(PathBuf, PathBuf)>>);
+
+    impl Files for Failing {
+        fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>> {
+            match self.0 {
+                Done::AtOnce => fs::rename(from, to).unwrap(),
+                _ => self.1.lock().unwrap().push((from.into(), to.into())),
+            }
+            Box::pin(async { Err(io::Error::other("the connection was lost")) })
+        }
+        fn delete_empty(&self, path: &Path) -> FileTask<io::Result<()>> {
+            let (when, late) = (self.0, std::mem::take(&mut *self.1.lock().unwrap()));
+            let deleted = LocalFiles.delete_empty(path);
+            Box::pin(async move {
+                let move_now = || late.iter().map(|(from, to)| fs::rename(from, to).is_ok());
+                if when == Done::Late {
+                    assert!(move_now().all(|it| it));
+                }
+                let deleted = deleted.await;
+                if when == Done::TooLate {
+                    assert!(!move_now().any(|it| it));
+                }
+                deleted
+            })
+        }
+        fn list(&self, path: &Path) -> FileTask<io::Result<Vec<Listed>>> {
+            LocalFiles.list(path)
+        }
+        fn real_path(&self, path: &Path) -> FileTask<io::Result<PathBuf>> {
+            LocalFiles.real_path(path)
+        }
+        fn read(&self, path: &Path, limit: u64) -> FileTask<Result<Vec<u8>, OpenError>> {
+            LocalFiles.read(path, limit)
+        }
+        fn write(&self, path: &Path, bytes: Vec<u8>) -> FileTask<io::Result<()>> {
+            LocalFiles.write(path, bytes)
+        }
+        fn stamp(&self, path: &Path) -> FileTask<Option<FileStamp>> {
+            LocalFiles.stamp(path)
+        }
+        fn create(&self, path: &Path, directory: bool) -> FileTask<io::Result<()>> {
+            LocalFiles.create(path, directory)
+        }
+        fn create_private(&self, path: &Path) -> FileTask<io::Result<()>> {
+            LocalFiles.create_private(path)
+        }
+        fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>> {
+            LocalFiles.delete(path, how)
+        }
+        fn holding_folder(&self) -> PathBuf {
+            LocalFiles.holding_folder()
+        }
+    }
+
+    #[test]
+    fn what_was_or_may_still_be_moved_is_not_deleted_with_its_folder() {
+        let root = std::env::temp_dir().join(format!("xm-edit-late-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        for done in [Done::AtOnce, Done::Late, Done::TooLate] {
+            fs::write(&file, "text").unwrap();
+            let place = root.join(xm_project::holding_name()).join("a.txt");
+            let files: Arc<dyn Files> = Arc::new(Failing(done, Default::default()));
+            let steps = vec![(Some(file.clone()), Some(place.clone()))];
+            block_on(carry(files, None, steps, Vec::new(), false)).unwrap_err();
+            let is_held = done != Done::TooLate;
+            assert_eq!(
+                (place.is_file(), file.is_file()),
+                (is_held, !is_held),
+                "{done:?}"
+            );
+            assert_eq!(folder_of(&place).unwrap().exists(), is_held, "{done:?}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_is_held_is_in_a_folder_made_for_it_which_goes_when_it_is_put_back() {
+        let root = std::env::temp_dir().join(format!("xm-edit-work-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        fs::write(&file, "text").unwrap();
+        let files: Arc<dyn Files> = Arc::new(LocalFiles);
+        let name = place_for(&LocalFiles, &file);
+        // Under a folder that is not there yet either.
+        let place = root
+            .join("cache")
+            .join(name.strip_prefix(std::env::temp_dir()).unwrap());
+        let folder = folder_of(&place).unwrap();
+        let step = |from: &Path, to: &Path| {
+            let steps = vec![(Some(from.to_path_buf()), Some(to.to_path_buf()))];
+            block_on(carry(files.clone(), None, steps, Vec::new(), false))
+        };
+
+        step(&file, &place).unwrap();
+        assert!(place.is_file() && !file.exists());
+        #[cfg(unix)]
+        for folder in [folder, &root.join("cache")] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(folder).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
+        }
+        step(&place, &file).unwrap();
+        assert!(file.is_file() && !folder.exists());
+        // Nor is one left if there is nothing to hold.
+        step(&root.join("nothing"), &place).unwrap_err();
+        assert!(!folder.exists());
+
+        // Somebody is there first: nothing is put in it, and what is said names the file.
+        fs::create_dir(folder).unwrap();
+        let said = step(&file, &place).unwrap_err();
+        assert!(said.starts_with(&file.display().to_string()), "{said}");
+        assert!(file.is_file() && !place.exists() && folder.exists());
+
+        // A folder of the user with nearly such a name is not one of these.
+        let own = root.join("xmide-kept-notes");
+        fs::create_dir(&own).unwrap();
+        fs::write(own.join("b.txt"), "").unwrap();
+        fs::write(own.join("c.txt"), "").unwrap();
+        step(&own.join("b.txt"), &root.join("b.txt")).unwrap();
+        assert!(own.join("c.txt").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

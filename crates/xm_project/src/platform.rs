@@ -48,6 +48,20 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     builder.recursive(true).mode(0o700).create(path)
 }
 
+/// Makes a folder that only the user can look in, from the moment it is there. Fails if
+/// anything is there, also a link.
+#[cfg(unix)]
+pub(crate) fn make_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Makes a folder where nothing is. In the folder of a user's data only they can look.
+#[cfg(not(unix))]
+pub(crate) fn make_private_dir(path: &Path) -> io::Result<()> {
+    std::fs::create_dir(path)
+}
+
 /// Makes a folder, and those it is in, if it is not there. In the folder of a user's data
 /// only they can look.
 #[cfg(not(unix))]

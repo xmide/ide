@@ -595,11 +595,17 @@ mod tests {
         fn create(&self, path: &Path, directory: bool) -> FileTask<std::io::Result<()>> {
             LocalFiles.create(path, directory)
         }
+        fn create_private(&self, path: &Path) -> FileTask<std::io::Result<()>> {
+            LocalFiles.create_private(path)
+        }
         fn rename(&self, from: &Path, to: &Path) -> FileTask<std::io::Result<()>> {
             LocalFiles.rename(from, to)
         }
         fn delete(&self, path: &Path, how: Delete) -> FileTask<std::io::Result<()>> {
             LocalFiles.delete(path, how)
+        }
+        fn delete_empty(&self, path: &Path) -> FileTask<std::io::Result<()>> {
+            LocalFiles.delete_empty(path)
         }
         fn holding_folder(&self) -> PathBuf {
             LocalFiles.holding_folder()

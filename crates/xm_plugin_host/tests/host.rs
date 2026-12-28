@@ -1004,11 +1004,19 @@ impl xm_project::Files for SlowFiles {
         unimplemented!()
     }
 
+    fn create_private(&self, _: &Path) -> xm_project::FileTask<std::io::Result<()>> {
+        unimplemented!()
+    }
+
     fn rename(&self, _: &Path, _: &Path) -> xm_project::FileTask<std::io::Result<()>> {
         unimplemented!()
     }
 
     fn delete(&self, _: &Path, _: xm_project::Delete) -> xm_project::FileTask<std::io::Result<()>> {
+        unimplemented!()
+    }
+
+    fn delete_empty(&self, _: &Path) -> xm_project::FileTask<std::io::Result<()>> {
         unimplemented!()
     }
 

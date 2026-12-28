@@ -27,7 +27,7 @@ use russh_sftp::client::{Config, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::runtime::Runtime;
-use xm_project::{Delete, FileStamp, FileTask, Files, Listed, OpenError};
+use xm_project::{Delete, FileStamp, FileTask, Files, Listed, OpenError, not_private};
 
 use crate::Connection;
 
@@ -145,8 +145,7 @@ impl Drop for SftpFiles {
 /// on the disk of their projects than `/tmp` is, and SFTP moves nothing to another disk.
 async fn holding_folder(session: &SftpSession) -> PathBuf {
     let home = session.canonicalize(".").await;
-    let caches = home.map_or_else(|_| "/tmp".into(), |home| Path::new(&home).join(".cache"));
-    caches.join(xm_project::holding_name())
+    home.map_or_else(|_| "/tmp".into(), |home| Path::new(&home).join(".cache"))
 }
 
 fn runtime() -> io::Result<Runtime> {
@@ -362,8 +361,11 @@ impl Files for SftpFiles {
     fn real_path(&self, path: &Path) -> FileTask<io::Result<PathBuf>> {
         let path = sent(path);
         self.ask(async move |session| {
-            let real = session.canonicalize(path).await.map_err(io_error)?;
-            Ok(PathBuf::from(real))
+            // The server says a path also for a last name that is not there.
+            let there = session.metadata(path.as_str());
+            let (real, there) = futures::join!(session.canonicalize(path.as_str()), there);
+            there.map_err(io_error)?;
+            Ok(PathBuf::from(real.map_err(io_error)?))
         })
     }
 
@@ -426,6 +428,33 @@ impl Files for SftpFiles {
         })
     }
 
+    /// Closed to others once it is there, while it is empty: the crate cannot say the
+    /// permissions as it makes one. Whoever opens it in that moment can go on seeing the names
+    /// of what is put in it, and nothing else of it.
+    fn create_private(&self, path: &Path) -> FileTask<io::Result<()>> {
+        let created = self.create(path, true);
+        let path = sent(path);
+        let closed = self.ask(async move |session| {
+            let only_user = FileAttributes {
+                permissions: Some(0o700),
+                ..FileAttributes::empty()
+            };
+            // Whether it did is looked at.
+            let _ = session.set_metadata(path.as_str(), only_user).await;
+            let made = session.symlink_metadata(path.as_str()).await;
+            let mode = made.ok().and_then(|it| it.permissions);
+            if mode.is_some_and(|mode| mode & 0o077 == 0) {
+                return Ok(());
+            }
+            let _ = session.remove_dir(path.as_str()).await;
+            Err(not_private())
+        });
+        Box::pin(async move {
+            created.await?;
+            closed.await
+        })
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>> {
         let (from, to) = (sent(from), sent(to));
         self.ask(async move |session| {
@@ -455,6 +484,11 @@ impl Files for SftpFiles {
                 false => Err(taken(&to)),
             }
         })
+    }
+
+    fn delete_empty(&self, path: &Path) -> FileTask<io::Result<()>> {
+        let path = sent(path);
+        self.ask(async move |session| session.remove_dir(path).await.map_err(io_error))
     }
 
     fn holding_folder(&self) -> PathBuf {

@@ -54,12 +54,21 @@ const STAMP: &str = r#"stat -L -c '%Y %s' -- "$1""#;
 const CREATE: &str = r#"[ -e "$1" ] || [ -L "$1" ] && exit 4
 if [ "$2" = directory ]; then mkdir -- "$1"; else set -C; : > "$1"; fi"#;
 
+/// Closed to others from the start: some `mkdir` (busybox) only change the mode of `-m` once
+/// the directory is there, and a list of access rights of the folder it is in goes over the
+/// mask where there is no `-m`.
+pub(crate) const CREATE_PRIVATE: &str = r#"[ -e "$1" ] || [ -L "$1" ] && exit 4
+umask 077
+mkdir -m 700 -- "$1""#;
+
 const RENAME: &str = r#"[ -e "$1" ] || [ -L "$1" ] || exit 3
 [ -e "$2" ] || [ -L "$2" ] && exit 4
 mv -- "$1" "$2""#;
 
 const DELETE: &str = r#"[ -e "$1" ] || [ -L "$1" ] || exit 3
 rm -rf -- "$1""#;
+
+const DELETE_EMPTY: &str = r#"rmdir -- "$1""#;
 
 /// The files of one container. Each request runs a command and waits for it, on
 /// whatever thread polls the answer.
@@ -181,8 +190,20 @@ impl Files for ContainerFiles {
         })
     }
 
+    fn create_private(&self, path: &Path) -> FileTask<io::Result<()>> {
+        self.ask(CREATE_PRIVATE, &[path], &[], None, |output| {
+            printed(output).map(drop)
+        })
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>> {
         self.ask(RENAME, &[from, to], &[], None, |output| {
+            printed(output).map(drop)
+        })
+    }
+
+    fn delete_empty(&self, path: &Path) -> FileTask<io::Result<()>> {
+        self.ask(DELETE_EMPTY, &[path], &[], None, |output| {
             printed(output).map(drop)
         })
     }
@@ -190,7 +211,7 @@ impl Files for ContainerFiles {
     /// A container has one disk as a rule, so what is held under `/tmp` is moved there
     /// by name alone.
     fn holding_folder(&self) -> PathBuf {
-        Path::new("/tmp").join(xm_project::holding_name())
+        PathBuf::from("/tmp")
     }
 
     fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>> {

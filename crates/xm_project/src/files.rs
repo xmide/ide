@@ -67,6 +67,11 @@ pub trait Files: Send + Sync {
     /// [`io::ErrorKind::AlreadyExists`] if something is at `path`, which is left as it is.
     fn create(&self, path: &Path, directory: bool) -> FileTask<io::Result<()>>;
 
+    /// Makes a directory where only the user can look, whatever is put in it: before anything
+    /// can be, or it fails ([`not_private`]) and there is none. Fails as [`Self::create`]
+    /// does if something is at `path`, whoever made it.
+    fn create_private(&self, path: &Path) -> FileTask<io::Result<()>>;
+
     /// Gives the file or directory at `from` the path `to`. Never replaces: fails with
     /// [`io::ErrorKind::AlreadyExists`] if something else is at `to`. A change of case only
     /// is not a clash where the machine finds the file itself by its new name.
@@ -76,9 +81,15 @@ pub trait Files: Send + Sync {
     /// [`Delete::ToTrash`] fails where [`Self::has_trash`] says there is none.
     fn delete(&self, path: &Path, how: Delete) -> FileTask<io::Result<()>>;
 
+    /// Deletes the directory at `path` if nothing is in it. Else it fails, and what is in it
+    /// stays, also what got there while this was asked: the machine itself looks and deletes
+    /// in one.
+    fn delete_empty(&self, path: &Path) -> FileTask<io::Result<()>>;
+
     /// A folder of the machine of these files, outside any project, where what an edit
-    /// deletes or writes over is held while that can be undone. It need not be there
-    /// yet, and its name is [`holding_name`], by which what is held is known.
+    /// deletes or writes over is held while that can be undone: each thing in a folder of
+    /// its own there, made with [`Self::create_private`] and named by [`holding_name`], as
+    /// others may look in this one. It need not be there yet.
     fn holding_folder(&self) -> PathBuf;
 
     /// Whether what is deleted can go to a Trash. Where it cannot, whoever deletes asks
@@ -117,11 +128,27 @@ pub trait FolderElsewhere: Send + Sync {
 }
 
 /// How the folders are named where the files of a machine hold what edits delete.
-pub const HOLDING_PREFIX: &str = "xmide-kept-";
+const HOLDING_PREFIX: &str = "xmide-kept-";
 
-/// The name of the holding folder of this run of the IDE.
+/// A name for a folder to hold something in, another each time. That others may guess it does
+/// no harm: a folder that is there already is never used.
 pub fn holding_name() -> String {
-    format!("{HOLDING_PREFIX}{}", std::process::id())
+    format!("{HOLDING_PREFIX}{}", xm_process::token())
+}
+
+/// Whether [`holding_name`] gave this name: by it what is held is known. The user's own
+/// folders are not named so.
+pub fn is_holding_name(name: &str) -> bool {
+    let is_number = |it: &str| !it.is_empty() && it.bytes().all(|it| it.is_ascii_digit());
+    let token = name.strip_prefix(HOLDING_PREFIX);
+    token.is_some_and(|it| it.split('-').count() == 3 && it.split('-').all(is_number))
+}
+
+/// The error of [`Files::create_private`] where a machine makes no such folder.
+pub fn not_private() -> io::Error {
+    let message = "What is deleted is held for undo in a folder that only you can read, \
+                   which the other machine does not allow.";
+    io::Error::new(io::ErrorKind::Unsupported, message)
 }
 
 impl dyn Files {
@@ -189,7 +216,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     if !kind.is_dir() {
         return fs::copy(from, to).map(drop);
     }
-    fs::create_dir(to)?;
+    // With the permissions it had only once all is in it: they may be narrow.
+    crate::platform::make_private_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         copy(&entry.path(), &to.join(entry.file_name()))?;
@@ -254,6 +282,11 @@ impl Files for LocalFiles {
         })
     }
 
+    fn create_private(&self, path: &Path) -> FileTask<io::Result<()>> {
+        let path = path.to_path_buf();
+        Box::pin(async move { crate::platform::make_private_dir(&path) })
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>> {
         let (from, to) = (from.to_path_buf(), to.to_path_buf());
         Box::pin(async move {
@@ -286,8 +319,13 @@ impl Files for LocalFiles {
         })
     }
 
+    fn delete_empty(&self, path: &Path) -> FileTask<io::Result<()>> {
+        let path = path.to_path_buf();
+        Box::pin(async move { fs::remove_dir(path) })
+    }
+
     fn holding_folder(&self) -> PathBuf {
-        std::env::temp_dir().join(holding_name())
+        std::env::temp_dir()
     }
 
     fn has_trash(&self) -> bool {
@@ -392,12 +430,67 @@ pub(crate) mod tests {
         assert!(at("dir/c.txt").is_file() && !at("b.txt").exists());
         assert!(now(files.rename(&at("gone"), &at("d.txt"))).is_err());
 
+        // Only an empty one, which a file is not.
+        assert!(now(files.delete_empty(&at("dir"))).is_err());
+        assert!(now(files.delete_empty(&at("a.txt"))).is_err());
+        assert!(at("dir/c.txt").is_file() && at("a.txt").is_file());
+        now(files.create(&at("empty"), true)).unwrap();
+        now(files.delete_empty(&at("empty"))).unwrap();
+        assert!(!at("empty").exists());
+
         // For good: a file, and a directory with what is in it.
         now(files.delete(&at("a.txt"), Delete::ForGood)).unwrap();
         now(files.delete(&at("dir"), Delete::ForGood)).unwrap();
         assert!(!at("a.txt").exists() && !at("dir").exists());
         assert!(now(files.delete(&at("a.txt"), Delete::ForGood)).is_err());
         assert_eq!(files.has_trash(), cfg!(target_os = "macos"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_name_to_hold_something_is_another_each_time_and_known() {
+        let (one, other) = (holding_name(), holding_name());
+        assert_ne!(one, other);
+        assert!(is_holding_name(&one) && is_holding_name(&other));
+        // Those of the user, and those that ended in the number of a program.
+        for name in [
+            "xmide-kept-",
+            "xmide-kept-a-b-c",
+            "xmide-kept-4711",
+            "1-2-3",
+        ] {
+            assert!(!is_holding_name(name), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_folder_is_only_for_its_user_and_never_one_that_is_there() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("xm_project-private-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("open")).unwrap();
+        let at = |name: &str| root.join(name);
+        now(LocalFiles.create_private(&at("held"))).unwrap();
+        let mode = |name: &str| fs::metadata(at(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("held"), 0o700);
+
+        symlink(at("open"), at("link")).unwrap();
+        symlink(at("nowhere"), at("broken")).unwrap();
+        for name in ["held", "open", "link", "broken"] {
+            let made = now(LocalFiles.create_private(&at(name)));
+            let kind = made.unwrap_err().kind();
+            assert_eq!(kind, io::ErrorKind::AlreadyExists, "{name}");
+        }
+        assert!(mode("open") != 0o700 && !at("nowhere").exists());
+
+        // Copied to another disk, a folder has the permissions it had, wide or narrow.
+        for wanted in [0o750, 0o500] {
+            fs::set_permissions(at("open"), fs::Permissions::from_mode(wanted)).unwrap();
+            super::copy(&at("open"), &at("copy")).unwrap();
+            assert_eq!(mode("copy"), wanted);
+            super::remove(&at("copy")).unwrap();
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

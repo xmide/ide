@@ -29,7 +29,7 @@ use futures::channel::oneshot;
 use rustls::pki_types::CertificateDer;
 use suppaftp::list::{File, ListParser};
 use suppaftp::{FtpError, RustlsFtpStream, Status, TlsStream, TransferStream};
-use xm_project::{Delete, FileStamp, FileTask, Files, Listed, OpenError, holding_name};
+use xm_project::{Delete, FileStamp, FileTask, Files, Listed, OpenError, not_private};
 
 use crate::connect::{ConnectError, Server, connect, io_error};
 
@@ -282,9 +282,10 @@ impl Session {
     ///
     /// Where the server does not put one file in the place of another, the old one is
     /// removed and then the new one named: between the two there is no file by that
-    /// name, and the new one is beside it. Where no file can be made in the folder, and
-    /// for a file opened by a link, the file is written where it is: only then can it be
-    /// left half written.
+    /// name, and the new one is beside it. Where no file can be made in the folder, for a
+    /// file opened by a link, and for one that others may not read where the server cannot
+    /// close the new one to them, the file is written where it is: only then can it be left
+    /// half written.
     pub(crate) fn save(&mut self, path: &str, bytes: &mut dyn Read) -> io::Result<()> {
         let old = self.ftp.mlst(Some(path)).ok();
         if old.is_none() && self.ftp.size(path).is_err() {
@@ -294,17 +295,28 @@ impl Session {
         // not be one, and FTP does not say where it leads.
         let (folder, name) = parent_and_name(path);
         if self.links_in(folder).iter().any(|link| link == name) {
-            return self.send(path, bytes);
+            return self.write_over(path, bytes);
         }
         let new = beside(path);
+        let mode = old.as_deref().and_then(mode_in);
+        let others_read = |mode| u32::from_str_radix(mode, 8).is_ok_and(|it| it & 0o44 == 0o44);
+        // One that others may not read is closed to them while the new one is empty. Where that
+        // cannot be, the file is written where it is, which keeps its permissions.
+        if mode.is_some_and(|mode| !others_read(mode))
+            && !(self.send(&new, &mut io::empty()).is_ok() && self.close(&new, "600"))
+        {
+            let _ = self.ftp.rm(&new);
+            return self.write_over(path, bytes);
+        }
         // Nothing of `bytes` is taken before the server lets the new file be made.
         let Ok(transfer) = self.ftp.put_with_stream(&new) else {
-            return self.send(path, bytes);
+            let _ = self.ftp.rm(&new);
+            return self.write_over(path, bytes);
         };
         receive(transfer, bytes).inspect_err(|_| {
             let _ = self.ftp.rm(&new);
         })?;
-        if let Some(mode) = old.as_deref().and_then(mode_in) {
+        if let Some(mode) = mode {
             let _ = self.ftp.site(format!("CHMOD {mode} {new}"));
         }
         if self.ftp.rename(new.as_str(), path).is_ok() {
@@ -327,6 +339,15 @@ impl Session {
         receive(transfer, bytes)
     }
 
+    /// [`Self::send`] to a file that is there. If it is cut the user is told what may be left.
+    fn write_over(&mut self, path: &str, bytes: &mut dyn Read) -> io::Result<()> {
+        let transfer = self.ftp.put_with_stream(path).map_err(io_error)?;
+        receive(transfer, bytes).map_err(|error| {
+            let message = format!("{error}; {path} may be half written on the server");
+            io::Error::new(error.kind(), message)
+        })
+    }
+
     /// Makes an empty file, or a folder, where nothing is.
     fn create(&mut self, path: &str, directory: bool) -> io::Result<()> {
         if self.is_there(path) {
@@ -336,6 +357,26 @@ impl Session {
             true => self.ftp.mkdir(path).map_err(io_error),
             false => self.send(path, &mut io::empty()),
         }
+    }
+
+    /// Gives what is at `path` the permissions `mode`, which are only for its user. Whether it
+    /// did, as far as the server says.
+    fn close(&mut self, path: &str, mode: &str) -> bool {
+        let closed = self.ftp.site(format!("CHMOD {mode} {path}")).is_ok();
+        let facts = self.ftp.mlst(Some(path)).unwrap_or_default();
+        closed && mode_in(&facts).is_none_or(|it| it.ends_with("00"))
+    }
+
+    /// Makes a folder where nothing is, and closes it to others while nothing is in it: FTP
+    /// cannot say the permissions as it makes one. Where the server does not take
+    /// `SITE CHMOD`, or says that they are others, there is none.
+    fn create_private(&mut self, path: &str) -> io::Result<()> {
+        self.create(path, true)?;
+        if self.close(path, "700") {
+            return Ok(());
+        }
+        let _ = self.ftp.rmdir(path);
+        Err(not_private())
     }
 
     /// Gives what is at `from` the path `to`, if nothing else is there.
@@ -512,6 +553,11 @@ impl Files for FtpFiles {
         self.ask(move |session| session.create(&path, directory))
     }
 
+    fn create_private(&self, path: &Path) -> FileTask<io::Result<()>> {
+        let path = sent(&self.whole(path));
+        self.ask(move |session| session.create_private(&path))
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> FileTask<io::Result<()>> {
         let (from, to) = (sent(&self.whole(from)), sent(&self.whole(to)));
         self.ask(move |session| session.rename(&from, &to))
@@ -528,7 +574,12 @@ impl Files for FtpFiles {
         })
     }
 
+    fn delete_empty(&self, path: &Path) -> FileTask<io::Result<()>> {
+        let path = sent(&self.whole(path));
+        self.ask(move |session| session.ftp.rmdir(path).map_err(io_error))
+    }
+
     fn holding_folder(&self) -> PathBuf {
-        self.home.join(".cache").join(holding_name())
+        self.home.join(".cache")
     }
 }

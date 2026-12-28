@@ -44,6 +44,70 @@ fn the_containers_that_run_are_listed_and_asked_what_they_lack_on(image: &str) {
 }
 
 #[test]
+fn a_private_folder_is_closed_before_its_mode_is_changed() {
+    // Whatever `mkdir` does with `-m`, it finds a mask that lets nobody else in.
+    let script = format!(
+        "mkdir() {{ umask; echo $*; }}\n{}",
+        crate::files::CREATE_PRIVATE
+    );
+    let mut sh = std::process::Command::new("sh");
+    let output = sh.args(["-c", &script, "sh", "/no/such"]).output().unwrap();
+    let printed = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(printed.trim_start_matches('0'), "77\n-m 700 -- /no/such\n");
+}
+
+#[test]
+fn a_private_folder_of_a_container_is_only_for_its_user() {
+    a_private_folder_of_a_container_is_only_for_its_user_on(IMAGE);
+}
+
+#[test]
+fn a_private_folder_of_a_container_is_only_for_its_user_with_other_tools() {
+    a_private_folder_of_a_container_is_only_for_its_user_on(DEBIAN);
+}
+
+fn a_private_folder_of_a_container_is_only_for_its_user_on(image: &str) {
+    let Some(running) = Running::start_on("private", image) else {
+        return;
+    };
+    let files = crate::test_container::command().files(&running.0).unwrap();
+    let held = files.holding_folder().join(xm_project::holding_name());
+    let of = |path: &str| running.run(&["stat", "-c", "%a %u", path]);
+    let there = held.to_str().unwrap();
+    block_on(files.create_private(&held)).unwrap();
+    assert_eq!(of(there), "700 0\n");
+
+    // A file of somebody else keeps its owner and its permissions, there and back.
+    let shell = |script: &str| running.run(&["sh", "-c", script]);
+    shell("mkdir /work; echo text > /work/a; chmod 644 /work/a; chown 1000 /work/a");
+    let (place, a) = (held.join("a"), Path::new("/work/a"));
+    block_on(files.rename(a, &place)).unwrap();
+    assert_eq!(of(&format!("{there}/a")), "644 1000\n");
+    let read_by_another = |path: &str| {
+        let mut cat = std::process::Command::new(crate::test_container::program());
+        cat.args(["exec", "-u", "1000", &running.0, "cat", path]);
+        String::from_utf8(cat.output().unwrap().stdout).unwrap()
+    };
+    assert_eq!(read_by_another(&format!("{there}/a")), "");
+    // It is not deleted with something in it.
+    block_on(files.delete_empty(&held)).unwrap_err();
+    assert_eq!(of(&format!("{there}/a")), "644 1000\n");
+    block_on(files.rename(&place, a)).unwrap();
+    assert_eq!(of("/work/a"), "644 1000\n");
+    assert_eq!(read_by_another("/work/a"), "text\n");
+    block_on(files.delete_empty(&held)).unwrap();
+    assert_eq!(shell("ls /tmp"), "");
+
+    // Never one that is there: of another user, or a link.
+    shell("cd /tmp; mkdir -m 777 theirs; chown 1000 theirs; ln -s theirs link; ln -s no broken");
+    for name in ["theirs", "link", "broken"] {
+        let made = block_on(files.create_private(&Path::new("/tmp").join(name)));
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::AlreadyExists, "{name}");
+    }
+    assert_eq!(of("/tmp/theirs"), "777 1000\n");
+}
+
+#[test]
 fn the_files_of_a_container_are_listed_read_and_written() {
     the_files_of_a_container_are_listed_read_and_written_on(IMAGE);
 }
@@ -58,8 +122,7 @@ fn the_files_of_a_container_are_listed_read_and_written_on(image: &str) {
         return;
     };
     let files = crate::test_container::command().files(&running.0).unwrap();
-    let held = Path::new("/tmp").join(xm_project::holding_name());
-    assert_eq!(files.holding_folder(), held);
+    assert_eq!(files.holding_folder(), Path::new("/tmp"));
     let work = Path::new("/wo rk");
     let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
 

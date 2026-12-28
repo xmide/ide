@@ -1,7 +1,7 @@
 //! The files of a server, against the FTP server that each test starts on this machine.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 
@@ -242,6 +242,10 @@ fn a_file_is_saved_whole_and_stays_as_it_was_if_the_transfer_is_cut() {
     assert_eq!(names(&files, "sub"), ["b.txt", "c.txt"]);
     write("/a.txt", "after").unwrap();
     assert_eq!(fs::read(at("a.txt")).unwrap(), b"after");
+    // Written where it is, as by a link: it may be half written, which is said.
+    let cut = files.in_session(|session| session.save("/to-a.txt", &mut Cut(false)));
+    let said = "cut; /to-a.txt may be half written on the server";
+    assert_eq!(cut.unwrap_err().to_string(), said);
 }
 
 fn created_renamed_and_deleted(name: &str, without_mlsd: bool) {
@@ -332,4 +336,138 @@ fn the_permissions_of_a_file_are_read_from_what_the_server_says_of_it() {
     assert_eq!(mode_in(" Type=file;unix.mode=644; /a b.txt"), Some("644"));
     assert_eq!(mode_in("type=file;size=9; UNIX.mode=0755;"), None);
     assert_eq!(mode_in("type=file;UNIX.mode=rwx; a.txt"), None);
+}
+
+/// A server that says yes, of files that it says have the permissions `mode`: what it was
+/// asked, a line each, once the files are closed.
+fn asked_of_one_that_agrees(mode: &'static str, ask: impl FnOnce(FtpFiles)) -> Vec<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = crate::Server {
+        host: "127.0.0.1".into(),
+        port: listener.local_addr().unwrap().port(),
+        user: "me".into(),
+        security: Security::PlainFtp,
+    };
+    let serving = std::thread::spawn(move || {
+        let (mut control, _) = listener.accept().unwrap();
+        let mut asked = Vec::new();
+        let mut data: Option<TcpListener> = None;
+        control.write_all(b"220 ready\r\n").unwrap();
+        for line in BufReader::new(control.try_clone().unwrap()).lines() {
+            let line = line.unwrap();
+            let answer = match line.split(' ').next().unwrap() {
+                "USER" => "331 password".into(),
+                "PASS" => "230 in".into(),
+                "PWD" => "257 \"/\" is here".into(),
+                "MKD" => "257 made".into(),
+                "CWD" if line != "CWD /" => "550 no such folder".into(),
+                // Of the file that is saved, and of a folder once it is made.
+                "MLST" if line.contains("held") && !asked.iter().any(|it| it == "MKD /held") => {
+                    "550 nothing is there".into()
+                }
+                "MLST" => format!("250-it is\r\n type=file;UNIX.mode={mode}; x\r\n250 end"),
+                "SIZE" => "550 nothing is there".into(),
+                "PASV" => {
+                    let opened = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = opened.local_addr().unwrap().port();
+                    data = Some(opened);
+                    format!("227 here (127,0,0,1,{},{})", port / 256, port % 256)
+                }
+                "MLSD" | "LIST" | "STOR" => {
+                    control.write_all(b"150 go on\r\n").unwrap();
+                    let (mut transfer, _) = data.take().unwrap().accept().unwrap();
+                    let mut sent = String::new();
+                    if line.starts_with("STOR") {
+                        transfer.read_to_string(&mut sent).unwrap();
+                    }
+                    asked.push(format!("{line} <{sent}>"));
+                    "226 done".into()
+                }
+                "RNFR" => "350 and to".into(),
+                "RNTO" | "RMD" | "DELE" => "250 done".into(),
+                _ => "200 yes".into(),
+            };
+            asked.push(line);
+            if control
+                .write_all(format!("{answer}\r\n").as_bytes())
+                .is_err()
+            {
+                break;
+            }
+        }
+        asked
+    });
+    ask(FtpFiles::open(&server, "", None).unwrap());
+    serving.join().unwrap()
+}
+
+/// Which of the lines that were `asked` start with one of these.
+fn only<'a>(asked: &'a [String], starts: &[&str]) -> Vec<&'a str> {
+    let asked = asked.iter().map(String::as_str);
+    let chosen = asked.filter(|line| starts.iter().any(|start| line.starts_with(start)));
+    chosen.collect()
+}
+
+#[test]
+fn a_private_folder_is_closed_before_it_is_used_or_there_is_none() {
+    let make = |files: &FtpFiles| block_on(files.create_private(Path::new("/held")));
+    let steps = ["MKD", "SITE", "RMD"];
+    let asked = asked_of_one_that_agrees("0700", |files| make(&files).unwrap());
+    assert_eq!(only(&asked, &steps), ["MKD /held", "SITE CHMOD 700 /held"]);
+    // One that says that it did, and did not.
+    let asked = asked_of_one_that_agrees("0755", |files| {
+        assert_eq!(make(&files).unwrap_err().kind(), ErrorKind::Unsupported);
+    });
+    assert_eq!(only(&asked, &steps)[2..], ["RMD /held"]);
+
+    // One that has no such thing, as the server of the other tests.
+    let Some((server, files)) = filled("private", false) else {
+        return;
+    };
+    assert_eq!(make(&files).unwrap_err().kind(), ErrorKind::Unsupported);
+    assert!(!server.files.join("held").exists());
+    fs::create_dir(server.files.join("held")).unwrap();
+    assert_eq!(make(&files).unwrap_err().kind(), ErrorKind::AlreadyExists);
+    assert!(server.files.join("held").is_dir());
+
+    // It is not deleted with something in it.
+    let delete = || block_on(files.delete_empty(Path::new("/held")));
+    let inside = server.files.join("held/a");
+    fs::write(&inside, "").unwrap();
+    delete().unwrap_err();
+    assert!(inside.is_file());
+    fs::remove_file(inside).unwrap();
+    delete().unwrap();
+    assert!(!server.files.join("held").exists());
+}
+
+#[test]
+fn a_file_that_others_may_not_read_is_never_open_to_them_while_it_is_saved() {
+    let save = |mode| {
+        let asked = asked_of_one_that_agrees(mode, |files| {
+            block_on(files.write(Path::new("/a"), b"secret".to_vec())).unwrap();
+        });
+        let steps = only(&asked, &["STOR", "SITE", "DELE", "RNTO"]);
+        // The name of the new file is another each time.
+        let new = steps[0].split(' ').nth(1).unwrap().to_owned();
+        let steps = steps
+            .iter()
+            .filter(|it| it.contains('<') || !it.starts_with("STOR"));
+        steps.map(|it| it.replace(&new, "NEW")).collect::<Vec<_>>()
+    };
+    let closed = ["STOR NEW <>", "SITE CHMOD 600 NEW", "STOR NEW <secret>"];
+    assert_eq!(
+        save("0400"),
+        [&closed[..], &["SITE CHMOD 0400 NEW", "RNTO /a"]].concat()
+    );
+    // One that says that it did, and did not: written where it is, which keeps them.
+    assert_eq!(
+        save("0640"),
+        [&closed[..2], &["DELE NEW", "STOR /a <secret>"]].concat()
+    );
+    // Of one that all may read it is as it was.
+    assert_eq!(
+        save("0644"),
+        ["STOR NEW <secret>", "SITE CHMOD 0644 NEW", "RNTO /a"]
+    );
 }
