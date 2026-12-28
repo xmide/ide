@@ -85,9 +85,9 @@ pub use past::{PastAbilities, PastSession, PastSessions, PastWork};
 pub use printed::{Ended, Printed, PrintedUpdate};
 pub use quota::{Limit, LimitStatus, QUOTA_EXCEEDED, Quota};
 pub use role::{
-    EmptyTools, FolderState, Role, RoleDoubt, RoleError, RoleField, RoleFile, RoleFolder,
-    RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules, RoleStart,
-    RoleTemplate, RoleUse, RoleValue, RoleWriteError,
+    EmptyTools, FolderState, LostList, Role, RoleCopy, RoleDoubt, RoleError, RoleField, RoleFile,
+    RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules,
+    RoleStart, RoleTemplate, RoleUse, RoleValue, RoleWriteError,
 };
 pub use session::{
     Asked, Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session,

@@ -9,6 +9,7 @@
 //! Only the two formats are known here. Which agent has which, where its files are and what
 //! its keys mean is said by the plugin of the agent.
 
+mod copy;
 mod edit;
 mod header;
 mod list;
@@ -17,6 +18,7 @@ mod template;
 mod toml;
 mod write;
 
+pub use copy::{LostList, RoleCopy};
 pub(crate) use list::place_of_user;
 pub use list::{FolderState, Role, RoleDoubt, RoleFolder, RoleId, RoleList, RoleRules, RoleUse};
 pub use plan::{EmptyTools, RoleKeys, RolePlan, RoleStart};

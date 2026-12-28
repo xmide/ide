@@ -5,29 +5,12 @@
 use gpui::{App, Context, Div, prelude::*};
 use xm_agents::{EmptyTools, RoleRules, RoleValue};
 
-use super::values::{Part, names_in};
+use super::values::Part;
 use super::{Review, RoleTab};
 use crate::agent_messages::words;
 use crate::agents_tab::small;
 
-/// What the agent gives a role with `value` for its tools, if that has no name in it.
-pub(super) fn given_by(rules: &RoleRules, value: &RoleValue) -> Option<Option<EmptyTools>> {
-    let its = rules.keys.empty_tools;
-    let is_empty = match value {
-        RoleValue::List(names) => names.is_empty(),
-        RoleValue::Empty => true,
-        RoleValue::Text(text) => names_in(text).is_some_and(|it| it.is_empty()),
-        _ => false,
-    };
-    is_empty.then(|| match value {
-        RoleValue::List(_) => its,
-        // Nothing after the key, or an empty text, can be no list for the agent: that it gives none
-        // was not said of those.
-        _ => its.filter(|it| *it != EmptyTools::NoTools),
-    })
-}
-
-/// That, for the user.
+/// What the agent makes of an empty list, for the user.
 pub(super) fn said(its: Option<EmptyTools>, agent: &str) -> String {
     let agent = words(agent, 40);
     match its {
@@ -52,7 +35,7 @@ impl Review {
     pub(super) fn say_empty_tools(&mut self, rules: &RoleRules, agent: &str) {
         let key = rules.keys.tools.as_deref();
         let value = key.and_then(|key| self.plan.file().value(key));
-        let Some(its) = value.and_then(|it| given_by(rules, it)) else {
+        let Some(its) = value.and_then(|it| rules.given_by(it)) else {
             return;
         };
         let what = said(its, agent);
@@ -80,8 +63,8 @@ impl RoleTab {
         let key = Part::Tools.key(&self.rules);
         let value = file.and_then(|it| it.value(key?));
         // It has names while what was written is not read again yet.
-        let its = value.and_then(|it| given_by(&self.rules, it));
-        its.or_else(|| given_by(&self.rules, &list))
+        let its = value.and_then(|it| self.rules.given_by(it));
+        its.or_else(|| self.rules.given_by(&list))
     }
 
     /// Why the list of tools is not written as the user left it, if they emptied it and mean by

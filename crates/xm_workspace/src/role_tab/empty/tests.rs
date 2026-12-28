@@ -20,29 +20,6 @@ fn over(room: &mut Room, form: &gpui::Entity<RoleTab>) -> (String, Vec<String>) 
     })
 }
 
-#[test]
-fn only_a_list_with_nothing_in_it_gives_what_the_agent_says() {
-    let (all, none) = (Some(EmptyTools::AllTools), Some(EmptyTools::NoTools));
-    let text = |it: &str| RoleValue::Text(it.into());
-    let list = |names: &[&str]| RoleValue::List(names.iter().map(|it| text(it)).collect());
-    let unknown = Some(None);
-    for (value, with_none) in [
-        (list(&[]), Some(none)),
-        // For an agent these can be as no list.
-        (RoleValue::Empty, unknown),
-        (text(""), unknown),
-        (text(" , "), unknown),
-        (list(&["Read"]), None),
-        (text("Read"), None),
-        (RoleValue::Table(Vec::new()), None),
-    ] {
-        let given = |its| given_by(agent(its).roles.as_ref().unwrap(), &value);
-        assert_eq!(given(none), with_none, "{value:?}");
-        assert_eq!(given(all), with_none.map(|_| all), "{value:?}");
-        assert_eq!(given(None), with_none.map(|_| None), "{value:?}");
-    }
-}
-
 #[gpui::test]
 fn an_empty_list_that_gives_all_tools_is_not_written(cx: &mut TestAppContext) {
     let path = format!("{MINE}/a.md");
