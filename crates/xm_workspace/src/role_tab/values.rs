@@ -14,6 +14,8 @@ pub(crate) enum Part {
     Model,
     Colour,
     Instructions,
+    /// No part of the file, and not in [`Self::ALL`]: what a new role starts from.
+    Template,
 }
 
 impl Part {
@@ -35,6 +37,7 @@ impl Part {
             Self::Model => "Model",
             Self::Colour => "Colour",
             Self::Instructions => "Instructions",
+            Self::Template => "Start from",
         }
     }
 
@@ -48,7 +51,7 @@ impl Part {
             Self::Model => &its.model,
             Self::Colour => &its.colour,
             Self::Instructions if rules.format == RoleFormat::Toml => &rules.instructions_key,
-            Self::Instructions => &None,
+            Self::Instructions | Self::Template => &None,
         };
         key.as_deref()
     }

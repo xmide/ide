@@ -38,6 +38,7 @@ pub(super) fn placeholder(part: Part) -> &'static str {
         Part::Model => "The one the agent takes by itself",
         Part::Colour => "#1a2b3c",
         Part::Instructions => "What it does, and how",
+        Part::Template => "",
     }
 }
 
@@ -127,6 +128,9 @@ impl RoleTab {
 
     /// The choices of a part that has some, and the chosen one.
     pub(super) fn choices(&self, part: Part, cx: &gpui::App) -> Option<(Vec<String>, usize)> {
+        if part == Part::Template {
+            return self.templates();
+        }
         self.field(part)?;
         match part {
             Part::Tools => {
@@ -160,9 +164,20 @@ impl RoleTab {
             (self.has_tools, self.problem) = (at == 1, None);
             return self.typed(cx);
         }
+        if part == Part::Template {
+            return self.start_from(at, cx);
+        }
         if let Some(choice) = all.get(at) {
             self.write_in(part, if at == 0 { "" } else { choice }, cx);
         }
+    }
+
+    /// What there is in the form now, in its order.
+    fn parts(&self) -> Vec<Part> {
+        let template = self.templates().map(|_| Part::Template);
+        let fields = self.fields.iter().map(|(part, _)| *part);
+        let fields = fields.filter(|it| self.field(*it).is_some());
+        template.into_iter().chain(fields).collect()
     }
 
     /// Whether the part has an editor in the form now.
@@ -180,10 +195,8 @@ impl RoleTab {
         if self.review.is_some() {
             stops.push((self.shown.focus_handle(cx), None));
         } else {
-            let parts = self.fields.iter().map(|(part, _)| *part);
-            let parts: Vec<_> = parts.filter(|it| self.field(*it).is_some()).collect();
             // After whose it is.
-            for (at, part) in (1..).zip(parts) {
+            for (at, part) in (1..).zip(self.parts()) {
                 if self.choices(part, cx).is_some() {
                     let handle = self.choices.entry(part);
                     stops.push((
@@ -206,8 +219,12 @@ impl RoleTab {
     /// Gives the keyboard to the field that had it last, or to what is shown.
     pub(super) fn focus_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stops = self.stops(cx);
-        let last = stops.iter().find(|(it, _)| Some(it) == self.last.as_ref());
-        if let Some((handle, place)) = last.or(stops.first()) {
+        let find = |its: &FocusHandle| stops.iter().find(|(it, _)| it == its);
+        // Not a template: whoever knows the name begins to type it.
+        let name = self.field(Part::Name).map(|it| it.focus_handle(cx));
+        let last = self.last.as_ref().and_then(find);
+        let first = name.as_ref().and_then(find).or(stops.first());
+        if let Some((handle, place)) = last.or(first) {
             handle.focus(window);
             // Nothing is typed in what is not in view.
             place.iter().for_each(|it| self.scroll.scroll_to_item(*it));
@@ -334,6 +351,10 @@ impl RoleTab {
             Part::Description => "The agent chooses a role by this.",
             Part::Tools => "As the agent calls them. Which ones it has is not known to xmide.",
             Part::Model => "As the agent calls it.",
+            Part::Template => {
+                "A template fills the form with words to change as you like. What you typed stays. \
+                 It does not limit what the role can do."
+            }
             Part::Colour | Part::Instructions => "",
         };
         let text = self.text(part, cx);
@@ -497,9 +518,7 @@ impl RoleTab {
     }
 
     fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let parts = self.fields.iter().map(|(part, _)| *part);
-        let parts: Vec<_> = parts.filter(|it| self.field(*it).is_some()).collect();
-        let parts = parts.into_iter();
+        let parts = self.parts().into_iter();
         let parts: Vec<_> = parts.map(|it| self.render_part(it, window, cx)).collect();
         div()
             .id("role-form")

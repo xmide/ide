@@ -13,11 +13,13 @@ mod edit;
 mod header;
 mod list;
 mod plan;
+mod template;
 mod toml;
 mod write;
 
 pub use list::{FolderState, Role, RoleDoubt, RoleFolder, RoleId, RoleList, RoleRules, RoleUse};
 pub use plan::{EmptyTools, RoleKeys, RolePlan, RoleStart};
+pub use template::RoleTemplate;
 pub use write::{RoleRemoval, RoleWriteError};
 
 use std::fs::File;

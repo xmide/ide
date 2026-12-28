@@ -104,6 +104,11 @@ impl RolePlan {
         about.is_symlink().then(|| path.canonicalize().ok())?
     }
 
+    /// Whether a new file would be where there is something already. It waits for the disk.
+    pub fn is_taken(&self) -> bool {
+        self.start.role().is_none() && self.path.symlink_metadata().is_ok()
+    }
+
     /// Whether there is nothing to write.
     pub fn is_same(&self) -> bool {
         self.before() == Some((self.now.text(), None))

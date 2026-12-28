@@ -15,19 +15,17 @@ fn a_role_is_duplicated_and_gets_another_name(cx: &mut TestAppContext) {
     let copy = room.form();
     assert!(room.is_modified(&copy) && room.is_drawn("role-others"));
     // It has the comments and what is not in the form.
-    for (name, written) in [("reviewer", false), ("second", true)] {
-        room.type_in("role-field-Name", name);
-        room.click("role-LookOver");
-        let (_, text) = room.review(&copy).unwrap();
-        assert_eq!(
-            text,
-            REVIEWER.replace("name: reviewer", &format!("name: {name}"))
-        );
-        room.click("role-Write");
-        assert_eq!(room.problem(&copy).is_empty(), written);
-    }
-    assert_eq!(room.read(&path), REVIEWER);
+    room.type_in("role-field-Name", "reviewer");
+    room.click("role-LookOver");
+    assert!(room.review(&copy).is_none());
+    assert!(room.problem(&copy).contains("Give it another name"));
+    room.type_in("role-field-Name", "second");
+    room.click("role-LookOver");
     let second = REVIEWER.replace("name: reviewer", "name: second");
+    assert_eq!(room.review(&copy).unwrap().1, second);
+    room.click("role-Write");
+    assert!(room.problem(&copy).is_empty());
+    assert_eq!(room.read(&path), REVIEWER);
     assert_eq!(room.read(&format!("{MINE}/second.md")), second);
 
     // The key changes and the file keeps its name. What another has already is said.

@@ -34,6 +34,7 @@ use crate::{
 
 mod draw;
 mod empty;
+mod template;
 mod values;
 mod whole;
 
@@ -102,6 +103,10 @@ pub(crate) struct RoleTab {
     given: Given,
     fields: Vec<(Part, Entity<Editor>)>,
     has_tools: bool,
+    /// Which template a new role was started from: 0 is none, and the first is 1.
+    template: usize,
+    /// The words a template gave each part last. A part that has others is the user's.
+    from_templates: HashMap<Part, &'static str>,
     /// The file, once there is one.
     path: Option<PathBuf>,
     /// The text that was written last from here.
@@ -218,6 +223,8 @@ impl RoleTab {
             rules,
             path: start.role().map(|it| it.path.clone()),
             has_tools: given.has_tools,
+            template: 0,
+            from_templates: HashMap::new(),
             start,
             given,
             fields,
@@ -480,6 +487,10 @@ impl RoleTab {
         self.is_busy = true;
         let planning = cx.background_spawn(async move {
             let plan = rules.plan(start, name.as_deref(), &fields, words.as_deref())?;
+            // Writing refuses it too, but only after all of it was read.
+            if plan.is_taken() {
+                return Err(RoleWriteError::Taken(plan.path().to_path_buf()));
+            }
             let list = list.and_then(Result::ok);
             let twin = list.and_then(|it| twin(&it, &plan, name.as_deref()?));
             let compared = compared(&plan);
@@ -502,6 +513,7 @@ impl RoleTab {
             let _ = this.update(cx, |this, cx| {
                 this.is_busy = false;
                 match planned {
+                    Err(RoleWriteError::Taken(path)) => this.refuse(taken(&path), cx),
                     Err(why) => this.refuse(format!("Not saved: it {why}."), cx),
                     Ok((review, _)) if review.plan.is_same() => {
                         // As a space after the model: there is nothing to write.
@@ -583,10 +595,7 @@ impl RoleTab {
                 match done {
                     Err(why) => {
                         let why = match why {
-                            RoleWriteError::Taken(path) => format!(
-                                "there is something at {} already. Give it another name",
-                                seen(&path.display().to_string())
-                            ),
+                            RoleWriteError::Taken(path) => return this.refuse(taken(&path), cx),
                             RoleWriteError::Renamed(ref path, _) => {
                                 // The form goes on with it. What it has is learnt in the next look.
                                 (this.path, this.news) = (Some(path.clone()), None);
@@ -651,6 +660,11 @@ impl RoleTab {
             }
         }
     }
+}
+
+fn taken(path: &Path) -> String {
+    let path = seen(&path.display().to_string());
+    format!("Not saved: there is something at {path} already. Give it another name.")
 }
 
 /// What will be done with the file, for the user.
