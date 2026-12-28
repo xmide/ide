@@ -51,7 +51,7 @@ impl Room<'_> {
 
     /// What is in each column, from the top: a chat by its place, and a subagent as its chat calls
     /// it, after the place of that.
-    fn placed_in(&mut self, tree: &Entity<AgentTree>) -> Vec<String> {
+    pub(super) fn placed_in(&mut self, tree: &Entity<AgentTree>) -> Vec<String> {
         self.cx.run_until_parked();
         let columns = tree.read_with(self.cx, |it, cx| it.columns_of(cx));
         let chats = self.workspace.read_with(self.cx, |it, cx| {

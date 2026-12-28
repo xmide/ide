@@ -601,10 +601,8 @@ impl Chat {
                 ("subagent", &under[..end.unwrap_or(under.len())])
             }
         };
-        let sessions = &self.running.as_ref()?.sessions;
-        let can_stop = |it: &&Subagent| sessions.get(it.key).is_some_and(Session::can_stop);
-        let going = under.iter().filter(|it| it.may_go_on());
-        let (told, all) = (going.clone().filter(can_stop).count(), going.count());
+        self.running.as_ref()?;
+        let (all, told) = self.going_among(under);
         let rest = match (all, all - told) {
             (0, _) => String::new(),
             (1, 0) => " 1 under it may be at work, and is told to stop too.".into(),
@@ -625,6 +623,40 @@ impl Chat {
             false => "",
         };
         Some(format!("Stop this {who}.{rest}{more}"))
+    }
+
+    /// How many of these may be at work, and how many of those can be told to stop.
+    fn going_among(&self, rows: &[Subagent]) -> (usize, usize) {
+        let sessions = self.running.as_ref().map(|it| &it.sessions);
+        let session = |it: &Subagent| sessions?.get(it.key);
+        let going = rows.iter().filter(|it| it.may_go_on());
+        let told = going.clone();
+        let told = told.filter(|it| session(it).is_some_and(Session::can_stop));
+        (going.count(), told.count())
+    }
+
+    /// What Stop All does with these chats, as far as that is known. `None` if there is none.
+    pub(crate) fn stop_all_in_words(chats: &[&Self]) -> Option<String> {
+        let count = |count: usize, one: &str| match count {
+            1 => format!("1 {one}"),
+            _ => format!("{count} {one}s"),
+        };
+        let going = chats.iter().map(|it| it.going_among(&it.subagents.rows));
+        let (all, told) = going.reduce(|one, other| (one.0 + other.0, one.1 + other.1))?;
+        let mut text = format!("Stop {}", count(chats.len(), "chat"));
+        if told > 0 {
+            text += &format!(" and {}", count(told, "subagent"));
+        }
+        text.push('.');
+        if all > told {
+            let who = if told > 0 { "other" } else { "subagent" };
+            let others = count(all - told, who);
+            text += &format!(" {others} cannot be told to stop, and may go on.");
+        }
+        if chats.iter().any(|it| it.leaves_out_subagents()) {
+            text += " Some subagents are not shown, and may go on.";
+        }
+        Some(text)
     }
 
     /// What is said once the agent was told to stop, and did: not more than is known of its

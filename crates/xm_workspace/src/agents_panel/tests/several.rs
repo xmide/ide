@@ -8,6 +8,7 @@ mod account;
 mod beside;
 mod leaving;
 mod line;
+mod stop_all;
 mod stopping;
 mod tree;
 

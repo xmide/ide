@@ -31,8 +31,8 @@ use crate::{
     FindInFiles, HideBottomPanel, Minimise, NewAgentChat, NewFile, NewFolder, NewTerminal,
     NextAgentChat, PreviousAgentChat, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles,
     RunTestsWithCoverage, ShowAgentConversation, ShowAgentUsage, ShowAgents, ShowBottomPanel,
-    ShowSubagents, StartDebugging, StartDebuggingWith, StopWatchingTests, ToggleCommandPalette,
-    ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
+    ShowSubagents, StartDebugging, StartDebuggingWith, StopAllAgents, StopWatchingTests,
+    ToggleCommandPalette, ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -216,6 +216,7 @@ impl Render for DockWindow {
                 let root = on::<NewAgentChat>(root, &workspace, |it, w, cx| {
                     it.start_agent_chat(w, cx);
                 });
+                let root = on::<StopAllAgents>(root, &workspace, |it, _, cx| it.stop_agents(cx));
                 let root = on::<ShowAgentConversation>(root, &workspace, |it, w, cx| {
                     it.show_agent_conversation(w, cx);
                 });

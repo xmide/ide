@@ -474,6 +474,8 @@ actions!(
         PreviousAgentChat,
         /// The choice of an agent, for a chat beside those there are.
         NewAgentChat,
+        /// Tells the agent of each chat to stop it, with its subagents.
+        StopAllAgents,
         /// How full the context of the chat is, and what it cost.
         ShowAgentUsage,
         ToggleBottomDock,
@@ -678,6 +680,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         PreviousAgentChat,
     )?;
     registry.register("workspace.new_agent_chat", "Agents: New Chat", NewAgentChat)?;
+    registry.register(
+        "workspace.stop_all_agents",
+        "Agents: Stop All Chats and Their Subagents",
+        StopAllAgents,
+    )?;
     registry.register(
         "workspace.show_agent_usage",
         "Agents: Show the Context and the Cost of the Chat",

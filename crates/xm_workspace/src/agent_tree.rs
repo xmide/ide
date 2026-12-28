@@ -50,6 +50,7 @@ use crate::icon_button::{Tooltip, row_button};
 
 mod place;
 mod size;
+mod stop_all;
 
 use place::{Cell, Placement, place};
 use size::{NORMAL, SIZES, Says, Size};
@@ -201,6 +202,10 @@ pub(crate) struct AgentTree {
     /// The one that the button went down on, if the click is for it.
     pressed: Option<Card>,
     pressed_at: Instant,
+    /// When the button went down on Stop All, if the click is for it.
+    pressed_all: Option<Instant>,
+    /// Where the buttons for all are, and since when.
+    buttons: Option<(Point<Pixels>, Instant)>,
     /// The rows that are in view.
     shown: Range<usize>,
     /// Where the cards are drawn. Nothing until it is known.
@@ -251,6 +256,8 @@ impl AgentTree {
             stayed: None,
             pressed: None,
             pressed_at: cx.background_executor().now(),
+            pressed_all: None,
+            buttons: None,
             shown: 0..0,
             area: Bounds::default(),
             code_font: SharedString::default(),
@@ -862,6 +869,11 @@ impl AgentTree {
     /// seen yet when the key or the button went down.
     fn stop(&mut self, card: Card, pressed: Instant, cx: &mut Context<Self>) {
         self.chosen = Some(card);
+        self.tell_to_stop(card, pressed, cx);
+        cx.notify();
+    }
+
+    fn tell_to_stop(&self, card: Card, pressed: Instant, cx: &mut Context<Self>) {
         let since = self.stops.get(&card);
         if since.is_some_and(|it| pressed.duration_since(*it) >= NOT_YET) {
             let its = |it: &&Entity<AgentChat>| it.entity_id() == card.chat.0;
@@ -870,7 +882,6 @@ impl AgentTree {
                 chat.update(cx, |it, cx| it.stop_of(card.chat.1, card.key, cx));
             }
         }
-        cx.notify();
     }
 
     /// Stops the chosen one if it is in view, or else brings it there. Not one that was just chosen
@@ -1146,7 +1157,7 @@ impl AgentTree {
                 .on_click(cx.listener(|this, _, _, cx| this.fold(None, cx)))
         });
         let is_too_long = self.is_all_asked && self.size == 0 && !self.has_room(self.size());
-        let line = div().flex_1().min_w_0().flex().flex_wrap().gap_x_3();
+        let line = div().flex().flex_wrap().gap_x_3();
         let line = line
             .child(self.how_many(cx))
             .children(asking)
@@ -1160,19 +1171,27 @@ impl AgentTree {
                 let note = div().debug_selector(|| "agent-tree-too-long".into());
                 note.child("Not all of it has room, however small. Folded it needs less (A)")
             }));
+        // Over the counts, which have more lines or fewer. What comes and goes moves no other.
+        let buttons = div()
+            .flex()
+            .items_center()
+            .relative()
+            .child(Self::look_where_buttons_are(cx))
+            .child(self.render_new_chat(colors, cx))
+            .children(self.render_stop_all(colors, cx).map(|it| it.ml_2()))
+            .child(div().flex_1())
+            .children(fold)
+            .child(smaller)
+            .child(larger);
         div()
             .flex_none()
             .px(MARGIN)
             .py_1()
-            .flex()
-            .items_center()
             .border_b_1()
             .border_color(colors.border)
             .text_color(colors.text_muted)
+            .child(buttons)
             .child(line)
-            .children(fold)
-            .child(smaller)
-            .child(larger)
     }
 
     /// The cards of these rows, and the lines that come to them or go past.
@@ -1406,17 +1425,8 @@ impl AgentTree {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = format!("agent-card-stop-{id}");
-        let (hovered, this) = (colors.border, cx.weak_entity());
-        div()
-            .id(SharedString::from(id.clone()))
-            .debug_selector(|| id)
-            .flex_none()
-            .px_1()
-            .rounded(px(3.0))
-            .border_1()
-            .border_color(colors.surface_border)
-            .text_size(px(11.0 * self.size().by))
-            .hover(move |it| it.bg(hovered))
+        let this = cx.weak_entity();
+        word_button(id, "Stop", self.size().by, colors)
             .tooltip(move |_, cx| {
                 let how = this.upgrade();
                 let how = how.and_then(|it| it.read(cx).how_to_stop(card, cx));
@@ -1428,7 +1438,6 @@ impl AgentTree {
                     this.stop(card, this.pressed_at, cx);
                 }
             }))
-            .child("Stop")
     }
 
     /// How many are under a card, which folds and unfolds them: of the chat, all branches.
@@ -1486,6 +1495,24 @@ impl AgentTree {
             .child(text)
             .children(asked)
     }
+}
+
+/// A small button that is a word.
+fn word_button(id: String, title: &'static str, by: f32, colors: &ThemeColors) -> Stateful<Div> {
+    let hovered = colors.border;
+    div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(|| id)
+        .flex_none()
+        .px_1()
+        .rounded(px(3.0))
+        .border_1()
+        .border_color(colors.surface_border)
+        .text_size(px(11.0 * by))
+        .text_color(colors.text)
+        .cursor_pointer()
+        .hover(move |it| it.bg(hovered))
+        .child(title)
 }
 
 /// The one that this one is under in the columns: each is after it.
@@ -1586,7 +1613,9 @@ impl Render for AgentTree {
             let none = div()
                 .debug_selector(|| "agent-tree-none".into())
                 .child(none);
-            return root.child(none.p(MARGIN).text_color(colors.text_muted));
+            let none = none.p(MARGIN).text_color(colors.text_muted);
+            let new = self.render_new_chat(&colors, cx);
+            return root.child(none).child(div().flex().px(MARGIN).child(new));
         }
         let cards = is_known.then(|| {
             let rows = cx.processor(|this, range, _, cx| this.render_rows(range, cx));

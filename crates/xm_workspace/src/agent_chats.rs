@@ -78,6 +78,7 @@ struct Said {
     state: (&'static str, Icon),
     /// How many answers it needs, and how many of them its agent waits for.
     needs: [usize; 2],
+    can_stop: bool,
 }
 
 pub(crate) struct AgentChats {
@@ -110,6 +111,7 @@ impl Said {
                     false => ("No agent yet", Icon::Minus),
                 },
                 needs: [0; 2],
+                can_stop: false,
             };
         };
         let needs = [chat.needs_user(), it.waiting()];
@@ -124,6 +126,7 @@ impl Said {
                 _ => (NEEDS_YOU, Icon::TriangleAlert),
             },
             needs,
+            can_stop: it.can_stop(),
         }
     }
 }
@@ -314,6 +317,11 @@ impl AgentChats {
     /// How many answers all of them need.
     pub fn needs_user(&self) -> usize {
         self.all.iter().map(|it| it.said.needs[0]).sum()
+    }
+
+    /// Whether there is one that can be told to stop.
+    pub fn can_stop(&self) -> bool {
+        self.all.iter().any(|it| it.said.can_stop)
     }
 
     /// Who waits for an answer of the user, if somebody does.

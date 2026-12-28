@@ -17,7 +17,7 @@ const STOP: &str = "agent-card-stop-chat";
 const SMALLER: &str = "agent-tree-smaller";
 
 /// A line of a script, as [`goes`], of one that can be told to stop by itself.
-fn able(over: &str, id: &str, state: &str) -> String {
+pub(super) fn able(over: &str, id: &str, state: &str) -> String {
     let said = json!({"sessionUpdate": "subagent_update", "sessionId": id, "title": id,
         "capabilities": {"cancel": {}}, "state": {"state": state, "stopReason": "end_turn"}});
     format!("in {over} {said}\n")
@@ -25,7 +25,7 @@ fn able(over: &str, id: &str, state: &str) -> String {
 
 impl Room<'_> {
     /// How the chat of this panel and its subagents go.
-    fn how(&mut self, panel: &Entity<AgentsPanel>) -> String {
+    pub(super) fn how(&mut self, panel: &Entity<AgentsPanel>) -> String {
         self.cx.run_until_parked();
         self.of(panel, |room| {
             room.chat(|it| {
@@ -55,14 +55,14 @@ impl Room<'_> {
         all.filter(|at| self.has(STOPS[*at])).collect()
     }
 
-    fn works(&mut self, panel: &Entity<AgentsPanel>, script: &str) {
+    pub(super) fn works(&mut self, panel: &Entity<AgentsPanel>, script: &str) {
         self.of(panel, |room| {
             room.say_and_leave(&format!("{script}hold"));
             room.until(ChatState::Working);
         });
     }
 
-    fn until_there(&mut self, panel: &Entity<AgentsPanel>, count: usize) {
+    pub(super) fn until_there(&mut self, panel: &Entity<AgentsPanel>, count: usize) {
         let panel = panel.clone();
         wait_until(&self.workspace, "the subagents", self.cx, &|cx| {
             let chat = panel.read_with(cx, |it, _| it.chat.clone());
