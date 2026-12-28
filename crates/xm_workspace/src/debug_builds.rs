@@ -49,7 +49,8 @@ impl Workspace {
         };
         self.check_not_debugged(&root, &candidate)?;
         let (label, name) = (candidate.1.name.clone(), build_name(&candidate.1.name));
-        if self.run_status(&build.owner, &root, &name) == Some(&RunStatus::Running) {
+        let status = self.run_status(&build.owner, &root, &name);
+        if status.is_some_and(RunStatus::is_going) {
             return Err(format!("{label} is being built already."));
         }
         let BuildStep {

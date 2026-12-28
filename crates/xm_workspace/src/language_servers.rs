@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{Context, Global, SharedString, Task};
+use gpui::{AppContext, Context, Global, SharedString, Task};
 use serde_json::{Value, json};
 use xm_lsp::lsp_types::FileChangeType;
 use xm_lsp::{
@@ -473,8 +473,19 @@ impl Workspace {
                 running.server = Some(server);
                 running._events = Some(cx.spawn(async move |workspace, cx| {
                     while let Ok(event) = events.recv().await {
+                        // Its end is no news when the machine it ran on cannot be reached. That
+                        // is asked away from this thread; nothing follows its end.
+                        let mut lost = false;
+                        if matches!(event, ServerEvent::Exited(_)) {
+                            let remote =
+                                workspace.read_with(cx, |it, _| it.remote_connection.clone());
+                            if let Ok(Some(remote)) = remote {
+                                let asked = cx.background_spawn(async move { !remote.is_open() });
+                                lost = asked.await;
+                            }
+                        }
                         let handled = workspace.update(cx, |workspace, cx| {
-                            workspace.language_server_event(serial, event, cx);
+                            workspace.language_server_event(serial, event, lost, cx);
                         });
                         if handled.is_err() {
                             break;
@@ -536,15 +547,16 @@ impl Workspace {
     }
 
     /// What the server started as number `serial` did. Nothing, if it is no longer one of
-    /// this workspace's: it was stopped.
-    fn language_server_event(&mut self, serial: u64, event: ServerEvent, cx: &mut Context<Self>) {
+    /// this workspace's: it was stopped. `lost`: the machine it ran on cannot be reached, which
+    /// is said once, and it is started again when the connection is.
+    fn language_server_event(
+        &mut self,
+        serial: u64,
+        event: ServerEvent,
+        lost: bool,
+        cx: &mut Context<Self>,
+    ) {
         let machine = self.machine.clone();
-        // Its end is no news when the machine it ran on cannot be reached: that is said,
-        // once, and it is started again when the connection is.
-        let lost = self
-            .remote_connection
-            .as_ref()
-            .is_some_and(|it| !it.is_open());
         let lost = machine.is_some() && (lost || self.not_connected().is_some());
         let is_it = |running: &&mut Running| running.serial == serial;
         let Some(running) = self.language_servers.iter_mut().find(is_it) else {

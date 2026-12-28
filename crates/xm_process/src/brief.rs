@@ -11,6 +11,7 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::ending::{Ending, is_over};
 use crate::{has_ended, kill_tree, own_session};
 
 /// How often it is looked whether the program has ended.
@@ -126,6 +127,8 @@ fn run(
     let stdin = input.as_ref().map_or_else(Stdio::null, |_| Stdio::piped());
     command.stdin(stdin).stdout(Stdio::piped());
     own_session(&mut command);
+    // The IDE does not quit and leave it.
+    let _held = Ending::Brief.hold();
     let mut child = command.spawn()?;
     let mut since = Instant::now();
 
@@ -174,6 +177,7 @@ fn run(
             break None;
         }
         match patience {
+            _ if is_over() => break Some(Ended::TooLong),
             Patience::Time(time) if since.elapsed() >= *time => break Some(Ended::TooLong),
             Patience::Silence(..) if anything => (since, given_up) = (Instant::now(), false),
             Patience::Silence(..) if given_up => break Some(Ended::TooLong),
@@ -188,6 +192,13 @@ fn run(
     // Also when it ended by itself: it may have left some behind.
     kill_tree(&mut child);
     let status = child.wait()?;
+    // What is said last by one that was ended is hardly missed, and an ssh of a shared connection
+    // leaves its pipes with that, which holds them open.
+    let rest = match forced {
+        None => rest,
+        Some(_) if is_over() => Duration::ZERO,
+        Some(_) => REST,
+    };
     let until = Instant::now() + rest;
     while said.texts[0].len() <= most {
         let left = until.saturating_duration_since(Instant::now());
@@ -306,6 +317,18 @@ mod tests {
         // Each time only after it was silent for as long again.
         assert!(before.elapsed() >= 4 * time);
         assert!(started.elapsed() < LONG / 2);
+    }
+
+    #[test]
+    fn one_that_was_ended_is_not_waited_for_when_another_holds_its_output() {
+        let script = "if (my $it = fork) { setpgrp($it, 0); print \"$it\"; close STDOUT; sleep 100 } \
+                      sleep 8";
+        let mut command = Command::new("perl");
+        command.args(["-e", script]);
+        let started = Instant::now();
+        let said = run_whole(command, None, &Patience::Time(Duration::from_millis(500)));
+        assert_eq!(said.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < WHOLE_REST, "{:?}", started.elapsed());
     }
 
     #[test]

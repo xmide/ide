@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use xm_project::{Delete, Files, HOLDING_PREFIX};
 
@@ -67,11 +68,12 @@ pub(crate) fn give_up(files: &Arc<dyn Files>, place: &Path) -> bool {
     true
 }
 
-/// Waits until what was given up on other machines is gone: before the IDE quits and
-/// ends its connections, for nothing to be left held there.
-pub fn finish_giving_up() {
+/// Waits until what was given up on other machines is gone, or for `time`: before the IDE quits
+/// and ends its connections, for nothing to be left held there.
+pub fn finish_giving_up(time: Duration) {
+    let until = Instant::now() + time;
     let asked = std::mem::take(&mut *GIVING_UP.lock().unwrap_or_else(PoisonError::into_inner));
-    for asked in asked {
-        let _ = asked.join();
+    while Instant::now() < until && !asked.iter().all(JoinHandle::is_finished) {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }

@@ -7,6 +7,7 @@ mod platform;
 mod tests;
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui::{
     App, Application, Bounds, Context, Window, WindowBounds, WindowHandle, WindowOptions, actions,
@@ -144,11 +145,16 @@ fn init_actions(cx: &mut App) {
     // Not `cx.quit()`: the workspace first asks about unsaved changes.
     cx.on_action(|_: &Quit, cx| xm_workspace::quit(cx));
     // No ssh nor socket of a connection to another machine outlives the IDE; before they
-    // go, what edits held on those machines is gone.
-    cx.on_app_quit(|_| {
-        xm_workspace::finish_giving_up();
+    // go, what edits held on those machines is gone, and what ran there. In a future, which
+    // comes after all that is told that the IDE quits: that is what ends the programs.
+    cx.on_app_quit(|_| async {
+        let started = Instant::now();
+        xm_workspace::finish_giving_up(xm_process::QUIT_TIMEOUT);
+        let left = xm_process::QUIT_TIMEOUT.saturating_sub(started.elapsed());
+        if !xm_process::finish_ending(left) {
+            eprintln!("xmide: what ran on another machine may still run: it did not answer");
+        }
         xm_ssh::close_all();
-        async {}
     })
     .detach();
     cx.on_action(|_: &About, cx| platform::show_about(env!("CARGO_PKG_VERSION"), cx));

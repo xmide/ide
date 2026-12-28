@@ -133,11 +133,7 @@ impl Process {
     fn interrupt(&self) {
         match self {
             Self::Here(child) => xm_process::interrupt_tree(child),
-            // As when it is ended.
-            Self::There(program) => {
-                let program = program.clone();
-                thread::spawn(move || program.interrupt());
-            }
+            Self::There(program) => program.interrupt(),
         }
     }
 
@@ -145,11 +141,7 @@ impl Process {
     fn kill(&mut self) {
         match self {
             Self::Here(child) => xm_process::kill_tree(child),
-            // Ending it there takes a trip: not while the table is held.
-            Self::There(program) => {
-                let program = program.clone();
-                thread::spawn(move || program.kill());
-            }
+            Self::There(program) => program.kill(),
         }
     }
 }

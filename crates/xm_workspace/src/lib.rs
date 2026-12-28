@@ -1482,6 +1482,7 @@ impl Workspace {
         cx.on_app_quit(|workspace, _| {
             workspace.end_language_servers();
             workspace.end_debug_sessions();
+            workspace.end_runs();
             async {}
         })
         .detach();

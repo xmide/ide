@@ -65,7 +65,10 @@ impl Workspace {
     }
 
     fn member_goes(&self, (owner, root, it): &Member) -> bool {
-        let runs = |id: &str| self.run_status(owner, root, id) == Some(&RunStatus::Running);
+        let runs = |id: &str| {
+            self.run_status(owner, root, id)
+                .is_some_and(RunStatus::is_going)
+        };
         runs(&it.id)
             || runs(&build_name(&it.label))
             || self.debug_session_of(root, &it.label).is_some()

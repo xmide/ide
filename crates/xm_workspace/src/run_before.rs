@@ -140,7 +140,7 @@ impl Workspace {
         let why = match (started, status) {
             (true, Some(RunStatus::Failed(reason))) => format!("could not be started: {reason}"),
             (true, _) => return,
-            (false, Some(RunStatus::Running)) => "is running already".to_owned(),
+            (false, Some(status)) if status.is_going() => "is running already".to_owned(),
             (false, _) => "is no longer something to run".to_owned(),
         };
         self.end_chain(
@@ -191,7 +191,7 @@ impl Workspace {
                 RunStatus::Exited(None) => Err(Some("ended without an exit code".to_owned())),
                 RunStatus::Failed(reason) => Err(Some(format!("could not be started: {reason}"))),
                 // The user's doing.
-                RunStatus::Stopped | RunStatus::Running => Err(None),
+                RunStatus::Stopped | RunStatus::Stopping | RunStatus::Running => Err(None),
             };
             if let Ok(Some(next)) = &next {
                 chain.current = next.clone();

@@ -227,7 +227,7 @@ impl DebugPanel {
             let mut of_root: Vec<_> = said.iter().map(said_row).collect();
             let unsaid = workspace.runs().filter(|run| {
                 (run.owner.as_str(), run.root.as_path()) == (owner, root)
-                    && run.status == RunStatus::Running
+                    && run.status.is_going()
                     && !said.iter().any(|it| it.id == run.id)
             });
             of_root.extend(unsaid.map(|run| row(&run.id, &run.label, false, false)));
@@ -347,13 +347,14 @@ impl DebugPanel {
         let says = match status {
             None => String::new(),
             Some(RunStatus::Running) => "running".into(),
+            Some(RunStatus::Stopping) => "stopping".into(),
             Some(RunStatus::Exited(Some(0))) => "done".into(),
             Some(RunStatus::Exited(Some(code))) => format!("exit code {code}"),
             Some(RunStatus::Exited(None)) => "ended".into(),
             Some(RunStatus::Stopped) => "stopped".into(),
             Some(RunStatus::Failed(_)) => "could not start".into(),
         };
-        let running = *status == Some(RunStatus::Running);
+        let running = status.as_ref().is_some_and(RunStatus::is_going);
         type Act = fn(&mut Workspace, &str, &Path, &str, &mut Window, &mut Context<Workspace>);
         let button = |what: &str, title: &str, drawing: Icon, act: Act| {
             let (owner, root, id) = (owner.clone(), root.clone(), id.clone());
@@ -383,8 +384,9 @@ impl DebugPanel {
                 "stop",
                 "Stop",
                 Icon::Square,
-                |workspace, owner, root, id, _, _| {
+                |workspace, owner, root, id, _, cx| {
                     workspace.stop_run(owner, root, id);
+                    cx.notify();
                 },
             ));
         } else {

@@ -19,11 +19,11 @@ fn root() -> PathBuf {
     root.canonicalize().unwrap()
 }
 
-/// The programs of this machine, with something to do before one of them is killed, on the
-/// thread that kills it.
-struct BeforeKilling<F>(F);
+/// For a program that ends by itself once told to: on a busy machine that can take longer
+/// than `STOP_TIMEOUT`, and it is not to be killed while the test still waits for it.
+struct Patient;
 
-impl<F: Fn() + Clone + Send + Sync + 'static> Programs for BeforeKilling<F> {
+impl Programs for Patient {
     fn start(
         &self,
         program: &str,
@@ -33,19 +33,22 @@ impl<F: Fn() + Clone + Send + Sync + 'static> Programs for BeforeKilling<F> {
     ) -> Result<(Program, Pipes), StartError> {
         let mut command = Command::new(program);
         command.args(args).current_dir(folder);
-        let first = self.0.clone();
-        let there = move |_| {
-            first();
+        // It is killed after this, and its end is told after this too.
+        let there = |_| {
+            thread::sleep(WAIT / 2);
             Ok(())
         };
         Program::start_command(command, program, Some(Box::new(there)))
     }
 }
 
-/// For a program that ends by itself once told to: on a busy machine that can take longer
-/// than `STOP_TIMEOUT`, and it is not to be killed while the test still waits for it.
-fn patient() -> impl Programs {
-    BeforeKilling(|| thread::sleep(WAIT))
+/// Whether a process runs. One that ended and was not waited for yet does not.
+#[cfg(unix)]
+fn runs(id: u32) -> bool {
+    let id = id.to_string();
+    let asked = Command::new("ps").args(["-o", "stat=", "-p", &id]).output();
+    let state = asked.unwrap().stdout;
+    !state.is_empty() && !state.starts_with(b"Z")
 }
 
 /// Starts the fake server, told to misbehave as `arguments` say.
@@ -100,7 +103,7 @@ fn ready(events: &Receiver<ServerEvent>) {
 
 #[test]
 fn a_server_is_started_in_its_folder_greeted_talked_to_and_stopped() {
-    let (server, events) = start_through(&patient(), &[]);
+    let (server, events) = start_through(&Patient, &[]);
     assert!(server.capabilities().is_none());
     ready(&events);
     let capabilities = server.capabilities().expect("known once ready");
@@ -171,17 +174,16 @@ fn a_server_that_does_not_stop_is_killed_when_its_time_is_over() {
 
 #[test]
 fn a_server_dropped_without_a_word_is_killed_at_once() {
-    let (killer, killers) = channel();
-    let programs = BeforeKilling(move || {
-        let _ = killer.send(thread::current().id());
-    });
-    let (server, events) = start_through(&programs, &[]);
+    let (server, events) = start(&["--deaf"]);
     ready(&events);
-    assert!(killers.try_recv().is_err(), "killed before it was dropped");
+    while !matches!(next(&events), ServerEvent::Request { .. }) {}
+    #[cfg(unix)]
+    let id = server.process_id();
     drop(server);
-    // At once is before `drop` returns, on its own thread: one that is given time is killed
-    // by another. No clock says so, as a busy machine makes any time pass.
-    assert_eq!(killers.try_recv(), Ok(thread::current().id()));
+    // At once is before `drop` returns: one that is given time still runs then. No clock says
+    // so, as a busy machine makes any time pass.
+    #[cfg(unix)]
+    assert!(!runs(id));
     let exit = loop {
         if let ServerEvent::Exited(exit) = next(&events) {
             break exit;

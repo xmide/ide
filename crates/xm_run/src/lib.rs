@@ -178,7 +178,7 @@ impl Running {
     }
 
     /// Kills the program and the processes it started. Its end is still reported. Nothing
-    /// happens if it already ended.
+    /// happens if it already ended. One of another machine is ended while this goes on.
     pub fn kill(&self) {
         match &self.process {
             Started::Here(process) => {
@@ -189,6 +189,13 @@ impl Running {
             }
             Started::Through(program) => program.kill(),
         }
+    }
+}
+
+impl Running {
+    /// Whether it is ended somewhere else, and so not yet when [`Self::kill`] returns.
+    pub fn takes_time_to_kill(&self) -> bool {
+        matches!(self.process, Started::Through(_))
     }
 }
 

@@ -24,6 +24,7 @@
 
 pub mod ask;
 mod brief;
+mod ending;
 mod frame;
 mod platform;
 mod program;
@@ -32,6 +33,7 @@ mod rpc_message;
 mod search_path;
 
 pub use brief::{Ended, Patience, Printed, run_briefly, run_whole};
+pub use ending::{QUIT_TIMEOUT, finish_ending};
 pub use frame::{
     Error, Framing, MAX_BODY_SIZE, MAX_HEADER_SIZE, MAX_LINE_SIZE, read_frame, read_line,
     write_frame, write_line,

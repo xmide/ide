@@ -31,11 +31,11 @@ fn spec(arguments: &[&str], start: Start) -> AdapterSpec {
     }
 }
 
-/// The programs of this machine, with something to do before one of them is killed, on the
-/// thread that kills it.
-struct BeforeKilling<F>(F);
+/// For a program that ends by itself once told to: on a busy machine that can take longer
+/// than `STOP_TIMEOUT`, and it is not to be killed while the test still waits for it.
+struct Patient;
 
-impl<F: Fn() + Clone + Send + Sync + 'static> Programs for BeforeKilling<F> {
+impl Programs for Patient {
     fn start(
         &self,
         program: &str,
@@ -45,19 +45,22 @@ impl<F: Fn() + Clone + Send + Sync + 'static> Programs for BeforeKilling<F> {
     ) -> Result<(Program, Pipes), StartError> {
         let mut command = Command::new(program);
         command.args(args).current_dir(folder);
-        let first = self.0.clone();
-        let there = move |_| {
-            first();
+        // It is killed after this, and its end is told after this too.
+        let there = |_| {
+            thread::sleep(WAIT / 2);
             Ok(())
         };
         Program::start_command(command, program, Some(Box::new(there)))
     }
 }
 
-/// For a program that ends by itself once told to: on a busy machine that can take longer
-/// than `STOP_TIMEOUT`, and it is not to be killed while the test still waits for it.
-fn patient() -> impl Programs {
-    BeforeKilling(|| thread::sleep(WAIT))
+/// Whether a process runs. One that ended and was not waited for yet does not.
+#[cfg(unix)]
+fn runs(id: u32) -> bool {
+    let id = id.to_string();
+    let asked = Command::new("ps").args(["-o", "stat=", "-p", &id]).output();
+    let state = asked.unwrap().stdout;
+    !state.is_empty() && !state.starts_with(b"Z")
 }
 
 /// Starts the fake adapter, told to misbehave as `arguments` say.
@@ -125,7 +128,7 @@ fn ended(code: Option<i32>, requested: bool) -> Exit {
 
 #[test]
 fn an_adapter_is_started_in_its_folder_greeted_configured_talked_to_and_stopped() {
-    let (adapter, events) = start_through(&patient(), &[], Start::Launch);
+    let (adapter, events) = start_through(&Patient, &[], Start::Launch);
     assert!(adapter.capabilities().is_none());
     assert!(!adapter.supports("supportsConfigurationDoneRequest"));
 
@@ -178,7 +181,7 @@ fn an_adapter_is_started_in_its_folder_greeted_configured_talked_to_and_stopped(
 
 #[test]
 fn what_it_can_do_may_change_after_it_answered() {
-    let (adapter, events) = start_through(&patient(), &["--back"], Start::Launch);
+    let (adapter, events) = start_through(&Patient, &["--back"], Start::Launch);
     assert!(matches!(next(&events), AdapterEvent::Initialized));
     // Said with an event, once it knew what it is to debug. What it said before holds.
     assert_eq!(event(&events).0, "capabilities");
@@ -191,7 +194,7 @@ fn what_it_can_do_may_change_after_it_answered() {
 fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached_to() {
     // Launched by an adapter that can ask the program to end: asked first, and let go of
     // once the program has ended.
-    let (adapter, events) = start_through(&patient(), &["--terminate"], Start::Launch);
+    let (adapter, events) = start_through(&Patient, &["--terminate"], Start::Launch);
     configure(&adapter, &events);
     assert!(adapter.supports("supportsTerminateRequest"));
     adapter.stop();
@@ -206,7 +209,7 @@ fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached
     assert_eq!(stopped, ended(Some(0), true));
 
     // Attached to: the program is not asked to end, and is left running.
-    let (adapter, events) = start_through(&patient(), &["--terminate"], Start::Attach);
+    let (adapter, events) = start_through(&Patient, &["--terminate"], Start::Attach);
     configure(&adapter, &events);
     let (_, body) = event(&events);
     assert_eq!(body["data"]["command"], "attach");
@@ -216,7 +219,7 @@ fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached
 
     // An adapter that says nothing of what it can do is not waited for, nor told what to
     // do with the program.
-    let (adapter, events) = start_through(&patient(), &["--plain"], Start::Launch);
+    let (adapter, events) = start_through(&Patient, &["--plain"], Start::Launch);
     assert!(matches!(next(&events), AdapterEvent::Initialized));
     assert!(matches!(next(&events), AdapterEvent::Started));
     adapter.configuration_done();
@@ -227,7 +230,7 @@ fn a_program_is_asked_to_end_where_that_can_be_done_and_left_running_if_attached
 
 #[test]
 fn when_the_program_ends_by_itself_the_adapter_is_let_go() {
-    let (adapter, events) = start_through(&patient(), &[], Start::Launch);
+    let (adapter, events) = start_through(&Patient, &[], Start::Launch);
     configure(&adapter, &events);
     while !matches!(next(&events), AdapterEvent::Request { .. }) {}
     adapter.request("finish", Value::Null, |_| {});
@@ -249,18 +252,16 @@ fn an_adapter_that_does_not_stop_is_killed_when_its_time_is_over() {
 
 #[test]
 fn an_adapter_dropped_without_a_word_is_killed_at_once() {
-    let (killer, killers) = channel();
-    let programs = BeforeKilling(move || {
-        let _ = killer.send(thread::current().id());
-    });
-    let (adapter, events) = start_through(&programs, &["--deaf"], Start::Launch);
+    let (adapter, events) = start(&["--deaf"], Start::Launch);
     configure(&adapter, &events);
     while !matches!(next(&events), AdapterEvent::Request { .. }) {}
-    assert!(killers.try_recv().is_err(), "killed before it was dropped");
+    #[cfg(unix)]
+    let id = adapter.process_id();
     drop(adapter);
-    // At once is before `drop` returns, on its own thread: one that is given time is killed
-    // by another. No clock says so, as a busy machine makes any time pass.
-    assert_eq!(killers.try_recv(), Ok(thread::current().id()));
+    // At once is before `drop` returns: one that is given time still runs then. No clock says
+    // so, as a busy machine makes any time pass.
+    #[cfg(unix)]
+    assert!(!runs(id));
     assert_eq!(exit(&events), ended(None, false));
 }
 

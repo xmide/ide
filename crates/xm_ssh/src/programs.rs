@@ -10,9 +10,11 @@
 //! stopping the program ends that group with another command through the connection.
 
 use std::path::Path;
-use std::process::Stdio;
+use std::time::Duration;
 
-use xm_process::{End, Pipes, Program, Programs, StartError, is_variable, token};
+use xm_process::{
+    End, Patience, Pipes, Program, Programs, StartError, is_variable, run_whole, token,
+};
 
 use crate::Connection;
 
@@ -99,6 +101,9 @@ exit 0
     )
 }
 
+/// How long the machine has to end a program: as long as for its other answers.
+const ANSWER: Duration = Duration::from_secs(15);
+
 /// Starts programs on the machine of a connection.
 pub struct SshPrograms {
     connection: Connection,
@@ -166,14 +171,11 @@ impl Programs for SshPrograms {
                 End::Kill => &stop,
             };
             let mut ssh = connection.ssh(&[]);
-            ssh.arg(line(script))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            match ssh.status() {
-                Ok(status) if status.success() => Ok(()),
+            ssh.arg(line(script));
+            match run_whole(ssh, None, &Patience::Time(ANSWER)) {
+                Ok(ended) if ended.status.success() => Ok(()),
                 _ => Err(format!(
-                    "It may still be running on {machine}: the connection was not there to stop it."
+                    "It may still be running on {machine}, which could not be asked to stop it."
                 )),
             }
         };
@@ -184,6 +186,7 @@ impl Programs for SshPrograms {
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
+    use std::process::Stdio;
 
     use super::*;
     use crate::test_server::Server;

@@ -117,7 +117,8 @@ impl Workspace {
         if self.debug_session_of(root, &label).is_some() {
             return Err(format!("{label} is being debugged already: stop it first."));
         }
-        if self.run_status_alone(owner, root, &id) == Some(&RunStatus::Running) {
+        let status = self.run_status_alone(owner, root, &id);
+        if status.is_some_and(RunStatus::is_going) {
             return Err(format!("{label} is running: stop it first."));
         }
         self.forget_run(owner, root, &id);

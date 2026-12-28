@@ -20,12 +20,21 @@ use crate::{OutputChannels, RunConfiguration, RunConfigurations, Workspace};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunStatus {
     Running,
+    /// The user stopped it, and its end is not known yet.
+    Stopping,
     /// It ended by itself: with this exit code, or without one (a signal).
     Exited(Option<i32>),
     /// The user stopped it.
     Stopped,
     /// It could not be started, for this reason.
     Failed(String),
+}
+
+impl RunStatus {
+    /// Whether the program is there, also if it is being stopped.
+    pub(crate) fn is_going(&self) -> bool {
+        matches!(self, Self::Running | Self::Stopping)
+    }
 }
 
 /// A run of a configuration, the last of it: going on, or over.
@@ -47,8 +56,8 @@ pub(crate) struct Run {
     is_build: bool,
     /// Which start of the workspace it is: what a program reports is for its own.
     serial: u64,
-    /// The user asked to stop it: its end is not its own doing.
-    stopping: bool,
+    /// It is started again when it has ended.
+    again: bool,
     /// The program, while it runs. Dropped, it is killed.
     process: Option<Running>,
     /// The end of what it printed that is not a whole character yet.
@@ -70,6 +79,16 @@ impl Run {
     /// Whether it is the start `serial`.
     pub(crate) fn is_start(&self, serial: u64) -> bool {
         self.serial == serial
+    }
+
+    /// Has its program ended, if it goes. Whether it does.
+    fn stop(&mut self) -> bool {
+        let Some(process) = &self.process else {
+            return false;
+        };
+        (self.state.status, self.again) = (RunStatus::Stopping, false);
+        process.kill();
+        true
     }
 
     fn print(&mut self, text: &str, cx: &mut Context<Workspace>) {
@@ -126,7 +145,8 @@ impl Workspace {
         id: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.run_status_alone(owner, root, id) == Some(&RunStatus::Running) {
+        let status = self.run_status_alone(owner, root, id);
+        if status.is_some_and(RunStatus::is_going) {
             return false;
         }
         let waits = self.start_before(owner, root, id, ThenDo::Run, cx);
@@ -149,7 +169,7 @@ impl Workspace {
         };
         let last = self.runs.iter().position(|run| run.is(owner, root, id));
         if let Some(last) = last {
-            if self.runs[last].state.status == RunStatus::Running {
+            if self.runs[last].state.status.is_going() {
                 return false;
             }
             self.runs.remove(last);
@@ -165,19 +185,13 @@ impl Workspace {
             return true;
         }
         let mut runs = self.runs.iter_mut();
-        let Some(run) = runs.find(|run| run.is(owner, root, id)) else {
-            return false;
-        };
-        let Some(process) = &run.process else {
-            return false;
-        };
-        run.stopping = true;
-        process.kill();
-        true
+        runs.find(|run| run.is(owner, root, id))
+            .is_some_and(Run::stop)
     }
 
-    /// Starts a configuration again, stopping its run first if it is going. Whether it
-    /// was: not if there is no such configuration.
+    /// Starts a configuration again, stopping its run first if it is going: one of another
+    /// machine is started again when it has ended there. Whether it was, or will be: not if there
+    /// is no such configuration.
     pub fn restart_run(
         &mut self,
         owner: &str,
@@ -185,6 +199,18 @@ impl Workspace {
         id: &str,
         cx: &mut Context<Self>,
     ) -> bool {
+        let mut runs = self.runs.iter_mut();
+        let run = runs.find(|run| run.is(owner, root, id));
+        let takes_time = |run: &Run| {
+            let process = run.process.as_ref();
+            process.is_some_and(Running::takes_time_to_kill)
+        };
+        if let Some(run) = run.filter(|run| takes_time(run)) {
+            run.stop();
+            run.again = true;
+            cx.notify();
+            return true;
+        }
         // Dropped, the program is killed; what it still reports is for no run.
         self.forget_run(owner, root, id);
         let started = self.start_run(owner, root, id, cx);
@@ -224,17 +250,12 @@ impl Workspace {
     }
 
     /// Run: Stop: of what is running, what was started last is stopped. Whether
-    /// something was running.
+    /// something was running. One that is being stopped is, and is not started again: a second
+    /// press never ends the one before it.
     pub fn stop_last_run(&mut self) -> bool {
         let mut runs = self.runs.iter_mut().rev();
-        let Some(run) = runs.find(|run| run.process.is_some()) else {
-            return false;
-        };
-        run.stopping = true;
-        if let Some(process) = &run.process {
-            process.kill();
-        }
-        true
+        runs.find(|run| run.process.is_some())
+            .is_some_and(Run::stop)
     }
 
     fn start(
@@ -319,7 +340,7 @@ impl Workspace {
             channel,
             is_build,
             serial,
-            stopping: false,
+            again: false,
             process: None,
             pending: Vec::new(),
             midline: false,
@@ -371,7 +392,7 @@ impl Workspace {
         let Some(run) = runs.find(|run| run.serial == serial) else {
             return;
         };
-        let mut ended = None;
+        let (mut ended, mut again) = (None, false);
         let written = match event {
             RunEvent::Output(bytes) => {
                 // A character cut in two is shown once it is whole.
@@ -393,7 +414,9 @@ impl Workspace {
                 written.extend(run.reader.end_line());
                 run.process = None;
                 let (status, line) = match code {
-                    _ if run.stopping => (RunStatus::Stopped, "Stopped.".to_string()),
+                    _ if run.state.status == RunStatus::Stopping => {
+                        (RunStatus::Stopped, "Stopped.".to_string())
+                    }
                     Some(code) => (
                         RunStatus::Exited(Some(code)),
                         format!("Exited with code {code}."),
@@ -403,7 +426,7 @@ impl Workspace {
                         "Ended without an exit code.".to_string(),
                     ),
                 };
-                run.state.status = status;
+                (run.state.status, again) = (status, run.again);
                 run.say(&line, cx);
                 cx.notify();
                 ended = Some(run.state.clone());
@@ -414,8 +437,16 @@ impl Workspace {
         self.problems_written(serial, &folder, &root, written, cx);
         // What waited for it goes on.
         if let Some(run) = ended {
-            self.run_before_ended(&run.owner, &run.root, &run.id, &run.status, cx);
+            // One that is started again has not ended for what waits for it.
+            if !(again && self.start_run(&run.owner, &run.root, &run.id, cx)) {
+                self.run_before_ended(&run.owner, &run.root, &run.id, &run.status, cx);
+            }
         }
+    }
+
+    /// The application quits, which drops nothing: what runs is ended now, or it would outlive it.
+    pub(crate) fn end_runs(&mut self) {
+        self.runs.clear();
     }
 
     /// Another folder is opened, or the window closes: what runs is stopped, and what the

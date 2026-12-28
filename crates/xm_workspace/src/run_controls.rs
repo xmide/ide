@@ -197,7 +197,8 @@ impl Workspace {
                 let all = cx.try_global::<RunConfigurations>();
                 let said = all.and_then(|all| all.of(owner, root)).unwrap_or_default();
                 (
-                    self.run_status(owner, root, id) == Some(&RunStatus::Running),
+                    self.run_status(owner, root, id)
+                        .is_some_and(RunStatus::is_going),
                     said.iter().any(|it| it.id == *id && it.debug.is_some()),
                 )
             }
@@ -288,6 +289,7 @@ impl Workspace {
             RunChoice::Compound(name) => self.stop_compound(name, cx),
             RunChoice::Configuration { owner, root, id } => {
                 self.stop_run(owner, root, id);
+                cx.notify();
             }
         }
     }

@@ -6,6 +6,7 @@
 //! ([`Program::wait_for_exit`]), and one that does not end is ended by force, with the
 //! processes it started ([`Program::kill`]).
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
+use crate::ending::{Ending, is_over};
 use crate::{has_ended, interrupt_tree, kill_tree, own_group};
 
 /// How long a program has to end after it was told to before it is ended by force
@@ -92,7 +94,21 @@ struct Shared {
     /// What went wrong, for [`Exit::error`]. The first thing that did.
     failure: Mutex<Option<String>>,
     /// What ends it where it really runs, if that is not here.
-    there: Option<EndThere>,
+    there: Option<There>,
+}
+
+struct There {
+    end: EndThere,
+    asked: Mutex<Asked>,
+}
+
+/// What a program somewhere else was asked, which one thread at a time does, in order.
+#[derive(Default)]
+struct Asked {
+    next: VecDeque<End>,
+    is_at_work: bool,
+    /// Once is enough, and nothing comes after it.
+    by_force: bool,
 }
 
 /// How a program is ended.
@@ -106,7 +122,8 @@ pub enum End {
 
 /// Ends a program that runs somewhere else, for which a process stands here, with those it
 /// started. By force, it is done before the process here is ended, and why it could not be
-/// is what went wrong ([`Exit::error`]).
+/// is what went wrong ([`Exit::error`]). It may take its time, but not for ever: it is not called
+/// on the thread that asks for it.
 pub type EndThere = Box<dyn Fn(End) -> Result<(), String> + Send + Sync>;
 
 /// Where programs are started: this machine ([`LocalPrograms`]), or another one that is
@@ -207,7 +224,10 @@ impl Program {
             stderr_read: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             failure: Mutex::default(),
-            there,
+            there: there.map(|end| There {
+                end,
+                asked: Mutex::default(),
+            }),
         });
         Ok((Self { shared }, pipes))
     }
@@ -235,46 +255,120 @@ impl Program {
 
     /// Asks the process and those it started to end, as Ctrl-C does in a terminal, if it is
     /// still running: it can write what it has first, or go on. One that runs somewhere else
-    /// is asked there, which takes a moment.
+    /// is asked there, by another thread.
     pub fn interrupt(&self) {
-        let process = lock(&self.shared.process);
-        if process.exited {
-            return;
-        }
-        match &self.shared.there {
-            // Not under the lock, as when it is ended. That it could not be is not what the
-            // program ends of: it goes on.
-            Some(end) => {
-                drop(process);
-                let _ = end(End::Interrupt);
+        if !self.end_there(End::Interrupt) {
+            let process = lock(&self.shared.process);
+            if !process.exited {
+                interrupt_tree(&process.child);
             }
-            None => interrupt_tree(&process.child),
         }
     }
 
     /// Ends the process and those it started, if it is still running. Its output closes
     /// with it, which is how its end gets noticed.
+    ///
+    /// One of this machine is gone when this returns. One that runs somewhere else is ended
+    /// there by another thread, whatever becomes of this, and [`finish_ending`] waits for that.
+    ///
+    /// [`finish_ending`]: crate::finish_ending
     pub fn kill(&self) {
-        if lock(&self.shared.process).exited {
-            return;
+        if !self.end_there(End::Kill) {
+            self.kill_here();
         }
-        // Not under the lock: it may take a moment, and the program may end meanwhile.
-        if let Some(Err(why)) = self.shared.there.as_ref().map(|end| end(End::Kill)) {
-            self.fail(why);
+    }
+
+    /// [`Self::kill`], and waits also for one that runs somewhere else.
+    fn kill_and_wait(&self) {
+        self.kill();
+        self.wait_there();
+    }
+
+    /// Waits until what the program was asked somewhere else is done.
+    fn wait_there(&self) {
+        if let Some(there) = &self.shared.there {
+            while lock(&there.asked).is_at_work {
+                thread::sleep(EXIT_POLL);
+            }
         }
+    }
+
+    fn kill_here(&self) {
         let mut process = lock(&self.shared.process);
         if !process.exited {
             kill_tree(&mut process.child);
         }
     }
 
+    fn has_exited(&self) -> bool {
+        lock(&self.shared.process).exited
+    }
+
+    /// Has a program that runs somewhere else ended there, after what it was asked before.
+    /// Whether it is one.
+    fn end_there(&self, end: End) -> bool {
+        let Some(there) = &self.shared.there else {
+            return false;
+        };
+        let mut asked = lock(&there.asked);
+        if asked.by_force || self.has_exited() {
+            return true;
+        }
+        asked.by_force = end == End::Kill;
+        asked.next.push_back(end);
+        if std::mem::replace(&mut asked.is_at_work, true) {
+            return true;
+        }
+        drop(asked);
+        let (program, held) = (self.clone(), Ending::Program.hold());
+        let started = thread::Builder::new().spawn(move || {
+            program.ask_there();
+            drop(held);
+        });
+        // Too many threads: here, then.
+        if started.is_err() {
+            self.ask_there();
+        }
+        true
+    }
+
+    /// Does what the program was asked, until there is nothing more.
+    fn ask_there(&self) {
+        let Some(there) = &self.shared.there else {
+            return;
+        };
+        loop {
+            let end = {
+                let mut asked = lock(&there.asked);
+                let Some(end) = asked.next.pop_front() else {
+                    asked.is_at_work = false;
+                    return;
+                };
+                end
+            };
+            // Also if what stands here for it has ended since: what it started there may go on. No
+            // lock is held.
+            let done = (there.end)(end);
+            if end == End::Kill {
+                if let Err(why) = done {
+                    self.fail(why);
+                }
+                self.kill_here();
+            }
+        }
+    }
+
     /// Returns at once, and ends the process by force if it is still there after
-    /// [`STOP_TIMEOUT`].
+    /// [`STOP_TIMEOUT`], or when the IDE has waited long enough to quit.
     pub fn kill_later(&self) {
-        let program = self.clone();
+        let (program, held) = (self.clone(), Ending::Program.hold());
         thread::spawn(move || {
-            thread::sleep(STOP_TIMEOUT);
-            program.kill();
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            while !program.has_exited() && Instant::now() < deadline && !is_over() {
+                thread::sleep(EXIT_POLL);
+            }
+            program.kill_and_wait();
+            drop(held);
         });
     }
 
@@ -318,15 +412,16 @@ impl Program {
             drop(process);
             thread::sleep(EXIT_POLL);
         }
-        self.kill();
+        self.kill_and_wait();
     }
 
     /// Waits for the end of a program that closed its output, which it does by ending: one
     /// that goes on is ended by force in a moment. Returns once [`Program::read_stderr`] has
     /// reported what the program printed last, unless a process it started holds its
-    /// standard error open.
+    /// standard error open; and, for one that is being ended somewhere else, once that is done.
     pub fn wait_for_exit(&self) -> Exit {
         let code = self.wait(SILENT_TIMEOUT);
+        self.wait_there();
         // What it printed last is part of why it ended; it is there in a moment.
         let deadline = Instant::now() + SILENT_TIMEOUT;
         while !self.shared.stderr_read.load(Ordering::Acquire) && Instant::now() < deadline {
@@ -411,6 +506,108 @@ mod tests {
         assert!(!start("xm-no-such-program", "/nowhere"));
         // It is there, and cannot be run.
         assert!(!start("/", "/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_whose_process_here_has_ended_meanwhile_is_ended_there_too() {
+        let (told, asked) = std::sync::mpsc::channel();
+        let there = move |end| {
+            // Until what is here was waited for.
+            thread::sleep(Duration::from_millis(50));
+            told.send(end).unwrap();
+            Err("not there".to_owned())
+        };
+        let (program, pipes) = elsewhere("exit 0", there);
+        program.read_stderr(pipes.stderr, drop);
+        program.interrupt();
+        program.kill();
+        assert_eq!(program.wait_for_exit().error.as_deref(), Some("not there"));
+        let asked: Vec<_> = asked.try_iter().collect();
+        assert_eq!(asked, [End::Interrupt, End::Kill]);
+    }
+
+    /// Whether the process here has ended. On a machine with far too much to do it takes the system
+    /// a moment more to say so.
+    #[cfg(unix)]
+    fn is_gone(program: &Program) -> bool {
+        let asked = Instant::now();
+        while !has_ended(&mut lock(&program.shared.process).child) {
+            if asked.elapsed() > Duration::from_secs(20) {
+                return false;
+            }
+            thread::sleep(EXIT_POLL);
+        }
+        true
+    }
+
+    /// A program that sleeps here for one somewhere else, whose end is `there`.
+    #[cfg(unix)]
+    fn elsewhere(
+        script: &str,
+        there: impl Fn(End) -> Result<(), String> + Send + Sync + 'static,
+    ) -> (Program, Pipes) {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        let started = Program::start_command(command, "it", Some(Box::new(there)));
+        started.expect("it starts")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_somewhere_else_is_ended_there_in_order_and_nobody_waits() {
+        use std::sync::mpsc::{TryRecvError, channel};
+        let (told, asked) = channel();
+        let (go_on, wait) = channel::<()>();
+        let wait = Mutex::new(wait);
+        let there = move |end| {
+            told.send(end).unwrap();
+            let _ = lock(&wait).recv_timeout(Duration::from_secs(60));
+            Err(format!("no {end:?}"))
+        };
+        let (program, _pipes) = elsewhere("exec sleep 100", there);
+        // None of these waits for an answer, or this would take minutes.
+        let started = Instant::now();
+        program.interrupt();
+        assert_eq!(asked.recv().unwrap(), End::Interrupt);
+        program.kill();
+        program.interrupt();
+        program.kill();
+        assert!(started.elapsed() < Duration::from_secs(30));
+        // The first was not answered yet, and so nothing else is asked.
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        assert!(!program.has_exited());
+        go_on.send(()).unwrap();
+        assert_eq!(asked.recv().unwrap(), End::Kill);
+        // Not here before it is there.
+        assert!(!has_ended(&mut lock(&program.shared.process).child));
+        go_on.send(()).unwrap();
+        program.kill_and_wait();
+        assert!(is_gone(&program));
+        let exit = program.wait_for_exit();
+        // That it could not be interrupted is not what it ended of.
+        assert_eq!((exit.code, exit.error), (None, Some("no Kill".into())));
+        program.kill();
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_ends_with_its_output_is_ended_there_before_its_end_is_told() {
+        let there = |_| {
+            thread::sleep(Duration::from_millis(50));
+            Err("not there".to_owned())
+        };
+        let (program, _pipes) = elsewhere("exit 0", there);
+        program.end_all();
+        assert_eq!(program.wait_for_exit().error.as_deref(), Some("not there"));
+
+        // As one of this machine, it is gone when it was ended.
+        let args = ["-c".into(), "sleep 100 & wait".into()];
+        let (program, _pipes) = Program::start("sh", &args, &[], Path::new("/")).unwrap();
+        program.kill();
+        assert!(is_gone(&program));
+        program.wait_for_code();
     }
 
     #[cfg(unix)]

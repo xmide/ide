@@ -290,8 +290,9 @@ impl Workspace {
         let root = on::<StopRun>(
             root,
             running,
-            |it, _, _| {
+            |it, _, cx| {
                 it.stop_last_run();
+                cx.notify();
             },
             cx,
         );

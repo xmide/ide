@@ -25730,7 +25730,7 @@ fn a_workspace_edit_is_planned_and_made_without_waiting_for_slow_files(cx: &mut 
     assert_eq!(holds(&held), 1);
     workspace.update(cx, |workspace, _| workspace.forget_made_edits());
     // Asked for on a thread of its own.
-    crate::finish_giving_up();
+    crate::finish_giving_up(std::time::Duration::from_secs(60));
     assert_eq!((read("b.txt"), holds(&held)), (None, 0));
     std::fs::write(root.join("b.txt"), "new two\n").unwrap();
 
@@ -29194,6 +29194,232 @@ fn a_run_configuration_of_a_folder_of_another_machine_runs_and_stops_there(
         runs(cx)[1] == "serve Stopped"
     });
     assert_eq!(running(), 0);
+}
+
+/// A window with a folder of a container, which is this machine: the command of the tests in
+/// place of docker runs here what is for the container. While `wait` is in the folder that is
+/// returned it does not answer who ends a program, and notes in `stops` that it was asked; with
+/// `gone` there it says that the container is not running.
+fn open_fake_container<'a>(
+    name: &str,
+    files: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (
+    TestFolder,
+    PathBuf,
+    Entity<Workspace>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = TestFolder::new(name, files);
+    let (docker, work) = (folder.0.join("docker"), folder.0.join("work"));
+    let script = r#"#!/bin/sh
+here=${0%/*}
+[ "$1" = inspect ] && { [ -e "$here/gone" ] || echo true; exit; }
+case "$*" in *"kill -s KILL"*)
+  echo asked >> "$here/stops"
+  i=0; while [ -e "$here/wait" ] && [ $i -lt 1400 ]; do sleep 0.01; i=$((i + 1)); done;;
+esac
+shift; if [ "$1" = -i ]; then shift; else exec </dev/null; fi
+shift; exec "$@"
+"#;
+    std::fs::write(&docker, script).unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let docker = xm_container::Docker::new(docker);
+    let connected = crate::remote_open::connect_container(docker, "it".into());
+    let (remote, files, _) = connected.recv_blocking().unwrap().unwrap();
+    let (workspace, cx) = open_new_window(cx);
+    let opening = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.keep_remote(remote, window, cx);
+        workspace.open_remote_folder(files, "box", &work, window, cx)
+    });
+    wait_until(&workspace, "the project", cx, &|cx| {
+        workspace.read_with(cx, |workspace, _| workspace.project().is_some())
+    });
+    drop(opening);
+    (folder, work, workspace, cx)
+}
+
+#[gpui::test]
+fn a_run_of_a_container_is_stopping_until_it_ended_there_and_then_starts_again(
+    cx: &mut TestAppContext,
+) {
+    let (folder, work, workspace, cx) = open_fake_container("stopping", &["work/a"], cx);
+    // It notes if the one before it is still there.
+    let script = "[ -e id ] && kill -0 $(cat id) 2>/dev/null && echo both >> starts; \
+                  echo $$ > id; echo one >> starts; exec sleep 100";
+    let serve = RunConfiguration {
+        id: "serve".into(),
+        label: "Serve".into(),
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: Vec::new(),
+        debug: None,
+    };
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", &work);
+        let other = RunConfiguration {
+            id: "other".into(),
+            args: vec!["-c".into(), "exec sleep 100".into()],
+            ..serve.clone()
+        };
+        assert!(all.set("acme", &work, vec![serve, other]));
+    });
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap_or_default();
+    let starts = || read(&work.join("starts"));
+    let status = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.run_status("acme", &work, "serve").cloned())
+    };
+    let start = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |it, cx| it.start_run("acme", &work, "serve", cx))
+    };
+    let stop = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |it, _| it.stop_run("acme", &work, "serve"))
+    };
+    let (wait, stops) = (folder.0.join("wait"), folder.0.join("stops"));
+    assert!(start(cx));
+    wait_until(&workspace, "the program", cx, &|_| starts() == "one\n");
+
+    // Docker does not answer: the window goes on, and nothing takes its place.
+    std::fs::write(&wait, "").unwrap();
+    assert!(stop(cx));
+    assert_eq!(status(cx), Some(RunStatus::Stopping));
+    wait_until(&workspace, "the question", cx, &|_| {
+        read(&stops) == "asked\n"
+    });
+    assert_eq!(status(cx), Some(RunStatus::Stopping));
+    assert!(stop(cx) && !start(cx));
+    std::fs::remove_file(&wait).unwrap();
+    let is = |wanted: RunStatus| {
+        move |cx: &mut gpui::VisualTestContext| status(cx).as_ref() == Some(&wanted)
+    };
+    wait_until(&workspace, "its end", cx, &is(RunStatus::Stopped));
+    assert_eq!(
+        (starts().as_str(), read(&stops).as_str()),
+        ("one\n", "asked\n")
+    );
+
+    // Started again while it runs, it is when the one before has ended there.
+    assert!(start(cx));
+    wait_until(&workspace, "the program", cx, &|_| starts() == "one\none\n");
+    std::fs::write(&wait, "").unwrap();
+    assert!(workspace.update(cx, |it, cx| it.restart_run("acme", &work, "serve", cx)));
+    wait_until(&workspace, "the question", cx, &|_| {
+        read(&stops) == "asked\nasked\n"
+    });
+    assert_eq!(status(cx), Some(RunStatus::Stopping));
+    assert_eq!(starts(), "one\none\n");
+    std::fs::remove_file(&wait).unwrap();
+    wait_until(&workspace, "the program", cx, &|_| {
+        starts() == "one\none\none\n"
+    });
+    assert_eq!(status(cx), Some(RunStatus::Running));
+    // To be started again is forgotten by a stop, also by that of what was started last, which
+    // leaves what was started before it alone.
+    let other = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.run_status("acme", &work, "other").cloned())
+    };
+    workspace.update(cx, |it, cx| {
+        assert!(it.start_run("acme", &work, "other", cx));
+        assert!(it.restart_run("acme", &work, "serve", cx));
+    });
+    wait_until(&workspace, "the program", cx, &|_| {
+        starts() == "one\none\none\none\n"
+    });
+    std::fs::write(&wait, "").unwrap();
+    workspace.update(cx, |it, cx| {
+        assert!(it.restart_run("acme", &work, "serve", cx));
+        assert!(it.is_anything_running() && it.stop_last_run() && it.stop_last_run());
+    });
+    std::fs::remove_file(&wait).unwrap();
+    wait_until(&workspace, "its end", cx, &is(RunStatus::Stopped));
+    assert_eq!(starts(), "one\none\none\none\n");
+    assert_eq!(other(cx), Some(RunStatus::Running));
+
+    // Quitting drops nothing, and it is ended there all the same.
+    let asked = read(&stops);
+    assert!(start(cx));
+    wait_until(&workspace, "the program", cx, &|_| {
+        starts() == "one\none\none\none\none\n"
+    });
+    TestAppContext::update(cx, |cx| cx.shutdown());
+    let started = std::time::Instant::now();
+    while read(&stops) == asked {
+        assert!(started.elapsed() < PATIENCE, "it is not ended");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn what_waits_for_a_run_of_a_container_still_does_when_that_starts_again(cx: &mut TestAppContext) {
+    let (_folder, work, workspace, cx) = open_fake_container("chain", &["work/.xmide/a"], cx);
+    let build = "echo build >> log; i=0; until [ -e go ] || [ $i -gt 3000 ]; do sleep 0.01; \
+                 i=$((i + 1)); done";
+    let file = format!(
+        "[[run]]\nname = \"Build\"\nprogram = \"sh\"\nargs = [\"-c\", \"{build}\"]\n\
+         [[run]]\nname = \"App\"\nprogram = \"sh\"\nargs = [\"-c\", \"echo app >> log\"]\n\
+         before = [\"Build\"]\n"
+    );
+    std::fs::write(work.join(".xmide/run.toml"), file).unwrap();
+    // As the container names it, which is by its real path.
+    let work = work.canonicalize().unwrap();
+    let log = || std::fs::read_to_string(work.join("log")).unwrap_or_default();
+    let user = crate::USER_RUN_OWNER;
+    workspace.update(cx, |it, cx| it.refresh_run_configurations(cx));
+    wait_until(&workspace, "the file", cx, &|cx| {
+        workspace.update(cx, |it, cx| it.start_run(user, &work, "App", cx))
+    });
+    wait_until(&workspace, "the build", cx, &|_| log() == "build\n");
+    assert!(workspace.update(cx, |it, cx| it.restart_run(user, &work, "Build", cx)));
+    wait_until(&workspace, "the next one", cx, &|_| {
+        log() == "build\nbuild\n"
+    });
+    std::fs::write(work.join("go"), "").unwrap();
+    wait_until(&workspace, "what waits for it", cx, &|_| {
+        log() == "build\nbuild\napp\n"
+    });
+}
+
+#[gpui::test]
+fn the_end_of_a_server_in_a_container_is_told_if_the_container_is_there(cx: &mut TestAppContext) {
+    let files = ["work/app/cards.toml", "work/app/a.card"];
+    let (folder, work, workspace, cx) = open_fake_container("server-ends", &files, cx);
+    cx.update(|_, cx| declare_card_server(&[], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(work.join("app/a.card"), window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let state = |cx: &mut gpui::VisualTestContext| {
+        let servers = workspace.read_with(cx, |it, _| it.language_servers());
+        servers.first().map(|it| (it.state, it.process))
+    };
+    let is_told = |cx: &mut gpui::VisualTestContext| {
+        let told = told(cx);
+        told.iter().any(|it| it.contains("language server"))
+    };
+    for is_gone in [true, false] {
+        wait_until(&workspace, "the server", cx, &|cx| {
+            state(cx).is_some_and(|it| it.0 == LanguageServerState::Ready)
+        });
+        if is_gone {
+            std::fs::write(folder.0.join("gone"), "").unwrap();
+        }
+        let process = state(cx).unwrap().1.unwrap().to_string();
+        let ended = std::process::Command::new("kill")
+            .args(["-KILL", &format!("-{process}")])
+            .status();
+        assert!(ended.unwrap().success());
+        wait_until(&workspace, "its end", cx, &|cx| {
+            state(cx).is_some_and(|it| it.0 == LanguageServerState::Failed)
+        });
+        assert_eq!(is_told(cx), !is_gone);
+        if is_gone {
+            std::fs::remove_file(folder.0.join("gone")).unwrap();
+            workspace.update(cx, |it, cx| it.restart_language_servers(cx));
+        }
+    }
 }
 
 #[gpui::test]
