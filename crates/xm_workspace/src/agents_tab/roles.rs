@@ -80,6 +80,8 @@ impl RolesPart {
         });
         let edited = cx.subscribe(&query, |this: &mut AgentsTab, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
+                // Enter opens the first of what is found.
+                this.roles.go_to_first();
                 this.list_roles(cx);
             }
         });
@@ -98,8 +100,10 @@ impl RolesPart {
         }
     }
 
+    /// The next list begins at its first row: what is chosen now is not looked for in it.
     pub(super) fn go_to_first(&mut self) {
-        self.chosen = 0;
+        self.rows.clear();
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 }
 
@@ -147,6 +151,18 @@ fn heading(folder: &RoleFolder) -> String {
             format!("Of the project {}, in {at}", folder_name(root))
         }
     }
+}
+
+/// What a row is about, if it can be chosen: a role by its file, or a folder for a new one. With the
+/// project, as the folder of the user can be in it too.
+fn key_of<'a>(row: &RoleRow, list: &'a RoleList) -> Option<(Option<&'a Path>, &'a Path)> {
+    let (folder, role) = match row {
+        RoleRow::New(at) => (&list.folders[*at], None),
+        RoleRow::Role { at, .. } => (&list.folders[at.0], Some(at.1)),
+        RoleRow::Folder(_) | RoleRow::Note(_) => return None,
+    };
+    let path = role.map_or(&folder.path, |nth| &folder.roles[nth].path);
+    Some((folder.root.as_deref(), path))
 }
 
 /// The next row after `from`, or before it, of `count`, that can be chosen.
@@ -208,13 +224,15 @@ impl AgentsTab {
         let part = &mut self.roles;
         let held = part.held.as_ref();
         let found = held.and_then(|it| it.1.read(cx).found().cloned());
-        part.list = found.map(|found| {
+        let list = found.map(|found| {
             found.map_err(|why| match why {
                 NoRoles::Elsewhere(why) => why,
                 NoRoles::Gone | NoRoles::HasNone => "The agent has no roles any more.".into(),
             })
         });
-        (part.rows, part.doubts) = (Vec::new(), Vec::new());
+        let list_before = std::mem::replace(&mut part.list, list);
+        let rows_before = std::mem::take(&mut part.rows);
+        part.doubts.clear();
         let Some(Ok(list)) = &part.list else {
             return;
         };
@@ -288,12 +306,22 @@ impl AgentsTab {
             let new = (!is_wrong && !is_searched).then_some(RoleRow::New(at));
             part.rows.extend(rows.into_iter().chain(new));
         }
-        let is_one = |row: &RoleRow| matches!(row, RoleRow::New(_) | RoleRow::Role { .. });
-        let after = part.rows.iter().skip(part.chosen).position(is_one);
-        part.chosen = match after {
-            Some(after) => part.chosen + after,
-            None => part.rows.iter().rposition(is_one).unwrap_or(0),
-        };
+        // The same also when others came or went over it, or else the nearest that is still there: the
+        // next, or the one before.
+        let keys: Vec<_> = part.rows.iter().map(|row| key_of(row, list)).collect();
+        let stayed = list_before.as_ref().and_then(|before| {
+            let before = before.as_ref().ok()?;
+            let (over, rest) = rows_before.split_at(part.chosen.min(rows_before.len()));
+            let its = rest.iter().chain(over.iter().rev());
+            let mut its = its.filter_map(|row| key_of(row, before));
+            its.find_map(|key| keys.iter().position(|it| *it == Some(key)))
+        });
+        // Enter opens it, so it does not leave the view when others come or go over it.
+        if let Some(at) = stayed.filter(|at| *at != part.chosen) {
+            part.scroll.scroll_to_item(at, ScrollStrategy::Top);
+        }
+        let first = || keys.iter().position(Option::is_some);
+        part.chosen = stayed.or_else(first).unwrap_or(0);
     }
 
     fn step_role(&mut self, forward: bool, cx: &mut Context<Self>) {

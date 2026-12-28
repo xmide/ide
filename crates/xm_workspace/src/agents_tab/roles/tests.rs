@@ -244,3 +244,113 @@ fn the_roles_are_looked_for_only_while_the_tab_is_in_view(cx: &mut TestAppContex
     next_look(room.cx);
     assert_eq!(listed(&mut room), 3);
 }
+
+/// The one that Enter opens is the same when others come and go, and the nearest when it goes itself.
+#[gpui::test]
+fn the_chosen_role_stays_when_others_come_and_go(cx: &mut TestAppContext) {
+    let role = |name: &str| format!("---\nname: {name}\n---\n");
+    let mut room = Room::new("role-chosen", declared(), &[], cx);
+    for name in ["b", "c", "d", "f"] {
+        room.put(&format!("{SITE}/{name}.md"), &role(name));
+    }
+    let tab = room.search();
+    let lit = |room: &mut Room| {
+        tab.read_with(room.cx, |it, _| match &it.roles.rows[it.roles.chosen] {
+            RoleRow::Role { name, .. } => name.clone(),
+            other => format!("{other:?}"),
+        })
+    };
+    // The first is a new one of the user.
+    assert_eq!(lit(&mut room), "New(0)");
+    room.cx.simulate_keystrokes("down down down");
+    assert_eq!(lit(&mut room), "d");
+
+    room.put(&format!("{MINE}/mine.md"), &role("mine"));
+    room.put(&format!("{SITE}/a.md"), &role("a"));
+    next_look(room.cx);
+    assert_eq!(lit(&mut room), "d");
+    let remove = |room: &Room, name: &str| {
+        fs::remove_file(room.folder.0.join(format!("{SITE}/{name}.md"))).unwrap();
+    };
+    remove(&room, "a");
+    remove(&room, "b");
+    next_look(room.cx);
+    assert_eq!(lit(&mut room), "d");
+
+    // The next one, also when others come in the same moment.
+    remove(&room, "d");
+    room.put(&format!("{SITE}/a.md"), &role("a"));
+    room.put(&format!("{SITE}/e.md"), &role("e"));
+    next_look(room.cx);
+    assert_eq!(lit(&mut room), "f");
+    // A new one is kept too, and it is the one before if there is none after.
+    room.cx.simulate_keystrokes("down");
+    room.put(&format!("{MINE}/more.md"), &role("more"));
+    next_look(room.cx);
+    assert_eq!(lit(&mut room), "New(1)");
+    fs::remove_dir_all(room.folder.0.join(SITE)).unwrap();
+    fs::write(room.folder.0.join(SITE), "no folder").unwrap();
+    next_look(room.cx);
+    assert_eq!(lit(&mut room), "New(0)");
+
+    // What is searched begins at the first that is found, wherever the choice was.
+    room.cx.simulate_input("m");
+    assert_eq!(lit(&mut room), "mine");
+    room.cx.simulate_keystrokes("down");
+    assert_eq!(lit(&mut room), "more");
+    room.cx.simulate_keystrokes("backspace");
+    assert_eq!(lit(&mut room), "mine");
+}
+
+/// With the folder of the user as the project a role is there twice, and each is another row.
+#[gpui::test]
+fn a_role_that_is_listed_twice_is_chosen_where_it_was(cx: &mut TestAppContext) {
+    let mut room = Room::new("role-twice", declared(), &[], cx);
+    room.put(&format!("{MINE}/one.md"), "---\nname: one\n---\n");
+    let home = room.folder.0.join("home");
+    room.workspace.update_in(room.cx, |it, window, cx| {
+        it.open_folder(home, window, cx).unwrap();
+    });
+    let tab = room.search();
+    room.cx.simulate_keystrokes("down down");
+    let chosen = |room: &mut Room| tab.read_with(room.cx, |it, _| it.roles.chosen);
+    let at = chosen(&mut room);
+    let is_second = tab.read_with(room.cx, |it, _| {
+        matches!(it.roles.rows[at], RoleRow::Role { at: (1, 0), .. })
+    });
+    assert!(is_second);
+    room.put(&format!("{MINE}/two.md"), "---\nname: two\n---\n");
+    next_look(room.cx);
+    // One more in the folder over it.
+    assert_eq!(chosen(&mut room), at + 1);
+}
+
+/// Enter does not open one that is not seen.
+#[gpui::test]
+fn the_chosen_role_stays_in_view(cx: &mut TestAppContext) {
+    let mut room = Room::new("role-in-view", declared(), &[], cx);
+    let put = |room: &mut Room, name: &str| {
+        let text = format!("---\nname: {name}\n---\n");
+        room.put(&format!("{MINE}/{name}.md"), &text);
+    };
+    (10..40).for_each(|at| put(&mut room, &format!("r{at}")));
+    let tab = room.search();
+    // The last one that is seen.
+    (2..MOST_SEEN).for_each(|_| room.cx.simulate_keystrokes("down"));
+    let place = |room: &mut Room| {
+        tab.read_with(room.cx, |it, _| {
+            let list = it.roles.scroll.0.borrow().base_handle.clone();
+            let top = px(ROW_HEIGHT * it.roles.chosen as f32) + list.offset().y;
+            (it.roles.chosen, top, list.bounds().size.height)
+        })
+    };
+    let (at, top, height) = place(&mut room);
+    assert_eq!((at, top + px(ROW_HEIGHT)), (MOST_SEEN - 1, height));
+    put(&mut room, "a");
+    next_look(room.cx);
+    let (at, top, _) = place(&mut room);
+    assert!(at == MOST_SEEN && top >= px(0.0) && top + px(ROW_HEIGHT) <= height);
+    // What is searched is seen from its start.
+    room.cx.simulate_input("r");
+    assert_eq!(place(&mut room).1, px(ROW_HEIGHT));
+}

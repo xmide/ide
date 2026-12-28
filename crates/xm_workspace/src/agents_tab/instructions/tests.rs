@@ -408,3 +408,27 @@ fn they_follow_the_project_and_the_plugin(cx: &mut TestAppContext) {
     next_look(room.cx);
     assert!(!room.is_section_drawn_now());
 }
+
+/// With the folder of the user as the project a file can be there twice, and each is another row.
+#[gpui::test]
+fn a_file_that_is_listed_twice_is_chosen_where_it_was(cx: &mut TestAppContext) {
+    let files = [("home/.one/ONE.md", "mine")];
+    let mut room = Room::new("instructions-twice", with_files(), &files, cx);
+    let home = room.folder.0.join("home");
+    room.workspace.update_in(room.cx, |it, window, cx| {
+        it.open_folder(home, window, cx).unwrap();
+    });
+    let tab = room.go_to_instructions();
+    let chosen = |room: &mut Room| {
+        tab.read_with(room.cx, |it, _| {
+            let part = &it.instructions;
+            (part.chosen, part.rows.len())
+        })
+    };
+    room.cx.simulate_keystrokes("down");
+    assert_eq!(chosen(&mut room), (3, 4));
+    room.put("home/ONE.md", "x");
+    next_look(room.cx);
+    // One more over it.
+    assert_eq!(chosen(&mut room), (4, 5));
+}

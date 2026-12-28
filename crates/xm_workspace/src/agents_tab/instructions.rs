@@ -137,6 +137,9 @@ impl AgentsTab {
         cx.notify();
         let part = &mut self.instructions;
         let chosen = part.file(part.chosen).map(Path::to_path_buf);
+        // One of the user is there twice if the project has the folder of the user.
+        let over = (0..part.chosen).filter(|at| part.file(*at) == chosen.as_deref());
+        let nth = over.count();
         part.rows = Vec::new();
         let found = part.held.as_ref().and_then(|it| it.1.read(cx).found());
         let Some(Ok(list)) = found else { return };
@@ -156,7 +159,8 @@ impl AgentsTab {
         }
         // The same file also when others came before it, or else the first one.
         let all = || (0..part.rows.len()).filter(|at| part.file(*at).is_some());
-        let same = all().find(|at| part.file(*at) == chosen.as_deref());
+        let same = all().filter(|at| part.file(*at) == chosen.as_deref());
+        let same = same.take(nth + 1).last();
         part.chosen = same.or_else(|| all().next()).unwrap_or(0);
     }
 
