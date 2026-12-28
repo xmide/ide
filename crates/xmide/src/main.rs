@@ -439,8 +439,9 @@ fn set_menus(cx: &mut App) {
 }
 
 fn main() {
-    // Started by ssh or git to ask something for it: not the IDE this time.
-    if let Some(code) = xm_process::ask::answer() {
+    // Started by an agent for the tools of xmide, or by ssh or git to ask something for it: not the
+    // IDE this time.
+    if let Some(code) = xm_process::carry::run().or_else(xm_process::ask::answer) {
         std::process::exit(code);
     }
     // Folders are watched for changes, and from the Dock there may be too few files for it.

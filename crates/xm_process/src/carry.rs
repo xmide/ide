@@ -3,7 +3,7 @@
 //!
 //! That program is xmide itself, with [`WORD`] as its argument. Started so it is never the IDE: it
 //! carries what comes on its input to the xmide of the agent, and what comes back to its output
-//! (`run`). It does not know what the lines say, and writes nothing else to its output; if it
+//! ([`run`]). It does not know what the lines say, and writes nothing else to its output; if it
 //! fails it says why on the one for errors. The other end is the [`Door`], in the xmide with the
 //! windows, which lets an agent in with a [`Pass`].
 //!
@@ -28,8 +28,10 @@
 //! `caller` needs.
 
 mod door;
+mod program;
 
 pub use door::{Caller, Door, Hears, Pass};
+pub use program::run;
 
 /// The argument with which xmide is started to carry lines.
 pub const WORD: &str = "--carry-tools";
