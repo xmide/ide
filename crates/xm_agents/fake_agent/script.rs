@@ -26,6 +26,9 @@
 //! - `stop <reason>`: answers the prompt with this reason and does nothing more.
 //! - `fail <message>`: answers the prompt with an error, in which `\n` is a line break, and does
 //!   nothing more. One that was being opened again is not open then.
+//! - `exceed <json>`: answers the prompt with the error that the quota is used up, with this as its
+//!   data and its `message`, if it has one, and does nothing more.
+//! - `quota <json>`: sends this `quota/status_update`.
 //! - `settle`: does what it was asked with `session/set_config_option` or `session/set_mode` and
 //!   held, with `--set=hold`.
 //! - `print <n>`: prints a line of so many letters on its standard error.
@@ -376,6 +379,19 @@ impl Sessions {
                     }
                     session.lines.clear();
                 }
+                "exceed" => {
+                    if let Some(prompt) = session.prompt.take() {
+                        let data: Value = serde_json::from_str(rest).expect("the data");
+                        let message = data["message"].as_str().unwrap_or("No quota left");
+                        let error = json!({"code": -32003, "message": message, "data": data});
+                        send(&json!({"jsonrpc": "2.0", "id": prompt, "error": error}));
+                    }
+                    session.lines.clear();
+                }
+                "quota" => notify(
+                    "quota/status_update",
+                    serde_json::from_str(rest).expect("a quota"),
+                ),
                 "print" => eprintln!("{}", "x".repeat(rest.parse().expect("a number"))),
                 "write" | "delete" | "rename" => session.change_file(word, rest),
                 "exit" => process::exit(3),

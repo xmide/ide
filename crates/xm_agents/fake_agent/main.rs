@@ -25,6 +25,8 @@
 //!   a `team`, and is refused if that is not `red`. `wait`: it does
 //!   nothing, until it is cancelled. `deaf`: nor then, until `_go_on`.
 //! - `--auth-status`: with `--account`, knows `auth/status` too.
+//! - `--quota=<json>`: knows `quota/status`, and answers it with this. `refuse`: with an error.
+//!   `never`: not at all.
 //! - `--expired`: sessions are refused also when `auth/status` says that the user is signed in.
 //! - `--keep-in`: refuses `logout`.
 //! - `--no-logout`: does not know it.
@@ -285,6 +287,11 @@ impl Agent {
                 let accounts = json!([{"label": "Pro", "email": "a@b.c"}]);
                 respond(id, json!({"state": state, "accounts": accounts}));
             }
+            Some("quota/status") => match self.value("--quota=") {
+                Some("never") => {}
+                Some("refuse") | None => refuse(id, -32603, "it is not known"),
+                Some(said) => respond(id, serde_json::from_str(said).expect("a quota")),
+            },
             Some("_go_on") => {
                 self.go_on(true);
                 respond(id, Value::Null);
@@ -418,7 +425,7 @@ impl Agent {
             auth["status"] = json!({});
         }
         let version = self.value("--version=").unwrap_or("1");
-        let answer = json!({
+        let mut answer = json!({
             "protocolVersion": version.parse::<u64>().expect("a number"),
             "agentCapabilities": {"loadSession": loads, "mcpCapabilities": mcp,
                 "promptCapabilities": {"image": self.told("--pictures")},
@@ -429,6 +436,9 @@ impl Agent {
                 {"id": "shell", "type": "terminal", "name": "In a terminal", "args": ["login"]},
             ],
         });
+        if self.value("--quota=").is_some() {
+            answer["agentCapabilities"]["quota"] = json!({});
+        }
         respond(id, answer);
         if self.told("--crash") {
             eprintln!("the fake agent crashes");

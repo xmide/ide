@@ -328,27 +328,29 @@ impl AgentsPanel {
         })
     }
 
-    /// Writes the prompt again that was refused before the user signed in, before what is
-    /// written by now. Not if that starts with it: it was written there before, and the user goes
-    /// on with it.
+    /// Writes a prompt again that was refused, before what is written by now, once what is sent is
+    /// out of the box. Not the text if what is there starts with it: it was written there before,
+    /// and the user goes on with it.
     pub(super) fn write_unsent(&mut self, cx: &mut Context<Self>) {
+        if self.waiting.is_sending {
+            return;
+        }
         let unsent = self.chat.update(cx, |it, _| it.take_unsent());
         let Some((mut text, pictures)) = unsent else {
             return;
         };
+        self.attached.put_back(pictures.into_iter().map(Into::into));
         let prompt = self.prompt.read(cx);
         let written = prompt.buffer().text();
-        if !text.is_empty() && written.starts_with(&text) {
-            return;
-        }
-        self.attached.put_back(pictures.into_iter().map(Into::into));
-        if text.is_empty() {
+        if written.starts_with(&text) {
             return;
         }
         if !written.is_empty() {
-            text = format!("{text}\n\n{written}");
+            text.push_str("\n\n");
+            // Enter may be on its way, for what is there alone.
+            self.waiting.came_back = Some(cx.background_executor().now());
         }
         let document = prompt.document().clone();
-        document.update(cx, |document, cx| document.reload(&text, cx));
+        document.update(cx, |it, cx| it.replace(&[(0..0, &text)], cx));
     }
 }

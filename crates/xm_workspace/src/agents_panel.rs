@@ -179,7 +179,11 @@ impl AgentsPanel {
             _changed: [
                 cx.observe(&chat, |this: &mut Self, _, cx| {
                     this.follow_waiting(cx);
-                    this.write_unsent(cx);
+                    // Before what that puts in the box, which the box has only later.
+                    let this = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, Self::write_unsent);
+                    });
                     cx.notify();
                 }),
                 cx.observe(&agents, |_, _, cx| cx.notify()),
@@ -236,6 +240,8 @@ impl AgentsPanel {
                     }
                 });
             });
+            // The agent may have refused it already: into the box that is empty now.
+            let _ = this.update(cx, Self::write_unsent);
         })
         .detach();
     }

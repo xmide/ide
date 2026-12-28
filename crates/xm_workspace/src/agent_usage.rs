@@ -6,23 +6,30 @@
 //! - There are a few letters, as `62%`, or the cost if that is all there is. The rest is in a
 //!   sentence, by the pointer, and in a line of the panel after a click or the command, until the
 //!   next.
+//! - How much of what the account allows is used is with it (`agent_quota.rs`).
 //! - A share is said only of numbers that have one: with more tokens than there is room for, or no
 //!   room, there is none, and the numbers are said as they are.
 //! - It says `full` once it nearly is, in words and not only by its colour: many agents sum up or
 //!   leave out what was said first when no more fits.
 
-use gpui::{App, ClickEvent, Context, Div, MouseButton, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    App, ClickEvent, Context, Div, FontWeight, MouseButton, Pixels, Stateful, Window, div,
+    prelude::*, px,
+};
 use xm_agents::{Cost, Usage};
 use xm_theme::ThemeColors;
 
 use crate::Workspace;
 use crate::agent_chat::Chat;
 use crate::agent_question::LOW;
+use crate::agent_quota::now;
 use crate::agents_panel::AgentsPanel;
 use crate::icon_button::Tooltip;
 
 /// From how many hundredths on the context is nearly full.
 const NEARLY_FULL: u64 = 90;
+/// How high all of it can be, before it is scrolled.
+const MOST_HIGH: Pixels = px(160.0);
 
 /// What is said of the use.
 #[derive(Debug, PartialEq)]
@@ -127,14 +134,25 @@ impl AgentsPanel {
         window: &Window,
         cx: &Context<Self>,
     ) -> (Option<Stateful<Div>>, Option<Stateful<Div>>) {
-        let Some(said) = self.usage_said(cx) else {
-            return (None, None);
+        let said = match self.usage_said(cx) {
+            Some(said) => said,
+            // There is something to open.
+            None if self.has_quota(cx) => Said {
+                at_a_glance: "Quota".into(),
+                whole: String::new(),
+                is_nearly_full: false,
+            },
+            None => return (None, None),
         };
         let color = match said.is_nearly_full {
             true => colors.notification_warning,
             false => colors.text_muted,
         };
-        let (hovered, title) = (colors.border, said.whole.clone());
+        let title = match self.has_quota(cx) {
+            true => format!("{} Click for the quota of your account.", said.whole),
+            false => said.whole.clone(),
+        };
+        let (hovered, title) = (colors.border, title.trim().to_owned());
         let sign = div()
             .id("agent-usage")
             .debug_selector(|| "agent-usage".into())
@@ -151,26 +169,54 @@ impl AgentsPanel {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_usage(cx)))
             .child(said.at_a_glance);
         let view = window.viewport_size().height;
-        let line = self.is_usage_open.then(|| {
-            div()
+        let line = div().text_size(px(11.0));
+        let line = match self.is_usage_open {
+            true => line
                 .id("agent-usage-line")
                 // Send is under it.
-                .when(view < LOW, |it| it.max_h(view * 0.1).overflow_y_scroll())
+                .max_h(if view < LOW { view * 0.1 } else { MOST_HIGH })
+                .overflow_y_scroll()
                 .debug_selector(|| "agent-usage-line".into())
-                .text_size(px(11.0))
                 .text_color(color)
                 .child(said.whole)
-        });
-        (Some(sign), line)
+                .children(self.render_quota(colors, cx)),
+            // Not beside what is seen of the context, where it would take the room of the model.
+            false => match self.quota_at_a_glance(&now(), cx) {
+                Some(near) => line
+                    .id("agent-quota-near")
+                    .flex()
+                    .justify_end()
+                    .px_1()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.notification_warning)
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_usage(cx)))
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-quota-near".into())
+                            .child(near),
+                    ),
+                None => return (Some(sign), None),
+            },
+        };
+        (Some(sign), Some(line))
     }
 
     /// Whether all of it takes a part of what a low window has.
     pub(crate) fn is_usage_in_the_way(&self, window: &Window, cx: &App) -> bool {
-        self.is_usage_open && window.viewport_size().height < LOW && self.usage_said(cx).is_some()
+        let is_there = match self.is_usage_open {
+            true => self.usage_said(cx).is_some() || self.has_quota(cx),
+            false => self.quota_at_a_glance(&now(), cx).is_some(),
+        };
+        is_there && window.viewport_size().height < LOW
     }
 
     fn toggle_usage(&mut self, cx: &mut Context<Self>) {
         self.is_usage_open = !self.is_usage_open;
+        if self.is_usage_open {
+            self.chat.update(cx, |it, _| it.ask_quota());
+        }
         cx.notify();
     }
 
@@ -187,8 +233,8 @@ impl Workspace {
     /// Whether the agent of this window said how much it uses.
     pub(crate) fn has_agent_usage(&self, cx: &App) -> bool {
         let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
-        chat.and_then(Chat::usage)
-            .is_some_and(|it| Said::of(it).is_some())
+        let has_usage = |it: &Chat| it.usage().is_some_and(|it| Said::of(it).is_some());
+        chat.is_some_and(|it| has_usage(it) || it.quota().is_some())
     }
 
     /// Shows the Agents panel, with the use of the chat in a line, or without that if it is there.
@@ -197,8 +243,8 @@ impl Workspace {
             match self.is_agent_chat_seen(cx) {
                 true => |it, _, cx| it.toggle_usage(cx),
                 false => |it, _, cx| {
-                    it.is_usage_open = true;
-                    cx.notify();
+                    it.is_usage_open = false;
+                    it.toggle_usage(cx);
                 },
             },
             window,

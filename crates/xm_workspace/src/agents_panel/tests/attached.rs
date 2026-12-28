@@ -4,7 +4,8 @@
 use base64::{Engine, prelude::BASE64_STANDARD};
 use gpui::{ClipboardEntry, ClipboardItem, FileDropEvent, Image};
 use image::ImageFormat;
-use xm_agents::{Content, EntryKind, Picture};
+use serde_json::json;
+use xm_agents::{Asked, Content, EntryKind, Picture};
 use xm_editor::Paste;
 
 use super::*;
@@ -403,6 +404,74 @@ fn one_comes_back_with_a_prompt_that_was_refused(cx: &mut TestAppContext) {
         (room.widths()[0].clone(), room.written()),
         (vec![40, 30], "say hello".into())
     );
+    // Also with a text that is there already.
+    room.panel.update(room.cx, |it, _| it.attached.made.clear());
+    unsent(&mut room, "say");
+    assert_eq!(
+        (room.widths()[0].clone(), room.written()),
+        (vec![40], "say hello".into())
+    );
+    // An Enter for what is there does not send both.
+    unsent(&mut room, "First");
+    room.key("enter");
+    assert_eq!(room.written(), "First\n\nsay hello");
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn all_is_in_the_box_again_when_the_quota_is_used_up(cx: &mut TestAppContext) {
+    let mut room = open_chat("attached-quota", &[TAKES], cx);
+    // The agent can refuse it before it is out of the box here.
+    room.paste_png(40);
+    room.cx.simulate_input("exceed null");
+    room.key("enter");
+    let refused = |room: &mut Room| {
+        room.until_chat("the refusal", |it| {
+            matches!(it.session().unwrap().last_answer(), Some(Err(_)))
+        });
+        room.cx.run_until_parked();
+    };
+    refused(&mut room);
+    assert_eq!(room.written(), "exceed null");
+    assert_eq!(room.widths(), [vec![40], vec![]]);
+    room.key("cmd-a");
+    room.key("backspace");
+
+    // What it is refused for is said once a subagent has its answer, which the agent says too.
+    let update = json!({"sessionUpdate": "subagent_update", "sessionId": "s", "title": "A"});
+    room.say(&format!("in fake-1 {update}"));
+    let ask = json!({"sessionId": "s", "toolCallId": "t", "title": "Run it"});
+    let says = r#"{"outcome":{"outcome":"selected","optionId":"allow-once"}}"#;
+    let prompt = format!("ask {ask}\nexceed {}", json!({"message": says}));
+    room.panel.update(room.cx, |it, cx| {
+        let document = it.prompt.read(cx).document().clone();
+        document.update(cx, |it, cx| it.reload(&prompt, cx));
+    });
+    room.let_pass(HALF_SECOND);
+    room.key("enter");
+    room.until_chat("what is asked", |it| it.waiting() == 1);
+    room.paste_png(30);
+    room.cx.simulate_input("This waits");
+    room.key("enter");
+    assert_eq!(room.widths(), [vec![], vec![30]]);
+    room.paste_png(20);
+    room.cx.simulate_input("A dra");
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    chat.update(room.cx, |it, cx| {
+        let Some(Asked::Permission(asked)) = it.chat().unwrap().asked_first() else {
+            panic!("It asks nothing");
+        };
+        let id = asked.id;
+        it.answer(id, 0, cx);
+    });
+    refused(&mut room);
+    // The keyboard stays where it was, and Enter was for the draft.
+    room.cx.simulate_input("ft");
+    room.key("enter");
+    let all = format!("{prompt}\n\nThis waits\n\nA draft");
+    assert_eq!(room.written(), all);
+    assert_eq!(room.widths(), [vec![40, 30, 20], vec![]]);
+    assert_eq!(room.all_sent().len(), 3);
     remove_machine(&room.folder.0);
 }
 

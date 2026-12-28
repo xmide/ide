@@ -9,9 +9,9 @@
 
 use gpui::{AsyncApp, Context, Window};
 use xm_agents::{
-    AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, Content, EntryKind, Picture,
+    AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, Content, Entry, EntryKind, Failure,
+    Message, MessageKind, Picture, QUOTA_EXCEEDED, ResponseError, SignedIn,
 };
-use xm_agents::{Failure, MessageKind, ResponseError, SignedIn};
 use xm_ssh::QuestionKind;
 
 use super::{AgentChat, Chat, ChatState};
@@ -75,29 +75,39 @@ impl Chat {
         matches!(failure, Some(Failure::Refused(it)) if is_for_it(it))
     }
 
-    /// The prompt that the agent refused last because of that.
-    fn refused_prompt(&self) -> Option<(String, Vec<Picture>)> {
+    /// The prompt that the agent refused last with this code, and did nothing of: some say in the
+    /// chat too why they refuse it.
+    pub(super) fn refused_prompt(&self, code: i64) -> Option<(String, Vec<Picture>)> {
         let session = self.session()?;
-        session
-            .last_answer()?
-            .as_ref()
-            .err()
-            .filter(|it| is_for_it(it))?;
-        match session.conversation().entries().last()?.kind() {
-            // The files that went with it are named in the text.
-            EntryKind::Message(it) if it.kind == MessageKind::User => {
-                let (mut text, mut pictures) = (String::new(), Vec::new());
-                for it in &it.content {
-                    match it {
-                        Content::Text(it) => text.push_str(it),
-                        Content::Picture(it) => pictures.push(it.clone()),
-                        Content::Link { .. } | Content::Unsupported(_) => {}
-                    }
-                }
-                Some((text, pictures))
-            }
-            _ => None,
+        let error = session.last_answer()?.as_ref().err();
+        let error = error.filter(|it| it.code == code)?;
+        let says_why = |it: &Message| {
+            let text =
+                |it: &Content| matches!(it, Content::Text(it) if error.message.contains(it.trim()));
+            it.kind == MessageKind::Agent && it.content.iter().all(text)
+        };
+        let entries = session.conversation().entries().iter().rev();
+        let mut kinds = entries.map(Entry::kind).skip_while(|it| match it {
+            EntryKind::Notice(_) | EntryKind::Compaction(_) => true,
+            EntryKind::Message(it) => says_why(it),
+            _ => false,
+        });
+        let EntryKind::Message(it) = kinds.next()? else {
+            return None;
+        };
+        if it.kind != MessageKind::User {
+            return None;
         }
+        let (mut text, mut pictures) = (String::new(), Vec::new());
+        for it in &it.content {
+            match it {
+                Content::Text(it) => text.push_str(it),
+                Content::Picture(it) => pictures.push(it.clone()),
+                // The files that went with it are named in the text.
+                Content::Link { .. } | Content::Unsupported(_) => {}
+            }
+        }
+        Some((text, pictures))
     }
 
     /// Whether nothing is lost if the agent is started again: nothing was said, but for a prompt
@@ -105,7 +115,8 @@ impl Chat {
     fn is_fresh(&self) -> bool {
         let entries = self.session().map(|it| it.conversation().entries().len());
         let is_at_work = matches!(self.state(), ChatState::Working | ChatState::Stopping);
-        !is_at_work && entries.unwrap_or(0) <= usize::from(self.refused_prompt().is_some())
+        !is_at_work
+            && entries.unwrap_or(0) <= usize::from(self.refused_prompt(AUTH_REQUIRED).is_some())
     }
 }
 
@@ -228,7 +239,7 @@ impl AgentChat {
         if is_done == Some(true) {
             // Whichever way it is started again, as the conversation goes with the chat.
             let is_fresh = chat.is_fresh();
-            self.unsent = chat.refused_prompt();
+            self.unsent = chat.refused_prompt(AUTH_REQUIRED);
             if is_fresh {
                 self.start_again(cx);
             }
@@ -306,6 +317,24 @@ impl AgentChat {
         }
     }
 
+    /// Asks the agent of the chat how much of what the account allows is used.
+    pub fn ask_quota(&mut self) {
+        if let Some(running) = self.chat.as_mut().and_then(|it| it.running.as_mut()) {
+            running.sessions.ask_quota();
+        }
+    }
+
+    /// The prompt that was just refused because nothing is left is written again: when it is sent
+    /// is of the user.
+    pub(super) fn write_what_the_quota_refused(&mut self) {
+        if let Some(chat) = &mut self.chat
+            && let Some(running) = &mut chat.running
+            && running.sessions.take_quota_refused()
+        {
+            self.unsent = chat.refused_prompt(QUOTA_EXCEEDED);
+        }
+    }
+
     /// Keeps what the agent of the chat said of the account, for the Agents screen.
     pub(super) fn keep_signed_in(&self, said: SignedIn, cx: &mut Context<Self>) {
         if let Some(chat) = &self.chat
@@ -325,7 +354,7 @@ impl AgentChat {
         };
         chat.sign_ins += 1;
         chat.login = Login::None;
-        self.unsent = chat.refused_prompt();
+        self.unsent = chat.refused_prompt(AUTH_REQUIRED);
         let is_listing = chat.is_listing() && chat.past_problem().is_some();
         if is_listing {
             self.list_more(cx);

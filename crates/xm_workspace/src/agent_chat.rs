@@ -30,8 +30,8 @@ use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
     AUTH_REQUIRED, Agent, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Content,
     Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
-    OptionId, Options, Permission, PermissionId, Picture, Session, SessionKey, SessionState,
-    Sessions, StopReason, ToolCall, ToolContent, Usage,
+    OptionId, Options, Permission, PermissionId, Picture, QUOTA_EXCEEDED, Quota, Session,
+    SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent, Usage,
 };
 use xm_markdown::harmless;
 
@@ -266,6 +266,12 @@ impl Chat {
         self.going().map(Session::usage)
     }
 
+    /// How much of what the account allows is used, as the agent of this chat said it.
+    pub fn quota(&self) -> Option<&Quota> {
+        self.going()?;
+        self.running.as_ref()?.sessions.quota()
+    }
+
     /// The session, if what the agent asks in it can be answered.
     fn asking(&self) -> Option<&Session> {
         let is_working = self.state() == ChatState::Working;
@@ -358,6 +364,17 @@ impl Chat {
             return Some(self.stopped().into());
         }
         let ended = match last? {
+            Err(error) if error.code == QUOTA_EXCEEDED => {
+                let running = self.running.as_ref()?;
+                let at = running.key.and_then(|it| running.sessions.goes_on(it));
+                let is_written = self.refused_prompt(QUOTA_EXCEEDED).is_some();
+                let when = crate::agent_quota::refused(at, is_written, &crate::agent_quota::now());
+                let text = format!(
+                    "{} refused the prompt: the quota of your account is used up. {when}",
+                    self.name
+                );
+                return Some(Problem::said(text, &error.to_string()));
+            }
             Err(error) => {
                 let text = format!("{} did not answer the prompt.", self.name);
                 return Some(Problem::said(text, &error.to_string()));
@@ -721,6 +738,7 @@ impl AgentChat {
                 if done == Some(AuthWork::SigningIn) {
                     self.signed_in(cx);
                 }
+                self.write_what_the_quota_refused();
                 if is_ready || done.is_some() {
                     // The panel and the Agents screen say it. After signing out too: a key in a
                     // variable of the agent is another way to be signed in.

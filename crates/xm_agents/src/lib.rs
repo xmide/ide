@@ -16,6 +16,7 @@
 //! - `options`: what can be chosen in one, as its model and its mode.
 //! - `commands`: what it does for a prompt that starts with `/`.
 //! - `usage`: how full its context is, and what it cost.
+//! - `quota`: how much of what the account allows is used.
 //! - `elicitation`: what an agent asks the user beside that: to open a page, or to fill in a form.
 //! - `form`: the fields of a form, and whether what is written in them is right.
 //! - `conversation`: what was said and done in one, in order.
@@ -50,6 +51,7 @@ mod options;
 mod past;
 mod platform;
 mod printed;
+mod quota;
 mod role;
 mod served;
 mod session;
@@ -76,6 +78,7 @@ pub use installed::{
 pub use options::{OptionId, OptionNews, OptionRefusal, OptionValue, Options, SessionOption};
 pub use past::{PastAbilities, PastSession, PastSessions, PastWork};
 pub use printed::{Ended, Printed, PrintedUpdate};
+pub use quota::{Limit, LimitStatus, QUOTA_EXCEEDED, Quota};
 pub use role::{
     EmptyTools, FolderState, Role, RoleDoubt, RoleError, RoleField, RoleFile, RoleFolder,
     RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules, RoleStart, RoleUse,

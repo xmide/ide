@@ -35,12 +35,14 @@
 //! An agent can keep its sessions, to be opened again another day ([`Sessions::past`]).
 //!
 //! The account of the user is of the agent and not of a session ([`Sessions::auth`]), and so is
-//! what the agent asks while it signs them in ([`Sessions::asked_outside`]).
+//! what the agent asks while it signs them in ([`Sessions::asked_outside`]), and how much of what
+//! it allows is used ([`Sessions::quota`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use xm_process::rpc::{RequestError, RequestId, ResponseError};
 use xm_process::{Exit, LocalPrograms, Programs, StartError};
@@ -57,6 +59,7 @@ use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
 use crate::options::OptionId;
 use crate::past::{Page, PastSessions};
+use crate::quota::{self, Quota, Refusal};
 use crate::served::Served;
 use crate::session::{
     Failure, Loading, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
@@ -111,8 +114,14 @@ enum Kind {
     /// The answer to `authenticate` or `logout`, with the number of the attempt.
     AuthDone(u64, Result<Value, RequestError>),
     /// The answer to `auth/status`, or its update. Who the user is was in it, and is left out here
-    /// already: this can be printed.
-    AuthStatus(SignedIn),
+    /// already: this can be printed. With whether it is an update, as when it is another account.
+    AuthStatus(SignedIn, bool),
+    /// An update of the quota, and the answer to `quota/status`, with the number it was asked with.
+    /// `None` if there was an error.
+    Quota(Quota),
+    QuotaStatus(u64, Option<Quota>),
+    /// A prompt of this session is refused because of it: the answer comes next.
+    QuotaExceeded(SessionKey, Refusal),
 }
 
 /// Names a session here, from before the agent has made it. Never given twice by one
@@ -137,6 +146,8 @@ pub enum Change {
     /// Whether the user is signed in, what is done about it, or what is asked outside the
     /// sessions.
     Auth,
+    /// How much of what the account allows is used.
+    Quota,
     /// The list of the sessions of before, or something of one of them.
     Past,
 }
@@ -169,6 +180,7 @@ pub struct Sessions {
     /// to come before it says nothing more of them.
     leaving: HashMap<String, usize>,
     auth: Auth,
+    quota: quota::Known,
     /// What the agent asks for a request that is of no session, with that request, in order.
     outside: Vec<(Call, Elicitation)>,
     changes: BTreeSet<Change>,
@@ -202,7 +214,10 @@ impl Sessions {
         let agent = Agent::start_through(programs, spec, move |event| {
             events(News(match event {
                 AgentEvent::Notification { method, params } if method == "auth/status_update" => {
-                    Kind::AuthStatus(SignedIn::read(&params))
+                    Kind::AuthStatus(SignedIn::read(&params), true)
+                }
+                AgentEvent::Notification { method, params } if method == "quota/status_update" => {
+                    Kind::Quota(Quota::read(&params))
                 }
                 event => Kind::Agent(event),
             }));
@@ -224,6 +239,7 @@ impl Sessions {
             past: PastSessions::default(),
             leaving: HashMap::new(),
             auth: Auth::default(),
+            quota: quota::Known::default(),
             outside: Vec::new(),
             changes: BTreeSet::new(),
         })
@@ -364,9 +380,13 @@ impl Sessions {
             }
         }
         let send = self.send.clone();
-        self.agent.request("session/prompt", params, move |answer| {
-            send(News(Kind::Answered(key, id, answer)));
-        });
+        self.agent
+            .request("session/prompt", params, move |mut answer| {
+                if let Some(refusal) = quota::take_refusal(&mut answer) {
+                    send(News(Kind::QuotaExceeded(key, refusal)));
+                }
+                send(News(Kind::Answered(key, id, answer)));
+            });
         true
     }
 
@@ -482,7 +502,7 @@ impl Sessions {
     fn forget_changes(&mut self) {
         self.changes.retain(|change| match change {
             Change::Session(of) | Change::Entry(of, _) => self.sessions.contains_key(of),
-            Change::Auth | Change::Past => true,
+            Change::Auth | Change::Quota | Change::Past => true,
         });
     }
 
@@ -688,10 +708,51 @@ impl Sessions {
             self.agent.request("auth/status", json!({}), move |answer| {
                 // An error says nothing of it.
                 if let Ok(status) = answer {
-                    send(News(Kind::AuthStatus(SignedIn::read(&status))));
+                    send(News(Kind::AuthStatus(SignedIn::read(&status), false)));
                 }
             });
         }
+    }
+
+    /// How much of what the account of the user allows is used, as the agent said it last.
+    pub fn quota(&self) -> Option<&Quota> {
+        self.quota.said()
+    }
+
+    /// When a session whose last prompt was refused with [`QUOTA_EXCEEDED`](crate::QUOTA_EXCEEDED)
+    /// can go on, if the agent said it.
+    pub fn goes_on(&self, key: SessionKey) -> Option<Timestamp> {
+        self.quota.goes_on(key)
+    }
+
+    /// Whether a prompt was refused with that since this was last asked.
+    pub fn take_quota_refused(&mut self) -> bool {
+        self.quota.take_refused()
+    }
+
+    /// Asks the agent for the quota, if it says that it knows it and is not asked already. It is
+    /// asked when it starts and when the account is another, and tells changes by itself: this is
+    /// for who looks at it now.
+    pub fn ask_quota(&mut self) {
+        let details = self.agent.details();
+        let can = self.exit.is_none() && details.is_some_and(|it| it.supports(quota::CAPABILITY));
+        if let Some(number) = can.then(|| self.quota.ask()).flatten() {
+            let send = self.send.clone();
+            self.agent
+                .request("quota/status", json!({}), move |answer| {
+                    let said = answer.ok().map(|it| Quota::read(&it));
+                    send(News(Kind::QuotaStatus(number, said)));
+                });
+        }
+    }
+
+    /// The user is signed out or in, or the agent is gone.
+    fn forget_quota(&mut self) {
+        if self.quota().is_some() {
+            self.changes.insert(Change::Quota);
+        }
+        self.quota.forget();
+        self.ask_quota();
     }
 
     /// Does not wait any more for the agent to sign the user in or out, and answers what it asks
@@ -747,6 +808,7 @@ impl Sessions {
             let over: Vec<_> = over.filter(|of| !self.agent.is_waiting(*of)).collect();
             self.put_away_outside(|of, _| over.contains(&of));
         }
+        let was_out = self.auth.said() == SignedIn::No;
         match news.0 {
             Kind::Created(key, answer) => self.created(key, answer),
             Kind::Loaded(key, id, answer) => self.loaded(key, id, answer),
@@ -756,13 +818,31 @@ impl Sessions {
             Kind::Answered(key, id, answer) => self.answered(key, &id, answer),
             Kind::OptionSet(key, number, answer) => self.option_set(key, number, answer),
             Kind::AuthDone(number, answer) => {
+                let is_done = answer.is_ok();
                 self.auth.finish(number, answer);
                 self.changes.insert(Change::Auth);
+                if is_done {
+                    self.forget_quota();
+                }
             }
-            Kind::AuthStatus(said) => {
+            Kind::AuthStatus(said, is_update) => {
                 self.auth.hear(said);
                 self.changes.insert(Change::Auth);
+                if is_update {
+                    self.forget_quota();
+                }
             }
+            Kind::Quota(said) => {
+                if self.quota.hear(said) {
+                    self.changes.insert(Change::Quota);
+                }
+            }
+            Kind::QuotaStatus(number, said) => {
+                if self.quota.answered(number, said) {
+                    self.changes.insert(Change::Quota);
+                }
+            }
+            Kind::QuotaExceeded(key, refusal) => self.quota.refuse(key, refusal),
             Kind::Agent(AgentEvent::Notification { method, params })
                 if method == "session/update" =>
             {
@@ -797,6 +877,7 @@ impl Sessions {
                 match &event {
                     AgentEvent::Ready => {
                         self.ready = true;
+                        self.ask_quota();
                         let sessions = self.sessions.iter();
                         let wanted = sessions.filter(|(_, session)| session.over.is_none());
                         let wanted: Vec<_> = wanted.map(|(key, _)| *key).collect();
@@ -809,6 +890,10 @@ impl Sessions {
                 }
                 return Some(event);
             }
+        }
+        // Also as something was refused for that.
+        if !was_out && self.auth.said() == SignedIn::No {
+            self.forget_quota();
         }
         None
     }
@@ -1222,6 +1307,7 @@ impl Sessions {
 
     fn ended(&mut self, exit: &Exit) {
         self.exit = Some(exit.clone());
+        self.forget_quota();
         self.end_all(|| over(exit));
     }
 

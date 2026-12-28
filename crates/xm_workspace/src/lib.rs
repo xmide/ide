@@ -48,6 +48,7 @@ mod agent_pictures;
 mod agent_plan;
 mod agent_prompt_pictures;
 mod agent_question;
+mod agent_quota;
 mod agent_request;
 mod agent_roles;
 mod agent_terminal;

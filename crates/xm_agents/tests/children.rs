@@ -888,7 +888,7 @@ fn children_go_with_their_session() {
         let changes = owner.sessions.take_changes();
         let is_there = |it: &Change| match it {
             Change::Session(key) | Change::Entry(key, _) => owner.sessions.get(*key).is_some(),
-            Change::Auth | Change::Past => true,
+            Change::Auth | Change::Quota | Change::Past => true,
         };
         assert!(changes.iter().all(is_there), "{changes:?}");
         assert_eq!(
@@ -1111,7 +1111,7 @@ fn children_come_one_after_the_other_and_one_that_was_let_go_comes_back() {
     let changes = owner.sessions.take_changes();
     let is_there = |it: &Change| match it {
         Change::Session(key) | Change::Entry(key, _) => owner.sessions.get(*key).is_some(),
-        Change::Auth | Change::Past => true,
+        Change::Auth | Change::Quota | Change::Past => true,
     };
     assert!(changes.iter().all(is_there));
 

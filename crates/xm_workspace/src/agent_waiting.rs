@@ -52,8 +52,8 @@ pub(crate) struct Waiting {
     /// Whether the agent worked when it was last heard of, and when it was done since.
     is_at_work: bool,
     done: Option<Instant>,
-    /// When one was put back in the box.
-    came_back: Option<Instant>,
+    /// When one was put back in the box, or a prompt that was refused.
+    pub(crate) came_back: Option<Instant>,
     /// Whether what is in the box is on its way to the agent, and not to be sent again.
     pub(crate) is_sending: bool,
 }
