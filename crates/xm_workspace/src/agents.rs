@@ -223,9 +223,17 @@ pub struct Agents {
     /// Those whose login program runs, or whose user is asked about it, in any window
     /// (`agent_chat/account.rs`).
     pub(crate) signing_in: HashSet<AgentKey>,
-    /// Whether the user is signed in to each, as it said last while xmide runs.
-    signed_in: HashMap<AgentKey, SignedIn>,
+    /// What each said of itself last, while xmide runs.
+    said: HashMap<AgentKey, Said>,
     own: own::OwnAgents,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Said {
+    /// Whether the user is signed in to it.
+    signed_in: SignedIn,
+    /// Whether it takes the tools that xmide lends.
+    takes_tools: Option<bool>,
 }
 
 struct GlobalAgents(Entity<Agents>);
@@ -355,11 +363,15 @@ impl Agents {
 
     /// Whether the user is signed in to an agent, as it said last.
     pub(crate) fn signed_in(&self, key: &AgentKey) -> SignedIn {
-        self.signed_in.get(key).copied().unwrap_or_default()
+        self.said.get(key).copied().unwrap_or_default().signed_in
     }
 
-    /// An agent that was `started` said whether the user is signed in to it. That is not kept of one
-    /// that would be started in another way by now: it may be of another account.
+    /// Whether an agent takes the tools that xmide lends, if it said it while xmide runs.
+    pub(crate) fn takes_tools(&self, key: &AgentKey) -> Option<bool> {
+        self.said.get(key)?.takes_tools
+    }
+
+    /// An agent that was `started` said whether the user is signed in to it.
     pub(crate) fn set_signed_in(
         &mut self,
         key: &AgentKey,
@@ -367,11 +379,39 @@ impl Agents {
         said: SignedIn,
         cx: &mut Context<Self>,
     ) {
+        self.keep_said(key, started, |it| it.signed_in = said, cx);
+    }
+
+    /// The same of whether it takes the tools that xmide lends.
+    pub(crate) fn set_takes_tools(
+        &mut self,
+        key: &AgentKey,
+        started: &AgentSpec,
+        takes: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_said(key, started, |it| it.takes_tools = Some(takes), cx);
+    }
+
+    /// Keeps what an agent that was `started` said. Not of one that would be started in another way
+    /// by now: it may be of another account, or another program.
+    fn keep_said(
+        &mut self,
+        key: &AgentKey,
+        started: &AgentSpec,
+        change: impl FnOnce(&mut Said),
+        cx: &mut Context<Self>,
+    ) {
         let is_so_now = self
             .launch(key, &started.cwd)
             .is_ok_and(|it| it == *started);
-        if is_so_now && self.signed_in.insert(key.clone(), said) != Some(said) {
-            cx.notify();
+        if is_so_now {
+            let said = self.said.entry(key.clone()).or_default();
+            let before = *said;
+            change(said);
+            if *said != before {
+                cx.notify();
+            }
         }
     }
 
@@ -441,7 +481,7 @@ impl Agents {
             .map_err(|error| format!("it cannot be written: {error}"))?;
         if !entry.starts_as(&options) {
             // It may be of another account now.
-            self.signed_in.remove(key);
+            self.said.remove(key);
         }
         entry.set_options(Ok(options));
         entry.to_look |= is_looking || entry.installed.is_none();

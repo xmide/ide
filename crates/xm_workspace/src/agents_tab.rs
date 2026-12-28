@@ -37,6 +37,7 @@ mod import;
 pub(crate) mod instructions;
 mod own;
 pub(crate) mod roles;
+mod tools;
 
 pub(crate) use own::button;
 
@@ -83,6 +84,8 @@ pub(crate) struct AgentsTab {
     pub(crate) roles: roles::RolesPart,
     /// Its instruction files. See `agents_tab/instructions.rs`.
     pub(crate) instructions: instructions::InstructionsPart,
+    /// What xmide lends it. See `agents_tab/tools.rs`.
+    tools: tools::ToolsPart,
     /// The file whose agents are shown in place of the chosen agent.
     import: Option<import::Import>,
     /// Of its page.
@@ -187,6 +190,7 @@ impl AgentsTab {
             is_narrow: false,
             roles: roles::RolesPart::new(window, cx),
             instructions: instructions::InstructionsPart::new(cx),
+            tools: tools::ToolsPart::new(cx),
             import: None,
             import_focus: cx.focus_handle(),
             _subscriptions: vec![edited, learnt],
@@ -223,6 +227,7 @@ impl AgentsTab {
     fn drop_fields(&mut self) {
         self.fields.clear();
         self.refused.clear();
+        self.tools.problem = None;
         self.is_held = false;
     }
 
@@ -642,8 +647,10 @@ impl AgentsTab {
             }
             Some(Err(why)) => {
                 // Not started as its plugin says: the user said something else.
-                let why =
-                    format!("What you changed of it cannot be used, so it is not started: {why}.");
+                let why = format!(
+                    "What you changed of it cannot be used, so it is not started, and gets no \
+                     tools from xmide: {why}."
+                );
                 let why = div()
                     .debug_selector(|| "agent-unreadable".into())
                     .text_color(colors.notification_error)
@@ -653,7 +660,12 @@ impl AgentsTab {
                     .debug_selector(|| "agent-put-all-back".into())
                     .on_click(cx.listener(|this, _, _, cx| this.put_all_back(cx)))
                     .child("Put All Back");
-                let put_back = div().flex().child(put_back);
+                // It cannot be read what they said no to: that is said before they press it.
+                let also = "It is then as if you had changed nothing. If you had switched off tools \
+                            from xmide, they are on again.";
+                let put_back = column(6.0)
+                    .child(div().flex().child(put_back))
+                    .child(small(cx).child(also));
                 let refused = self.refused.get(&Part::Command);
                 let refused = refused.map(|why| format!("Not put back: {why}."));
                 let all = all.child(why).child(put_back).children(refused);
@@ -694,6 +706,7 @@ impl AgentsTab {
             .children(name)
             .children(self.render_instructions(&agent, window, cx))
             .children(self.render_roles(&agent, window, cx))
+            .child(self.render_tools(&agent, &options, window, cx))
             .child(self.render_program(Part::Command, &agent, &options, window, cx))
             .children(adapter)
             .child(
@@ -720,8 +733,9 @@ impl AgentsTab {
             )))
             .children(self.render_own_interface(&agent, cx))
             .child(small(cx).child(
-                "What you change is for the sessions started from then on. It is kept on this \
-                 machine only, and the settings of a project cannot change it.",
+                "What you change is for the sessions started from then on; only tools are switched \
+                 off at once. It is kept on this machine only, and the settings of a project cannot \
+                 change it.",
             ))
             .into_any_element()
     }

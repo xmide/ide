@@ -1286,10 +1286,25 @@ fn the_tools_of_a_chat_at_work_are_switched_off_at_once(cx: &mut TestAppContext)
             it.change_options(&agent("fake", &[]).key, change, cx)
                 .is_err()
         );
+        assert_eq!(it.takes_tools(&agent("fake", &[]).key), None);
     });
     let said = copied(&mut room);
     assert!(
         said.contains("cannot read whether the user lets you"),
         "{said}"
     );
+}
+
+#[gpui::test]
+fn whether_an_agent_takes_the_tools_is_known_once_it_ran(cx: &mut TestAppContext) {
+    let key = agent("fake", &[]).key;
+    let mut room = open("lent-known", &[], cx);
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    agents.read_with(room.cx, |it, _| assert_eq!(it.takes_tools(&key), None));
+    room.trust();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    agents.read_with(room.cx, |it, _| {
+        assert_eq!(it.takes_tools(&key), Some(false))
+    });
 }

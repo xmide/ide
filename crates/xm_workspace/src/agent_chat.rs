@@ -733,6 +733,12 @@ impl AgentChat {
                     let _ = self
                         .workspace
                         .update(cx, |it, cx| it.answer_agent_tools(agent, sessions, cx));
+                    if is_ready {
+                        let takes = sessions.takes_tools();
+                        Agents::global(cx).update(cx, |it, cx| {
+                            it.set_takes_tools(agent, &running.spec, takes, cx);
+                        });
+                    }
                 }
                 let sessions = chat.running.as_mut().map(|it| &mut it.sessions);
                 let (changes, done, said) = sessions

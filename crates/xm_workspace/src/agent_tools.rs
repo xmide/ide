@@ -4,9 +4,10 @@
 //! Whoever starts a session gives it [`Workspace::agent_tool_sets`], and calls
 //! [`Workspace::answer_agent_tools`] after it took in what the agent said.
 //!
-//! They come in sets ([`lent_sets`]), and each one is on or off for each agent. That is kept with
-//! what else the user changed of the agent. One that is off counts at once, also for a chat at work
-//! and its subagents. When it cannot be read what the user said, nothing is lent.
+//! They come in sets ([`lent_sets`]), and the user switches each one on or off for each agent, in the
+//! Agents tab (`agents_tab/tools.rs`). That is kept with what else they changed of the agent. One
+//! that is off counts at once, also for a chat at work and its subagents. When it cannot be read
+//! what the user said, nothing is lent.
 //!
 //! There is one tool: which files are open. An agent is told of those of its session's folder, by
 //! where they really are, which is what the user trusted (decision-123). Of others it is told
@@ -33,9 +34,13 @@ const OPEN_FILES: &str = "open_files";
 /// How many files are told at most: a model reads all of them.
 const MOST_FILES: usize = 200;
 
-/// A set of tools that the user can say no to.
+/// A set of tools, as the user is told of it.
 pub(crate) struct LentSet {
     pub set: ToolSet,
+    /// What it is called for the user. Its own name is what a chat shows, and an agent's rules have.
+    pub title: &'static str,
+    /// What an agent can do with it, in a sentence.
+    pub what: &'static str,
     /// Whether an agent has it until the user says something else.
     pub starts_on: bool,
 }
@@ -44,6 +49,13 @@ impl LentSet {
     pub fn is_on(&self, options: &AgentOptions) -> bool {
         let said = options.tools.get(&self.set.name);
         said.copied().unwrap_or(self.starts_on)
+    }
+
+    pub fn switch(&self, on: bool, options: &mut AgentOptions) {
+        match on == self.starts_on {
+            true => options.tools.remove(&self.set.name),
+            false => options.tools.insert(self.set.name.clone(), on),
+        };
     }
 }
 
@@ -66,6 +78,9 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
             name: EDITOR.into(),
             tools: vec![open_files],
         },
+        title: "The editor",
+        what: "The agent can see which files of its folder you have open, which one you look at and \
+            which have changes that are not saved.",
         starts_on: true,
     }]
 }
@@ -235,6 +250,23 @@ mod tests {
         });
         set_options(Err("broken".into()), cx);
         assert!(names(cx).is_empty());
+    }
+
+    #[test]
+    fn only_what_is_not_as_at_first_is_kept() {
+        for starts_on in [true, false] {
+            let set = LentSet {
+                starts_on,
+                ..lent_sets().remove(0)
+            };
+            let mut options = AgentOptions::default();
+            assert_eq!(set.is_on(&options), starts_on);
+            set.switch(!starts_on, &mut options);
+            assert_eq!(set.is_on(&options), !starts_on);
+            assert_eq!(options.tools, [(EDITOR.into(), !starts_on)].into());
+            set.switch(starts_on, &mut options);
+            assert_eq!(options, AgentOptions::default());
+        }
     }
 
     fn open(workspace: &Entity<Workspace>, path: &Path, cx: &mut VisualTestContext) {

@@ -498,6 +498,8 @@ actions!(
         SearchAgentRoles,
         /// The files with instructions of the agent that is chosen in its tab.
         GoToAgentInstructions,
+        /// Goes to the tools that the chosen agent is lent.
+        GoToAgentTools,
         /// The own interface of an agent, which the user chooses.
         OpenAgentInTerminal,
         StopTrustingFolder,
@@ -745,6 +747,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.go_to_agent_instructions",
         "Agents: Go to Instruction Files",
         GoToAgentInstructions,
+    )?;
+    registry.register(
+        "workspace.go_to_agent_tools",
+        "Agents: Go to Tools from xmide",
+        GoToAgentTools,
     )?;
     registry.register(
         "workspace.open_agent_in_terminal",

@@ -311,10 +311,15 @@ impl Sessions {
         key
     }
 
+    /// Whether the agent says that it takes tools on this connection. Not before it is ready.
+    pub fn takes_tools(&self) -> bool {
+        let details = self.agent.details();
+        details.is_some_and(|it| it.supports(mcp_over_acp::CAPABILITY))
+    }
+
     /// Asks for a session that is new, or for one of before.
     fn ask_for(&mut self, key: SessionKey) {
-        let details = self.agent.details();
-        let takes_tools = details.is_some_and(|it| it.supports(mcp_over_acp::CAPABILITY));
+        let takes_tools = self.takes_tools();
         let Some(session) = self.sessions.get_mut(&key) else {
             return;
         };

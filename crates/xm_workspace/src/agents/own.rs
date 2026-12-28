@@ -221,7 +221,7 @@ impl Agents {
             };
             if entry.agent != agent || !entry.starts_as(&options) {
                 // It may be of another account now.
-                self.signed_in.remove(&agent.key);
+                self.said.remove(&agent.key);
             }
             let before = entry.programs();
             if entry.agent.own_interface != agent.own_interface {
@@ -594,7 +594,10 @@ mod tests {
         agents.update(cx, |it, cx| {
             it.set_signed_in(&first, &first_started, SignedIn::No, cx);
             it.set_signed_in(&copy, &started, SignedIn::Yes, cx);
+            it.set_takes_tools(&copy, &started, true, cx);
             assert_eq!(it.signed_in(&copy), SignedIn::Yes);
+            assert_eq!(it.takes_tools(&first), None);
+            assert_eq!(it.takes_tools(&copy), Some(true));
             // What it is lent is not of how it is started.
             for key in [&first, &copy] {
                 let off = |_: &_, options: &mut xm_project::AgentOptions| {
@@ -610,7 +613,9 @@ mod tests {
         agents.update(cx, |it, cx| {
             assert_eq!(it.signed_in(&copy), SignedIn::Unknown);
             it.set_signed_in(&copy, &started, SignedIn::Yes, cx);
+            it.set_takes_tools(&copy, &started, true, cx);
             assert_eq!(it.signed_in(&copy), SignedIn::Unknown);
+            assert_eq!(it.takes_tools(&copy), None);
             assert_eq!(it.signed_in(&first), SignedIn::No);
         });
         change(&agents, &copy, Part::Env, "LOG=2", cx).unwrap();
