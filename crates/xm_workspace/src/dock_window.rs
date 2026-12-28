@@ -30,8 +30,8 @@ use crate::{
     AddPictures, AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow, DeleteEntry,
     FindInFiles, HideBottomPanel, Minimise, NewAgentChat, NewFile, NewFolder, NewTerminal,
     NextAgentChat, PreviousAgentChat, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles,
-    RunTestsWithCoverage, ShowAgentUsage, ShowAgents, ShowBottomPanel, ShowSubagents,
-    StartDebugging, StartDebuggingWith, StopWatchingTests, ToggleCommandPalette,
+    RunTestsWithCoverage, ShowAgentConversation, ShowAgentUsage, ShowAgents, ShowBottomPanel,
+    ShowSubagents, StartDebugging, StartDebuggingWith, StopWatchingTests, ToggleCommandPalette,
     ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
 };
 
@@ -215,6 +215,9 @@ impl Render for DockWindow {
                 });
                 let root = on::<NewAgentChat>(root, &workspace, |it, w, cx| {
                     it.start_agent_chat(w, cx);
+                });
+                let root = on::<ShowAgentConversation>(root, &workspace, |it, w, cx| {
+                    it.show_agent_conversation(w, cx);
                 });
                 on::<ShowSubagents>(root, &workspace, |it, w, cx| it.show_subagents(w, cx))
             }

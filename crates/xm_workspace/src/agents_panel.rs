@@ -597,7 +597,8 @@ impl AgentsPanel {
                 note.child(text)
             }))
             .children(self.render_plan_line(colors, window, cx))
-            .child(messages);
+            .child(messages)
+            .children(self.render_things_line(&name, colors, cx));
         // Nothing there that seems to be for the subagent, or to be asked by it.
         if let Some(reading) = self.render_reading(&name, colors, cx) {
             let account = self.render_account(colors, cx);

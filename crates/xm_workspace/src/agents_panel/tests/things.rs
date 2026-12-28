@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::*;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
+const LINE: &str = "agent-things";
 
 /// The line of a prompt that has the agent say this.
 fn update(kind: &str, more: Value) -> String {
@@ -133,6 +134,7 @@ fn each_thing_is_reached_and_enter_does_what_a_click_does(cx: &mut TestAppContex
     assert_eq!(room.thing(), None);
     room.cx.dispatch_action(xm_editor::MoveToBufferStart);
     assert_eq!(room.thing(), fold);
+    assert!(room.is_drawn_now(LINE));
     // Not out of a word that is being composed.
     room.goes("escape");
     let prompt = room.panel.read_with(room.cx, |it, _| it.prompt.clone());
@@ -214,7 +216,7 @@ fn each_thing_is_reached_and_enter_does_what_a_click_does(cx: &mut TestAppContex
     assert!(room.thing().is_some());
     // Escape goes back, and what is typed is for the box then.
     room.cx.simulate_keystrokes("escape");
-    assert_eq!(room.thing(), None);
+    assert_eq!((room.thing(), room.is_drawn_now(LINE)), (None, false));
     room.cx.simulate_input("a ");
     assert_eq!(room.written(), "a draft");
     // The file is opened where the click opens it.
@@ -328,7 +330,7 @@ fn one_that_was_never_drawn_is_brought_in_view(cx: &mut TestAppContext) {
         .panel
         .read_with(room.cx, |it, _| it.messages.list().viewport_bounds());
     room.cx.simulate_click(text.center(), Modifiers::default());
-    assert_eq!(room.thing(), None);
+    assert_eq!((room.thing(), room.is_drawn_now(LINE)), (None, false));
 }
 
 #[gpui::test]
@@ -387,6 +389,8 @@ fn no_key_answers_what_comes_meanwhile(cx: &mut TestAppContext) {
     room.say_and_leave("ask {\"toolCallId\": \"t\", \"title\": \"Run it\"}");
     room.until_chat("its question", |it| it.waiting() == 1);
     room.go_by_things();
+    let line = |room: &mut Room| room.cx.debug_bounds(LINE).unwrap().size.height;
+    let high = line(&mut room);
     // Through all that there is, with each key.
     for key in [
         "down", "tab", "end", "enter", "space", "home", "up", "pageup", "y", "1",
@@ -404,7 +408,7 @@ fn no_key_answers_what_comes_meanwhile(cx: &mut TestAppContext) {
     let is_there = room.panel.update_in(room.cx, |it, window, _| {
         it.question_focus.is_focused(window)
     });
-    assert!(is_there);
+    assert!(is_there && high > px(30.0), "{high:?}");
     room.cx.simulate_keystrokes("escape enter");
     assert_eq!(room.waiting(), 1);
 }
@@ -418,7 +422,8 @@ fn a_picture_and_a_subagent_are_opened_and_left_again(cx: &mut TestAppContext) {
         "content": [{"type": "text", "text": "Go"}]});
     let picture = pictures::message(&pictures::png(300, 100));
     room.show_pictures(&format!("update {child}\n{picture}update {to}\n"));
-    room.goes_in();
+    // The command goes there too, from anywhere.
+    room.cx.dispatch_action(crate::ShowAgentConversation);
     room.go_by_things();
     let heading = room.thing().unwrap();
     assert!(heading.starts_with("agent-heading-"), "{heading}");
@@ -476,6 +481,20 @@ fn what_grows_over_the_chosen_one_leaves_it_in_view(cx: &mut TestAppContext) {
         .panel
         .read_with(room.cx, |it, _| it.messages.things.drawn());
     assert!(its.is_some_and(|it| it.0 >= view.top() && it.1 <= view.bottom()));
+}
+
+#[gpui::test]
+fn the_command_leaves_the_list_of_past_chats_its_keyboard(cx: &mut TestAppContext) {
+    let mut room = open("things-past", &["--past"], cx);
+    room.trust();
+    room.click("agent-past-acme-fake");
+    room.cx.run_until_parked();
+    assert!(room.panel.read_with(room.cx, |it, cx| it.is_listing(cx)));
+    room.cx.dispatch_action(crate::ShowAgentConversation);
+    let is_there = room.panel.update_in(room.cx, |it, window, _| {
+        it.messages.focus().is_focused(window)
+    });
+    assert!(!is_there);
 }
 
 /// Run with `--ignored --nocapture`, and `--release` for what a user has.

@@ -16,9 +16,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Focusable, KeyDownEvent, KeyUpEvent,
-    ListOffset, Pixels, SharedString, Stateful, Window, canvas, outline, prelude::*, px,
+    ListOffset, Pixels, SharedString, Stateful, Window, canvas, div, outline, prelude::*, px,
 };
+use xm_theme::ThemeColors;
 
+use crate::Workspace;
+use crate::activity_bar::PanelDock;
 use crate::agent_chat::Chat;
 use crate::agent_messages::Row;
 use crate::agents_panel::AgentsPanel;
@@ -485,5 +488,50 @@ impl AgentsPanel {
         let near = self.nearest_thing(place, chosen.nth, window, cx);
         self.messages.things.choose(near);
         self.messages.things.since = Some(cx.background_executor().now());
+    }
+
+    /// What the keys do while the keyboard is in the conversation.
+    pub(crate) fn render_things_line(
+        &self,
+        name: &SharedString,
+        colors: &ThemeColors,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let things = &self.messages.things;
+        let chat = self.chat.read(cx).chat().filter(|_| things.is_by_key)?;
+        let asks = !self.is_reading() && Chat::waiting(chat) > 0;
+        let asks = asks.then(|| {
+            let asks = div().text_color(colors.notification_warning);
+            asks.child(format!("{name} asks you: Escape goes there"))
+        });
+        let said = match things.chosen {
+            Some(_) => "Enter opens or closes it, Escape goes back",
+            None => "Up and Down go to what can be opened",
+        };
+        let line = div().debug_selector(|| "agent-things".into());
+        let line = line.flex_none().px_3().pt_1().text_color(colors.text_muted);
+        Some(
+            line.border_t_1()
+                .border_color(colors.border)
+                .children(asks)
+                .child(said),
+        )
+    }
+}
+
+impl Workspace {
+    /// Shows the Agents panel, with the keyboard on what can be opened in its conversation.
+    pub(crate) fn show_agent_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = PanelDock::Secondary;
+        self.select_secondary_panel(&AgentsPanel::ID.into(), cx);
+        let show = |it: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            it.show_agent_conversation(window, cx);
+        };
+        if self.in_dock_window(dock, window, cx, show) {
+            return;
+        }
+        if let Some(panel) = self.shown_agents_panel(window, cx) {
+            panel.update(cx, |it, cx| it.go_to_things(window, cx));
+        }
     }
 }

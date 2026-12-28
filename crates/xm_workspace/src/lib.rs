@@ -464,6 +464,8 @@ actions!(
         ChangeAgentOptions,
         /// Lists the subagents of the chat, to read what one does.
         ShowSubagents,
+        /// Goes to what can be opened in the conversation of the chat, with the keyboard.
+        ShowAgentConversation,
         /// The chat and its subagents as a tree of cards, in a tab.
         ShowAgentTree,
         /// To the chat with an agent that is after the one that is shown, or before it.
@@ -652,6 +654,12 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_subagents",
         "Agents: Show the Subagents",
         ShowSubagents,
+    )?;
+    registry.register(
+        "workspace.show_agent_conversation",
+        // The key is of the box, where it goes to its start first.
+        "Agents: Go to the Conversation (Command-Up at the Start of the Box)",
+        ShowAgentConversation,
     )?;
     registry.register(
         "workspace.show_agent_tree",

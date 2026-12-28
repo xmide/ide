@@ -228,6 +228,8 @@ impl Workspace {
         let root = on::<AddPictures>(root, can_add, |it, w, cx| it.add_pictures(w, cx), cx);
         let subagents: Act = |it, w, cx| it.show_subagents(w, cx);
         let root = on::<ShowSubagents>(root, self.has_subagents(cx), subagents, cx);
+        let conversation: Act = |it, w, cx| it.show_agent_conversation(w, cx);
+        let root = on::<ShowAgentConversation>(root, self.has_agent_chat(cx), conversation, cx);
         let tree: Act = |it, w, cx| it.show_agent_tree(w, cx);
         let root = on::<ShowAgentTree>(root, self.has_agent_chat(cx), tree, cx);
         let several = self.has_several_agent_chats(cx);
