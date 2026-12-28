@@ -1,5 +1,16 @@
 //! What depends on the operating system in finding and starting programs: the user's shell, what
-//! a program is on disk, and what is done before a fork.
+//! a program is on disk, what is done before a fork, and who is at the other end of a socket.
+
+#[cfg(unix)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the door that asks it comes next: TASK-294.2"
+    )
+)]
+pub(crate) mod caller;
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
