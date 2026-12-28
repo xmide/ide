@@ -1,11 +1,12 @@
 //! An sshd for the tests, started on this machine with keys and a configuration of its own:
-//! nothing of the user's is read or changed. Where there is no sshd, or it does not start,
-//! a test says so and checks nothing.
+//! nothing of the user's is read or changed. Where there is no sshd a test says so and checks
+//! nothing. Where there is one that does not start, the test fails: nobody sees what a test
+//! that passes has said.
 //!
 //! Also for the tests of other crates, behind the feature `test-server`.
 
 use std::fs;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -26,13 +27,19 @@ pub struct Server {
 }
 
 impl Server {
-    /// `None`, after saying why, where the test cannot be made.
+    /// `None`, after saying so, where there is no sshd.
     pub fn start(name: &str) -> Option<Self> {
         Self::start_with(name, "Subsystem sftp internal-sftp\n")
     }
 
     /// With `more` in the configuration of sshd, in place of its usual SFTP.
     pub fn start_with(name: &str, more: &str) -> Option<Self> {
+        Self::start_on(name, more, free_port)
+    }
+
+    /// On the first of the `ports` that nobody has: another program can take one that was
+    /// free a moment ago.
+    pub(crate) fn start_on(name: &str, more: &str, ports: impl FnMut() -> u16) -> Option<Self> {
         static ALONE: Mutex<()> = Mutex::new(());
         let alone = ALONE.lock().unwrap_or_else(|it| it.into_inner());
         let program = ["/usr/sbin/sshd", "/usr/bin/sshd", "/sbin/sshd"];
@@ -68,20 +75,41 @@ impl Server {
         let keys = [at("user_key.pub"), at("locked_key.pub")].map(fs::read_to_string);
         let keys = keys.map(Result::unwrap).concat();
         fs::write(at("authorized_keys"), keys).unwrap();
-        // A port that is free now.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let sshd_config = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
+            "ListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
              PidFile none\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\n{more}",
             at("host_key"),
             at("authorized_keys"),
         );
         fs::write(at("sshd_config"), sshd_config).unwrap();
+        let mut tried = std::iter::repeat_with(ports).take(5).map(|port| {
+            let log = folder.join("sshd.log");
+            (
+                port,
+                listening(program, &folder.join("sshd_config"), &log, port),
+            )
+        });
+        let is_taken = |it: &Result<Child, String>| {
+            let said = it.as_ref().err();
+            said.is_some_and(|log| log.contains("Address already in use"))
+        };
+        let (port, sshd) = match tried.find(|(_, it)| !is_taken(it)) {
+            Some((port, Ok(sshd))) => (port, sshd),
+            failed => {
+                let why = failed.map_or("every port was taken".into(), |it| it.1.unwrap_err());
+                let _ = fs::remove_dir_all(&folder);
+                panic!("test `{name}`: sshd did not start: {why}");
+            }
+        };
+        // From here on it is ended with this, also if something fails.
+        let server = Self {
+            sshd,
+            folder,
+            port,
+            _alone: alone,
+        };
+        let at = |file: &str| server.folder.join(file).display().to_string();
         // `test` is a host of the configuration; the address itself is reached with the
         // same key. `locked` is the same machine with the key that has a passphrase.
         // `silent` is a port that accepts and never says anything.
@@ -97,29 +125,7 @@ impl Server {
             at("known_hosts"),
         );
         fs::write(at("config"), config).unwrap();
-        let mut server = Self {
-            sshd: Command::new(program)
-                .args(["-D", "-e", "-f", &at("sshd_config")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-            folder,
-            port,
-            _alone: alone,
-        };
         server.trust("host_key");
-        let started = Instant::now();
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if started.elapsed() > Duration::from_secs(5)
-                || server.sshd.try_wait().is_ok_and(|it| it.is_some())
-            {
-                eprintln!("xm_ssh: test `{name}` skipped: sshd did not start for this user");
-                return None;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
         Some(server)
     }
 
@@ -181,6 +187,41 @@ impl Drop for Server {
         let _ = self.sshd.kill();
         let _ = self.sshd.wait();
         let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// A port that is free now.
+pub(crate) fn free_port() -> u16 {
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    free.local_addr().unwrap().port()
+}
+
+/// An sshd that listens on `port`, by its own word: whoever answers there may be another
+/// program. What it said, if it ended or does not listen after a time that is long for a
+/// loaded machine too.
+fn listening(program: &str, config: &Path, log: &Path, port: u16) -> Result<Child, String> {
+    let mut sshd = Command::new(program)
+        .args(["-D", "-e", "-p", &port.to_string(), "-f"])
+        .arg(config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(log).unwrap())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    loop {
+        // Before its log, which is whole once it ended.
+        let ended = sshd.try_wait().is_ok_and(|it| it.is_some());
+        let said = fs::read_to_string(log).unwrap_or_default();
+        if !ended && said.contains(&format!("Server listening on 127.0.0.1 port {port}.")) {
+            return Ok(sshd);
+        }
+        if ended || started.elapsed() > Duration::from_secs(60) {
+            let _ = sshd.kill();
+            let _ = sshd.wait();
+            return Err(said);
+        }
+        thread::sleep(Duration::from_millis(20));
     }
 }
 

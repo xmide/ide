@@ -160,10 +160,8 @@ fn a_wrong_password_and_a_server_that_is_not_there_say_why() {
         "{why}"
     );
 
-    // A port where nothing listens.
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
+    // Nothing listens there, and the system gives that port to nobody who asks for any.
+    let port = 1;
     let nowhere = crate::Server { port, ..ftps };
     let refused = FtpFiles::open(&nowhere, PASSWORD, None).map(|_| ());
     let Err(ConnectError::NoServer(why)) = refused else {

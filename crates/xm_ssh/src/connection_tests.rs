@@ -7,7 +7,7 @@ use std::path::Path;
 use rustix::io::{FdFlags, fcntl_setfd};
 
 use super::*;
-use crate::test_server::{Server, run};
+use crate::test_server::{Server, free_port, run};
 
 /// Whether a process with that id is running.
 fn is_running(process: u32) -> bool {
@@ -143,16 +143,8 @@ fn a_host_whose_key_changed_is_refused_and_a_failure_says_why() {
     server.trust("host_key");
     server.open("test").unwrap();
 
-    // Nothing listens there.
-    let free = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let refused = server
-        .open(&format!("127.0.0.1:{free}"))
-        .unwrap_err()
-        .to_string();
+    // Nothing listens there, and the system gives that port to nobody who asks for any.
+    let refused = server.open("127.0.0.1:1").unwrap_err().to_string();
     assert!(refused.contains("Connection refused"), "{refused}");
     // No ssh to start.
     let ssh = Ssh {
@@ -170,6 +162,19 @@ fn a_host_whose_key_changed_is_refused_and_a_failure_says_why() {
     let none = Connection::open(&ssh, &test, &Cancel::default(), None).unwrap_err();
     assert!(matches!(none, ConnectError::Sockets(_)), "{none}");
     assert_eq!(server.sockets(), 0);
+}
+
+#[test]
+fn the_server_of_the_tests_passes_over_a_port_that_somebody_has() {
+    let taken = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let mut ports = taken.iter().map(|it| it.local_addr().unwrap().port());
+    let next = || ports.next().unwrap_or_else(free_port);
+    let Some(server) = Server::start_on("taken", "", next) else {
+        return;
+    };
+    let has_it = |it: &TcpListener| it.local_addr().unwrap().port() == server.port;
+    assert!(!taken.iter().any(has_it));
+    assert_eq!(run(&server.open("test").unwrap(), "echo a").unwrap(), "a");
 }
 
 #[test]
