@@ -695,3 +695,38 @@ fn when_a_chat_was_used_is_said_as_the_user_counts_time() {
         assert_eq!(said(at), None, "{at}");
     }
 }
+
+/// Opens a chat that had a plan, and a subagent with another, with what was `said` after. How far
+/// both are.
+fn plans_after(name: &str, said: &str, cx: &mut TestAppContext) -> [Option<String>; 2] {
+    let plan = super::plans::plan;
+    let subagent = json!({"sessionUpdate": "subagent_update", "sessionId": "s", "title": "s",
+        "state": {"state": "running"}});
+    let of_s = plan("x.").replacen("update", "in s", 1);
+    let script = format!(
+        "{}{}update {subagent}\n{of_s}{said}",
+        user("Do it"),
+        plan("xx.")
+    );
+    let mut room = open_list(name, &[("a", json!("One"), &script)], &[], cx);
+    room.until_past(1);
+    room.click("agent-past-0");
+    room.until(ChatState::Ready);
+    let plans = |it: &Chat| [it.plan_of(None), it.plan_of(it.subagents().first())];
+    let plans = room.chat(plans).unwrap();
+    remove_machine(&room.folder.0);
+    plans
+}
+
+#[gpui::test]
+fn the_plans_of_one_that_is_opened_again_were_left_so(cx: &mut TestAppContext) {
+    let [own, of_s] = plans_after("past-plan", "say Done.", cx);
+    assert_eq!(own.as_deref(), Some("2 of 3 done, not finished"));
+    assert_eq!(of_s.as_deref(), Some("1 of 2 done, not finished"));
+}
+
+#[gpui::test]
+fn the_plan_of_a_turn_before_is_not_that_of_one_that_is_opened_again(cx: &mut TestAppContext) {
+    let [own, _] = plans_after("past-no-plan", &(user("And this") + "say Done."), cx);
+    assert_eq!(own, None);
+}

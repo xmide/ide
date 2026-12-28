@@ -1,10 +1,10 @@
 //! The tree of the chats of the window, in a tab: a card for each chat, and under it one for each of
 //! its subagents, joined by lines (`agent_tree/place.rs` says where each is).
 //!
-//! It is the list of the Agents panel as a map: whose each is, how it goes and what it was given
-//! to do, no more than is known. With one chat that is at the top, over the columns; with several
-//! each begins a branch. Without one the tab says so. Nothing of it is kept when the window closes,
-//! as the chats are not.
+//! It is the list of the Agents panel as a map: whose each is, how it goes and what it was given to
+//! do, and how far its plan is, no more than is known. With one chat that is at the top, over the
+//! columns; with several each begins a branch. Without one the tab says so. Nothing of it is kept
+//! when the window closes, as the chats are not.
 //!
 //! It is as wide as the tab and scrolls down, and only the cards in view are made. They are placed
 //! again when one comes or goes, not when one goes on otherwise.
@@ -41,9 +41,10 @@ use xm_theme::{OneLine, ThemeColors};
 use crate::Workspace;
 use crate::agent_chat::{AgentChat, Chat, DESCRIPTION_LENGTH, FAILED, NAME_LENGTH, Name, Subagent};
 use crate::agent_chats::AgentChats;
+use crate::agent_plan::progress_line;
 use crate::agents_panel::{
     NEEDS_YOU, State, Whole, asking_and_others, how_they_go, in_states, in_words, name_in_line,
-    not_there, state_in_count, state_in_word,
+    not_there, plan_beside, state_in_count, state_in_word,
 };
 use crate::custom_editors::CustomEditorView;
 use crate::icon_button::{Tooltip, row_button};
@@ -1013,7 +1014,7 @@ impl AgentTree {
     pub(crate) fn whole(&self, card: Card, cx: &App) -> Option<Whole> {
         let chats = self.chats(cx);
         let one = chats.iter().find(|it| it.id == card.chat)?;
-        let (chat, is_whose_seen) = (one.chat, self.size().says == Says::Given);
+        let chat = one.chat;
         let it = |key| chat.subagents().iter().find(|it| it.key == key);
         let it = match card.key {
             Some(key) => Some(it(key)?),
@@ -1035,6 +1036,8 @@ impl AgentTree {
                 (chat.own_name(WHOLE_LENGTH), [None, None], state)
             }
         };
+        let plan = chat.plan_of(it);
+        state += &plan_beside(plan.as_ref());
         if let Some(cell) = self.cell(card) {
             let folded = self.folded_in(&chats, cell).into_iter().flatten();
             let folded: Vec<_> = folded.collect();
@@ -1053,6 +1056,8 @@ impl AgentTree {
         {
             state += &format!(" {stop}");
         }
+        // How far its plan is, is in the place of whose it is.
+        let is_whose_seen = self.size().says == Says::Given && plan.is_none();
         let over = it.filter(|_| !is_whose_seen);
         Some(Whole {
             name,
@@ -1289,6 +1294,16 @@ impl AgentTree {
             None if cell.is_none() => div().child("The chat"),
             None => div().one_line(format!("Chat with {}", chat.name)),
         };
+        let plan = chat.plan_of(it).map(|it| {
+            let plan = div().debug_selector(|| format!("agent-card-plan-{id}"));
+            plan.text_color(colors.text_muted).child(progress_line(&it))
+        });
+        // In the place of whose subagent it is, which the lines of the tree say too. Nothing else
+        // says with which agent a chat is, but a line is free where nothing was given to do.
+        let (whose, plan) = match plan {
+            Some(plan) if it.is_some() || size.says != Says::Given => (plan, None),
+            plan => (whose, plan),
+        };
         let folded = cell.map(|it| self.folded_in(chats, it));
         let [asking, others] = folded.unwrap_or_default();
         let under = match cell {
@@ -1359,6 +1374,7 @@ impl AgentTree {
             .line_height(px(SAID_LINE * size.by))
             .text_size(said_size)
             .children(said)
+            .children(plan)
             .children(folded);
         let is_chosen = self.chosen == Some(card);
         let is_pale = cell.is_some_and(|it| self.why_there(chats, it).is_some());

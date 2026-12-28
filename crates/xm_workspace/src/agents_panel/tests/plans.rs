@@ -9,7 +9,7 @@ const LINE: &str = "agent-plan-line";
 const ASKS: &str = "ask {\"toolCallId\": \"t\", \"title\": \"Run it\"}\n";
 
 /// The line of a prompt that has the agent say its plan: a step for each sign.
-fn plan(states: &str) -> String {
+pub(super) fn plan(states: &str) -> String {
     let step = |(index, state): (usize, char)| {
         let status = match state {
             'x' => "completed",

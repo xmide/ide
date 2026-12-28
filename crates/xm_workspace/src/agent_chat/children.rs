@@ -15,6 +15,7 @@ use xm_icons::Icon;
 
 use super::{AgentChat, Aim, Chat, ChatState, Content, EntryKind, Problem};
 use crate::agent_messages::words;
+use crate::agent_plan::Progress;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
 pub(crate) const NAME_LENGTH: usize = 80;
@@ -34,6 +35,8 @@ pub(crate) struct Subagents {
     rows: Vec<Subagent>,
     /// The one whose conversation is seen.
     open: Option<SessionKey>,
+    /// How far the plan of the chat itself is.
+    own_plan: Option<Progress>,
 }
 
 /// A subagent as it is listed.
@@ -55,6 +58,7 @@ pub(crate) struct Subagent {
     /// How it goes in a word, and why that is said.
     pub state: (&'static str, Icon),
     pub why: &'static str,
+    plan: Option<Progress>,
 }
 
 /// What a session is called.
@@ -163,6 +167,7 @@ impl Subagent {
             is_history: child.is_history(),
             state,
             why,
+            plan: Progress::of(session),
         })
     }
 
@@ -354,7 +359,12 @@ impl Chat {
 
     /// Whether what is unfinished in what is seen will stay so, until it is told something else.
     pub fn is_seen_left(&self) -> bool {
-        match self.open_subagent() {
+        self.is_left(self.open_subagent())
+    }
+
+    /// The same of a subagent, or of the chat itself.
+    fn is_left(&self, it: Option<&Subagent>) -> bool {
+        match it {
             Some(it) => !it.may_go_on(),
             None => match self.state() {
                 // Nobody goes on then, whatever was known before.
@@ -362,6 +372,25 @@ impl Chat {
                 ChatState::Ready => !self.may_go_on() && !self.may_subagents_go_on(),
                 _ => false,
             },
+        }
+    }
+
+    /// How far the plan of a subagent is, or that of the chat itself, as it was when that changed
+    /// last. `None` if there is none of the last turn, or if what comes is not kept any more: it
+    /// would stay as it is while the agent goes on.
+    pub fn plan_of(&self, it: Option<&Subagent>) -> Option<String> {
+        let plan = it.map_or(self.subagents.own_plan, |it| it.plan)?;
+        (!self.is_full_in(it)).then(|| plan.in_words(self.is_left(it)))
+    }
+
+    /// Whether there is no room for more in a subagent, or in the chat itself.
+    pub fn is_full_in(&self, it: Option<&Subagent>) -> bool {
+        let sessions = self.running.as_ref().map(|it| &it.sessions);
+        match it {
+            Some(it) => sessions
+                .and_then(|all| all.get(it.key))
+                .is_some_and(|it| it.conversation().is_full()),
+            None => self.is_full(),
         }
     }
 
@@ -689,9 +718,27 @@ impl Chat {
 
     /// Whether this entry is what a subagent was told, which is seen on its card.
     fn is_told(&self, key: SessionKey, entry: usize) -> bool {
-        let session = self.running.as_ref().and_then(|it| it.sessions.get(key));
-        let entry = session.and_then(|it| it.conversation().entries().get(entry));
-        entry.is_some_and(|it| matches!(it.kind(), EntryKind::SessionMessage(_)))
+        matches!(self.kind(key, entry), Some(EntryKind::SessionMessage(_)))
+    }
+
+    fn kind(&self, key: SessionKey, entry: usize) -> Option<&EntryKind> {
+        let session = self.running.as_ref()?.sessions.get(key)?;
+        Some(session.conversation().entries().get(entry)?.kind())
+    }
+
+    /// Looks again how far the plan of a session is. Whether that is said in other words now.
+    fn look_at_plan(&mut self, key: SessionKey) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let plan = running.sessions.get(key).and_then(Progress::of);
+        let Subagents { rows, own_plan, .. } = &mut self.subagents;
+        let kept = match rows.iter_mut().find(|it| it.key == key) {
+            Some(it) => &mut it.plan,
+            None if running.key == Some(key) => own_plan,
+            None => return false,
+        };
+        std::mem::replace(kept, plan) != plan
     }
 
     /// Takes in that these are others. Whether something that is seen is: nothing is drawn again for
@@ -709,6 +756,16 @@ impl Chat {
             && changes.iter().any(|it| matches!(it, Change::Session(_)))
         {
             self.subagents.rows = rows_under(&running.sessions, own);
+            // A turn that begins has no plan yet.
+            self.look_at_plan(own);
+        }
+        let mut is_plan_other = false;
+        for change in changes {
+            if let Change::Entry(key, entry) = change
+                && matches!(self.kind(*key, *entry), Some(EntryKind::Plan(_)))
+            {
+                is_plan_other |= self.look_at_plan(*key);
+            }
         }
         self.take_past(changes);
         let seen = self.open_subagent().map(|it| it.key).or(own);
@@ -716,7 +773,7 @@ impl Chat {
             Change::Entry(key, at) if Some(*key) != seen => self.is_told(*key, *at),
             _ => true,
         };
-        changes.iter().any(is_seen)
+        is_plan_other || changes.iter().any(is_seen)
     }
 }
 

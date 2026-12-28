@@ -6,13 +6,14 @@
 //! - Each step has a sign for how it goes, whose word is beside the pointer. Nothing is said of it
 //!   that the agent did not say: no percent, and what it left when its work ended is neither done
 //!   nor being done.
+//! - How far it is, is on the cards of the tree and in the list of subagents too ([`Progress`]).
 //! - A long one is the steps around the first that is not done, until it is opened. Then it is in
 //!   several rows of the list, which draws only those near what is in view.
 
 use std::ops::Range;
 
 use gpui::{AnyElement, App, Context, Div, SharedString, Window, div, prelude::*, px};
-use xm_agents::{PlanItem, PlanPriority, PlanStatus};
+use xm_agents::{PlanItem, PlanPriority, PlanStatus, Session};
 use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
 
@@ -62,16 +63,47 @@ fn now(items: &[PlanItem]) -> Option<usize> {
     all.position(|it| it.status == PlanStatus::InProgress)
 }
 
-/// How far it is, or that the agent left it so.
-fn progress(items: &[PlanItem], is_left: bool) -> String {
-    let done = items.iter().filter(|it| it.status == PlanStatus::Completed);
-    let (done, all) = (done.count(), items.len());
-    let left = if is_left && done < all {
-        ", not finished"
-    } else {
-        ""
-    };
-    format!("{done} of {all} done{left}")
+/// How many steps of a plan are done, of how many. It is kept where the plan itself is not drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Progress {
+    done: usize,
+    all: usize,
+}
+
+impl Progress {
+    /// Of the plan of the last turn. `None` without one, or if the agent emptied it.
+    pub fn of(session: &Session) -> Option<Self> {
+        let (_, items) = session.conversation().plan_of_turn()?;
+        (!items.is_empty()).then(|| Self::of_steps(items))
+    }
+
+    fn of_steps(items: &[PlanItem]) -> Self {
+        let done = items.iter().filter(|it| it.status == PlanStatus::Completed);
+        Self {
+            done: done.count(),
+            all: items.len(),
+        }
+    }
+
+    /// How far it is, or that the agent left it so.
+    pub fn in_words(self, is_left: bool) -> String {
+        let Self { done, all } = self;
+        let left = if is_left && done < all {
+            ", not finished"
+        } else {
+            ""
+        };
+        format!("{done} of {all} done{left}")
+    }
+}
+
+/// Those words in a line that may have no room for all of them. The numbers are never cut: 1 of 12
+/// would be read as 1 of 1.
+pub(crate) fn progress_line(words: &str) -> Div {
+    let (numbers, rest) = words.split_at(words.find(" done").unwrap_or(words.len()));
+    let line = div().min_w_0().flex().gap(px(3.0));
+    line.child(div().flex_none().child(numbers.to_owned()))
+        .child(div().min_w_0().one_line(rest.trim_start().to_owned()))
 }
 
 /// How a step goes, in a word, and its sign.
@@ -126,7 +158,7 @@ impl PlanRow {
             false => format!("Show all {}", items.len()),
         });
         Self {
-            progress: (!items.is_empty()).then(|| progress(items, is_left)),
+            progress: (!items.is_empty()).then(|| Progress::of_steps(items).in_words(is_left)),
             steps: (range.clone().zip(&items[range.clone()]))
                 .map(step)
                 .collect(),
@@ -193,17 +225,21 @@ impl AgentsPanel {
     }
 
     /// How far the plan of the last turn is, in the conversation that is seen, with the entry of
-    /// the plan and what is being done. `None` if there is no such plan, or it is done.
+    /// the plan and what is being done. `None` if there is no such plan, or it is done, or if what
+    /// comes is not kept any more.
     pub(crate) fn plan_in_line(&self, cx: &App) -> Option<(usize, String, Option<String>)> {
         let chat = self.chat.read(cx).chat()?;
         let (entry, items) = chat.seen()?.conversation().plan_of_turn()?;
-        if items.iter().all(|it| it.status == PlanStatus::Completed) {
+        if chat.is_full_in(chat.open_subagent())
+            || items.iter().all(|it| it.status == PlanStatus::Completed)
+        {
             return None;
         }
         let is_left = chat.is_seen_left();
         let step = now(items).filter(|_| !is_left);
         let step = step.map(|at| words(&items[at].content, STEP_LENGTH));
-        Some((entry, progress(items, is_left), step))
+        let progress = Progress::of_steps(items).in_words(is_left);
+        Some((entry, progress, step))
     }
 
     /// The line that says so, over the conversation: the plan itself goes out of view. A click
@@ -277,7 +313,10 @@ mod tests {
         let left = ["Done", "Begun, not finished", "Not done"];
         assert_eq!(words_of(&row(true)), left);
         assert_eq!(row(true).progress.unwrap(), "1 of 3 done, not finished");
-        assert_eq!(progress(&items[..1], true), "1 of 1 done");
+        assert_eq!(
+            Progress::of_steps(&items[..1]).in_words(true),
+            "1 of 1 done"
+        );
         // Each has a sign of its own.
         let mut signs = Vec::new();
         for it in row(false).steps.iter().chain(&row(true).steps[1..]) {

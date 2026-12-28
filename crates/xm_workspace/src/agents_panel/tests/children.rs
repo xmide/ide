@@ -12,6 +12,7 @@ mod asking;
 mod choosing;
 mod filtering;
 mod folding;
+mod plans;
 mod reading;
 mod sizes;
 mod stopping;

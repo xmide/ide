@@ -26,6 +26,7 @@ use crate::Workspace;
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Chat, ChatState, FAILED, Heading, Name, Subagent};
 use crate::agent_messages::{Messages, Of, SMALL_SIZE};
+use crate::agent_plan::progress_line;
 use crate::agents::shown_name;
 use crate::icon_button::{Tooltip, row_button};
 
@@ -38,6 +39,9 @@ const LIST_HEIGHT: Pixels = px(340.0);
 /// How far in a row starts for each that is over it, and for how many.
 const INDENT: Pixels = px(12.0);
 const MOST_INDENTS: usize = 5;
+/// How wide a name is at least, beside how far a plan is. With more, the numbers of a plan have no
+/// room in a row that is far in.
+const NAME_WIDTH: Pixels = px(64.0);
 
 /// What the panel has of the subagents of the chat.
 #[derive(Default)]
@@ -101,6 +105,11 @@ impl Render for Whole {
             .children(first.map(its))
             .children(last)
     }
+}
+
+/// What is said of a plan beside the pointer, after how its agent goes.
+pub(crate) fn plan_beside(progress: Option<&String>) -> String {
+    progress.map_or_else(String::new, |it| format!(" Its plan: {it}."))
 }
 
 fn color_of(state: &str, colors: &ThemeColors) -> gpui::Hsla {
@@ -637,13 +646,15 @@ impl AgentsPanel {
         let colors = xm_theme::colors(cx);
         let chosen = self.children.list.as_ref().and_then(|it| it.chosen);
         let first = range.start;
+        let chat = self.chat.read(cx).chat();
         let rows = self.rows(cx).get(range).unwrap_or_default().iter();
         let rows = rows.enumerate().map(|(at, it)| {
             let at = first + at;
             let (key, name) = (it.key, it.name());
             let (whole, said) = (name.clone(), it.description.clone());
-            let (how, code_font) = (format!("{}. {}", it.state.0, it.why), &self.code_font);
-            let code_font = code_font.clone();
+            let plan = chat.and_then(|chat| chat.plan_of(Some(it)));
+            let how = format!("{}. {}{}", it.state.0, it.why, plan_beside(plan.as_ref()));
+            let code_font = self.code_font.clone();
             let state = format!("agent-subagent-state-{at}");
             let state = state_in_word(state, it.state, &colors);
             xm_theme::popup_row(chosen == Some(key), cx)
@@ -653,7 +664,13 @@ impl AgentsPanel {
                 .h(ROW_HEIGHT)
                 .gap_2()
                 .pl(px(10.0) + INDENT * it.depth.min(MOST_INDENTS) as f32)
-                .child(self.render_name(name, &colors).flex_1())
+                .child(self.render_name(name, &colors).flex_1().min_w(NAME_WIDTH))
+                .children(plan.map(|it| {
+                    let plan = div().debug_selector(|| format!("agent-subagent-plan-{at}"));
+                    plan.min_w_0()
+                        .text_color(colors.text_muted)
+                        .child(progress_line(&it))
+                }))
                 .child(state)
                 .tooltip(move |_, cx| {
                     let whole = Whole {

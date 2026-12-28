@@ -6,7 +6,8 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Says {
     Nothing,
-    /// Whose subagent it is or, while they are folded, how those go that are under it.
+    /// Whose subagent it is, or how far its plan is. While they are folded, how those go that are
+    /// under it.
     Whose,
     /// Both, and what it was given to do.
     Given,
