@@ -284,11 +284,14 @@ mod tests {
         // done before has been told of when the next mark is, and there may be more of the same.
         // In turns, for there may also be more of the last mark.
         let marks = std::cell::RefCell::new(MARKS.into_iter().cycle());
-        let until = |expected: &[u64]| {
-            let mut told = told_until(expected);
+        let until_mark = || {
             let next = marks.borrow_mut().next().unwrap();
             fs::write(mark(next).join("x"), "").unwrap();
-            told.extend(told_until(&[next]));
+            told_until(&[next])
+        };
+        let until = |expected: &[u64]| {
+            let mut told = told_until(expected);
+            told.extend(until_mark());
             let mut told: Vec<u64> = told.into_iter().collect();
             told.retain(|it| !MARKS.contains(it));
             told.sort_unstable();
@@ -303,9 +306,18 @@ mod tests {
         places.extend(MARKS.map(|it| (it, vec![mark(it)])));
         // The watch of those there are has begun.
         let quiet: Quiet = Arc::new(|it| it.starts_with("deep/quiet"));
-        let quiet = || HashMap::from([(1, quiet.clone())]);
+        // Only what is written in a mark is one, and not that it was made.
+        let is_made: Quiet = Arc::new(|it| it.as_os_str().is_empty());
+        let quiet = || {
+            let marks = MARKS.map(|it| (it, is_made.clone()));
+            HashMap::from([(1, quiet.clone()), marks[0].clone(), marks[1].clone()])
+        };
         watcher.set(places.clone(), quiet());
         told_until(&MARKS);
+        // macOS also tells a new watch of what was done just before it began, as of the folders
+        // made above: at most twice, the second time with the first change after it. So it is over
+        // with the second mark. Whoever looks does so once for nothing.
+        MARKS.iter().for_each(|_| drop(until_mark()));
         fs::write(root.join("a/deep/er/x"), "").unwrap();
         until(&[1]);
         fs::write(root.join("both/x"), "").unwrap();
