@@ -96,6 +96,8 @@ impl Workspace {
         if file.disk == Some(stamp) {
             return;
         }
+        self.note_written_by_others(path, cx);
+        let file = &self.open_files[index];
         let document = |view| self.view_document(view, cx);
         let document = file.views.iter().copied().find_map(document);
         let path = file.path.clone();

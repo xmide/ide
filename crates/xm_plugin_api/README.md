@@ -993,6 +993,17 @@ of its languages is opened there, in the folder of the root. A file is told only
 server of its own root, so two projects in one folder never see each other's files. The
 user sees the servers that run, and what they print, from the status bar.
 
+Some servers run a compiler or another check only when a file is saved in the editor, and not when
+a coding agent, git or a terminal changes one. `check-again` names the server's own notification
+that makes it check everything, which is sent with `{}` as its parameters:
+
+```toml
+check-again = "rust-analyzer/runFlycheck"   # in its entry
+```
+
+It is sent once such changes have been still for some seconds and the server is not at work, and
+less and less often while files go on changing. A server without it is not asked.
+
 A server that has settings is given them in the manifest, named and nested as the server's own
 documentation says:
 

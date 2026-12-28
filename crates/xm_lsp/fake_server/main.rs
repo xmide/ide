@@ -142,8 +142,8 @@
 //!   Asked before, it wants the first three characters of `a.card` and `b.card` beside the
 //!   file (by the names they have then) to be `new`; but for a folder nothing, to `bad.card`
 //!   it refuses, and to `late.card` it says nothing.
-//! - `--watch`: it registers to be told of the `.card` files that change on disk, and no
-//!   longer wants to be once `last.card` is created.
+//! - `--watch`: it registers to be told of the `.card` files that change on disk, and of
+//!   `cards.toml`, and no longer wants to be once `last.card` is created.
 //! - `--ask-settings`: it asks for its settings, once greeted and each time it is told that
 //!   they changed: the sections `cards.size`, `cards` and `nobody.has`, and all of them. With
 //!   `--log`, it writes a line with what was `answered`, and whether the client said that it
@@ -590,7 +590,7 @@ fn main() {
             }
             Some("initialized") => {
                 if told("--watch") {
-                    let options = json!({"watchers": [{"globPattern": "**/*.card"}]});
+                    let options = json!({"watchers": [{"globPattern": "**/*.card"}, {"globPattern": "**/cards.toml"}]});
                     let method = "workspace/didChangeWatchedFiles";
                     let cards =
                         json!({"id": "cards", "method": method, "registerOptions": options});

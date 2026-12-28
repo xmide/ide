@@ -108,7 +108,7 @@ impl FileWatchers {
         Ok(())
     }
 
-    fn wants(&self, path: &Path, change: FileChangeType) -> bool {
+    pub fn wants(&self, path: &Path, change: FileChangeType) -> bool {
         let kind = match change {
             FileChangeType::CREATED => WatchKind::Create,
             FileChangeType::DELETED => WatchKind::Delete,

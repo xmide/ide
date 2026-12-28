@@ -2377,6 +2377,7 @@ fn register_language_servers(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 .settings
                 .as_ref()
                 .map(|settings| serde_json::to_value(settings).unwrap_or_default()),
+            check_again: contributed.check_again.clone(),
         };
         cx.default_global::<LanguageServerRegistry>()
             .register(server);

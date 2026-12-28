@@ -98,6 +98,11 @@
 //!                              # dates: how it learns of those commands is its own matter
 //! commands = { commands = ["rust-analyzer.runSingle"] }
 //!
+//! # And of one that checks only what is saved in the editor:
+//! check-again = "rust-analyzer/runFlycheck"  # optional: the notification of its own that
+//!                              # makes it check all, sent with `{}` once files that another
+//!                              # program changed on disk are still
+//!
 //! [[contributes.debuggers]]    # optional, any number: debuggers (decision-30)
 //! id = "lldb"                  # unique in this plugin
 //! languages = ["rust"]         # the languages, declared above, in whose files
@@ -638,6 +643,9 @@ pub struct LanguageServerContribution {
     /// What the server is told the client can do, under `experimental` (decision-84), as
     /// written. As JSON-able as the settings.
     pub experimental: Option<toml::Table>,
+    /// The notification that makes it run its checks again, sent with `{}` after another
+    /// program changed files on disk. For a server that runs them only for a save.
+    pub check_again: Option<String>,
 }
 
 impl LanguageServerContribution {
@@ -1539,6 +1547,8 @@ struct RawLanguageServer {
     #[serde(default)]
     commands: Vec<String>,
     experimental: Option<toml::Table>,
+    #[serde(rename = "check-again")]
+    check_again: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2503,6 +2513,12 @@ impl Manifest {
             for (key, value) in server.experimental.iter().flatten() {
                 check_server_settings(&field(&format!("experimental.{key}")), value)?;
             }
+            let is_method =
+                |it: &String| !it.is_empty() && it.chars().all(|c| c.is_ascii_graphic());
+            if !server.check_again.iter().all(is_method) {
+                let message = "must be the name of a notification, without spaces";
+                return Err(invalid(field("check-again"), message));
+            }
             language_servers.push(LanguageServerContribution {
                 id: server.id,
                 languages: server.languages,
@@ -2513,6 +2529,7 @@ impl Manifest {
                 settings: server.settings,
                 commands: server.commands,
                 experimental: server.experimental,
+                check_again: server.check_again,
             });
         }
 
@@ -2960,6 +2977,7 @@ program = "bin/build-ls"
 args = ["--stdio", "--quiet"]
 install = "cargo install build-ls"
 commands = ["build.runTarget", "build.showUses"]
+check-again = "build/check"
 
 [contributes.language-servers.settings]
 build.jobs = 4
@@ -3910,6 +3928,14 @@ entry = "tiny.wasm"
                 ),
                 "contributes.language-servers[1].experimental.since",
             ),
+            (
+                changed("\"build/check\"", "\"\""),
+                "contributes.language-servers[1].check-again",
+            ),
+            (
+                changed("\"build/check\"", "\"build check\""),
+                "contributes.language-servers[1].check-again",
+            ),
             // How to get a program is one line, and not a long one.
             (
                 changed("cargo install build-ls", " "),
@@ -4156,6 +4182,8 @@ entry = "tiny.wasm"
         let told = experimental["commands"]["commands"][0].as_str();
         assert_eq!(told, Some("build.runTarget"));
         assert!(analyzer.commands.is_empty() && analyzer.experimental.is_none());
+        assert_eq!(build.check_again.as_deref(), Some("build/check"));
+        assert_eq!(analyzer.check_again, None);
 
         // A name is for PATH, a path with folders is the plugin's own, and a path from the
         // root is itself.

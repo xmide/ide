@@ -66,6 +66,7 @@ impl Workspace {
                     this.refresh_language_servers(cx);
                     this.sync_documents(cx);
                     this.tell_changed_files(cx);
+                    this.ask_checks_again(cx);
                     this.tell_repositories(cx);
                     this.sync_decorators(cx);
                 });

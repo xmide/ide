@@ -8335,6 +8335,9 @@ pub(crate) fn fake_agent() -> &'static std::path::Path {
     PROGRAM.get_or_init(|| fake_program("xm_agents", "xm-agents-fake-agent"))
 }
 
+/// What the server below is asked with to run its checks again.
+pub(crate) const CHECK_AGAIN: &str = "workspace/checkAgain";
+
 /// Declares the kind of project `cards/deck` (a folder with a `cards.toml`), the language
 /// `card` (`*.card`) and the fake language server for them, started with `args`.
 fn declare_card_server(args: &[String], cx: &mut App) {
@@ -8357,6 +8360,7 @@ fn declare_card_server_with(args: &[String], settings: Option<serde_json::Value>
         install: None,
         args: args.to_vec(),
         settings,
+        check_again: Some(CHECK_AGAIN.into()),
     };
     cx.default_global::<LanguageServerRegistry>()
         .register(server);
@@ -14617,6 +14621,7 @@ fn a_language_server_that_fails_before_it_is_ready_is_told_with_how_to_get_it(
             args: vec!["--crash".into()],
             install: Some("cargo install it".into()),
             settings: None,
+            check_again: None,
         };
         let never = DeclaredLanguageServer {
             id: "never-ls".into(),
@@ -27681,6 +27686,7 @@ fn a_language_server_runs_in_a_container_and_one_without_the_commands_is_refused
             install: None,
             args: vec!["/srv/ls.sh".into()],
             settings: None,
+            check_again: None,
         };
         let missing = DeclaredLanguageServer {
             id: "missing-ls".into(),
@@ -28116,6 +28122,7 @@ fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppC
             install: Some("cargo install it".into()),
             args: Vec::new(),
             settings: None,
+            check_again: None,
         };
         cx.default_global::<LanguageServerRegistry>()
             .register(missing);
@@ -28161,6 +28168,18 @@ fn a_language_server_of_a_folder_of_another_machine_runs_there(cx: &mut TestAppC
     let missing =
         |cx: &mut gpui::VisualTestContext| told(cx).iter().any(|text| text.contains(expected));
     wait_until(&workspace, "the server that is not there", cx, &missing);
+
+    // Another program wrote the open file: it is asked to check again, by the loop of such a folder.
+    let is_to_check = |cx: &mut gpui::VisualTestContext| {
+        let all = |it: &Workspace| it.language_servers.iter().any(|it| it.is_to_check_again());
+        workspace.read_with(cx, |workspace, _| all(workspace))
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.note_written_by_others(&work.join("app/a.card"), cx);
+    });
+    assert!(is_to_check(cx));
+    cx.executor().advance_clock(crate::checks_again::STILL);
+    wait_until(&workspace, "the check", cx, &|cx| !is_to_check(cx));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
     });

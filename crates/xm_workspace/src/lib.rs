@@ -82,6 +82,7 @@ mod change_tabs;
 mod changed_lines;
 mod changes_files;
 mod changes_page;
+mod checks_again;
 mod close;
 mod closing_agents;
 mod command_palette;
@@ -1411,6 +1412,8 @@ pub struct Workspace {
     secondary_panel_views: HashMap<SharedString, (u64, AnyView)>,
     /// The chats with coding agents, once the Agents panel was shown.
     agent_chats: Option<Entity<agent_chats::AgentChats>>,
+    /// Whether an agent of theirs was at work a moment ago. See `checks_again.rs`.
+    is_agent_at_work: bool,
     /// And for the bottom dock.
     active_bottom_panel: Option<SharedString>,
     bottom_panel_views: HashMap<SharedString, (u64, AnyView)>,
@@ -1654,6 +1657,7 @@ impl Workspace {
             active_secondary_panel: None,
             secondary_panel_views: HashMap::new(),
             agent_chats: None,
+            is_agent_at_work: false,
             active_bottom_panel: None,
             bottom_panel_views: HashMap::new(),
             hidden_bottom_panels: HashSet::new(),

@@ -438,6 +438,7 @@ impl Workspace {
                     workspace.refresh_language_servers(cx);
                     workspace.sync_documents(cx);
                     workspace.tell_changed_files(cx);
+                    workspace.ask_checks_again(cx);
                     let index = workspace.file_index.as_ref();
                     if index.is_some_and(|it| it.take_unheard()) {
                         workspace.note_any_file(cx);

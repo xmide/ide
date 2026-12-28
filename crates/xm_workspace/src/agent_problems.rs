@@ -45,8 +45,9 @@ pub(crate) fn problems_tool() -> Tool {
             file on disk. `notes` says what is not known: read it before you take an empty list for \
             no problems. After you change a file it takes a while until its problems are the new ones. \
             What a compiler or another check found (see `source`) stays until that check runs \
-            again, as when the user saves a file in the editor: you may have mended it already. \
-            Run the check yourself to know."
+            again: you may have mended it already. It runs when the user saves a file in the editor \
+            and, for some languages, some seconds after the last change on disk, less often while \
+            files go on changing. Run the check yourself to know."
             .into(),
         input: json!({"type": "object", "additionalProperties": false, "properties": {
             "path": {"type": "string", "description": "A file or a folder in the folder you work \
@@ -235,6 +236,11 @@ impl Workspace {
             LanguageServerState::Ready if server.work.is_begun() => {
                 "has said for minutes that it is at work, and may never say that it is done: \
                  problems can be missing or old. Do not wait for it."
+            }
+            LanguageServerState::Ready if server.is_to_check_again() => {
+                "has not run its check since files changed on disk, and may do so only in minutes: \
+                 problems can be missing, and some of these can be old. Run the check yourself to \
+                 know."
             }
             LanguageServerState::Ready if looked.is_file && documents().next().is_none() => {
                 "may not have looked at this file, as it is not open in the editor."

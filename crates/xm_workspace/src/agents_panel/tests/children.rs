@@ -238,6 +238,11 @@ fn what_subagents_write_draws_nothing_again(cx: &mut TestAppContext) {
     assert!(drawn.get() > before);
     assert_eq!(room.line(), "30 subagents, 29 running");
     assert_eq!(room.chat(Chat::has_subagents_at_work), Some(true));
+    // So the checks of the language servers still have their pause.
+    assert!(room.workspace.update(room.cx, |it, cx| {
+        it.ask_checks_again(cx);
+        it.is_agent_at_work
+    }));
 }
 
 #[gpui::test]

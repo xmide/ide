@@ -19,6 +19,7 @@ const NOT_OPEN: &str = "may not have looked at this file";
 const NOT_YET: &str = "has said nothing yet of the text";
 const FOR_LONG: &str = "Do not wait for it";
 const OUTDATED: &str = "can be mended already";
+const NOT_CHECKED: &str = "has not run its check since";
 
 fn ask(
     workspace: &Entity<Workspace>,
@@ -42,6 +43,7 @@ fn notes(told: &Value) -> Vec<&'static str> {
         NOT_YET,
         FOR_LONG,
         OUTDATED,
+        NOT_CHECKED,
         "is starting",
         "stopped by the user",
         "does not run",
@@ -343,6 +345,13 @@ fn a_server_that_says_that_it_works_is_at_work_until_it_is_done(cx: &mut TestApp
     wait_for_notes(&workspace, &app, "a.card", &[], cx);
     let told = ask(&workspace, &app, "a.card", cx).unwrap();
     assert_eq!(told["problems"], json!([]));
+    // Files changed on disk, and it was not asked to check them yet.
+    let now = cx.executor().now();
+    workspace.update(cx, |it, _| it.language_servers[0].note_change(now));
+    let told = ask(&workspace, &app, "a.card", cx).unwrap();
+    assert_eq!(notes(&told), [NOT_CHECKED]);
+    cx.executor().advance_clock(crate::checks_again::STILL * 2);
+    wait_for_notes(&workspace, &app, "a.card", &[], cx);
 }
 
 #[gpui::test]
@@ -395,6 +404,11 @@ fn a_file_is_of_the_nearer_of_two_projects(cx: &mut TestAppContext) {
     wait_until(&workspace, "the second server", cx, &|cx| {
         of.read_with(cx, |it, _| it.language_servers.len() == 2)
     });
-    wait_for_notes(&workspace, &app, "deck/c.card", &[], cx);
-    wait_for_notes(&workspace, &app, "a.card", &[], cx);
+    for path in ["deck/c.card", "a.card"] {
+        wait_until(&workspace, path, cx, &|cx| {
+            // They are to check the files written above, too, once that is a while ago.
+            cx.executor().advance_clock(crate::checks_again::STILL);
+            notes(&ask(&of, &app, path, cx).unwrap()).is_empty()
+        });
+    }
 }

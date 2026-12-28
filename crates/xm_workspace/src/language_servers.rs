@@ -37,12 +37,13 @@ use xm_lsp::{
 use xm_project::{FileChange, ProjectRoot, is_in_folder};
 
 use crate::asked_project::AskedProject;
+use crate::checks_again::CheckAgain;
 use crate::document_sync::{OpenDocument, RoutedFile};
 use crate::missing_program::{
     NeverReady, how_to_get, how_to_get_if_missing, never_ready, not_installed,
 };
 use crate::untold_files::UntoldFile;
-use crate::{Notification, NotificationLevel, OutputChannels, Workspace, notify};
+use crate::{Notification, NotificationLevel, OutputChannels, Workspace, language_id, notify};
 
 /// A language server, as someone declared it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,8 @@ pub struct DeclaredLanguageServer {
     /// The settings it is given, an object of sections. `None` if it is given none, and then
     /// it is not told that it can ask for them.
     pub settings: Option<Value>,
+    /// The notification that makes it run its checks again. See `checks_again.rs`.
+    pub check_again: Option<String>,
 }
 
 /// The settings an owner gave one of its servers in one root.
@@ -277,6 +280,8 @@ pub(crate) struct Running {
     pub(crate) project: AskedProject,
     /// What it says that it is doing.
     pub(crate) work: Work,
+    /// When its checks are to run again.
+    pub(crate) check_again: CheckAgain,
     /// The files it asked to be told of when they change on disk.
     watchers: FileWatchers,
     /// Brings the server's events to this thread.
@@ -512,6 +517,7 @@ impl Workspace {
             project: AskedProject::default(),
             problems: HashMap::new(),
             work: Work::default(),
+            check_again: CheckAgain::default(),
             watchers: FileWatchers::new(folder),
             _events: None,
         };
@@ -570,7 +576,8 @@ impl Workspace {
         self.note_changed_files(paths(), cx);
         self.read_again_on_pages(paths(), cx);
         let mut told = Vec::new();
-        for running in &self.language_servers {
+        let now = cx.background_executor().now();
+        for running in &mut self.language_servers {
             let (LanguageServerState::Ready, Some(server)) = (running.state, &running.server)
             else {
                 continue;
@@ -583,8 +590,23 @@ impl Workspace {
                 };
                 (path.as_path(), change)
             });
+            let matters = |(path, change): &(&Path, FileChangeType)| {
+                // It may be the user who wrote one that is open: `check_open_file` knows.
+                let is_open = running.documents.iter().any(|it| it.real_path == *path);
+                let is_its = |language: Arc<str>| {
+                    running.declared.serves(&language) && path.starts_with(&running.folder)
+                };
+                (!is_open || *change == FileChangeType::DELETED)
+                    && (running.watchers.wants(path, *change)
+                        || language_id(path, cx).is_some_and(is_its))
+            };
+            let is_to_note =
+                running.declared.check_again.is_some() && changes.clone().any(|it| matters(&it));
             if let Some(params) = running.watchers.params(changes) {
                 server.notify("workspace/didChangeWatchedFiles", params);
+            }
+            if is_to_note {
+                running.note_change(now);
             }
             told.push(running.serial);
         }
@@ -785,6 +807,7 @@ mod tests {
             args: Vec::new(),
             install: None,
             settings: None,
+            check_again: None,
         };
         let rust = server("rust", &["cargo"]);
         assert_eq!(rust.root_for("app/src/main.rs", &roots), Some("app"));

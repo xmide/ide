@@ -376,6 +376,14 @@ fn the_agent_is_stopped_and_can_be_left(cx: &mut TestAppContext) {
     let mut room = open_chat("stop", &[], cx);
     room.send("say one\nhold\nsay two");
     room.until(ChatState::Working);
+    // The checks of the language servers do not wait longer once it is done.
+    let is_seen_at_work = |room: &mut Room| {
+        room.workspace.update(room.cx, |it, cx| {
+            it.ask_checks_again(cx);
+            it.is_agent_at_work
+        })
+    };
+    assert!(is_seen_at_work(&mut room));
     // What is sent while it works waits, and is in the box again when it is stopped.
     room.send("next");
     assert_eq!(room.written(), "");
@@ -383,6 +391,7 @@ fn the_agent_is_stopped_and_can_be_left(cx: &mut TestAppContext) {
     assert_eq!(room.written(), "next");
     room.until(ChatState::Ready);
     assert_eq!(room.problem(), "Stopped.");
+    assert!(!is_seen_at_work(&mut room));
     assert!(room.copy_all().ends_with("one"));
     room.cx.executor().advance_clock(Duration::from_secs(2));
     room.click("agent-prompt");

@@ -1644,6 +1644,7 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
     let settings = format!(
         "args = [\"--ask-settings\", \"--lenses\", '--log={}']\n\
          commands = [\"editor.foreign\"]\nexperimental = {{ told = true }}\n\
+         check-again = \"workspace/checkAgain\"\n\
          settings.cards = {{ size = 3, suits = [\"cups\"] }}\n",
         log.display()
     );
@@ -1786,6 +1787,12 @@ fn a_language_server_runs_for_each_root_with_a_file_of_its_language(cx: &mut Tes
     });
     answered("Hi", cx);
     assert_eq!(look(cx).1, before);
+    // Another program writes a file: it is asked to check again with what the manifest says.
+    fs::write(project.join("one/more.card"), "").unwrap();
+    wait_for("the check", cx, |cx| {
+        look(cx);
+        fs::read_to_string(&log).is_ok_and(|log| log.contains("workspace/checkAgain"))
+    });
 
     // Two files of another root, which is a project for both plugins: one server each, and
     // they all run at once.
