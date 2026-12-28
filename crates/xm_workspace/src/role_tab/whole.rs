@@ -15,14 +15,14 @@ use crate::shown_folder::seen;
 type ToTrash = fn(&Path) -> io::Result<()>;
 
 /// What is said in a copy of a role whose form had something else than its file.
-const FROM_THE_FILE: &str = "This is a copy of the file. What you typed in the other form and did \
+pub(super) const FROM_THE_FILE: &str = "This is a copy of the file. What you typed in the other form and did \
                              not save is not in it.";
 
 pub(super) struct Whole {
     /// If the system has a Trash.
     to_trash: Option<ToTrash>,
     /// What there is to know of a copy.
-    note: Option<&'static str>,
+    pub(super) note: Option<&'static str>,
 }
 
 impl Default for Whole {

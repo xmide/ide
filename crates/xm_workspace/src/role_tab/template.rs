@@ -22,7 +22,7 @@ fn words(template: usize) -> [(Part, &'static str); 3] {
 impl RoleTab {
     /// Those there are and the chosen one. `None` if the role is there already, or is a copy.
     pub(super) fn templates(&self) -> Option<(Vec<String>, usize)> {
-        let RoleStart::New(_) = self.start else {
+        let (RoleStart::New(_), None) = (&self.start, &self.copied) else {
             return None;
         };
         let titles = RoleTemplate::all().iter().map(|it| it.title);

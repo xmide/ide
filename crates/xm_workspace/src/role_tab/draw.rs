@@ -38,7 +38,7 @@ pub(super) fn placeholder(part: Part) -> &'static str {
         Part::Model => "The one the agent takes by itself",
         Part::Colour => "#1a2b3c",
         Part::Instructions => "What it does, and how",
-        Part::Template => "",
+        Part::Template | Part::Agent | Part::Place => "",
     }
 }
 
@@ -96,6 +96,8 @@ impl Press {
             Self::LookOver => "Save...",
             Self::OpenFile => "Open File",
             Self::Duplicate => "Duplicate",
+            Self::CopyTo => "Copy to Another Agent...",
+            Self::CopyOver => "Open the Copy",
             Self::Remove => "Remove...",
             Self::Write => "Write File",
             Self::Back => "Back",
@@ -111,6 +113,11 @@ impl RoleTab {
         if self.review.is_some() {
             return vec![Press::Back, Press::Write];
         }
+        if self.picking.is_some() {
+            // The file as it is now is not what the form has.
+            let copy = self.news.is_none().then_some(Press::CopyOver);
+            return [Press::Back].into_iter().chain(copy).collect();
+        }
         let mut all = Vec::new();
         if matches!(self.news, Some(News::Changed(_))) {
             all.extend([Press::LoadAgain, Press::KeepMine]);
@@ -120,7 +127,7 @@ impl RoleTab {
         if self.start.role().is_some() && self.news != Some(News::Gone) {
             all.push(Press::OpenFile);
             if self.barred.is_none() && self.news.is_none() {
-                all.extend([Press::Duplicate, Press::Remove]);
+                all.extend([Press::CopyTo, Press::Duplicate, Press::Remove]);
             }
         }
         all
@@ -128,8 +135,11 @@ impl RoleTab {
 
     /// The choices of a part that has some, and the chosen one.
     pub(super) fn choices(&self, part: Part, cx: &gpui::App) -> Option<(Vec<String>, usize)> {
-        if part == Part::Template {
-            return self.templates();
+        match part {
+            Part::Template => return self.templates(),
+            Part::Agent => return self.agents(),
+            Part::Place => return self.places(),
+            _ => {}
         }
         self.field(part)?;
         match part {
@@ -164,8 +174,11 @@ impl RoleTab {
             (self.has_tools, self.problem) = (at == 1, None);
             return self.typed(cx);
         }
-        if part == Part::Template {
-            return self.start_from(at, cx);
+        match part {
+            Part::Template => return self.start_from(at, cx),
+            Part::Agent => return self.choose_agent(at, cx),
+            Part::Place => return self.choose_place(at, cx),
+            _ => {}
         }
         if let Some(choice) = all.get(at) {
             self.write_in(part, if at == 0 { "" } else { choice }, cx);
@@ -174,10 +187,14 @@ impl RoleTab {
 
     /// What there is in the form now, in its order.
     fn parts(&self) -> Vec<Part> {
+        if self.picking.is_some() {
+            return vec![Part::Agent];
+        }
         let template = self.templates().map(|_| Part::Template);
+        let place = self.places().map(|_| Part::Place);
         let fields = self.fields.iter().map(|(part, _)| *part);
         let fields = fields.filter(|it| self.field(*it).is_some());
-        template.into_iter().chain(fields).collect()
+        template.into_iter().chain(place).chain(fields).collect()
     }
 
     /// Whether the part has an editor in the form now.
@@ -259,7 +276,7 @@ impl RoleTab {
         match event.keystroke.key.as_str() {
             // In a field it is an action of its editor.
             "tab" => self.step(forward, window, cx),
-            "escape" if self.review.is_some() => self.back(cx),
+            "escape" if self.review.is_some() || self.picking.is_some() => self.back(cx),
             _ => {}
         }
     }
@@ -270,7 +287,7 @@ impl RoleTab {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_main = matches!(press, Press::LookOver | Press::Write);
+        let is_main = matches!(press, Press::LookOver | Press::Write | Press::CopyOver);
         let handle = self.presses.entry(press);
         let handle = handle.or_insert_with(|| cx.focus_handle()).clone();
         let colors = xm_theme::colors(cx);
@@ -332,7 +349,7 @@ impl RoleTab {
                     false => gpui::transparent_black(),
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(part, at, cx)))
-                .child(words(&choice, 24))
+                .child(words(&choice, 40))
         });
         let choices: Vec<_> = choices.collect();
         let row = div().flex().flex_wrap().gap(px(6.0)).track_focus(&handle);
@@ -355,7 +372,12 @@ impl RoleTab {
                 "A template fills the form with words to change as you like. What you typed stays. \
                  It does not limit what the role can do."
             }
-            Part::Colour | Part::Instructions => "",
+            Part::Agent if self.is_looking() => "Looking for the folders of its roles...",
+            Part::Agent => {
+                "Its name, when to use it and its instructions go over. The form of the copy names \
+                 the rest, and nothing is written before you save it there."
+            }
+            Part::Colour | Part::Instructions | Part::Place => "",
         };
         let text = self.text(part, cx);
         let choices = self.render_choices(part, window, cx);
@@ -400,8 +422,7 @@ impl RoleTab {
     }
 
     /// The keys that are not in the form: each with the start of its value, and what is not shown.
-    pub(super) fn others(&self) -> (Vec<Other>, Option<String>) {
-        let others = &self.given.others;
+    pub(super) fn others(others: &[(String, String)]) -> (Vec<Other>, Option<String>) {
         let rows = others.iter().take(MOST_OTHERS).map(|(key, value)| {
             let left = value.chars().count().saturating_sub(VALUE_WIDTH);
             let left = match left {
@@ -432,9 +453,20 @@ impl RoleTab {
             1 => "1 more key in the file".to_owned(),
             count => format!("{count} more keys in the file"),
         };
+        let what = "This form does not change them: only the file can be edited for that. Some \
+                    can give the role more than its tools do.";
+        let all = column(6.0)
+            .debug_selector(|| "role-others".into())
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(small(cx).child(what));
+        Some(all.children(self.render_rows(&self.given.others, cx)))
+    }
+
+    /// Keys with their values, and how many more there are.
+    pub(super) fn render_rows(&self, others: &[(String, String)], cx: &Context<Self>) -> Vec<Div> {
         let muted = xm_theme::colors(cx).text_muted;
         let font = self.shown.read(cx).options().font_family.clone();
-        let (rows, more) = self.others();
+        let (rows, more) = Self::others(others);
         let rows = rows.into_iter().map(|(key, value, left)| {
             div()
                 .flex()
@@ -446,13 +478,7 @@ impl RoleTab {
                 .children(left.map(|it| div().text_color(muted).child(it)))
         });
         let more = more.map(|it| small(cx).child(it));
-        let what = "This form does not change them: only the file can be edited for that. Some \
-                    can give the role more than its tools do.";
-        let all = column(6.0)
-            .debug_selector(|| "role-others".into())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(small(cx).child(what));
-        Some(all.children(rows).children(more))
+        rows.chain(more).collect()
     }
 
     /// Whose the role is, and where it is.
@@ -520,6 +546,7 @@ impl RoleTab {
     fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let parts = self.parts().into_iter();
         let parts: Vec<_> = parts.map(|it| self.render_part(it, window, cx)).collect();
+        let others = self.render_others(cx).filter(|_| self.picking.is_none());
         div()
             .id("role-form")
             .flex_1()
@@ -531,10 +558,15 @@ impl RoleTab {
             .gap(px(18.0))
             .px(px(24.0))
             .pb(px(24.0))
-            .child(small(cx).flex_none().child(self.whose()))
+            .child(
+                column(12.0)
+                    .flex_none()
+                    .child(small(cx).child(self.whose()))
+                    .children(self.render_copied(cx)),
+            )
             // They keep their height, so that the page scrolls.
             .children(parts.into_iter().map(|it| it.flex_none()))
-            .children(self.render_others(cx).map(|it| it.flex_none()))
+            .children(others.map(|it| it.flex_none()))
     }
 }
 
@@ -562,7 +594,10 @@ impl Render for RoleTab {
             .collect();
         // In a narrow tab two go to the next row, and not the last one alone.
         let row = || div().flex().gap_2();
-        let rest = (presses.len() == 4).then(|| row().children(presses.split_off(2)));
+        let rest = (presses.len() > 3).then(|| {
+            let last = presses.split_off(presses.len() - 2);
+            row().children(last)
+        });
         let review = self.review.as_ref();
         let header = column(8.0)
             .id("role-header")
@@ -582,6 +617,7 @@ impl Render for RoleTab {
                     .children(presses)
                     .children(rest),
             )
+            .children(self.render_copy_warnings(cx))
             .children(review.map(|it| Self::render_review(it, cx)));
         let body = match review.is_some() {
             true => div()

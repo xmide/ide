@@ -16,6 +16,9 @@ pub(crate) enum Part {
     Instructions,
     /// No part of the file, and not in [`Self::ALL`]: what a new role starts from.
     Template,
+    /// Nor these: the agent a role is copied to, and where the copy will be.
+    Agent,
+    Place,
 }
 
 impl Part {
@@ -38,6 +41,8 @@ impl Part {
             Self::Colour => "Colour",
             Self::Instructions => "Instructions",
             Self::Template => "Start from",
+            Self::Agent => "Copy to",
+            Self::Place => "Save it in",
         }
     }
 
@@ -51,7 +56,7 @@ impl Part {
             Self::Model => &its.model,
             Self::Colour => &its.colour,
             Self::Instructions if rules.format == RoleFormat::Toml => &rules.instructions_key,
-            Self::Instructions | Self::Template => &None,
+            Self::Instructions | Self::Template | Self::Agent | Self::Place => &None,
         };
         key.as_deref()
     }
@@ -223,7 +228,7 @@ fn names_of(field: &RoleField) -> Option<Vec<String>> {
 
 /// The names of a text with commas, as `Read, Bash(a, b)`: one in brackets ends none. `None` if a
 /// bracket is not closed.
-pub(super) fn names_in(text: &str) -> Option<Vec<String>> {
+fn names_in(text: &str) -> Option<Vec<String>> {
     let (mut names, mut depth) = (vec![String::new()], 0_usize);
     for it in text.chars() {
         match it {
@@ -243,7 +248,7 @@ pub(super) fn names_in(text: &str) -> Option<Vec<String>> {
 }
 
 /// A value as the user reads it, in one line.
-fn shown(value: &RoleValue) -> String {
+pub(super) fn shown(value: &RoleValue) -> String {
     let all = |all: Vec<String>| all.join(", ");
     match value {
         RoleValue::Empty => String::new(),

@@ -32,6 +32,7 @@ use crate::{
     Workspace,
 };
 
+mod copy;
 mod draw;
 mod empty;
 mod template;
@@ -60,6 +61,10 @@ pub(crate) enum Press {
     LookOver,
     OpenFile,
     Duplicate,
+    /// Shows the agents it can be copied to.
+    CopyTo,
+    /// Opens the copy for the chosen one.
+    CopyOver,
     Remove,
     /// Writes what is shown.
     Write,
@@ -127,6 +132,10 @@ pub(crate) struct RoleTab {
     waiting: Vec<oneshot::Sender<bool>>,
     data: Entity<CustomEditorData>,
     whole: whole::Whole,
+    /// While the user chooses which agent it is copied to.
+    picking: Option<copy::Picking>,
+    /// If it is a new one that was copied from another agent.
+    copied: Option<copy::Copied>,
     focus: FocusHandle,
     /// Of the buttons and of the parts with choices.
     presses: HashMap<Press, FocusHandle>,
@@ -239,6 +248,8 @@ impl RoleTab {
             waiting: Vec::new(),
             data,
             whole: whole::Whole::default(),
+            picking: None,
+            copied: None,
             focus,
             presses: HashMap::new(),
             choices: HashMap::new(),
@@ -449,6 +460,7 @@ impl RoleTab {
         if self.is_busy || self.review.is_some() {
             return;
         }
+        self.picking = None;
         if self.barred.is_some() || self.news.is_some() {
             // It is said over the form.
             self.answer(false);
@@ -484,6 +496,7 @@ impl RoleTab {
         let warnings = self.has_lost_tools().then(|| draw::NO_TOOLS.to_owned());
         let (rules, start) = (self.rules.clone(), self.start.clone());
         let (has_tools, agent) = (self.has_tools, self.agent.clone());
+        let (copy_warnings, left) = (self.copy_warnings(), self.left_behind());
         self.is_busy = true;
         let planning = cx.background_spawn(async move {
             let plan = rules.plan(start, name.as_deref(), &fields, words.as_deref())?;
@@ -506,6 +519,8 @@ impl RoleTab {
                 has_tools,
             };
             review.say_empty_tools(&rules, &agent);
+            review.warnings.splice(0..0, copy_warnings);
+            review.said.extend(left.map(|it| format!("\n{it}")));
             Ok((review, compared))
         });
         self._doing = cx.spawn(async move |this, cx| {
@@ -566,7 +581,7 @@ impl RoleTab {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        self.review = None;
+        (self.review, self.picking) = (None, None);
         self.to_focus = true;
         self.answer(false);
         cx.notify();
@@ -642,6 +657,8 @@ impl RoleTab {
                 }
             }
             Press::Duplicate => self.duplicate(window, cx),
+            Press::CopyTo => self.pick_agent(cx),
+            Press::CopyOver => self.copy_over(window, cx),
             Press::Remove => self.ask_to_remove(window, cx),
             Press::LoadAgain | Press::KeepMine => {
                 let Some(News::Changed(start)) = &self.news else {

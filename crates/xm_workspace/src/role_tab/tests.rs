@@ -713,7 +713,7 @@ fn what_is_not_shown_of_the_other_keys_is_said(cx: &mut TestAppContext) {
     (0..40).for_each(|at| its += &format!("k{at}: a\u{2060}\n"));
     let mut room = Room::new("role-others", declared(), &[(&path, &(its + "---\n"))], cx);
     let form = room.open(Some(&path));
-    let (rows, more) = form.read_with(room.cx, |it, _| it.others());
+    let (rows, more) = form.read_with(room.cx, |it, _| RoleTab::others(&it.given.others));
     assert_eq!(rows.len(), 40);
     assert!(rows[0].1.contains("x\u{27e8}U+200B\u{27e9}y"), "{rows:?}");
     let left = rows[1].2.as_ref().unwrap();
@@ -968,13 +968,14 @@ fn no_button_is_alone_in_a_row_of_a_narrow_tab(cx: &mut TestAppContext) {
     let mut tops = |width: f32| {
         room.cx.simulate_resize(gpui::size(px(width), px(460.0)));
         room.cx.run_until_parked();
-        ["LookOver", "OpenFile", "Duplicate", "Remove"].map(|it| {
+        ["LookOver", "OpenFile", "CopyTo", "Duplicate", "Remove"].map(|it| {
             let selector: &'static str = format!("role-{it}").leak();
             room.cx.debug_bounds(selector).unwrap().top()
         })
     };
-    let [save, open, copy, remove] = tops(1000.0);
-    assert!(save == open && open == copy && copy == remove);
-    let [save, open, copy, remove] = tops(700.0);
-    assert!(save == open && copy == remove && copy > save);
+    let all = tops(1400.0);
+    assert!(all.iter().all(|it| *it == all[0]));
+    // The one with the long name can have a row.
+    let [save, open, to, copy, remove] = tops(700.0);
+    assert!(save == open && to >= open && copy == remove && copy > to);
 }
