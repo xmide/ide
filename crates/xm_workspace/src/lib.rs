@@ -286,7 +286,7 @@ pub use breadcrumbs::register_breadcrumb_settings;
 pub use breakpoint_edit::BreakpointOption;
 pub use breakpoints::{BREAKPOINT_MARKERS, BreakpointLanguages, breakpoints_allowed};
 pub use call_hierarchy_panel::CallHierarchyPanel;
-pub use close::quit;
+pub use close::{ask_before_quitting, is_quitting, quit};
 pub use command_palette::{CommandPalette, PaletteEvent};
 pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use contributions::{

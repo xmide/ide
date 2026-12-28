@@ -13,6 +13,7 @@ use xm_ssh::QuestionKind;
 use crate::Workspace;
 use crate::agent_chat::ChatState;
 use crate::agent_chats::AgentChats;
+use crate::close::asked_to_quit_in;
 use crate::folder_window::workspaces;
 use crate::shown_folder::folder_name;
 use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
@@ -181,6 +182,10 @@ fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) ->
         over: over.downgrade(),
         answered: answered.clone(),
     });
+    let main = over.read(cx).main_area().window.downcast();
+    if let Some(its) = main.filter(|_| closing == Closing::Application) {
+        let _ = its.update(cx, |_, window, cx| asked_to_quit_in(its, window, cx));
+    }
     cx.spawn(async move |_| {
         let answer = answered.recv().await.ok().flatten();
         answer.as_deref() == Some("yes")
@@ -219,22 +224,30 @@ async fn ask_about_texts(
     windows: &[WindowHandle<Workspace>],
     cx: &mut AsyncApp,
 ) -> bool {
-    for window in windows {
-        let Ok(asking) = window.update(cx, |workspace, window, cx| {
-            // The question may be in a window that is behind another.
-            if closing == Closing::Application && !workspace.modified_views(cx).is_empty() {
-                window.activate_window();
+    loop {
+        let mut let_go = Vec::new();
+        for &its in windows {
+            let Ok(asking) = its.update(cx, |workspace, window, cx| {
+                if closing == Closing::Application && !workspace.modified_views(cx).is_empty() {
+                    asked_to_quit_in(its, window, cx);
+                }
+                workspace.ask_about_changes(window, cx)
+            }) else {
+                // The window is gone already.
+                continue;
+            };
+            // Or it is gone since: closing it, the user said what is to be done with its texts.
+            if !asking.await && its.update(cx, |_, _, _| ()).is_ok() {
+                return false;
             }
-            workspace.ask_about_changes(window, cx)
-        }) else {
-            // The window is gone already.
-            continue;
-        };
-        if !asking.await {
-            return false;
+            let_go.extend(cx.update(|cx| changes(&[its], cx)).unwrap_or_default());
+        }
+        // The user may have gone on writing in one while asked in the next.
+        let now = cx.update(|cx| changes(windows, cx)).unwrap_or_default();
+        if now.iter().all(|it| let_go.contains(it)) {
+            return true;
         }
     }
-    true
 }
 
 /// All windows there are now, for the application.

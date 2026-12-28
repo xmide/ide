@@ -1,6 +1,11 @@
 //! Closing tabs, the window and the application, without losing what was typed.
 
-use gpui::{App, Context, EntityId, PromptLevel, Task, Window};
+use std::cell::Cell;
+use std::pin::pin;
+
+use async_channel::Sender;
+use futures::future::{Either, select};
+use gpui::{App, Context, EntityId, Global, PromptLevel, Task, Window, WindowHandle};
 
 use crate::Workspace;
 use crate::closing_agents::{Closing, all_windows, ask_before_closing};
@@ -95,16 +100,32 @@ impl Workspace {
         let elsewhere = (its != window.window_handle())
             .then(|| its.update(cx, |_, window, cx| ask.clone()(window, cx)).ok());
         self.asked_in = Some(its);
-        let answer = match elsewhere.flatten() {
-            Some(answer) => answer,
-            None => ask(window, cx),
+        let (answer, over) = match elsewhere.flatten() {
+            Some(answer) => (answer, its),
+            None => (ask(window, cx), window.window_handle()),
         };
+        // That window may be closed before the answer, by one to a question that was there first:
+        // then macOS never gives this one.
+        let (closed, is_closed) = async_channel::bounded(1);
+        let watching = cx.on_window_closed(move |cx| {
+            if !cx.windows().contains(&over) {
+                let _ = closed.try_send(());
+            }
+        });
         cx.spawn_in(window, async move |workspace, cx| {
             // The index of the button, in the order given above.
-            match answer.await {
-                Ok(0) => {}
-                Ok(1) => return true,
-                _ => return false,
+            let closing = pin!(is_closed.recv());
+            let answer = select(answer, closing).await;
+            drop(watching);
+            match answer {
+                Either::Left((Ok(0), _)) => {}
+                Either::Left((Ok(1), _)) => return true,
+                Either::Left(_) => return false,
+                // The tab went with the window, or is in another now with its changes.
+                Either::Right(_) => {
+                    let modified = workspace.read_with(cx, |it, cx| it.modified_views(cx));
+                    return modified.is_ok_and(|modified| !modified.contains(&view));
+                }
             }
             let saving = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.save_view(view, window, cx)
@@ -258,22 +279,77 @@ impl Workspace {
     }
 }
 
+/// While the user is asked what would be lost if the application quits: who waits for the answer,
+/// and the window where it is asked.
+#[derive(Default)]
+struct AskedToQuit {
+    waiting: Vec<Sender<bool>>,
+    window: Option<WindowHandle<Workspace>>,
+}
+
+impl Global for AskedToQuit {}
+
+thread_local! {
+    static IS_QUITTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the user was asked, and the application is about to end. It can be asked at any time,
+/// also while the application is in the middle of something.
+pub fn is_quitting() -> bool {
+    IS_QUITTING.get()
+}
+
 /// Quits the application, unless the user cancels when asked about a tab with unsaved changes, or
 /// about the agents at work in all windows: then every tab stays open. This is what a Quit command
 /// should call instead of `App::quit`.
 pub fn quit(cx: &mut App) {
-    let asking = ask_before_closing(Closing::Application, None, cx);
+    let asking = ask_before_quitting(cx);
     cx.spawn(async move |cx| {
-        if !asking.await {
-            return;
+        if asking.await {
+            IS_QUITTING.set(true);
+            cx.update(|cx| cx.quit()).ok();
         }
-        let _ = cx.update(|cx| {
-            // Only now that none of them stays.
-            for window in all_windows(cx) {
-                let _ = window.update(cx, |workspace, _, _| workspace.forget_made_edits());
-            }
-            cx.quit();
-        });
     })
     .detach();
+}
+
+/// Asks what [`quit`] asks. The answer is whether the application can end now. While it is asked
+/// already nothing more is, and the answer is the same for all.
+pub fn ask_before_quitting(cx: &mut App) -> Task<bool> {
+    let (answer, answered) = async_channel::bounded(1);
+    let is_asked = cx.has_global::<AskedToQuit>();
+    let asked = cx.default_global::<AskedToQuit>();
+    asked.waiting.push(answer);
+    if is_asked {
+        if let Some(window) = asked.window {
+            cx.activate(true);
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+    } else {
+        let asking = ask_before_closing(Closing::Application, None, cx);
+        cx.spawn(async move |cx| {
+            let can_end = asking.await;
+            let _ = cx.update(|cx| {
+                // Only now that none of them stays.
+                for window in all_windows(cx).into_iter().filter(|_| can_end) {
+                    let _ = window.update(cx, |workspace, _, _| workspace.forget_made_edits());
+                }
+                for it in cx.remove_global::<AskedToQuit>().waiting {
+                    let _ = it.try_send(can_end);
+                }
+            });
+        })
+        .detach();
+    }
+    cx.spawn(async move |_| answered.recv().await.unwrap_or(false))
+}
+
+/// What [`ask_before_quitting`] asks is in this window. It may be behind another, also of another
+/// application: it comes to the front.
+pub(crate) fn asked_to_quit_in(its: WindowHandle<Workspace>, window: &Window, cx: &mut App) {
+    if cx.has_global::<AskedToQuit>() {
+        cx.global_mut::<AskedToQuit>().window = Some(its);
+    }
+    cx.activate(true);
+    window.activate_window();
 }

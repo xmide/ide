@@ -2481,6 +2481,119 @@ fn closing_the_folder_asks_first_and_its_tabs_come_back_with_it(cx: &mut TestApp
     });
 }
 
+/// The system may ask to end while the user is asked already, and the user may give the command again.
+#[gpui::test]
+fn who_asks_to_quit_meanwhile_gets_the_same_answer(cx: &mut TestAppContext) {
+    use crate::close::{ask_before_quitting, is_quitting};
+    let (first, _) = open_workspace(cx);
+    let (_second, window) = open_workspace(cx);
+    window.simulate_input("one");
+    let its = window.update(|window, _| window.window_handle());
+    let behind = first.read_with(window, |it, _| it.area.window);
+    let asks = |window: &mut gpui::VisualTestContext| {
+        let known = std::rc::Rc::new(std::cell::Cell::new(None));
+        let its = known.clone();
+        window.cx.update(|cx| {
+            let asking = ask_before_quitting(cx);
+            cx.spawn(async move |_| its.set(Some(asking.await)))
+                .detach();
+        });
+        window.run_until_parked();
+        known
+    };
+    for (button, can_end) in [("Cancel", false), ("Don't Save", true)] {
+        let first = asks(window);
+        let _ = behind.update(window, |_, window, _| window.activate_window());
+        window.run_until_parked();
+        assert!(window.update(|_, cx| cx.active_window()) == Some(behind));
+        let second = asks(window);
+        assert!(window.update(|_, cx| cx.active_window()) == Some(its));
+        assert_eq!((first.get(), second.get()), (None, None));
+        window.simulate_prompt_answer(button);
+        window.run_until_parked();
+        let both = (Some(can_end), Some(can_end));
+        assert_eq!((first.get(), second.get()), both);
+        assert!(!window.has_pending_prompt(), "it was asked once");
+    }
+    // It ends only by the command, once the user said so.
+    window.update(|_, cx| quit(cx));
+    window.run_until_parked();
+    assert!(!is_quitting());
+    window.simulate_prompt_answer("Cancel");
+    window.run_until_parked();
+    assert!(!is_quitting());
+    window.update(|_, cx| quit(cx));
+    window.run_until_parked();
+    window.simulate_prompt_answer("Don't Save");
+    window.run_until_parked();
+    assert!(is_quitting());
+}
+
+/// Asked by macOS while another question is there: the answer to that one closes the window, and the
+/// one about quitting goes with it, unanswered.
+#[gpui::test]
+fn who_asks_to_quit_is_answered_when_the_window_of_the_question_is_closed(cx: &mut TestAppContext) {
+    use crate::close::ask_before_quitting;
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |it, window, cx| it.open_untitled_tab(window, cx));
+    cx.dispatch_action(MoveTabToNewWindow);
+    cx.run_until_parked();
+    let windows = workspace.read_with(cx, |it, _| [it.area.window, it.main_area().window]);
+    for (its, left) in windows.into_iter().zip([1, 0]) {
+        let mut cx = gpui::VisualTestContext::from_window(its, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_input("typed");
+        let known = std::rc::Rc::new(std::cell::Cell::new(None));
+        let answer = known.clone();
+        cx.update(|window, cx| {
+            workspace.update(cx, |it, cx| it.close_window(window, cx));
+            let asking = ask_before_quitting(cx);
+            cx.spawn(async move |_| answer.set(Some(asking.await)))
+                .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(known.get(), None);
+        // To the first of the two questions.
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), left);
+        assert_eq!(known.get(), Some(true), "{left} left");
+        // The other is still there in the test, and nobody hears its answer.
+        cx.simulate_prompt_answer("Cancel");
+    }
+}
+
+#[gpui::test]
+fn what_is_written_while_the_next_window_asks_is_asked_about(cx: &mut TestAppContext) {
+    let (first, _) = open_workspace(cx);
+    let (_second, window) = open_workspace(cx);
+    window.simulate_input("two");
+    let mut behind = gpui::VisualTestContext::from_window(
+        first.read_with(window, |it, _| it.area.window),
+        window,
+    );
+    behind.simulate_input("one");
+    let (known, answer) = async_channel::bounded(1);
+    window.update(|_, cx| {
+        let asking = crate::close::ask_before_quitting(cx);
+        cx.spawn(async move |_| known.send(asking.await).await)
+            .detach();
+    });
+    window.run_until_parked();
+    window.simulate_prompt_answer("Don't Save");
+    window.run_until_parked();
+    behind.simulate_input(" and more");
+    window.simulate_prompt_answer("Don't Save");
+    window.run_until_parked();
+    assert!(answer.try_recv().is_err() && window.has_pending_prompt());
+    for _ in 0..2 {
+        window.simulate_prompt_answer("Don't Save");
+        window.run_until_parked();
+    }
+    assert_eq!(answer.try_recv(), Ok(true));
+}
+
 #[gpui::test]
 fn quitting_asks_about_the_changes_of_every_window(cx: &mut TestAppContext) {
     let (first, window) = open_workspace(cx);

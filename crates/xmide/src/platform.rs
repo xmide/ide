@@ -6,6 +6,8 @@ pub use macos::*;
 pub use other::*;
 
 #[cfg(target_os = "macos")]
+mod ending;
+#[cfg(target_os = "macos")]
 mod services;
 
 /// Shows the xmide icon for the running application: in the Dock and the application
@@ -76,6 +78,7 @@ mod macos {
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
         super::services::offer_text(cx);
+        super::ending::ask_before_ending(cx);
     }
 
     /// The items between those of xmide and Quit.
