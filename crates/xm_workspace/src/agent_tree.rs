@@ -28,8 +28,8 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    LineFragment, MouseButton, Pixels, Point, Render, ScrollDelta, ScrollStrategy,
+    App, Bounds, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, Focusable, Hsla,
+    KeyDownEvent, LineFragment, MouseButton, Pixels, Point, Render, ScrollDelta, ScrollStrategy,
     ScrollWheelEvent, SharedString, Stateful, Subscription, TouchPhase, UniformListScrollHandle,
     WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
@@ -88,7 +88,7 @@ pub(crate) struct AgentTree {
     workspace: WeakEntity<Workspace>,
     chat: Entity<AgentChat>,
     /// Which chat is drawn: the keys of another are for others.
-    number: Option<u64>,
+    number: Option<(EntityId, u64)>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
     /// The subagents as they were placed, each with how many are over it.
@@ -173,8 +173,7 @@ impl AgentTree {
     /// Draws another chat of the window, the one that is shown now.
     pub(crate) fn turn_to(&mut self, chat: Entity<AgentChat>, cx: &mut Context<Self>) {
         self._changed = cx.observe(&chat, |_, _, cx| cx.notify());
-        // Its number and keys can be those of the one before.
-        (self.chat, self.number) = (chat, None);
+        self.chat = chat;
         cx.notify();
     }
 
@@ -218,8 +217,9 @@ impl AgentTree {
         let Some(chat) = self.chat.read(cx).chat() else {
             return;
         };
-        if self.number != Some(chat.number) {
-            self.number = Some(chat.number);
+        let number = Some((self.chat.entity_id(), chat.number));
+        if self.number != number {
+            self.number = number;
             self.placement = Placement::default();
             self.spots.clear();
             (self.chosen, self.pressed) = (None, None);
@@ -587,7 +587,7 @@ impl AgentTree {
         let chat = self.chat.read(cx).chat();
         let is_there = |chat: &Chat| {
             // Another chat can have the same keys for others.
-            let is_drawn = self.number == Some(chat.number);
+            let is_drawn = self.number == Some((self.chat.entity_id(), chat.number));
             let mut rows = chat.subagents().iter();
             card.is_none() || is_drawn && rows.any(|it| Some(it.key) == card)
         };

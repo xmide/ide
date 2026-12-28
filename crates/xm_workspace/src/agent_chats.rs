@@ -2,31 +2,113 @@
 //!
 //! Each is a chat ([`AgentChat`]), with an agent of its own, and a panel ([`AgentsPanel`]), which
 //! has all that goes with that chat only: what is written, what waits, how far it was scrolled.
-//! What is in the dock is this: it draws the panel of the one that is shown, and nothing else. The
-//! others go on, and what one of them asks is not drawn, so nothing answers it.
+//! What is in the dock is this: it draws the panel of the one that is shown and, from two on, a
+//! line over it with all of them. The others go on, and what one of them asks is not drawn, so
+//! nothing answers it.
 //!
-//! See decision-140. There is one from the start, also while no agent was chosen in it. The user
-//! has no way to a second one yet (TASK-544.7).
+//! See decision-140. There is one from the start, also while no agent was chosen in it. New Chat
+//! goes to the place that has no chat, and makes one only if there is none. A place without a chat
+//! goes when another is shown, unless something is written in it.
 //!
 //! Of all of them are the end, with the window, its folder or the application, and how many need
 //! the user. Of the one that is shown is the rest that the window has of agents: its commands, and
 //! the tree.
+//!
+//! What is said of a chat in the line, on the tab of the panel and in the status bar is kept here
+//! ([`Said`]). A window is drawn again when something changes that it read while it was drawn: so
+//! it reads this, and not the chats, which change with each word of their agents.
 
-use gpui::{App, Context, Entity, FocusHandle, Focusable, Render, WeakEntity, Window, prelude::*};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, Focusable, Pixels, Render,
+    ScrollHandle, SharedString, Stateful, Subscription, WeakEntity, Window, canvas, div,
+    prelude::*, px,
+};
+use xm_editor::EditorOptions;
+use xm_icons::Icon;
+use xm_theme::ThemeColors;
 
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::AgentChat;
-use crate::{AgentsPanel, Workspace};
+use crate::agent_chat::{AgentChat, ChatState, Name};
+use crate::agent_terminal::tell;
+use crate::agents_panel::{NEEDS_YOU, Whole, name_in_line, state_in_word};
+use crate::icon_button::row_button;
+use crate::owner_icons::render_icon;
+use crate::tabs::{TabState, tab, tab_row, tab_strip};
+use crate::{AgentKey, Agents, AgentsPanel, NotificationLevel, Workspace};
+
+/// How high the line of the chats is, and how wide each in it: the same for all, so that what one
+/// says does not move the others under the pointer.
+const LINE_HEIGHT: Pixels = px(40.0);
+const WIDTH: Pixels = px(124.0);
+/// How many letters of a name are kept: more than fit there, for what is beside the pointer.
+const NAME_LENGTH: usize = 120;
+/// How long a chat is shown before it can be left: its cross is where that of another was.
+const NOT_YET: Duration = Duration::from_millis(500);
 
 struct One {
     chat: Entity<AgentChat>,
     panel: Entity<AgentsPanel>,
+    said: Said,
+    _changed: Subscription,
+}
+
+/// What is said of a chat where it is not drawn itself.
+#[derive(Clone, PartialEq)]
+struct Said {
+    /// `None` while none was chosen.
+    agent: Option<(AgentKey, SharedString)>,
+    name: Name,
+    state: (&'static str, Icon),
+    /// How many answers it needs, and how many of them its agent waits for.
+    needs: [usize; 2],
 }
 
 pub(crate) struct AgentChats {
+    workspace: WeakEntity<Workspace>,
     /// Never none.
     all: Vec<One>,
     shown: usize,
+    /// When another was shown last.
+    since: Option<Instant>,
+    /// Those whose place is gone, until the agent has ended: something has to end it if the
+    /// application quits before.
+    ending: Vec<One>,
+    line: ScrollHandle,
+    /// How wide the line was when the one that is shown was brought into view.
+    width: Option<Pixels>,
+    /// How many times this was drawn.
+    #[cfg(test)]
+    pub draws: usize,
+}
+
+impl Said {
+    fn of(chat: &AgentChat, is_written: bool) -> Self {
+        let Some(it) = chat.chat() else {
+            return Self {
+                agent: None,
+                name: Name::ours("New Chat"),
+                state: match is_written {
+                    true => ("Draft", Icon::Ellipsis),
+                    false => ("No agent yet", Icon::Minus),
+                },
+                needs: [0; 2],
+            };
+        };
+        let needs = [chat.needs_user(), it.waiting()];
+        let is_at_work = it.state() == ChatState::Ready && it.has_subagents_at_work();
+        Self {
+            agent: Some((it.agent.clone(), it.name.clone())),
+            name: it.own_name(NAME_LENGTH),
+            state: match needs {
+                [0, _] if is_at_work => ("Running", Icon::Play),
+                [0, _] => it.own_state(),
+                _ => (NEEDS_YOU, Icon::TriangleAlert),
+            },
+            needs,
+        }
+    }
 }
 
 impl One {
@@ -38,7 +120,17 @@ impl One {
         let chat = cx.new(|cx| AgentChat::new(workspace.clone(), cx));
         let its = chat.clone();
         let panel = cx.new(|cx| AgentsPanel::new(workspace, its, window, cx));
-        Self { chat, panel }
+        Self {
+            said: Said::of(chat.read(cx), false),
+            _changed: cx.observe(&chat, |this, chat, cx| this.heard(&chat, cx)),
+            chat,
+            panel,
+        }
+    }
+
+    /// Whether nothing is lost without it.
+    fn is_unused(&self, cx: &App) -> bool {
+        self.chat.read(cx).chat().is_none() && !self.panel.read(cx).is_written(cx)
     }
 }
 
@@ -49,23 +141,32 @@ impl AgentChats {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            all: vec![One::new(workspace, window, cx)],
+            all: vec![One::new(workspace.clone(), window, cx)],
+            workspace,
             shown: 0,
+            since: None,
+            ending: Vec::new(),
+            line: ScrollHandle::new(),
+            width: None,
+            #[cfg(test)]
+            draws: 0,
         }
     }
 
     /// Another one, which is not shown.
     #[cfg(test)]
-    pub fn add(
-        &mut self,
-        workspace: WeakEntity<Workspace>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<AgentsPanel> {
-        self.all.push(One::new(workspace, window, cx));
-        // The window draws again for a chat only once it has looked at it.
+    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AgentsPanel> {
+        self.all.push(One::new(self.workspace.clone(), window, cx));
         cx.notify();
         self.all[self.all.len() - 1].panel.clone()
+    }
+
+    /// What the line says of each: its name, if that is not in the words of xmide, and how it goes.
+    #[cfg(test)]
+    pub fn in_line(&self) -> Vec<(SharedString, bool, &'static str)> {
+        let all = self.all.iter().map(|it| &it.said);
+        all.map(|it| (it.name.text.clone(), it.name.is_its, it.state.0))
+            .collect()
     }
 
     pub fn panel(&self) -> &Entity<AgentsPanel> {
@@ -76,16 +177,63 @@ impl AgentChats {
         &self.all[self.shown].chat
     }
 
+    /// All that may have an agent, also those that were left and have no place any more.
     pub fn chats(&self) -> impl Iterator<Item = &Entity<AgentChat>> {
-        self.all.iter().map(|it| &it.chat)
+        self.all.iter().chain(&self.ending).map(|it| &it.chat)
+    }
+
+    pub fn is_only_one(&self) -> bool {
+        self.all.len() == 1
+    }
+
+    fn place_of(&self, chat: EntityId) -> Option<usize> {
+        self.all.iter().position(|it| it.chat.entity_id() == chat)
+    }
+
+    /// A chat changed. This says so only if what is said of it here is another.
+    fn heard(&mut self, chat: &Entity<AgentChat>, cx: &mut Context<Self>) {
+        self.ending.retain(|it| !it.chat.read(cx).is_alone());
+        let Some(at) = self.place_of(chat.entity_id()) else {
+            return;
+        };
+        let one = &mut self.all[at];
+        // Its folder was left, or is not to be worked in.
+        if at != self.shown && one.is_unused(cx) {
+            self.remove(at, cx);
+            return cx.notify();
+        }
+        let said = Said::of(chat.read(cx), one.panel.read(cx).is_written(cx));
+        if one.said != said {
+            one.said = said;
+            cx.notify();
+        }
+    }
+
+    fn remove(&mut self, at: usize, cx: &App) {
+        let one = self.all.remove(at);
+        self.shown -= usize::from(self.shown > at);
+        if !one.chat.read(cx).is_alone() {
+            self.ending.push(one);
+        }
+    }
+
+    /// The place without a chat: the one there is, or another at the end.
+    fn new_place(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let is_free = |it: &One| it.said.agent.is_none();
+        let free = Some(self.shown).filter(|it| is_free(&self.all[*it]));
+        let free = free.or_else(|| self.all.iter().position(is_free));
+        free.unwrap_or_else(|| {
+            self.all.push(One::new(self.workspace.clone(), window, cx));
+            self.all.len() - 1
+        })
     }
 
     /// The one that needs the user and is next to be shown: the one that is shown, unless the user
     /// sees it, and then those after it.
-    fn next_asking(&self, is_seen: bool, cx: &App) -> Option<usize> {
+    fn next_asking(&self, is_seen: bool) -> Option<usize> {
         let first = self.shown + usize::from(is_seen);
         let mut all = (first..first + self.all.len()).map(|it| it % self.all.len());
-        all.find(|it| self.all[*it].chat.read(cx).needs_user() > 0)
+        all.find(|it| self.all[*it].said.needs[0] > 0)
     }
 
     /// Shows the one at this place. What it asks is new to the user, however long it has waited,
@@ -93,12 +241,132 @@ impl AgentChats {
     fn show(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.panel().read(cx).focus_handle.clone();
         let had_keyboard = before.contains_focused(window, cx);
-        self.shown = at;
-        self.panel().clone().update(cx, |it, cx| it.ask_anew(cx));
+        let enter = self.panel().read(cx).enter_last;
+        let last = std::mem::replace(&mut self.shown, at);
+        self.panel().clone().update(cx, |it, cx| {
+            it.ask_anew(cx);
+            if last != at {
+                // One that is still down does not send what is written here.
+                it.enter_down = enter;
+            }
+        });
         if had_keyboard {
             window.focus(&self.focus_handle(cx));
         }
+        if last != at {
+            self.since = Some(cx.background_executor().now());
+            if self.all[last].is_unused(cx) {
+                self.remove(last, cx);
+            }
+        }
+        self.width = None;
         cx.notify();
+    }
+
+    /// How many answers all of them need.
+    pub fn needs_user(&self) -> usize {
+        self.all.iter().map(|it| it.said.needs[0]).sum()
+    }
+
+    /// Who waits for an answer of the user, if somebody does.
+    pub fn who_asks(&self) -> Option<String> {
+        let mut asking = self.all.iter().filter(|it| it.said.needs[0] > 0);
+        let first = &asking.next()?.said;
+        let (_, name) = first.agent.as_ref()?;
+        Some(match (first.needs[1], asking.count()) {
+            (0, 0) => format!("Your message to {name} waits for your answer"),
+            (_, 0) => format!("{name} waits for your answer"),
+            (_, others) => format!("{} chats wait for your answer", others + 1),
+        })
+    }
+
+    /// All of them, from two on: which agent, what tells it from another with the same one, and
+    /// how it goes. Those that do not fit are scrolled to.
+    fn render_line(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let colors = xm_theme::colors(cx);
+        let window_id = window.window_handle().window_id();
+        let code_font = EditorOptions::of_window(window_id, None, cx).font_family;
+        let agents = Agents::global(cx);
+        let all = (0..self.all.len()).map(|at| {
+            let agents = agents.read(cx);
+            self.render_one(at, &code_font, agents, &colors, cx)
+        });
+        let row = tab_row("agent-chats", px(6.0), &self.line).children(all);
+        // How wide it is, is known only here.
+        let this = cx.weak_entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.width != Some(bounds.size.width) {
+                        this.width = Some(bounds.size.width);
+                        this.line.scroll_to_item(this.shown);
+                        cx.notify();
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        );
+        tab_strip(LINE_HEIGHT, &colors)
+            .debug_selector(|| "agent-line".into())
+            .relative()
+            .px_2()
+            .gap_1()
+            .child(measure.absolute().size_full())
+            .child(row)
+            .child(new_chat_button(self.workspace.clone(), cx))
+    }
+
+    fn render_one(
+        &self,
+        at: usize,
+        code_font: &SharedString,
+        agents: &Agents,
+        colors: &ThemeColors,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let One { chat, said, .. } = &self.all[at];
+        let chat = chat.entity_id();
+        let state = match at == self.shown {
+            true => TabState::Active,
+            false => TabState::Inactive,
+        };
+        let icon = said
+            .agent
+            .as_ref()
+            .map(|(key, name)| render_icon(agents.icon(key), name, px(16.0), colors.text, cx));
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(name_in_line(said.name.clone(), code_font, colors))
+            .child(state_in_word(
+                format!("agent-chat-state-{at}"),
+                said.state,
+                colors,
+            ));
+        let agent = said.agent.as_ref().map(|it| format!("{}: ", it.1));
+        let whole = Whole {
+            name: said.name.clone(),
+            over: None,
+            said: [None, None],
+            state: agent.unwrap_or_default() + said.state.0,
+            code_font: code_font.clone(),
+        };
+        let workspace = self.workspace.clone();
+        tab(format!("agent-chat-{at}"), state, colors)
+            .id(("agent-chat", chat))
+            .w(WIDTH)
+            .text_size(px(11.0))
+            .children(icon)
+            .child(words)
+            .tooltip(move |_, cx| cx.new(|_| whole.clone()).into())
+            .on_click(move |click: &ClickEvent, window, cx| {
+                // The second of two was for what was there before the line moved.
+                if click.click_count() == 1 {
+                    let _ = workspace.update(cx, |it, cx| {
+                        it.go_to_agent_chat(chat, window, cx);
+                    });
+                }
+            })
     }
 }
 
@@ -109,9 +377,24 @@ impl Focusable for AgentChats {
 }
 
 impl Render for AgentChats {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.panel().clone()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.draws += 1;
+        }
+        let line = (!self.is_only_one()).then(|| self.render_line(window, cx));
+        let panel = div().flex_1().min_h_0().child(self.panel().clone());
+        let root = div().size_full().flex().flex_col();
+        root.children(line).child(panel)
     }
+}
+
+/// At the end of the line or, with one chat, in the head of the panel.
+pub(crate) fn new_chat_button(workspace: WeakEntity<Workspace>, cx: &App) -> Stateful<Div> {
+    let button = row_button("agent-new-chat".into(), "New Chat".into(), Icon::Plus, cx);
+    button.on_click(move |_, window, cx| {
+        let _ = workspace.update(cx, |it, cx| it.new_agent_chat(window, cx));
+    })
 }
 
 impl Workspace {
@@ -158,7 +441,7 @@ impl Workspace {
             return;
         };
         let its = chats.read(cx);
-        let next = its.next_asking(is_seen, cx);
+        let next = its.next_asking(is_seen);
         if let Some(next) = next.filter(|it| *it != its.shown) {
             self.show_agent_chat(next, window, cx);
         }
@@ -179,5 +462,66 @@ impl Workspace {
         if let Some(tree) = self.agent_tree.as_ref().and_then(WeakEntity::upgrade) {
             tree.update(cx, |it, cx| it.turn_to(chat, cx));
         }
+    }
+
+    /// The user goes to this chat: it is shown, and has the keyboard.
+    pub(crate) fn go_to_agent_chat(
+        &mut self,
+        chat: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chats) = self.agent_chats.clone() else {
+            return;
+        };
+        if let Some(at) = chats.read(cx).place_of(chat) {
+            self.show_agent_chat(at, window, cx);
+            window.focus(&chats.focus_handle(cx));
+        }
+    }
+
+    /// The choice of an agent, for a chat beside those there are.
+    pub(crate) fn new_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chats) = self.agent_chats.clone() else {
+            return;
+        };
+        let at = chats.update(cx, |it, cx| it.new_place(window, cx));
+        let chat = chats.read(cx).all[at].chat.entity_id();
+        self.go_to_agent_chat(chat, window, cx);
+    }
+
+    /// Leaves the chat that is shown, and no other. With several its place goes too, unless
+    /// something is written there, and the next one is shown.
+    pub(crate) fn leave_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chats) = self.agent_chats.clone() else {
+            return;
+        };
+        let its = chats.read(cx);
+        let now = cx.background_executor().now();
+        if its.since.is_some_and(|it| now.duration_since(it) < NOT_YET) {
+            return;
+        }
+        let chat = its.chat().clone();
+        window.focus(&its.panel().read(cx).focus_handle);
+        chat.update(cx, |it, cx| it.leave(cx));
+        let this = cx.weak_entity();
+        // Once the panel has put a message that waited back in the box.
+        window.defer(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                let its = chats.read(cx);
+                let is_shown = its.chat() == &chat;
+                if !is_shown || its.is_only_one() || !its.all[its.shown].is_unused(cx) {
+                    return;
+                }
+                let next = match its.shown + 1 < its.all.len() {
+                    true => its.shown + 1,
+                    false => its.shown - 1,
+                };
+                if let Some(notice) = chat.read(cx).notice.clone() {
+                    tell(NotificationLevel::Warning, notice, cx);
+                }
+                this.show_agent_chat(next, window, cx);
+            });
+        });
     }
 }

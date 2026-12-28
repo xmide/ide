@@ -8,12 +8,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use gpui::{Context, SharedString};
 use xm_agents::{
-    ActivityKind, Asked, Change, Child, Entry, Session, SessionKey, SessionMessage, Sessions,
-    StopReason, Way,
+    ActivityKind, Asked, Change, Child, Entry, MessageKind, Session, SessionKey, SessionMessage,
+    Sessions, StopReason, Way,
 };
 use xm_icons::Icon;
 
-use super::{AgentChat, Chat, ChatState, Content, EntryKind, Problem};
+use super::{AgentChat, Aim, Chat, ChatState, Content, EntryKind, Problem};
 use crate::agent_messages::words;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
@@ -57,7 +57,7 @@ pub(crate) struct Subagent {
 }
 
 /// What a session is called.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Name {
     pub text: SharedString,
     /// Whether that is the agent's word.
@@ -88,6 +88,15 @@ pub(crate) struct ToolNow {
 }
 
 impl Name {
+    /// What xmide says where there is none.
+    pub fn ours(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            is_its: false,
+            nth: None,
+        }
+    }
+
     /// One of the agent's, or what is said if there is nothing to read in it.
     pub(super) fn of(text: SharedString, nth: Option<usize>) -> Self {
         let is_its = !text.is_empty();
@@ -248,6 +257,35 @@ impl Chat {
                 ("Idle", Icon::Minus)
             }
             ChatState::Asking | ChatState::Starting => ("Starting", Icon::Ellipsis),
+        }
+    }
+
+    /// What tells the chat from another with the same agent, `most` letters of it: the title that
+    /// the agent gives it or, until it does, what the user wrote first. Neither is in the words of
+    /// xmide. Without both it is the name of the agent.
+    pub fn own_name(&self, most: usize) -> Name {
+        if self.is_listing() {
+            return Name::ours("Past chats");
+        }
+        let title = self.session().and_then(|it| described(it.title()?, most));
+        let title = title.or_else(|| match &self.aim {
+            Aim::Open(past) => described(past.title()?, most),
+            Aim::New | Aim::Past => None,
+        });
+        let written = |it: &Entry| match it.kind() {
+            EntryKind::Message(it) if it.kind == MessageKind::User => {
+                it.content.iter().find_map(|it| match it {
+                    Content::Text(text) => described(text, most),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let entries = self.session().map(|it| it.conversation().entries());
+        let first = || entries?.iter().take(FIRST).find_map(written);
+        match title.or_else(first) {
+            Some(it) => Name::of(it, None),
+            None => Name::ours(self.name.clone()),
         }
     }
 

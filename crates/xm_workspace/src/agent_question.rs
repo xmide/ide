@@ -899,21 +899,13 @@ impl Workspace {
     /// How many answers the agents of this window, and what waits for them, need: the count on the
     /// tab of the panel.
     pub(crate) fn agent_questions(&self, cx: &App) -> usize {
-        let chats = self.all_agent_chats(cx);
-        chats.map(|it| it.read(cx).needs_user()).sum()
+        let chats = self.agent_chats.as_ref();
+        chats.map_or(0, |it| it.read(cx).needs_user())
     }
 
     /// Who waits for an answer of the user, if somebody does.
     pub(crate) fn who_asks(&self, cx: &App) -> Option<String> {
-        let chats = self.all_agent_chats(cx).map(|it| it.read(cx));
-        let mut asking = chats.filter(|it| it.needs_user() > 0);
-        let first = asking.next()?;
-        let name = &first.chat()?.name;
-        Some(match (first.waiting(), asking.count()) {
-            (0, 0) => format!("Your message to {name} waits for your answer"),
-            (_, 0) => format!("{name} waits for your answer"),
-            (_, others) => format!("{} chats wait for your answer", others + 1),
-        })
+        self.agent_chats.as_ref()?.read(cx).who_asks()
     }
 
     /// In the status bar while an agent, or what waited for one, waits for an answer, wherever

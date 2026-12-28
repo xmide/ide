@@ -608,8 +608,7 @@ fn an_agent_with_a_chat_is_not_undone(cx: &mut TestAppContext) {
                 if cx.entity_id() == this_id {
                     return chats.read(cx).chat().clone();
                 }
-                let its = cx.weak_entity();
-                let panel = chats.update(cx, |it, cx| it.add(its, window, cx));
+                let panel = chats.update(cx, |it, cx| it.add(window, cx));
                 panel.read(cx).chat.clone()
             })
         })

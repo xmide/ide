@@ -34,14 +34,14 @@ impl Room<'_> {
         self.cx.write_to_clipboard(ClipboardItem::new_image(&image));
     }
 
-    fn paste_png(&mut self, width: u32) {
+    pub(super) fn paste_png(&mut self, width: u32) {
         self.copied(png(width));
         self.cx.dispatch_action(Paste);
         self.cx.run_until_parked();
     }
 
     /// How wide those are that go with what is written, and those of what waits.
-    fn widths(&mut self) -> [Vec<u32>; 2] {
+    pub(super) fn widths(&mut self) -> [Vec<u32>; 2] {
         self.cx.run_until_parked();
         self.panel.read_with(self.cx, |it, _| {
             let waiting = it.waiting.message.iter().flat_map(|it| &it.pictures);

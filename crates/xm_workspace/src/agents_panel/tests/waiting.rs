@@ -48,13 +48,13 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
-    fn say_meanwhile(&mut self, text: &str) {
+    pub(super) fn say_meanwhile(&mut self, text: &str) {
         self.cx.simulate_input(text);
         self.enter_once();
     }
 
     /// What waits, and what is in the box.
-    fn kept(&mut self) -> (String, String) {
+    pub(super) fn kept(&mut self) -> (String, String) {
         self.cx.run_until_parked();
         let waits = self.panel.read_with(self.cx, |it, _| {
             let message = it.waiting.message.as_ref();

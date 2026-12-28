@@ -1,9 +1,11 @@
-//! Several chats in a window (`agent_chats.rs`). The user has no way to a second one yet.
+//! Several chats in a window (`agent_chats.rs`).
 
 use serde_json::json;
 
 use super::*;
 use crate::ShowAgentTree;
+
+mod line;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
 const STATUS: &str = "agent-status";
@@ -24,9 +26,8 @@ impl Room<'_> {
     /// Another chat, which is not shown: its panel.
     fn add_chat(&mut self) -> Entity<AgentsPanel> {
         self.workspace.update_in(self.cx, |it, window, cx| {
-            let its = cx.weak_entity();
             let chats = it.agent_chats.clone().unwrap();
-            chats.update(cx, |it, cx| it.add(its, window, cx))
+            chats.update(cx, |it, cx| it.add(window, cx))
         })
     }
 

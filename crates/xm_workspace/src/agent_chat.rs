@@ -550,7 +550,6 @@ impl AgentChat {
     }
 
     /// Whether every agent that was left has ended.
-    #[cfg(test)]
     pub fn is_alone(&self) -> bool {
         self.leaving.is_empty()
     }

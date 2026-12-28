@@ -61,13 +61,13 @@ type InUse = [&'static str; 2];
 
 const OPEN: InUse = [
     "Open",
-    "It is open in another window: go on there, or leave it there first.",
+    "It is open in another chat: go on there, or leave it there first.",
 ];
 const ENDING: InUse = [
     "Closing",
     "The agent that had it open is still ending. It can be used in a moment.",
 ];
-const CHANGING: InUse = ["Busy", "It is renamed or deleted in another window."];
+const CHANGING: InUse = ["Busy", "It is renamed or deleted from another chat."];
 
 /// The title in one line: it is often what the user wrote first. Empty if there is none.
 pub(crate) fn title_of(past: &PastSession, most: usize) -> SharedString {

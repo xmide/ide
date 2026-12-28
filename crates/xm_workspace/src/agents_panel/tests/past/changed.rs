@@ -470,8 +470,8 @@ fn one_that_another_uses_or_whose_agent_still_ends_is_left_alone(cx: &mut TestAp
     other.update(room.cx, |it, cx| it.open_past(0, cx));
     until(&mut room, &|it| it.state() == ChatState::Ready);
     room.answer("ssh-yes");
-    assert!(room.was_told().contains("open in another window"));
-    is_left_alone(&mut room, "Open", "open in another window");
+    assert!(room.was_told().contains("open in another chat"));
+    is_left_alone(&mut room, "Open", "open in another chat");
     // As it is while its agent ends, there and here.
     other.update(room.cx, AgentChat::leave);
     is_left_alone(&mut room, "Closing", "still ending");
@@ -495,7 +495,7 @@ fn one_that_another_uses_or_whose_agent_still_ends_is_left_alone(cx: &mut TestAp
         it.chat().unwrap().past_rows().len()
     });
     assert_eq!(count, 3);
-    is_left_alone(&mut room, "Busy", "renamed or deleted in another window");
+    is_left_alone(&mut room, "Busy", "renamed or deleted from another chat");
 }
 
 #[gpui::test]

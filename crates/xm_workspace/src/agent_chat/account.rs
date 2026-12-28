@@ -149,7 +149,7 @@ impl AgentChat {
         if !agents.update(cx, |it, _| it.signing_in.insert(key.clone())) {
             let there = format!(
                 "You are signing in to {name} already, or are asked about it, maybe in another \
-                 window."
+                 chat."
             );
             return tell(NotificationLevel::Info, there, cx);
         }

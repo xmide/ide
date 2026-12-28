@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardEntry, Context, Div, MouseButton, SharedString, Task, Window, div, prelude::*, px,
+    App, ClipboardEntry, Context, Div, MouseButton, SharedString, Task, Window, div, prelude::*, px,
 };
 use xm_agents::{Content, Picture};
 use xm_icons::Icon;
@@ -155,9 +155,14 @@ pub(crate) fn in_words(count: usize) -> Option<String> {
 
 impl AgentsPanel {
     /// Whether there is no text in the box, and no picture over it.
-    pub(crate) fn has_nothing_to_send(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn has_nothing_to_send(&self, cx: &App) -> bool {
         let text = self.prompt.read(cx).buffer().text();
         self.attached.made.is_empty() && text.trim().is_empty()
+    }
+
+    /// Whether something would be lost without the panel.
+    pub(crate) fn is_written(&self, cx: &App) -> bool {
+        !self.has_nothing_to_send(cx) || self.attached.is_reading()
     }
 
     /// That the agent takes no pictures, once it said so.

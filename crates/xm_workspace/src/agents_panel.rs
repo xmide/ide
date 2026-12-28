@@ -34,7 +34,7 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Aim, Chat, ChatState};
-use crate::agent_chats::AgentChats;
+use crate::agent_chats::{AgentChats, new_chat_button};
 use crate::agent_commands::Commands;
 use crate::agent_files::PromptFiles;
 use crate::agent_install::{install_button, install_line};
@@ -108,6 +108,8 @@ pub struct AgentsPanel {
     pub(crate) files: PromptFiles,
     /// When Enter came last to a question, or again since, until it is up or another key is down.
     pub(crate) enter_down: Option<Instant>,
+    /// When Enter came last, for whatever it was, until it is up or another key is down.
+    pub(crate) enter_last: Option<Instant>,
     /// The font of code, as of this draw.
     pub(crate) code_font: SharedString,
     _changed: [Subscription; 6],
@@ -159,9 +161,12 @@ impl AgentsPanel {
         let this = cx.weak_entity();
         // Only the last key that went down is repeated.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
-            if event.keystroke.key != "enter" {
-                let _ = this.update(cx, |it, _| it.enter_down = None);
-            }
+            let is_enter = event.keystroke.key == "enter";
+            let now = cx.background_executor().now();
+            let _ = this.update(cx, |it, _| {
+                it.enter_last = is_enter.then_some(now);
+                it.enter_down = it.enter_down.filter(|_| is_enter);
+            });
         });
         Self {
             workspace,
@@ -175,6 +180,7 @@ impl AgentsPanel {
             is_usage_open: false,
             files: PromptFiles::default(),
             enter_down: None,
+            enter_last: None,
             code_font: SharedString::default(),
             _changed: [
                 cx.observe(&chat, |this: &mut Self, _, cx| {
@@ -260,8 +266,11 @@ impl AgentsPanel {
     }
 
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat.update(cx, AgentChat::leave);
-        window.focus(&self.focus_handle);
+        let workspace = self.workspace.clone();
+        // It looks at this panel, which is being updated.
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |it, cx| it.leave_agent_chat(window, cx));
+        });
     }
 
     /// Does `then` in the main window, where the tabs open: the panel can be out of it.
@@ -532,6 +541,11 @@ impl AgentsPanel {
         let agents = Agents::global(cx);
         let icon = agents.read(cx).icon(&agent);
         let terminal = terminal_button(agents.read(cx), &agent, self.workspace.clone(), cx);
+        // With several it is in the line over this.
+        let chats = self.workspace.upgrade();
+        let chats = chats.and_then(|it| it.read(cx).agent_chats.clone());
+        let new = chats.filter(|it| it.read(cx).is_only_one());
+        let new = new.map(|_| new_chat_button(self.workspace.clone(), cx));
         let header = div()
             .flex_none()
             .flex()
@@ -545,6 +559,7 @@ impl AgentsPanel {
             .child(div().flex_1().min_w_0().one_line(name.clone()))
             .children(self.render_account_button(cx))
             .children(terminal)
+            .children(new)
             // Over a subagent it would seem to close only that.
             .children((!self.is_reading()).then(|| {
                 row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx)
@@ -863,7 +878,7 @@ impl Render for AgentsPanel {
             .on_key_down(cx.listener(Self::choice_key))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 match event.keystroke.key.as_str() {
-                    "enter" => this.enter_down = None,
+                    "enter" => (this.enter_down, this.enter_last) = (None, None),
                     "backspace" => this.attached.backspace_is_up(),
                     _ => {}
                 }
