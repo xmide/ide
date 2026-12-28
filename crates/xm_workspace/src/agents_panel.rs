@@ -49,7 +49,7 @@ use crate::agent_waiting::Waiting;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
-use crate::{AgentKey, Agents, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
+use crate::{AgentKey, Agents, CloseActiveTab, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
 
 mod account;
 mod children;
@@ -864,6 +864,7 @@ impl Render for AgentsPanel {
         self.follow_subagents(window, cx);
         self.follow_past(window, cx);
         self.follow_choice(window, cx);
+        self.follow_large_picture(window, cx);
         self.follow_pictures(cx);
         self.follow_options(window, cx);
         self.follow_files(cx);
@@ -874,6 +875,15 @@ impl Render for AgentsPanel {
         };
         div()
             .track_focus(&self.focus_handle)
+            // First, as it is over the others.
+            .on_key_down(cx.listener(Self::large_picture_key))
+            // It is what is in front, and not the tab behind it.
+            .when(self.pictures.large.is_some(), |it| {
+                it.on_action(cx.listener(|this, _: &CloseActiveTab, window, cx| {
+                    this.close_large_picture(window, cx);
+                }))
+            })
+            .capture_key_up(cx.listener(Self::large_picture_key_up))
             .on_key_down(cx.listener(Self::reading_key))
             .on_key_down(cx.listener(Self::choice_key))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
@@ -888,6 +898,8 @@ impl Render for AgentsPanel {
             .flex_col()
             .text_size(TEXT)
             .child(content)
+            .child(self.render_click_over(cx))
+            .children(self.render_large_picture(window, cx))
     }
 }
 

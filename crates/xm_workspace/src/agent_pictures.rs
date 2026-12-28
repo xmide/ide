@@ -5,6 +5,7 @@
 //!   there. A picture in Markdown is its text, for the same reason.
 //! - Its size is read first, a little before it is in view, and its place has its height from then
 //!   on. It is decoded only once it is in view, one at a time, no larger than the panel needs.
+//! - A click on one opens it over the window (`agent_picture_large.rs`).
 //! - Those that are not in view are let go, the oldest first, when all of them take more than
 //!   [`MOST_HELD`], and are decoded again if they are seen again.
 
@@ -12,11 +13,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use gpui::{
-    AnyElement, App, Context, ObjectFit, RenderImage, Task, canvas, div, img, prelude::*, px,
+    AnyElement, App, Context, ObjectFit, RenderImage, SharedString, Task, canvas, div, img,
+    prelude::*, px,
 };
 use xm_agents::Picture;
 
 use crate::agent_messages::{LINK_LENGTH, Messages, Of, Row, SMALL_SIZE, words};
+use crate::agent_picture_large::Large;
 use crate::agents_panel::AgentsPanel;
 use crate::picture;
 
@@ -54,6 +57,10 @@ pub(crate) struct Pictures {
     /// How many times the panel was drawn.
     drawn: u64,
     working: Option<Task<()>>,
+    /// The one that is open over the window.
+    pub(crate) large: Option<Large>,
+    /// The last click closed it.
+    pub(crate) is_click_over: bool,
     /// How many times one was worked on.
     #[cfg(test)]
     pub(crate) begun: usize,
@@ -63,14 +70,23 @@ pub(crate) struct Pictures {
 enum Made {
     Size([u32; 2]),
     Decoded(Arc<RenderImage>),
+    Large(Arc<RenderImage>),
 }
 
-fn key_of(data: &Arc<String>) -> Key {
+/// What is to be made of one: no larger than this.
+#[derive(Clone, Copy)]
+enum Make {
+    Size,
+    Decoded,
+    Large([u32; 2]),
+}
+
+pub(crate) fn key_of(data: &Arc<String>) -> Key {
     Arc::as_ptr(data) as Key
 }
 
 /// Frees what the windows have of it. Later: the one that is updated now would be left out.
-fn free(image: Option<Arc<RenderImage>>, cx: &mut App) {
+pub(crate) fn free(image: Option<Arc<RenderImage>>, cx: &mut App) {
     if let Some(image) = image {
         cx.defer(move |cx| {
             #[cfg(test)]
@@ -109,15 +125,41 @@ fn instead_of(picture: &Picture) -> Option<String> {
 }
 
 impl Pictures {
-    /// Which one is to be looked at next, and whether for more than its size.
-    fn next(&self) -> Option<(Arc<String>, bool)> {
+    /// Which one is to be looked at next, and what for. The one over the window is first.
+    fn next(&mut self) -> Option<(Arc<String>, Make)> {
+        if let Some(large) = &mut self.large
+            && let Some(most) = large.due.take()
+        {
+            return Some((large.data().clone(), Make::Large(most)));
+        }
         let all = || self.known.values();
         let unread = all().find(|it| it.size.is_none() && it.data.strong_count() > 0);
         let in_view = |it: &&Known| {
             it.seen == self.drawn && it.shown.is_none() && matches!(it.size, Some(Ok(_)))
         };
         let next = unread.or_else(|| all().find(in_view))?;
-        Some((next.data.upgrade()?, next.size.is_some()))
+        let make = match next.size {
+            None => Make::Size,
+            Some(_) => Make::Decoded,
+        };
+        Some((next.data.upgrade()?, make))
+    }
+
+    /// The size of one that can be shown.
+    pub(crate) fn size(&self, key: Key) -> Option<[u32; 2]> {
+        self.known.get(&key)?.size.clone()?.ok()
+    }
+
+    pub(crate) fn is_broken(&self, key: Key) -> bool {
+        let known = self.known.get(&key);
+        known.is_some_and(|it| matches!(it.size, Some(Err(_))))
+    }
+
+    /// The small one of the one over the window, which is in view with it.
+    pub(crate) fn small_of_large(&mut self) -> Option<Arc<RenderImage>> {
+        let known = self.known.get_mut(&key_of(self.large.as_ref()?.data()))?;
+        known.seen = self.drawn;
+        known.shown.clone()
     }
 
     /// Lets go of those whose conversation is gone, and of the oldest if there are too many.
@@ -125,7 +167,9 @@ impl Pictures {
         let gone = self.known.extract_if(|_, it| it.data.strong_count() == 0);
         gone.for_each(|(_, it)| free(it.shown, cx));
         let size = |it: &Known| it.shown.as_ref().map_or(0, |it| bytes(it));
-        let mut held: usize = self.known.values().map(size).sum();
+        let large = self.large.as_ref().and_then(|it| it.shown.as_ref());
+        let mut held = large.map_or(0, |it| bytes(it));
+        held += self.known.values().map(size).sum::<usize>();
         while held > MOST_HELD {
             let drawn = self.drawn;
             let old = self.known.values_mut();
@@ -205,11 +249,11 @@ impl AgentsPanel {
     }
 
     /// One at a time, away from this thread.
-    fn work_on_pictures(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn work_on_pictures(&mut self, cx: &mut Context<Self>) {
         if self.pictures.working.is_some() {
             return;
         }
-        let Some((data, is_read)) = self.pictures.next() else {
+        let Some((data, make)) = self.pictures.next() else {
             return;
         };
         #[cfg(test)]
@@ -221,9 +265,10 @@ impl AgentsPanel {
         }
         let key = key_of(&data);
         let made = cx.background_spawn(async move {
-            match is_read {
-                true => picture::decode(&data, MOST_PIXELS).map(Made::Decoded),
-                false => picture::size_of(&data).map(Made::Size),
+            match make {
+                Make::Size => picture::size_of(&data).map(Made::Size),
+                Make::Decoded => picture::decode(&data, MOST_PIXELS).map(Made::Decoded),
+                Make::Large(most) => picture::decode(&data, most).map(Made::Large),
             }
         });
         self.pictures.working = Some(cx.spawn(async move |this, cx| {
@@ -234,12 +279,21 @@ impl AgentsPanel {
 
     fn picture_made(&mut self, key: Key, made: Result<Made, String>, cx: &mut Context<Self>) {
         self.pictures.working = None;
-        if let Some(known) = self.pictures.known.get_mut(&key) {
+        if let Ok(Made::Large(image)) = made {
+            // Else it was closed meanwhile.
+            let large = self.pictures.large.as_mut();
+            if let Some(large) = large.filter(|it| key_of(it.data()) == key) {
+                // It is seen when it is drawn whether that is enough.
+                large.due = None;
+                free(large.shown.replace(image), cx);
+            }
+        } else if let Some(known) = self.pictures.known.get_mut(&key) {
             let row = known.row.filter(|_| !matches!(made, Ok(Made::Decoded(_))));
             match made {
                 Ok(Made::Decoded(image)) => known.shown = Some(image),
                 Ok(Made::Size(size)) => known.size = Some(Ok(size)),
                 Err(why) => known.size = Some(Err(why)),
+                Ok(Made::Large(_)) => {}
             }
             if let Some((of, row)) = row
                 && let Some(messages) = self.messages_of(of)
@@ -320,7 +374,7 @@ impl AgentsPanel {
         let height = height.clamp(LEAST_SIDE, MOST_HEIGHT);
         let mut place = div().w(px(width + 2.0)).max_w_full();
         place.style().aspect_ratio = Some(width / height);
-        let place = place
+        let place = Self::opens_picture(place.id(SharedString::from(name.clone())), picture, cx)
             .debug_selector(|| name)
             .relative()
             .min_h(px(LEAST_SIDE))

@@ -32,7 +32,7 @@ impl Room<'_> {
     }
 
     /// The panels of so many chats, each with an agent that takes a prompt. The first is shown.
-    fn chats(&mut self, count: usize) -> Vec<Entity<AgentsPanel>> {
+    pub(super) fn chats(&mut self, count: usize) -> Vec<Entity<AgentsPanel>> {
         let mut all = vec![self.panel.clone()];
         for _ in 1..count {
             let panel = self.add_chat();
@@ -58,7 +58,7 @@ impl Room<'_> {
         done
     }
 
-    fn asks_in(&mut self, panel: &Entity<AgentsPanel>) {
+    pub(super) fn asks_in(&mut self, panel: &Entity<AgentsPanel>) {
         self.of(panel, |room| {
             room.say_and_leave(ASKS);
             room.until_needs_user(1);
@@ -94,7 +94,7 @@ impl Room<'_> {
         all.iter().position(|it| *it == shown).unwrap()
     }
 
-    fn show(&mut self, at: usize) {
+    pub(super) fn show(&mut self, at: usize) {
         self.workspace.update_in(self.cx, |it, window, cx| {
             it.show_agent_chat(at, window, cx);
         });

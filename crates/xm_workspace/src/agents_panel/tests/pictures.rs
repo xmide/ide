@@ -9,22 +9,22 @@ use super::*;
 use crate::agent_pictures::{Freed, Pictures};
 use crate::picture::tests::{encoded, head_of};
 
-fn block(data: &str) -> Value {
+pub(super) fn block(data: &str) -> Value {
     json!({"type": "image", "mimeType": "image/png", "data": data})
 }
 
-fn png(width: u32, height: u32) -> Value {
+pub(super) fn png(width: u32, height: u32) -> Value {
     block(&encoded([width, height], ImageFormat::Png))
 }
 
 /// The line with which the agent says it.
-fn message(content: &Value) -> String {
+pub(super) fn message(content: &Value) -> String {
     let said = json!({"sessionUpdate": "agent_message_chunk", "content": content});
     format!("update {said}\n")
 }
 
 /// The one with which a tool gives all of these.
-fn tool(id: &str, given: &[Value]) -> String {
+pub(super) fn tool(id: &str, given: &[Value]) -> String {
     let content = given
         .iter()
         .map(|it| json!({"type": "content", "content": it}));
@@ -35,7 +35,7 @@ fn tool(id: &str, given: &[Value]) -> String {
 
 impl Room<'_> {
     /// Has the agent do what `script` says, which is not typed, and all be drawn.
-    fn show_pictures(&mut self, script: &str) {
+    pub(super) fn show_pictures(&mut self, script: &str) {
         let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());
         let content = vec![Content::Text(script.trim_end().into())];
         let sent = chat.update(self.cx, |it, cx| it.send(content, cx));
@@ -45,19 +45,19 @@ impl Room<'_> {
         self.settle_pictures();
     }
 
-    fn settle_pictures(&mut self) {
+    pub(super) fn settle_pictures(&mut self) {
         self.cx.executor().advance_clock(Duration::from_millis(200));
         self.cx.run_until_parked();
     }
 
-    fn place(&mut self, name: &'static str) -> [f32; 2] {
+    pub(super) fn place(&mut self, name: &'static str) -> [f32; 2] {
         let place = self.cx.debug_bounds(name);
         let place = place.unwrap_or_else(|| panic!("no {name}")).size;
         [place.width, place.height].map(|it| f32::from(it).round())
     }
 
     /// How many pictures are decoded, and the bytes they take.
-    fn decoded(&mut self) -> (usize, usize) {
+    pub(super) fn decoded(&mut self) -> (usize, usize) {
         self.panel.read_with(self.cx, |it, _| it.pictures.held())
     }
 }

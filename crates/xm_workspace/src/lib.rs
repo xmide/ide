@@ -44,6 +44,7 @@ mod agent_messages;
 mod agent_notices;
 mod agent_options;
 mod agent_picture_files;
+mod agent_picture_large;
 mod agent_pictures;
 mod agent_plan;
 mod agent_prompt_pictures;

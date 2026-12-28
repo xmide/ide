@@ -29,6 +29,7 @@ mod files;
 mod forms;
 mod install;
 mod keyboard;
+mod large_picture;
 mod links;
 mod notices;
 mod offered;

@@ -341,6 +341,7 @@ impl AgentsPanel {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, _, cx| this.remove_attached(at, cx)));
             let place = div()
+                .id(("agent-attached", at))
                 .debug_selector(move || format!("agent-attached-{at}"))
                 .relative()
                 .flex_none()
@@ -349,6 +350,7 @@ impl AgentsPanel {
                 .border_1()
                 .border_color(colors.border)
                 .children(inside.into_iter().flatten());
+            let place = Self::opens_picture(place, &it.picture, cx);
             div().flex().flex_none().child(place).child(remove)
         });
         let all: Vec<_> = all.collect();

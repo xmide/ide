@@ -239,7 +239,9 @@ impl AgentChats {
     /// Shows the one at this place. What it asks is new to the user, however long it has waited,
     /// and the keyboard goes to it if it was in the one before.
     fn show(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.panel().read(cx).focus_handle.clone();
+        let before = self.panel().clone();
+        before.update(cx, |it, cx| it.drop_large_picture(cx));
+        let before = before.read(cx).focus_handle.clone();
         let had_keyboard = before.contains_focused(window, cx);
         let enter = self.panel().read(cx).enter_last;
         let last = std::mem::replace(&mut self.shown, at);
