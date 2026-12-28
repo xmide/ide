@@ -188,6 +188,15 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
+    /// Leaves the chat, and says yes if that is asked.
+    fn leave_anyway(&mut self) {
+        self.click("agent-leave");
+        if self.asked_over().is_some() {
+            self.answer("ssh-yes");
+        }
+        assert_eq!(self.state(), None);
+    }
+
     /// Something of the chat there is.
     fn chat<R>(&mut self, read: impl FnOnce(&Chat) -> R) -> Option<R> {
         let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());

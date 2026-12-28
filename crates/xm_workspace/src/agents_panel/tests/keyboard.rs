@@ -23,7 +23,7 @@ fn page() -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum At {
+pub(super) enum At {
     Prompt,
     Question,
     /// The panel, where no key does anything.
@@ -31,7 +31,7 @@ enum At {
 }
 
 impl Room<'_> {
-    fn keyboard(&mut self) -> Option<At> {
+    pub(super) fn keyboard(&mut self) -> Option<At> {
         self.cx.run_until_parked();
         self.panel.update_in(self.cx, |it, window, cx| {
             let all = [
@@ -118,7 +118,7 @@ fn what_is_typed_on_when_a_question_goes_by_itself_is_for_nobody(cx: &mut TestAp
                 _ => At::Question,
             };
             assert_eq!(room.keyboard(), Some(back), "{what}");
-            room.click("agent-leave");
+            room.leave_anyway();
             room.click("agent-acme-fake");
             room.until(ChatState::Ready);
             room.panel.update(room.cx, |it, cx| {

@@ -242,14 +242,26 @@ pub(crate) fn ask_in(
 
 /// The question `id` of a process is not asked any more: nobody is left to hear the answer.
 pub fn withdraw_process_question(id: u64, cx: &mut App) {
-    let is_it = |by| matches!(by, AskedBy::Process { id: its, .. } if its == id);
+    withdraw(
+        |it| matches!(it.by, AskedBy::Process { id: its, .. } if its == id),
+        cx,
+    );
+}
+
+/// Takes away the questions whose answer is not heard any more, as who asked closed what
+/// [`ask_in`] gave them.
+pub(crate) fn withdraw_unheard(cx: &mut App) {
+    withdraw(|it| it.answer.is_closed(), cx);
+}
+
+fn withdraw(is_it: impl Fn(&Asked) -> bool, cx: &mut App) {
     for (workspace, _) in workspaces(cx) {
         let its = workspace.read(cx);
-        let is_shown = |it: &SshQuestion| !it.waits() && is_it(it.asked.by);
+        let is_shown = |it: &SshQuestion| !it.waits() && is_it(&it.asked);
         let is_shown = its.ssh_question.as_ref().is_some_and(is_shown);
         let main = its.main_area().window;
         workspace.update(cx, |it, _| {
-            it.waiting_questions.retain(|it| !is_it(it.by));
+            it.waiting_questions.retain(|it| !is_it(it));
         });
         if is_shown {
             let _ = main.update(cx, |_, window, cx| {

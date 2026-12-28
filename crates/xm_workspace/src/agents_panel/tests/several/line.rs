@@ -259,6 +259,7 @@ fn leaving_one_ends_only_that(cx: &mut TestAppContext) {
     assert_eq!(room.names().len(), 4);
     room.go_by(HALF_SECOND);
     room.click(LEAVE);
+    room.answer("ssh-yes");
     assert_eq!(room.names().len(), 3);
     assert_eq!(room.shown_of(&all), 2);
     // The keyboard is in the one that is shown.

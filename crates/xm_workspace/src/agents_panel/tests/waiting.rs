@@ -228,7 +228,7 @@ fn what_waits_does_not_go_to_another_chat(cx: &mut TestAppContext) {
     room.cx.simulate_input("say two");
     room.click("agent-state");
     assert_eq!(room.kept(), pair("say two", ""));
-    room.click("agent-leave");
+    room.leave_anyway();
     room.click("agent-acme-fake");
     room.until(ChatState::Ready);
     room.later_by(HALF_SECOND * 4);
@@ -258,7 +258,11 @@ fn what_waits_does_not_go_to_another_chat(cx: &mut TestAppContext) {
     room.let_it_end();
     room.until(ChatState::Ready);
     assert_eq!(room.kept(), pair("say three", ""));
+    // Nothing is at work and nothing is asked, but it was to go in a moment.
     room.click("agent-leave");
+    let (_, asked) = room.asked_over().expect("it is asked");
+    assert!(asked.contains("goes back to the box"), "{asked}");
+    room.answer("ssh-yes");
     room.click("agent-acme-fake");
     room.until(ChatState::Ready);
     room.later_by(HALF_SECOND * 10);

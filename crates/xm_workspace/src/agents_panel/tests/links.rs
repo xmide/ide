@@ -265,7 +265,7 @@ fn a_page_is_not_opened_by_the_other_answers_nor_when_it_is_put_away(cx: &mut Te
     room.until(ChatState::Ready);
     assert_eq!(room.copy_all().matches(r#""cancel""#).count(), 4);
     room.say_until_waiting(&asks, 1);
-    room.click("agent-leave");
+    room.leave_anyway();
     assert!(room.panel.read_with(room.cx, |it, _| it.question.is_none()));
     assert_eq!(room.cx.opened_url(), None);
 }

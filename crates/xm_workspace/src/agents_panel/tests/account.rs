@@ -193,7 +193,9 @@ fn what_the_agent_asks_while_it_signs_in_is_answered_over_the_prompt(cx: &mut Te
     // Left, and there is nobody to answer.
     room.choose(ITSELF);
     room.until_one_waits();
+    // At once: nothing was said in it.
     room.click("agent-leave");
+    assert_eq!((room.state(), room.asked_over()), (None, None));
     assert!(room.panel.read_with(room.cx, |it, _| it.question.is_none()));
     room.click("agent-acme-fake");
     room.until(ChatState::Over);
@@ -219,6 +221,26 @@ fn what_the_agent_asks_while_it_signs_in_is_answered_over_the_prompt(cx: &mut Te
         assert!(!is_over || (it.waiting() == 0 && !it.is_at_account()));
         is_over
     });
+}
+
+#[gpui::test]
+fn a_chat_that_goes_on_after_signing_in_is_not_left_without_asking(cx: &mut TestAppContext) {
+    let args = &["--authenticate=ask"];
+    let (mut room, account) = open_account("sign-in-leave", args, true, cx);
+    room.until(ChatState::Ready);
+    fs::remove_file(&account).unwrap();
+    room.click("agent-prompt");
+    room.send("say hello");
+    room.until_chat("the no", |it| {
+        it.auth().unwrap().said() == SignedIn::No && it.state() == ChatState::Ready
+    });
+    room.choose(ITSELF);
+    room.until_one_waits();
+    room.click("agent-leave");
+    let (_, asked) = room.asked_over().expect("it is asked");
+    assert!(asked.starts_with("This chat waits for your answer."));
+    room.answer("ssh-yes");
+    assert_eq!(room.state(), None);
 }
 
 #[gpui::test]

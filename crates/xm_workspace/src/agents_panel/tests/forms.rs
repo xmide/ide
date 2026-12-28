@@ -540,7 +540,7 @@ fn what_is_typed_on_when_a_form_goes_is_sent_nowhere(cx: &mut TestAppContext) {
             if left == 0 {
                 assert!(room.prompt_has_keyboard());
             }
-            room.click("agent-leave");
+            room.leave_anyway();
             room.click("agent-acme-fake");
             room.until(ChatState::Ready);
             room.clear();

@@ -20,21 +20,25 @@
 
 use std::time::{Duration, Instant};
 
+use async_channel::Receiver;
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, Focusable, Pixels, Render,
-    ScrollHandle, SharedString, Stateful, Subscription, WeakEntity, Window, canvas, div,
+    App, AsyncApp, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, Focusable, Pixels,
+    Render, ScrollHandle, SharedString, Stateful, Subscription, WeakEntity, Window, canvas, div,
     prelude::*, px,
 };
 use xm_editor::EditorOptions;
 use xm_icons::Icon;
+use xm_ssh::QuestionKind;
 use xm_theme::ThemeColors;
 
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, ChatState, FAILED, Name};
 use crate::agent_terminal::tell;
 use crate::agents_panel::{NEEDS_YOU, Whole, name_in_line, state_in_word};
+use crate::files::in_open_window;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
+use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
 use crate::tabs::{TabState, tab, tab_row, tab_strip};
 use crate::{AgentKey, Agents, AgentsPanel, NotificationLevel, Workspace};
 
@@ -46,6 +50,14 @@ const WIDTH: Pixels = px(124.0);
 const NAME_LENGTH: usize = 120;
 /// How long a chat is shown before it can be left: its cross is where that of another was.
 const NOT_YET: Duration = Duration::from_millis(500);
+
+/// The question whether to leave a chat, while it is asked.
+struct Leaving {
+    chat: EntityId,
+    number: u64,
+    /// Closed, it is asked no more.
+    answered: Receiver<Option<String>>,
+}
 
 /// What is done with the chats in the window that the panel is in.
 type InPanel = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
@@ -78,6 +90,7 @@ pub(crate) struct AgentChats {
     /// Those whose place is gone, until the agent has ended: something has to end it if the
     /// application quits before.
     ending: Vec<One>,
+    leaving: Option<Leaving>,
     line: ScrollHandle,
     /// How wide the line was when the one that is shown was brought into view.
     width: Option<Pixels>,
@@ -132,6 +145,14 @@ impl One {
         }
     }
 
+    /// What the user is asked before the chat with this number is left, if they are.
+    fn leave_in_words(&self, number: u64, cx: &App) -> Option<Words> {
+        let chat = self.chat.read(cx);
+        let has_message = self.panel.read(cx).waiting.message.is_some();
+        let its = chat.chat().filter(|it| it.number == number)?;
+        its.leave_in_words(chat.needs_user(), has_message)
+    }
+
     /// Whether nothing is lost without it.
     fn is_unused(&self, cx: &App) -> bool {
         self.chat.read(cx).chat().is_none() && !self.panel.read(cx).is_written(cx)
@@ -150,6 +171,7 @@ impl AgentChats {
             shown: 0,
             since: None,
             ending: Vec::new(),
+            leaving: None,
             line: ScrollHandle::new(),
             width: None,
             #[cfg(test)]
@@ -202,6 +224,13 @@ impl AgentChats {
     /// A chat changed. This says so only if what is said of it here is another.
     fn heard(&mut self, chat: &Entity<AgentChat>, cx: &mut Context<Self>) {
         self.ending.retain(|it| !it.chat.read(cx).is_alone());
+        let asked = self.leaving.as_ref();
+        if let Some(asked) = asked.filter(|it| it.chat == chat.entity_id())
+            && let Some(at) = self.place_of(asked.chat)
+            && self.all[at].leave_in_words(asked.number, cx).is_none()
+        {
+            self.ask_no_more(cx);
+        }
         let Some(at) = self.place_of(chat.entity_id()) else {
             return;
         };
@@ -215,6 +244,14 @@ impl AgentChats {
         if one.said != said {
             one.said = said;
             cx.notify();
+        }
+    }
+
+    /// Takes back the question whether to leave a chat: what it says is not so any more.
+    fn ask_no_more(&mut self, cx: &mut Context<Self>) {
+        if let Some(asked) = self.leaving.take() {
+            asked.answered.close();
+            cx.defer(withdraw_unheard);
         }
     }
 
@@ -547,8 +584,8 @@ impl Workspace {
         self.go_to_agent_chat(chat, window, cx);
     }
 
-    /// Leaves the chat that is shown, and no other. With several its place goes too, unless
-    /// something is written there, and the next one is shown.
+    /// Leaves the chat that is shown, and no other: at once, or once the user says so if it is at
+    /// work or needs them.
     pub(crate) fn leave_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chats) = self.agent_chats.clone() else {
             return;
@@ -559,7 +596,71 @@ impl Workspace {
             return;
         }
         let chat = its.chat().clone();
-        window.focus(&its.panel().read(cx).focus_handle);
+        let number = chat.read(cx).chat().map(|it| it.number);
+        let one = &its.all[its.shown];
+        match number.and_then(|it| Some((it, one.leave_in_words(it, cx)?))) {
+            Some((number, words)) => Self::ask_to_leave(chats, chat, number, words, window, cx),
+            None => self.leave_now(chats, chat, window, cx),
+        }
+    }
+
+    /// Asks over the window, as before a past chat is deleted: no key says yes.
+    fn ask_to_leave(
+        chats: Entity<AgentChats>,
+        chat: Entity<AgentChat>,
+        number: u64,
+        words: Words,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let id = chat.entity_id();
+            // Without a window: the question is over the main one, which may be this.
+            let app: &mut AsyncApp = cx;
+            // The cross of a panel in a window of its own can be pressed again meanwhile.
+            chats.update(app, AgentChats::ask_no_more).ok()?;
+            let answered = app.update(|cx| {
+                let workspace = this.upgrade()?;
+                let (kind, buttons) = (QuestionKind::YesOrNo, ["Cancel", "Leave Chat"]);
+                Some(ask_in(&workspace, words, kind, buttons, AskedBy::Xmide, cx))
+            });
+            let answered = answered.ok()??;
+            let asked = Leaving {
+                chat: id,
+                number,
+                answered: answered.clone(),
+            };
+            chats.update(app, |it, _| it.leaving = Some(asked)).ok()?;
+            let answer = answered.recv().await.ok()?;
+            in_open_window(&this, cx, |this, window, cx| {
+                chats.update(cx, |it, _| it.leaving = None);
+                let is_there = chat.read(cx).chat().is_some_and(|it| it.number == number);
+                if is_there && answer.as_deref() == Some("yes") {
+                    return this.leave_now(chats, chat, window, cx);
+                }
+                // The click on the cross took the keyboard out of the box, or the question.
+                let its = chats.read(cx).panel().clone();
+                if its.read(cx).focus_handle.is_focused(window) {
+                    window.focus(&its.focus_handle(cx));
+                }
+            })
+        })
+        .detach();
+    }
+
+    /// With several its place goes too, unless something is written there, and the next one is
+    /// shown if it was.
+    fn leave_now(
+        &mut self,
+        chats: Entity<AgentChats>,
+        chat: Entity<AgentChat>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let its = chats.read(cx);
+        if its.chat() == &chat {
+            window.focus(&its.panel().read(cx).focus_handle);
+        }
         chat.update(cx, |it, cx| it.leave(cx));
         let this = cx.weak_entity();
         // Once the panel has put a message that waited back in the box.

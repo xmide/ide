@@ -205,7 +205,7 @@ fn a_request_is_answered_with_the_keyboard_once_an_answer_is_chosen(cx: &mut Tes
         room.cx.simulate_keystrokes("a enter");
         assert_eq!(room.asked(), 1, "{at}");
     }
-    room.click("agent-leave");
+    room.leave_anyway();
     room.click("agent-acme-fake");
     room.until(ChatState::Ready);
 
@@ -417,7 +417,7 @@ fn requests_are_shown_one_at_a_time_and_are_gone_when_withdrawn_or_stopped(
     let [unknown, no] = ["agent-answer-0", "agent-answer-1"].map(|it| room.cx.debug_bounds(it));
     assert!(unknown.unwrap().top() >= no.unwrap().bottom());
     // Leaving the chat takes it away.
-    room.click("agent-leave");
+    room.leave_anyway();
     assert_eq!((room.is_shown(), room.count()), (false, None));
 }
 

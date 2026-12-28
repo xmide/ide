@@ -376,7 +376,7 @@ fn in_the_place_of_one_that_goes_the_nearest_is_chosen_and_not_used_at_once(
     room.goes("enter");
     assert_eq!(room.count_rows(), rows + 1);
     // The chat is left: nothing is chosen.
-    room.click("agent-leave");
+    room.leave_anyway();
     assert_eq!(room.thing(), None);
 }
 

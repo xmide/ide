@@ -175,7 +175,7 @@ impl Subagent {
     }
 
     /// Whether it may be at work, for all that is known.
-    fn may_go_on(&self) -> bool {
+    pub fn may_go_on(&self) -> bool {
         self.is_at_work() || self.kind == ActivityKind::Unknown && !self.is_history
     }
 }
