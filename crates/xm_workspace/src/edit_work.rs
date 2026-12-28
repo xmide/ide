@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use xm_project::{Delete, FileFormat, FileTask, Files};
 
-use crate::kept::{folder_of, is_kept};
+use crate::kept::{folder_of, is_kept, look_at, where_held};
 use crate::local_history::Keeper;
 
 /// Taking something from a place, if it is anywhere, to a place, if it is to be anywhere:
@@ -24,8 +24,62 @@ pub(crate) struct Write {
 }
 
 /// The steps and the writes: the steps first, or with `writes_first` the writes. If one of
-/// them cannot be done, those done are taken back.
+/// them cannot be done, those done are taken back, and with why it is said what is held.
 pub(crate) fn carry(
+    files: Arc<dyn Files>,
+    keeper: Option<Keeper>,
+    steps: Vec<OwnedStep>,
+    writes: Vec<Write>,
+    writes_first: bool,
+) -> FileTask<Result<(), String>> {
+    Box::pin(async move {
+        let request = do_all(files.clone(), keeper, steps.clone(), writes, writes_first);
+        match request.await {
+            Ok(()) => Ok(()),
+            Err(why) => Err(why + &still_held(&files, &steps).await),
+        }
+    })
+}
+
+/// Which of the files that the `steps` hold, or put back, are held now that they failed, and
+/// which are back all the same.
+async fn still_held(files: &Arc<dyn Files>, steps: &[OwnedStep]) -> String {
+    let mut held: Vec<(&Path, &Path, Option<bool>)> = Vec::new();
+    let mut back = String::new();
+    for (from, to) in steps {
+        let (Some(from), Some(to)) = (from, to) else {
+            continue;
+        };
+        let (its, place) = match is_kept(to) {
+            true => (from, to),
+            false => (to, from),
+        };
+        let Some(folder) = folder_of(place) else {
+            continue;
+        };
+        // Asked no more once there is no answer: that takes long.
+        let mut there = match held.last() {
+            Some((.., None)) => None,
+            _ => look_at(&**files, folder, place).await,
+        };
+        if there == Some(place == to) && files.real_path(its).await.is_ok() {
+            back += &match place == to {
+                false => format!(". But {} is back", its.display()),
+                // Something else has its name by now; or it did not go, or not all of it, on
+                // the way to another disk.
+                true => {
+                    let (its, place) = (its.display(), place.display());
+                    format!(". What was {its}, or a part of it, is held at {place}")
+                }
+            };
+            there = Some(false);
+        }
+        held.push((its, place, there));
+    }
+    back + &where_held(&held)
+}
+
+fn do_all(
     files: Arc<dyn Files>,
     keeper: Option<Keeper>,
     steps: Vec<OwnedStep>,
@@ -133,11 +187,16 @@ async fn take(files: &Arc<dyn Files>, (from, to): &OwnedStep) -> io::Result<()> 
             // the one made for it. An error does not say that for sure: a move that got no
             // answer, or whose connection was lost, may have been done or still be. So the
             // folder goes only if it is empty. One that is gone stops a move that comes late.
-            let left = match moved {
-                Ok(()) => folder_of(from),
-                Err(_) => folder_of(to),
-            };
-            if let Some(folder) = left {
+            if let Some(folder) = folder_of(from) {
+                let is_empty = files.delete_empty(folder).await.is_ok();
+                // It was there, and left: it was done.
+                return if is_empty { Ok(()) } else { moved };
+            }
+            if let (Err(_), Some(folder)) = (&moved, folder_of(to))
+                && files.delete_empty(folder).await.is_err()
+            {
+                // It got there. Never over what is where it was.
+                let _ = files.rename(to, from).await;
                 let _ = files.delete_empty(folder).await;
             }
             moved
@@ -147,15 +206,23 @@ async fn take(files: &Arc<dyn Files>, (from, to): &OwnedStep) -> io::Result<()> 
     }
 }
 
+/// Whether nobody said anything of what was asked for: each more that is asked takes as long.
+fn is_no_answer(error: &io::Error) -> bool {
+    use io::ErrorKind::{ConnectionAborted, TimedOut, WouldBlock};
+    matches!(error.kind(), ConnectionAborted | TimedOut | WouldBlock)
+}
+
 /// Makes the directory at `folder` if it is not there, and those it is in: only for the user
 /// if they are `private`.
 async fn make_folder(files: &Arc<dyn Files>, folder: &Path, private: bool) -> io::Result<()> {
     let mut missing = Vec::new();
     for folder in folder.ancestors() {
-        if files.real_path(folder).await.is_ok() {
-            break;
+        match files.real_path(folder).await {
+            Ok(_) => break,
+            // Nor would there be an answer for those it is in.
+            Err(error) if is_no_answer(&error) => return Err(error),
+            Err(_) => missing.push(folder),
         }
-        missing.push(folder);
     }
     for folder in missing.into_iter().rev() {
         match private {
@@ -188,6 +255,8 @@ mod tests {
         Late,
         /// Just after.
         TooLate,
+        /// Never, and nothing else is answered.
+        Silent,
     }
 
     /// Files whose moves are done, and said not to be.
@@ -217,9 +286,19 @@ mod tests {
             })
         }
         fn list(&self, path: &Path) -> FileTask<io::Result<Vec<Listed>>> {
-            LocalFiles.list(path)
+            // As some servers do it.
+            let listed = LocalFiles.list(path);
+            Box::pin(async move {
+                let mut listed = listed.await?;
+                listed.retain(|it| !it.name.starts_with('.'));
+                Ok(listed)
+            })
         }
         fn real_path(&self, path: &Path) -> FileTask<io::Result<PathBuf>> {
+            if self.0 == Done::Silent {
+                self.1.lock().unwrap().push((path.into(), path.into()));
+                return Box::pin(async { Err(io::ErrorKind::TimedOut.into()) });
+            }
             LocalFiles.real_path(path)
         }
         fn read(&self, path: &Path, limit: u64) -> FileTask<Result<Vec<u8>, OpenError>> {
@@ -257,15 +336,46 @@ mod tests {
             let files: Arc<dyn Files> = Arc::new(Failing(done, Default::default()));
             let steps = vec![(Some(file.clone()), Some(place.clone()))];
             block_on(carry(files, None, steps, Vec::new(), false)).unwrap_err();
-            let is_held = done != Done::TooLate;
-            assert_eq!(
-                (place.is_file(), file.is_file()),
-                (is_held, !is_held),
-                "{done:?}"
-            );
-            assert_eq!(folder_of(&place).unwrap().exists(), is_held, "{done:?}");
+            // Where it was, whether it went and came back or never went.
+            assert_eq!(fs::read_to_string(&file).unwrap(), "text", "{done:?}");
+            assert!(!folder_of(&place).unwrap().exists(), "{done:?}");
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_is_held_is_found_though_it_is_not_listed() {
+        let root = std::env::temp_dir().join(format!("xm-edit-dot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let place = root.join(xm_project::holding_name()).join(".env");
+        let folder = folder_of(&place).unwrap();
+        fs::create_dir_all(folder).unwrap();
+        fs::write(&place, "text").unwrap();
+        let files: Arc<dyn Files> = Arc::new(Failing(Done::AtOnce, Default::default()));
+        let said = block_on(still_held(
+            &files,
+            &[(Some(place.clone()), Some(root.join(".env")))],
+        ));
+        let expected = format!(" is held at {}", place.display());
+        assert!(said.ends_with(&expected), "{said}");
+        let to_see = crate::seen::ToSee {
+            paths: vec![place.clone(), root.clone()],
+            folders: vec![folder.to_path_buf()],
+            texts: Vec::new(),
+        };
+        let seen = block_on(crate::seen::Seen::ask(&files, to_see));
+        assert_eq!(seen.is_held(&place), Some(true));
+        // What is not in such a folder is not held, though it is there.
+        assert_eq!(seen.is_held(&root), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_machine_that_does_not_answer_is_not_asked_for_each_folder_above() {
+        let files = Arc::new(Failing(Done::Silent, Default::default()));
+        let asked: Arc<dyn Files> = files.clone();
+        block_on(make_folder(&asked, Path::new("/a/b/c/d"), true)).unwrap_err();
+        assert_eq!(files.1.lock().unwrap().len(), 1);
     }
 
     #[test]

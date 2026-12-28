@@ -24742,6 +24742,8 @@ fn the_title_bar_has_a_main_menu_and_window_buttons_where_the_system_has_none(
     assert_eq!(cx.cx.update(|cx| cx.windows().len()), 0);
 }
 
+mod undo_that_fails;
+
 /// How long an answer of [`SlowFiles`] takes, unless it is told otherwise.
 const SLOW: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -24758,7 +24760,13 @@ struct SlowFiles {
     lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// A folder there and the one of this machine that has its files, if it is another.
     moved: Option<(PathBuf, PathBuf)>,
+    /// How the next moves go: whether each is done, and the error that is said of it, if any.
+    fails: FailingMoves,
+    /// Where they hold what is deleted, if a test has a place of its own.
+    held: Option<PathBuf>,
 }
+
+type FailingMoves = std::sync::Arc<std::sync::Mutex<Vec<(bool, Option<std::io::ErrorKind>)>>>;
 
 impl SlowFiles {
     /// As the files of another machine.
@@ -24770,6 +24778,8 @@ impl SlowFiles {
             elsewhere: true,
             lost: std::sync::Arc::default(),
             moved: None,
+            fails: Default::default(),
+            held: None,
         }
     }
 
@@ -24817,7 +24827,8 @@ impl xm_project::Files for SlowFiles {
         &self,
         path: &std::path::Path,
     ) -> xm_project::FileTask<std::io::Result<Vec<xm_project::Listed>>> {
-        self.later(SLOW, xm_project::LocalFiles.list(&self.here(path)))
+        let listed = xm_project::LocalFiles.list(&self.here(path));
+        self.reached(SLOW, listed, |error| error)
     }
 
     fn real_path(
@@ -24889,7 +24900,21 @@ impl xm_project::Files for SlowFiles {
         from: &std::path::Path,
         to: &std::path::Path,
     ) -> xm_project::FileTask<std::io::Result<()>> {
-        self.later(SLOW, xm_project::LocalFiles.rename(from, to))
+        let moved = xm_project::LocalFiles.rename(from, to);
+        let mut fails = self.fails.lock().unwrap();
+        if fails.is_empty() {
+            return self.reached(SLOW, moved, |error| error);
+        }
+        let (is_done, kind) = fails.remove(0);
+        self.later(
+            SLOW,
+            Box::pin(async move {
+                if is_done {
+                    moved.await?;
+                }
+                kind.map_or(Ok(()), |kind| Err(kind.into()))
+            }),
+        )
     }
 
     fn delete_empty(&self, path: &std::path::Path) -> xm_project::FileTask<std::io::Result<()>> {
@@ -24902,6 +24927,9 @@ impl xm_project::Files for SlowFiles {
 
     // A folder of their own, as another machine has.
     fn holding_folder(&self) -> PathBuf {
+        if let Some(held) = &self.held {
+            return held.clone();
+        }
         match self.elsewhere {
             true => std::env::temp_dir().join(format!("xmide-kept-there-{}", std::process::id())),
             false => xm_project::LocalFiles.holding_folder(),
@@ -24937,6 +24965,8 @@ pub(crate) fn use_slow_files(
         elsewhere: false,
         lost: std::sync::Arc::default(),
         moved: None,
+        fails: Default::default(),
+        held: None,
     };
     workspace.update(cx, |workspace, _| {
         workspace.set_files(std::sync::Arc::new(files))

@@ -3,11 +3,14 @@
 //! (`workspace_edit.rs`).
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::future::join_all;
-use xm_project::{FileTask, Files, TextFile};
+use xm_project::{FileTask, Files, Listed, TextFile};
+
+use crate::kept::{folder_of, is_at};
 
 /// What to ask about.
 #[derive(Default)]
@@ -24,7 +27,7 @@ pub(crate) struct ToSee {
 #[derive(Default)]
 pub(crate) struct Seen {
     real: HashMap<PathBuf, PathBuf>,
-    inside: HashMap<PathBuf, Vec<String>>,
+    inside: HashMap<PathBuf, io::Result<Vec<Listed>>>,
     texts: HashMap<PathBuf, Result<TextFile, String>>,
 }
 
@@ -43,15 +46,12 @@ impl Seen {
             let (real, inside, texts) = futures::join!(real, inside, texts);
             let real = to_see.paths.into_iter().zip(real);
             let inside = to_see.folders.into_iter().zip(inside);
-            let names = |listed: Vec<xm_project::Listed>| listed.into_iter().map(|it| it.name);
             let texts = to_see.texts.into_iter().zip(texts);
             Self {
                 real: real
                     .filter_map(|(path, real)| Some((path, real.ok()?)))
                     .collect(),
-                inside: inside
-                    .filter_map(|(path, listed)| Some((path, names(listed.ok()?).collect())))
-                    .collect(),
+                inside: inside.collect(),
                 texts: texts
                     .map(|(path, text)| (path, text.map_err(|error| error.to_string())))
                     .collect(),
@@ -61,7 +61,27 @@ impl Seen {
 
     /// Whether something is at `path`.
     pub(crate) fn is_there(&self, path: &Path) -> bool {
-        self.real.contains_key(path)
+        self.real.contains_key(path) || self.is_held(path) == Some(true)
+    }
+
+    /// Why nobody could say what is held, if so: then nothing else is known either.
+    pub(crate) fn silence(&self) -> Option<String> {
+        let held = self.inside.iter().filter(|(path, _)| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(xm_project::is_holding_name)
+        });
+        let mut failed = held.filter_map(|(_, listed)| listed.as_ref().err());
+        let silent = failed.find(|error| error.kind() != io::ErrorKind::NotFound);
+        silent.map(ToString::to_string)
+    }
+
+    /// Whether something is held at `place`: see [`is_at`]. Not every server lists all.
+    pub(crate) fn is_held(&self, place: &Path) -> Option<bool> {
+        let folder = folder_of(place)?;
+        match self.real.contains_key(place) {
+            true => Some(true),
+            false => is_at(place, self.inside.get(folder)?),
+        }
     }
 
     /// Where what is at `path` really is: links followed.
@@ -79,9 +99,9 @@ impl Seen {
                 .is_some_and(|(a, b)| a == b)
     }
 
-    /// The names of what is in the directory at `path`. `None` if it is not one.
-    pub(crate) fn inside(&self, path: &Path) -> Option<&[String]> {
-        self.inside.get(path).map(Vec::as_slice)
+    /// What is in the directory at `path`. `None` if it is not one.
+    pub(crate) fn inside(&self, path: &Path) -> Option<&[Listed]> {
+        self.inside.get(path)?.as_deref().ok()
     }
 
     /// The text of the file at `path`, or why it could not be read.
