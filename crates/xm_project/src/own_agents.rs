@@ -19,15 +19,12 @@
 //! agent, which stays when it is called something else.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
 use crate::AgentOptions;
-use crate::history::{remove_leftovers, write_whole};
-use crate::platform::create_private_dir;
+use crate::kept_files::KeptFiles;
 
 /// An agent of the user's own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,46 +59,24 @@ pub fn is_program_name(program: &Path) -> bool {
 
 /// Where they are written.
 #[derive(Debug, Clone)]
-pub struct KeptOwnAgents(PathBuf);
+pub struct KeptOwnAgents(KeptFiles);
 
 impl KeptOwnAgents {
     /// Those written in the folder `sessions`.
     pub fn new(sessions: &Path) -> Self {
-        Self(sessions.join("own-agents"))
-    }
-
-    fn file(&self, id: &str) -> PathBuf {
-        self.0.join(format!("{id}.toml"))
+        Self(KeptFiles::new(sessions, "own-agents"))
     }
 
     /// The ids of all there are, the oldest first, each with what it is or why its file cannot
     /// be used. A folder that cannot be read is told as an agent with no id.
     pub fn all(&self) -> Vec<(String, Result<OwnAgent, String>)> {
-        let files = match fs::read_dir(&self.0) {
-            Ok(files) => files,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-            Err(error) => {
-                let why = format!("{} cannot be read: {error}", self.0.display());
-                return vec![(String::new(), Err(why))];
-            }
-        };
-        let names = files
-            .flatten()
-            .filter_map(|it| it.file_name().into_string().ok());
-        let ids = names.filter_map(|it| it.strip_suffix(".toml").map(str::to_owned));
-        let mut ids: Vec<_> = ids.collect();
-        ids.sort();
-        let read = |id: String| {
-            let agent = self.read(&id);
-            (id, agent)
-        };
-        ids.into_iter().map(read).collect()
+        self.0.all(|id| self.read(id))
     }
 
     /// # Errors
     /// Why its file cannot be used, for the user, as when it is not there any more.
     pub fn read(&self, id: &str) -> Result<OwnAgent, String> {
-        let file = self.file(id);
+        let file = self.0.file(id);
         let text = fs::read_to_string(&file)
             .map_err(|error| format!("{} cannot be read: {error}", file.display()))?;
         let wrong = |why: &str| format!("{} is not right: {}", file.display(), why.trim());
@@ -120,33 +95,25 @@ impl KeptOwnAgents {
     /// # Errors
     /// If it cannot be written.
     pub fn add(&self, agent: &OwnAgent) -> io::Result<String> {
-        static ADDED: AtomicU32 = AtomicU32::new(0);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_millis();
-        let added = ADDED.fetch_add(1, Ordering::Relaxed);
-        let id = format!("{now:012x}-{:x}-{added:04x}", std::process::id());
-        self.write(&id, agent)?;
-        Ok(id)
+        self.0.add(&text_of(agent)?)
     }
 
     /// # Errors
     /// If it cannot be written. It is as it was then.
     pub fn write(&self, id: &str, agent: &OwnAgent) -> io::Result<()> {
-        // A path that is not Unicode cannot be written as TOML.
-        let text = toml::to_string(agent).map_err(io::Error::other)?;
-        create_private_dir(&self.0)?;
-        remove_leftovers(&self.0, SystemTime::now());
-        write_whole(&self.0, &format!("{id}.toml"), &text)
+        self.0.write(id, &text_of(agent)?)
     }
 
     /// # Errors
     /// If its file cannot be taken away.
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        match fs::remove_file(self.file(id)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        self.0.remove(id)
     }
+}
+
+fn text_of(agent: &OwnAgent) -> io::Result<String> {
+    // A path that is not Unicode cannot be written as TOML.
+    toml::to_string(agent).map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -191,7 +158,7 @@ mod tests {
         assert_eq!(kept.all(), both(&renamed));
 
         // A name is a program only of one that is not made from another.
-        let file = kept.file(&first);
+        let file = kept.0.file(&first);
         let text = fs::read_to_string(&file).unwrap();
         let from = "\n[made_from]\nplugin = \"a.b\"\nagent = \"c\"\n\n[options]";
         for (wrong, why) in [

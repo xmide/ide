@@ -19,9 +19,9 @@ use std::path::Path;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
-use xm_project::{AgentOptions, OwnAgent};
+use xm_project::{AgentOptions, OwnAgent, looks_like_secret};
 
-use crate::agent_launch::{looks_like_secret, read_args, read_env, read_program};
+use crate::agent_launch::{read_args, read_env, read_program};
 use crate::agent_messages::words;
 use crate::agent_request::is_turned;
 use crate::agents::read_name;

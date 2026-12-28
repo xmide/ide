@@ -13,14 +13,17 @@
 //! - `trust`: which folders agents may work in.
 //! - `agent_options`: what the user changed of how an agent is started.
 //! - `own_agents`: the agents that are the user's own.
+//! - `connectors`: the servers of tools that the user gives to agents.
 
 mod agent_options;
 mod breakpoints;
+mod connectors;
 mod excludes;
 mod file;
 mod files;
 mod history;
 mod index;
+mod kept_files;
 mod names;
 mod own_agents;
 mod place_watch;
@@ -29,6 +32,7 @@ mod rail_order;
 mod recent;
 mod roots;
 mod search;
+mod secret_names;
 mod session;
 mod trust;
 mod watch;
@@ -40,6 +44,7 @@ pub use breakpoints::{
     Breakpoint, BreakpointId, BreakpointShown, BreakpointState, Breakpoints, DebugSessionId,
     SavedBreakpoint,
 };
+pub use connectors::{Address, Connector, KeptConnectors, Server, agent_in_file};
 pub use excludes::Excludes;
 pub use file::{FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile};
 pub use files::{
@@ -62,6 +67,7 @@ pub use search::{
     Candidates, FileMatches, LineMatch, Replacer, SearchError, SearchQuery, SearchScope,
     StopsSearch, TextSearch, line_starts, walk_order,
 };
+pub use secret_names::{looks_like_secret, secret_in_argument};
 pub use session::{
     ChangesPlace, ChosenRun, DebugChoice, SESSIONS_DIR_VARIABLE, Session, SessionPanes, SessionTab,
     SessionWindow, SourceControlLayout, sessions_dir,

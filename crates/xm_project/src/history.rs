@@ -409,11 +409,12 @@ fn is_gone(file: &Path) -> bool {
     }
 }
 
-/// Writes a file of `folder`, which has its name when it is whole. Several of the IDE can be
-/// at it, each with a part of its own.
+/// Writes a file of `folder` for the user only, which has its name when it is whole. Several of
+/// the IDE can be at it, each with a part of its own.
 pub(crate) fn write_whole(folder: &Path, name: &str, text: &str) -> io::Result<()> {
     let part = folder.join(format!("{PART}{}", std::process::id()));
-    let written = fs::write(&part, text).and_then(|()| fs::rename(&part, folder.join(name)));
+    let written = platform::write_private(&part, text);
+    let written = written.and_then(|()| fs::rename(&part, folder.join(name)));
     if written.is_err() {
         let _ = fs::remove_file(part);
     }

@@ -69,6 +69,22 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// Writes a file that only the user can read. One that is there already keeps who can.
+#[cfg(unix)]
+pub(crate) fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.write(true).create(true).truncate(true).mode(0o600);
+    options.open(path)?.write_all(text.as_bytes())
+}
+
+/// Writes a file. In the folder of a user's data only they can read it.
+#[cfg(not(unix))]
+pub(crate) fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    std::fs::write(path, text)
+}
+
 /// Whether a file was written, or put in its place, since then. The system keeps when it was last
 /// changed in any way, which who gives it an older time does not hide, as `cp -p` and `tar` do.
 #[cfg(unix)]
