@@ -608,6 +608,30 @@ fn an_agent_that_can_only_go_on_says_that_the_rest_is_not_shown(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_chat_has_the_tools_that_were_on_when_it_began_or_was_opened_again(cx: &mut TestAppContext) {
+    let all = [("a", json!("One"), "")];
+    let mut room = open_list("past-tools", &all, &["--tools"], cx);
+    let switch = |room: &mut Room, on| {
+        change_options("fake", room, |it| {
+            it.tools = [("xmide-editor".into(), on)].into();
+        });
+    };
+    switch(&mut room, false);
+    for is_on in [false, true] {
+        room.until_past(1);
+        room.click("agent-past-0");
+        room.until(ChatState::Ready);
+        // One that began without them does not get them now.
+        switch(&mut room, true);
+        room.say("use open_files");
+        let said = room.copy_all();
+        assert_eq!(said.contains("left_out"), is_on, "{said}");
+        room.click("agent-leave");
+        room.click(LINK);
+    }
+}
+
+#[gpui::test]
 fn in_one_that_is_full_nobody_goes_on(cx: &mut TestAppContext) {
     let all = [("a", json!("One"), "say old")];
     let mut room = open_list("past-full", &all, &[], cx);

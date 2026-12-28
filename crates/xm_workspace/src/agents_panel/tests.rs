@@ -1253,3 +1253,43 @@ fn the_agent_of_a_chat_is_told_which_files_are_open(cx: &mut TestAppContext) {
     let copied = room.copy_all();
     assert!(copied.contains(&*file.to_string_lossy()), "{copied}");
 }
+
+#[gpui::test]
+fn the_tools_of_a_chat_at_work_are_switched_off_at_once(cx: &mut TestAppContext) {
+    let mut room = open_chat("lent-off", &["--tools"], cx);
+    let set = |it: &mut AgentOptions, on| it.tools = [("xmide-editor".into(), on)].into();
+    let copied = |room: &mut Room| {
+        room.say("use open_files");
+        room.copy_all()
+    };
+    change_options("fake", &mut room, |it| set(it, false));
+    let said = copied(&mut room);
+    assert!(said.contains("The user switched these tools off"), "{said}");
+    assert!(!said.contains("left_out"), "{said}");
+    // It was lent them when it began.
+    change_options("fake", &mut room, |it| set(it, true));
+    let said = copied(&mut room);
+    assert!(said.contains("left_out"), "{said}");
+
+    // What was said cannot be read any more when it is to be changed.
+    change_options("fake", &mut room, |it| {
+        it.args = Some(vec!["--tools".into()])
+    });
+    let files = std::fs::read_dir(room.sessions.0.join("agents")).unwrap();
+    for file in files {
+        std::fs::write(file.unwrap().path(), "?").unwrap();
+    }
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    agents.update(room.cx, |it, cx| {
+        let change = |_: &DeclaredAgent, _: &mut AgentOptions| Ok(());
+        assert!(
+            it.change_options(&agent("fake", &[]).key, change, cx)
+                .is_err()
+        );
+    });
+    let said = copied(&mut room);
+    assert!(
+        said.contains("cannot read whether the user lets you"),
+        "{said}"
+    );
+}

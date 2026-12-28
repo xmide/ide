@@ -194,10 +194,15 @@ impl Agents {
         });
         let is_looking = self.has_look();
         for (agent, options) in declared {
-            let options = Ok(options);
             let mut entries = self.entries.iter_mut();
             let entry = entries.find(|it| it.agent.key == agent.key);
-            let is_same = |it: &Entry| it.agent == agent && it.options.as_ref() == Some(&options);
+            let is_same = |it: &Entry| {
+                it.agent == agent
+                    && it
+                        .options
+                        .as_ref()
+                        .is_some_and(|it| it.as_ref() == Ok(&options))
+            };
             if entry.as_ref().is_some_and(|it| is_same(it)) {
                 continue;
             }
@@ -207,20 +212,22 @@ impl Agents {
                 self.entries.push(Entry {
                     number,
                     agent,
-                    options: Some(options),
+                    options: Some(Ok(options)),
                     installed: None,
                     interface: None,
                     to_look: true,
                 });
                 continue;
             };
-            // It may be of another account now.
-            self.signed_in.remove(&agent.key);
+            if entry.agent != agent || !entry.starts_as(&options) {
+                // It may be of another account now.
+                self.signed_in.remove(&agent.key);
+            }
             let before = entry.programs();
             if entry.agent.own_interface != agent.own_interface {
                 entry.interface = None;
             }
-            (entry.agent, entry.options, entry.number) = (agent, Some(options), number);
+            (entry.agent, entry.options, entry.number) = (agent, Some(Ok(options)), number);
             if before != entry.programs() {
                 entry.installed = None;
             }
@@ -438,7 +445,14 @@ impl Agents {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let kept = kept(cx)?;
-        let mut agent = kept.read(&key.id)?;
+        let mut agent = kept.read(&key.id).inspect_err(|why| {
+            // It is not known any more what the user lets it do.
+            let mut all = self.own.all.iter_mut().flatten();
+            if let Some(own) = all.find(|it| it.key == *key) {
+                own.agent = Err(why.clone());
+            }
+            self.own_changed(cx);
+        })?;
         // Another kind since it was read: what is asked is of what it was, and one of this kind
         // may not have it. It is not written, and the agent cannot be used from now on.
         let is_same_kind = agent.made_from.is_none() == key.is_custom();
@@ -581,6 +595,16 @@ mod tests {
             it.set_signed_in(&first, &first_started, SignedIn::No, cx);
             it.set_signed_in(&copy, &started, SignedIn::Yes, cx);
             assert_eq!(it.signed_in(&copy), SignedIn::Yes);
+            // What it is lent is not of how it is started.
+            for key in [&first, &copy] {
+                let off = |_: &_, options: &mut xm_project::AgentOptions| {
+                    options.tools.insert("a-set".into(), false);
+                    Ok(())
+                };
+                it.change_options(key, off, cx).unwrap();
+            }
+            assert_eq!(it.signed_in(&first), SignedIn::No);
+            assert_eq!(it.signed_in(&copy), SignedIn::Yes);
         });
         change(&agents, &copy, Part::Env, "LOG=3", cx).unwrap();
         agents.update(cx, |it, cx| {
@@ -593,6 +617,11 @@ mod tests {
 
         // One of the user's own can be duplicated too, and is of the same agent.
         let third = agents.update(cx, |it, cx| it.duplicate(&copy, cx).unwrap());
+        // What the user said no to for one is a no for one that is made from it.
+        agents.read_with(cx, |it, _| {
+            let options = it.options(&third).unwrap().as_ref().unwrap();
+            assert_eq!(options.tools, [("a-set".into(), false)].into());
+        });
         wait_for_the_look(&agents, cx);
         assert_eq!(names(&agents, cx)[2], "one copy copy");
         assert_eq!(log(&third, cx), (acp(), "2".into()));
@@ -707,6 +736,8 @@ mod tests {
         fs::write(&file, "?").unwrap();
         assert!(change(&agents, &mine, Part::Env, "LOG=3", cx).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "?");
+        // What the user lets it do is not known from then on.
+        agents.read_with(cx, |it, _| assert!(it.options(&mine).is_none()));
         agents.update(cx, |it, cx| it.look_again(cx));
         wait_for_the_look(&agents, cx);
         assert_eq!(launch(&agents, &mine, cx).unwrap_err(), NoLaunch::Gone);

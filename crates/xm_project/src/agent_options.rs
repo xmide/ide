@@ -1,7 +1,8 @@
-//! What the user changed of how a coding agent is started, on this machine: kept between runs
-//! of the IDE, beside the sessions (`session.rs`). Never in the settings, which a project has
-//! too and which may be the same on several machines: whoever wrote the files of a project
-//! could then say what is run here, and a path is of one machine (decision-125).
+//! What the user changed of how a coding agent is started, and of which tools the IDE lends it, on
+//! this machine: kept between runs of the IDE, beside the sessions (`session.rs`). Never in the
+//! settings, which a project has too and which may be the same on several machines: whoever wrote
+//! the files of a project could then say what is run here, and a path is of one machine
+//! (decision-125).
 //!
 //! Each agent has a file of its own, named after a hash of the ids of its plugin and its own,
 //! so that two copies of the IDE that write at once do not undo what the other did. It is
@@ -18,6 +19,9 @@
 //!
 //! [options.env]
 //! LOG = "1"
+//!
+//! [options.tools]
+//! xmide-editor = false
 //! ```
 //!
 //! A file has its name when it is whole: a part of one can read as a good one that changes less.
@@ -55,6 +59,21 @@ pub struct AgentOptions {
     /// All that is added to its environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
+    /// Whether it is lent each set of tools (decision-127), by the name of the set: only those that
+    /// the user has otherwise than they are at first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, bool>,
+}
+
+impl AgentOptions {
+    /// Whether an agent is started with these as with `other`. The tools are not told it then.
+    pub fn starts_as(&self, other: &Self) -> bool {
+        let start = |it: &Self| Self {
+            tools: BTreeMap::new(),
+            ..it.clone()
+        };
+        start(self) == start(other)
+    }
 }
 
 /// The file of an agent.
@@ -155,6 +174,7 @@ mod tests {
             args: Some(Vec::new()),
             given_to: Some("one".into()),
             env: Some([("LOG".into(), "a = \"b\"\n".into())].into()),
+            tools: [("a-set".into(), false), ("b-set".into(), true)].into(),
         };
         kept.write("acme", "one", &options).unwrap();
         assert_eq!(kept.read("acme", "one"), Ok(options.clone()));
@@ -168,6 +188,7 @@ mod tests {
             (text.replace("/work/one", "one"), "whole path"),
             (text.replace("acme", "other"), "another agent"),
             (text.replace("command", "comand"), "unknown field"),
+            (text.replace("false", "\"no\""), "boolean"),
             ("plugin = \"acme\"\nagent = \"one\"\n".into(), "options"),
         ] {
             fs::write(&file, wrong).unwrap();
@@ -193,5 +214,18 @@ mod tests {
         assert!(!file.exists());
         kept.write("acme", "one", &nothing).unwrap();
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_agent_is_started_the_same_with_other_tools() {
+        let started = AgentOptions {
+            args: Some(Vec::new()),
+            ..AgentOptions::default()
+        };
+        let mut other = started.clone();
+        other.tools.insert("a-set".into(), false);
+        assert!(started.starts_as(&other) && other.starts_as(&started));
+        other.args = None;
+        assert!(!started.starts_as(&other));
     }
 }

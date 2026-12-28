@@ -167,6 +167,12 @@ impl Entry {
         }
     }
 
+    /// Whether it is started with `options` as it is with what the user changed until now.
+    fn starts_as(&self, options: &AgentOptions) -> bool {
+        let now = self.options.as_ref().and_then(|it| it.as_ref().ok());
+        now.is_some_and(|it| it.starts_as(options))
+    }
+
     /// What is looked for, if it is known what the user changed.
     fn programs(&self) -> Option<AgentPrograms> {
         let options = self.options.as_ref()?.as_ref().ok()?;
@@ -318,9 +324,12 @@ impl Agents {
         self.own.is_known() && self.entries.iter().all(|it| it.installed.is_some())
     }
 
-    /// Whether the user made it, or changed something of it.
+    /// Whether the user made it, or changed how it is started.
     pub(crate) fn is_of_the_user(&self, agent: &DeclaredAgent) -> bool {
-        let is_changed = |options: &Result<_, _>| *options != Ok(AgentOptions::default());
+        let is_changed = |options: &Result<AgentOptions, _>| {
+            let options = options.as_ref();
+            !options.is_ok_and(|it| it.starts_as(&AgentOptions::default()))
+        };
         agent.key.is_own() || self.options(&agent.key).is_some_and(is_changed)
     }
 
@@ -384,14 +393,29 @@ impl Agents {
         change: impl FnOnce(&DeclaredAgent, &mut AgentOptions) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let agent = self.agent(key).ok_or(GONE)?;
         if key.is_own() {
-            let agent = agent.clone();
+            let agent = self.agent(key).ok_or(GONE)?.clone();
             return self.change_own(key, |own| change(&agent, &mut own.options), cx);
         }
-        let mut options = kept_options(cx)?.read(&key.owner, &key.id)?;
+        let options = kept_options(cx)?.read(&key.owner, &key.id);
+        let mut options = options.inspect_err(|why| self.cannot_be_read(key, why, cx))?;
+        let agent = self.agent(key).ok_or(GONE)?;
         change(agent, &mut options)?;
         self.keep_options(key, options, cx)
+    }
+
+    /// What was changed of an agent of a plugin could be read before, and cannot now: it is not known
+    /// any more what the user lets it do.
+    fn cannot_be_read(&mut self, key: &AgentKey, why: &str, cx: &mut Context<Self>) {
+        self.last_number += 1;
+        let entry = self.entries.iter_mut().find(|it| it.agent.key == *key);
+        if let Some(entry) = entry {
+            entry.set_options(Err(why.to_owned()));
+            // As at the start: its programs are looked for all the same.
+            (entry.number, entry.to_look) = (self.last_number, true);
+        }
+        self.look_if_needed(cx);
+        cx.notify();
     }
 
     /// Takes away all that the user changed of an agent of a plugin, also what cannot be read.
@@ -415,9 +439,11 @@ impl Agents {
         kept_options(cx)?
             .write(&key.owner, &key.id, &options)
             .map_err(|error| format!("it cannot be written: {error}"))?;
+        if !entry.starts_as(&options) {
+            // It may be of another account now.
+            self.signed_in.remove(key);
+        }
         entry.set_options(Ok(options));
-        // It may be of another account now.
-        self.signed_in.remove(key);
         entry.to_look |= is_looking || entry.installed.is_none();
         self.last_number += 1;
         entry.number = self.last_number;
@@ -463,6 +489,18 @@ impl Agents {
         if entry.options.is_none() {
             entry.options = Some(Ok(AgentOptions::default()));
         }
+    }
+
+    /// Has the changes of an agent as if they were read.
+    #[cfg(test)]
+    pub(crate) fn pretend_options(
+        &mut self,
+        key: &AgentKey,
+        options: Result<AgentOptions, String>,
+    ) {
+        let mut entries = self.entries.iter_mut();
+        let entry = entries.find(|it| it.agent.key == *key).unwrap();
+        entry.set_options(options);
     }
 
     /// Looks for the agents that were not looked for yet, now and whenever one is declared.

@@ -4,7 +4,11 @@
 //! Whoever starts a session gives it [`Workspace::agent_tool_sets`], and calls
 //! [`Workspace::answer_agent_tools`] after it took in what the agent said.
 //!
-//! There is one: which files are open. An agent is told of those of its session's folder, by
+//! They come in sets ([`lent_sets`]), and each one is on or off for each agent. That is kept with
+//! what else the user changed of the agent. One that is off counts at once, also for a chat at work
+//! and its subagents. When it cannot be read what the user said, nothing is lent.
+//!
+//! There is one tool: which files are open. An agent is told of those of its session's folder, by
 //! where they really are, which is what the user trusted (decision-123). Of others it is told
 //! nothing, not even that there are any. A subagent can work in a folder of its own, which is what
 //! the agent says of it and nobody trusted: it is told of that one if it is in the session's, as a
@@ -17,9 +21,10 @@ use std::path::{Component, Path, PathBuf};
 use gpui::{App, EntityId};
 use serde_json::json;
 use xm_agents::{Content, Session, Sessions, Tool, ToolSet};
+use xm_project::AgentOptions;
 
-use crate::Workspace;
 use crate::file_tab::OpenFile;
+use crate::{AgentKey, Agents, Workspace};
 
 /// The set of what the editor knows.
 const EDITOR: &str = "xmide-editor";
@@ -28,34 +33,83 @@ const OPEN_FILES: &str = "open_files";
 /// How many files are told at most: a model reads all of them.
 const MOST_FILES: usize = 200;
 
-impl Workspace {
-    /// What an agent that works in the folder of a window is lent.
-    pub fn agent_tool_sets() -> Vec<ToolSet> {
-        let open_files = Tool {
-            name: OPEN_FILES.into(),
-            title: "Open files".into(),
-            description: "Lists the files of the folder you work in that the user has open in \
-                the editor, as JSON: {\"files\": [{\"path\", \"active\", \"unsaved\"}], \
-                \"left_out\"}. `active` is the one the user is looking at, which is the first. \
-                Of a file that is `unsaved` the user sees changes that the file on disk does not \
-                have: do not write to it without asking them. `left_out` is how many more are \
-                open and were not listed."
-                .into(),
-            input: json!({"type": "object", "additionalProperties": false}),
-            only_reads: true,
-        };
-        vec![ToolSet {
+/// A set of tools that the user can say no to.
+pub(crate) struct LentSet {
+    pub set: ToolSet,
+    /// Whether an agent has it until the user says something else.
+    pub starts_on: bool,
+}
+
+impl LentSet {
+    pub fn is_on(&self, options: &AgentOptions) -> bool {
+        let said = options.tools.get(&self.set.name);
+        said.copied().unwrap_or(self.starts_on)
+    }
+}
+
+/// All that xmide can lend.
+pub(crate) fn lent_sets() -> Vec<LentSet> {
+    let open_files = Tool {
+        name: OPEN_FILES.into(),
+        title: "Open files".into(),
+        description: "Lists the files of the folder you work in that the user has open in the \
+            editor, as JSON: {\"files\": [{\"path\", \"active\", \"unsaved\"}], \"left_out\"}. \
+            `active` is the one the user is looking at, which is the first. Of a file that is \
+            `unsaved` the user sees changes that the file on disk does not have: do not write to \
+            it without asking them. `left_out` is how many more are open and were not listed."
+            .into(),
+        input: json!({"type": "object", "additionalProperties": false}),
+        only_reads: true,
+    };
+    vec![LentSet {
+        set: ToolSet {
             name: EDITOR.into(),
             tools: vec![open_files],
-        }]
+        },
+        starts_on: true,
+    }]
+}
+
+/// Whether an agent is lent the set `name` now, or why not, in words for the agent: it is not to try
+/// again each time, nor to get at the same in another way.
+fn is_lent(name: &str, key: &AgentKey, cx: &mut App) -> Result<(), &'static str> {
+    let options = Agents::global(cx).read(cx).options(key);
+    let Some(Ok(options)) = options else {
+        return Err(
+            "xmide cannot read whether the user lets you use these tools, so you cannot use them \
+             now. Tell the user once: the page of the agent in the Agents screen of xmide says why. \
+             Do not try them again until the user says that it is mended. Go on without them, and \
+             do not look for a way around.",
+        );
+    };
+    let sets = lent_sets();
+    match sets.iter().find(|it| it.set.name == name) {
+        Some(set) if set.is_on(options) => Ok(()),
+        Some(_) => Err(
+            "The user switched these tools off. Do not try them again until the user says that they \
+             are on. Go on without them, and do not look for a way around.",
+        ),
+        None => Err("xmide does not have this tool any more."),
+    }
+}
+
+impl Workspace {
+    /// What an agent that works in the folder of a window is lent, if its session starts or is
+    /// opened again now.
+    pub fn agent_tool_sets(key: &AgentKey, cx: &mut App) -> Vec<ToolSet> {
+        let sets = lent_sets().into_iter().map(|it| it.set);
+        sets.filter(|it| is_lent(&it.name, key, cx).is_ok())
+            .collect()
     }
 
-    /// Answers what the agent of `sessions` asked of those tools. It only looks at what is in
+    /// Answers what the agent `key` asked of those tools in `sessions`. It only looks at what is in
     /// memory.
-    pub fn answer_agent_tools(&mut self, sessions: &mut Sessions, cx: &App) {
+    pub fn answer_agent_tools(&mut self, key: &AgentKey, sessions: &mut Sessions, cx: &mut App) {
         for asked in sessions.take_tool_requests() {
             let trusted = sessions.get(asked.lent_to).map(Session::folder);
+            let is_lent = is_lent(&asked.set, key, cx);
             let answer = match (&*asked.set, &*asked.tool, trusted) {
+                _ if let Err(why) = is_lent => Err(why.to_owned()),
                 (EDITOR, OPEN_FILES, Some(trusted)) if is_in(trusted, &asked.folder) => {
                     Ok(self.open_files_in(&asked.folder, cx))
                 }
@@ -117,7 +171,7 @@ fn is_in(folder: &Path, path: &Path) -> bool {
     path.starts_with(folder) && path.components().all(|it| it != Component::ParentDir)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Arc;
     use std::sync::mpsc::channel;
@@ -129,7 +183,59 @@ mod tests {
     use xm_project::LocalFiles;
 
     use super::*;
+    use crate::agents::tests::{agent as declared, key};
     use crate::tests::{TestFolder, fake_program, open_workspace};
+    use xm_agents::{Installed, InstalledAgent};
+
+    /// An agent of which nothing was changed.
+    fn agent(cx: &mut VisualTestContext) -> AgentKey {
+        cx.update(|_, cx| {
+            Agents::global(cx).update(cx, |it, cx| {
+                let found = InstalledAgent {
+                    command: Installed::NotFound,
+                    adapter: None,
+                };
+                it.pretend(declared("acme", "one"), found, "", cx);
+            });
+        });
+        key("acme", "one")
+    }
+
+    /// What was read of its changes.
+    fn set_options(options: Result<AgentOptions, String>, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let key = key("acme", "one");
+            Agents::global(cx).update(cx, |it, _| it.pretend_options(&key, options));
+        });
+    }
+
+    fn switched(on: bool) -> AgentOptions {
+        AgentOptions {
+            tools: [(EDITOR.into(), on)].into(),
+            ..AgentOptions::default()
+        }
+    }
+
+    #[gpui::test]
+    fn an_agent_is_lent_the_sets_that_are_on(cx: &mut TestAppContext) {
+        let (_, cx) = open_workspace(cx);
+        let names = |cx: &mut VisualTestContext| -> Vec<String> {
+            let sets = cx.update(|_, cx| Workspace::agent_tool_sets(&key("acme", "one"), cx));
+            sets.into_iter().map(|it| it.name).collect()
+        };
+        assert!(names(cx).is_empty(), "nothing is known of it");
+        agent(cx);
+        assert_eq!(names(cx), [EDITOR]);
+        set_options(Ok(switched(false)), cx);
+        assert!(names(cx).is_empty());
+        // It is not offered for that where it is not installed.
+        cx.update(|_, cx| {
+            let agents = Agents::global(cx).read(cx);
+            assert!(!agents.is_of_the_user(&declared("acme", "one")));
+        });
+        set_options(Err("broken".into()), cx);
+        assert!(names(cx).is_empty());
+    }
 
     fn open(workspace: &Entity<Workspace>, path: &Path, cx: &mut VisualTestContext) {
         workspace.update_in(cx, |it, window, cx| it.open_file(path, window, cx));
@@ -243,12 +349,14 @@ mod tests {
         };
         let (sender, news) = channel();
         let mut sessions = Sessions::start(&spec, move |news| drop(sender.send(news))).unwrap();
-        sessions.create_with_tools(&folder, Workspace::agent_tool_sets());
+        let key = agent(cx);
+        let sets = cx.update(|_, cx| Workspace::agent_tool_sets(&key, cx));
+        sessions.create_with_tools(&folder, sets);
         // What the agent is answered to its request with this number.
         let mut answer = |sessions: &mut Sessions, id: &str| loop {
             let news = news.recv_timeout(Duration::from_secs(20)).unwrap();
             let event = sessions.receive(news);
-            workspace.update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
+            workspace.update(cx, |it, cx| it.answer_agent_tools(&key, sessions, cx));
             if let Some(AgentEvent::Notification { params, .. }) = event
                 && params["id"] == id
             {
@@ -301,23 +409,25 @@ mod tests {
         };
         let (sender, news) = channel();
         let mut sessions = Sessions::start(&spec, move |news| drop(sender.send(news))).unwrap();
-        let key = sessions.create_with_tools(&app, Workspace::agent_tool_sets());
-        let mut answer = |sessions: &mut Sessions, id: &str| loop {
+        let its = agent(cx);
+        let sets = cx.update(|_, cx| Workspace::agent_tool_sets(&its, cx));
+        let key = sessions.create_with_tools(&app, sets);
+        let answer = |sessions: &mut Sessions, id: &str, cx: &mut VisualTestContext| loop {
             let news = news.recv_timeout(Duration::from_secs(20)).unwrap();
             let event = sessions.receive(news);
-            workspace.update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
+            workspace.update(cx, |it, cx| it.answer_agent_tools(&its, sessions, cx));
             if let Some(AgentEvent::Notification { params, .. }) = event
                 && params["id"] == id
             {
                 return params["result"]["result"].clone();
             }
         };
-        answer(&mut sessions, "ask-1");
+        answer(&mut sessions, "ask-1", cx);
         while sessions.get(key).unwrap().state() == xm_agents::SessionState::Starting {
             // What it answers to this comes after that the session is made.
             let asked = json!({"method": "mcp/message", "params": {}, "id": "made"});
             sessions.agent().request("_ask", asked, |_| {});
-            answer(&mut sessions, "made");
+            answer(&mut sessions, "made", cx);
         }
         let a_and_b = json!([app.join("a.txt"), tree.join("b.txt")]);
         let folders = [
@@ -330,7 +440,25 @@ mod tests {
             (root.join("app-two"), Value::Null),
             (app.join("link"), json!([])),
         ];
-        for (at, (folder, expected)) in folders.into_iter().enumerate() {
+        // In the folder of the chat, once they are switched off and once that is not known.
+        let no = |it: &str| Some(it.to_owned());
+        let refused = [
+            (Ok(switched(false)), no("switched these tools off")),
+            (Err("broken".into()), no("cannot read whether")),
+            (Ok(switched(true)), None),
+        ];
+        let refused =
+            refused.map(|(options, why)| (tree.clone(), json!([tree.join("b.txt")]), options, why));
+        let folders =
+            folders.map(|(folder, expected)| (folder, expected, Ok(switched(true)), None));
+        let folders = folders.into_iter().chain(refused);
+        for (at, (folder, expected, options, refused)) in folders.enumerate() {
+            set_options(options, cx);
+            let expected = if refused.is_some() {
+                Value::Null
+            } else {
+                expected
+            };
             let child = json!({"sessionUpdate": "subagent_update", "sessionId": "b",
                 "cwd": folder});
             let said = json!({"method": "session/update",
@@ -344,13 +472,14 @@ mod tests {
                 "params": {"name": OPEN_FILES, "arguments": {}, "_meta": meta}});
             let asked = json!({"method": "mcp/message", "params": used});
             sessions.agent().request("_ask", asked, |_| {});
-            let result = answer(&mut sessions, &id);
+            let result = answer(&mut sessions, &id, cx);
             assert_eq!(
                 result["isError"],
                 expected.is_null(),
                 "{folder:?}: {result}"
             );
             let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(refused.is_none_or(|why| text.contains(&why)), "{text}");
             if !expected.is_null() {
                 let told: Value = serde_json::from_str(text).unwrap();
                 let files = told["files"].as_array().unwrap().iter();

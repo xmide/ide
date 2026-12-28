@@ -112,9 +112,10 @@ impl Running {
         }
     }
 
-    /// Asks the agent for what the chat is for. Gives back its session, if there is one now.
-    pub(super) fn ask_for(&mut self, aim: &Aim, folder: &Path) -> Option<SessionKey> {
-        let tools = Workspace::agent_tool_sets();
+    /// Asks the agent for what the chat is for, with the tools that it is lent now. Gives back its
+    /// session, if there is one now.
+    pub(super) fn ask_for(&mut self, aim: &Aim, folder: &Path, cx: &mut App) -> Option<SessionKey> {
+        let tools = Workspace::agent_tool_sets(&self.agent, cx);
         match aim {
             Aim::New => Some(self.sessions.create_with_tools(folder, tools)),
             Aim::Open(past) => self.sessions.open_past(past, tools),

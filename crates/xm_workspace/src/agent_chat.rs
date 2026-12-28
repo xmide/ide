@@ -729,10 +729,10 @@ impl AgentChat {
                 chat.react();
                 // What the agent asked of the tools it was lent (decision-127).
                 if let Some(running) = &mut chat.running {
-                    let sessions = &mut running.sessions;
+                    let (agent, sessions) = (&running.agent, &mut running.sessions);
                     let _ = self
                         .workspace
-                        .update(cx, |it, cx| it.answer_agent_tools(sessions, cx));
+                        .update(cx, |it, cx| it.answer_agent_tools(agent, sessions, cx));
                 }
                 let sessions = chat.running.as_mut().map(|it| &mut it.sessions);
                 let (changes, done, said) = sessions
@@ -791,7 +791,7 @@ impl AgentChat {
                     && let Some(running) = &mut chat.running
                     && running.key.is_none()
                 {
-                    running.key = running.ask_for(&chat.aim, &folder);
+                    running.key = running.ask_for(&chat.aim, &folder, cx);
                     cx.notify();
                 }
             });
