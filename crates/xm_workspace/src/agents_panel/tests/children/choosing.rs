@@ -17,7 +17,7 @@ impl Room<'_> {
     /// What the chosen card is called. `None` for the chat.
     pub(super) fn chosen_card(&mut self) -> Option<String> {
         let tree = self.tree();
-        let key = tree.read_with(self.cx, |it, _| it.chosen)?;
+        let key = tree.read_with(self.cx, |it, _| it.chosen)?.key?;
         let name = |it: &Chat| it.name_of(key).text.to_string();
         self.chat(name)
     }
@@ -83,16 +83,17 @@ fn a_card_opens_its_conversation(cx: &mut TestAppContext) {
     );
     room.cx.update(|window, cx| {
         let gone = tree.read(cx).chosen;
-        assert!(gone.is_some());
+        assert!(gone.unwrap().key.is_some());
         chat.update(cx, AgentChat::let_go_of_subagents);
-        tree.update(cx, |it, cx| it.open(gone, false, window, cx));
+        tree.update(cx, |it, cx| it.open(gone.unwrap(), false, window, cx));
     });
     assert!(!is_visible(&mut room));
     // Nor does the chat when it was left.
     let tree = room.tree();
     room.cx.update(|window, cx| {
+        let gone = tree.read(cx).card_of(None);
         chat.update(cx, AgentChat::leave);
-        tree.update(cx, |it, cx| it.open(None, false, window, cx));
+        tree.update(cx, |it, cx| it.open(gone, false, window, cx));
     });
     assert!(!is_visible(&mut room));
 }
@@ -145,7 +146,7 @@ fn a_click_is_not_for_a_card_that_just_came_there(cx: &mut TestAppContext) {
     room.let_pass(HALF_SECOND);
     let (tree, below) = (room.tree(), room.card("agent-card-2"));
     let chosen = room.chat(|it| it.subagents()[2].key);
-    tree.update(room.cx, |it, _| it.chosen = chosen);
+    tree.update(room.cx, |it, _| it.chosen = Some(it.card_of(chosen)));
     room.does(&under("c", "deeper"));
     assert_eq!(room.chosen_card().as_deref(), Some("new"));
     assert!(room.card("agent-card-3").top() > below.top());
@@ -289,7 +290,7 @@ fn the_chosen_one_stays_and_stays_in_view(cx: &mut TestAppContext) {
     // Another chat has others, though they have the same keys here: also if the tab was not in view
     // when they came.
     let tree = room.tree();
-    let old = tree.read_with(room.cx, |it, _| it.chosen);
+    let old = tree.read_with(room.cx, |it, _| it.chosen).unwrap();
     room.workspace
         .update_in(room.cx, |it, window, cx| it.open_key_bindings(window, cx));
     room.panel
@@ -298,7 +299,7 @@ fn the_chosen_one_stays_and_stays_in_view(cx: &mut TestAppContext) {
     room.click("agent-acme-fake");
     room.until(ChatState::Ready);
     room.does(&rows(0..50, "fake-1"));
-    assert!(room.chat(|it| it.subagents().iter().any(|it| Some(it.key) == old)) == Some(true));
+    assert!(room.chat(|it| it.subagents().iter().any(|it| Some(it.key) == old.key)) == Some(true));
     tree.update_in(room.cx, |it, window, cx| it.open(old, false, window, cx));
     assert_eq!(room.is_read(), None);
     room.cx.dispatch_action(ShowAgentTree);
@@ -340,7 +341,9 @@ fn what_is_cut_on_a_card_is_whole_beside_the_pointer(cx: &mut TestAppContext) {
     let tree = room.tree();
     let whole = |room: &mut Room, at: Option<usize>| {
         let key = at.and_then(|at| room.chat(|it| it.subagents()[at].key));
-        let whole = tree.read_with(room.cx, |it, cx| it.whole(key, cx)).unwrap();
+        let whole = tree
+            .read_with(room.cx, |it, cx| it.whole(it.card_of(key), cx))
+            .unwrap();
         let said = whole.said.map(|it| it.unwrap_or_default().to_string());
         (whole.name.text.to_string(), said, whole.state)
     };

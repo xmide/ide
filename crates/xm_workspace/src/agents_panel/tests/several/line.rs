@@ -478,6 +478,11 @@ fn nothing_is_left_of_a_chat_that_was_left(cx: &mut TestAppContext) {
     drop(second);
     room.click(LEAVE);
     room.until_gone(process);
+    // It is kept until its end is heard.
+    let chats = room.its_chats();
+    wait_until(&room.workspace, "its end", room.cx, &|cx| {
+        chats.read_with(cx, |it, _| it.chats().count() == 1)
+    });
     // What was drawn last keeps it too.
     room.is_drawn_now("agent-prompt");
     assert!(panel.upgrade().is_none() && chat.upgrade().is_none());

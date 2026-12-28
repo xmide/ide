@@ -32,7 +32,7 @@ impl Room<'_> {
             rows.find(|it| it.name().text == name).map(|it| it.key)
         };
         let key = self.chat(key).unwrap();
-        let whole = tree.read_with(self.cx, |it, cx| it.whole(key, cx));
+        let whole = tree.read_with(self.cx, |it, cx| it.whole(it.card_of(key), cx));
         let said = whole.unwrap().state;
         match () {
             () if said.contains("for what is under it") => "over",

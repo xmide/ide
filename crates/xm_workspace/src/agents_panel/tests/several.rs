@@ -412,20 +412,28 @@ fn the_tree_and_the_commands_are_of_the_chat_that_is_shown(cx: &mut TestAppConte
     assert_eq!(placed(&mut room), 1);
     room.go_by(HALF_SECOND);
     room.click("agent-card-0");
-    assert!(tree.read_with(room.cx, |it, _| it.chosen.is_some()));
+    let of_first = tree.read_with(room.cx, |it, _| it.chosen).unwrap();
+    assert!(of_first.key.is_some());
     room.workspace
         .read_with(room.cx, |it, cx| assert!(it.is_subagent_read(cx)));
 
     // The keys of its cards are the same as those of the first.
     room.show(1);
     assert_eq!(placed(&mut room), 2);
-    assert_eq!(tree.read_with(room.cx, |it, _| it.chosen), None);
+    let chosen = tree.read_with(room.cx, |it, _| it.chosen).unwrap();
+    assert_eq!(chosen.key, None);
     // They were not there until now.
     room.click("agent-card-0");
     let is_read = |room: &mut Room| {
         let its = |it: &Workspace, cx: &App| [it.has_subagents(cx), it.is_subagent_read(cx)];
         room.workspace.read_with(room.cx, its)
     };
+    assert_eq!(is_read(&mut room), [true, false]);
+    // A card of the first opens nothing of the second, though its key is there.
+    tree.update_in(room.cx, |it, window, cx| {
+        assert!(it.card_of(of_first.key) != of_first);
+        it.open(of_first, false, window, cx);
+    });
     assert_eq!(is_read(&mut room), [true, false]);
     room.go_by(HALF_SECOND);
     room.click("agent-card-0");

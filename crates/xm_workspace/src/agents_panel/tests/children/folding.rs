@@ -23,7 +23,9 @@ impl Room<'_> {
     fn folded(&mut self, at: usize) -> Option<String> {
         let tree = self.tree();
         let key = self.chat(|it| it.subagents()[at].key);
-        let whole = tree.read_with(self.cx, |it, cx| it.whole(key, cx)).unwrap();
+        let whole = tree
+            .read_with(self.cx, |it, cx| it.whole(it.card_of(key), cx))
+            .unwrap();
         let (_, folded) = whole.state.split_once("Folded under it: ")?;
         Some(folded.to_owned())
     }

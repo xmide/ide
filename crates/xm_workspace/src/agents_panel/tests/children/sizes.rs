@@ -58,7 +58,9 @@ fn a_smaller_card_says_less_and_the_rest_beside_the_pointer(cx: &mut TestAppCont
     let tree = room.tree();
     let whole = |room: &mut Room, at: usize| {
         let key = room.chat(|it| it.subagents()[at].key);
-        let whole = tree.read_with(room.cx, |it, cx| it.whole(key, cx)).unwrap();
+        let whole = tree
+            .read_with(room.cx, |it, cx| it.whole(it.card_of(key), cx))
+            .unwrap();
         (whole.over.map(|it| it.text.to_string()), whole.state)
     };
     // The name, how it goes, how many are in it, and that one of those needs the user.
@@ -181,7 +183,7 @@ fn what_is_under_the_pointer_or_chosen_stays_where_it_is(cx: &mut TestAppContext
         let place = room.card(chosen).center();
         room.scrolls_at(place, notch(by), TouchPhase::Moved, command);
         // Where it was is still told of if it is not drawn.
-        assert!(tree.read_with(room.cx, |it, _| it.is_in_view(key)));
+        assert!(tree.read_with(room.cx, |it, _| it.is_in_view(key.unwrap())));
         let now = room.card(chosen);
         assert!(
             now.top() <= place.y && place.y <= now.bottom(),
