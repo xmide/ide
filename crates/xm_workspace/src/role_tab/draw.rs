@@ -24,7 +24,7 @@ const MOST_OTHERS: usize = 40;
 /// What a choice is that has none of those there are.
 const NOTHING: &str = "None";
 
-pub(super) const NO_TOOLS: &str = "Without a list of tools the agent decides which ones the role \
+pub(crate) const NO_TOOLS: &str = "Without a list of tools the agent decides which ones the role \
                                    has. That can be all of them.";
 
 pub(super) const LINE_ENDS: &str = "The lines of this file do not all end the same way, and some \
@@ -88,7 +88,7 @@ pub(super) fn unseen(whose: &str, text: &str) -> Option<String> {
 }
 
 /// A key, the start of its value, and what is not shown of that.
-pub(super) type Other = (String, String, Option<String>);
+pub(crate) type Other = (String, String, Option<String>);
 
 impl Press {
     fn label(self) -> &'static str {
@@ -421,10 +421,15 @@ impl RoleTab {
             .children(unseen)
     }
 
-    /// The keys that are not in the form: each with the start of its value, and what is not shown.
-    pub(super) fn others(others: &[(String, String)]) -> (Vec<Other>, Option<String>) {
-        let rows = others.iter().take(MOST_OTHERS).map(|(key, value)| {
-            let left = value.chars().count().saturating_sub(VALUE_WIDTH);
+    /// The first `most` of the keys that are not in the form: each with the start of its value,
+    /// `width` long, and what is not shown.
+    pub(crate) fn others(
+        others: &[(String, String)],
+        most: usize,
+        width: usize,
+    ) -> (Vec<Other>, Option<String>) {
+        let rows = others.iter().take(most).map(|(key, value)| {
+            let left = value.chars().count().saturating_sub(width);
             let left = match left {
                 0 => None,
                 1 => Some("and 1 more character".to_owned()),
@@ -433,10 +438,10 @@ impl RoleTab {
             // They can be where it is cut.
             let its = left.into_iter().chain(unseen("It", value));
             let left = its.reduce(|a, b| format!("{a}. {b}"));
-            let start: String = value.chars().take(VALUE_WIDTH).collect();
+            let start: String = value.chars().take(width).collect();
             (format!("{}:", words(key, 60)), all_seen(&start).text, left)
         });
-        let hidden = others.get(MOST_OTHERS..).unwrap_or_default();
+        let hidden = others.get(most..).unwrap_or_default();
         let more = (!hidden.is_empty()).then(|| {
             let texts = hidden.iter().flat_map(|(key, value)| [&**key, &**value]);
             let unseen = unseen("It", &texts.collect::<String>());
@@ -466,7 +471,7 @@ impl RoleTab {
     pub(super) fn render_rows(&self, others: &[(String, String)], cx: &Context<Self>) -> Vec<Div> {
         let muted = xm_theme::colors(cx).text_muted;
         let font = self.shown.read(cx).options().font_family.clone();
-        let (rows, more) = Self::others(others);
+        let (rows, more) = Self::others(others, MOST_OTHERS, VALUE_WIDTH);
         let rows = rows.into_iter().map(|(key, value, left)| {
             div()
                 .flex()

@@ -39,6 +39,9 @@ mod template;
 mod values;
 mod whole;
 
+pub(crate) use draw::{NO_TOOLS, Other};
+pub(crate) use empty::said as empty_tools_said;
+pub(crate) use values::shown as shown_value;
 use values::{Given, Part};
 
 /// A button that takes something from the user does nothing so long after it came: the click was for

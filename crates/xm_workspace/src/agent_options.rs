@@ -109,7 +109,7 @@ const UNASKED: [&str; 32] = [
 
 /// Whether what an agent says of a value seems to be that it acts without asking. It is a guess:
 /// other words, and other languages, are not known.
-fn seems_unasked<'a>(said: impl IntoIterator<Item = &'a str>) -> bool {
+pub(crate) fn seems_unasked<'a>(said: impl IntoIterator<Item = &'a str>) -> bool {
     said.into_iter().any(|said| {
         let letters = said
             .chars()
@@ -120,14 +120,14 @@ fn seems_unasked<'a>(said: impl IntoIterator<Item = &'a str>) -> bool {
 }
 
 /// Some words, and whether they are the agent's.
-type Said = (SharedString, bool);
+pub(crate) type Said = (SharedString, bool);
 
-fn ours(text: impl Into<SharedString>) -> Said {
+pub(crate) fn ours(text: impl Into<SharedString>) -> Said {
     (text.into(), false)
 }
 
 /// A name of the agent's, or the id of what has it if there is nothing to read in it.
-fn its(name: &str, id: &str) -> Said {
+pub(crate) fn its(name: &str, id: &str) -> Said {
     let shown = [name, id].map(|it| one_line(it, NAME_LENGTH).0);
     let shown = shown.into_iter().find(|it| !it.trim().is_empty());
     shown.map_or_else(|| ours("(no name)"), |it| (it.into(), true))

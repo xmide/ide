@@ -248,7 +248,7 @@ fn names_in(text: &str) -> Option<Vec<String>> {
 }
 
 /// A value as the user reads it, in one line.
-pub(super) fn shown(value: &RoleValue) -> String {
+pub(crate) fn shown(value: &RoleValue) -> String {
     let all = |all: Vec<String>| all.join(", ");
     match value {
         RoleValue::Empty => String::new(),

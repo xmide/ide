@@ -11,7 +11,7 @@ use crate::agent_messages::words;
 use crate::agents_tab::small;
 
 /// What the agent makes of an empty list, for the user.
-pub(super) fn said(its: Option<EmptyTools>, agent: &str) -> String {
+pub(crate) fn said(its: Option<EmptyTools>, agent: &str) -> String {
     let agent = words(agent, 40);
     match its {
         Some(EmptyTools::AllTools) => {

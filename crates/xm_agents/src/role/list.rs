@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use crate::platform::{self, open_in};
@@ -57,8 +57,8 @@ pub struct RoleRules {
     /// Whether the user's role is used, and not the project's, when both have it.
     pub is_user_first: bool,
     /// The id of the option of a session whose values are roles, by which a chat takes one
-    /// ([`crate::OptionId::Config`]). `None` if the plugin names none. Nothing looks at it yet: it
-    /// is for what is said when a role of the project is chosen there (TASK-545.3).
+    /// ([`crate::OptionId::Config`]). `None` if the plugin names none: then nothing is said when one
+    /// is chosen there.
     pub session_option: Option<String>,
 }
 
@@ -356,6 +356,30 @@ impl RoleList {
             }
         }
         all
+    }
+}
+
+impl Role {
+    /// When its file changed last, if it was read and as the system says it: also one that was put
+    /// in its place with the time it had before.
+    pub fn changed(&self) -> Option<SystemTime> {
+        let stamp = self.stamp.as_ref()?;
+        let changed = stamp.changed.and_then(|(seconds, more)| {
+            let since = Duration::new(seconds.try_into().ok()?, more.try_into().ok()?);
+            SystemTime::UNIX_EPOCH.checked_add(since)
+        });
+        stamp.written.max(changed)
+    }
+}
+
+impl RoleList {
+    /// Why an agent that works in `root` may have a role with this `id` though none is listed, and
+    /// whether that is in the project, which is looked at first.
+    pub fn unlisted(&self, root: &Path, id: &str) -> Option<(RoleDoubt, bool)> {
+        let (own, all): (Vec<_>, Vec<_>) = self.folders.iter().partition(|it| it.root.is_none());
+        let its = all.iter().filter(|it| it.root.as_deref() == Some(root));
+        let mut both = its.chain(&own);
+        both.find_map(|it| Some((it.doubt(id)?, it.root.is_some())))
     }
 }
 
@@ -690,8 +714,6 @@ fn cannot(error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
