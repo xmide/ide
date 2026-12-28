@@ -13,15 +13,16 @@
 use std::fmt::Display;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Corner, Div, EntityId, FocusHandle, Focusable,
-    KeyDownEvent, Pixels, Render, ScrollStrategy, SharedString, Stateful, Subscription,
-    UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, EntityId, FocusHandle, Focusable, KeyDownEvent,
+    Pixels, Render, ScrollStrategy, SharedString, Stateful, Window, div, prelude::*, px,
+    uniform_list,
 };
 use xm_agents::{ActivityKind, SessionKey};
 use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
 
 use super::AgentsPanel;
+use super::opened::{Opened, list_height, step, under_line};
 use crate::Workspace;
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Chat, ChatState, FAILED, Heading, Name, Subagent};
@@ -31,11 +32,9 @@ use crate::agents::shown_name;
 use crate::icon_button::{Tooltip, row_button};
 
 const ROW_HEIGHT: Pixels = px(24.0);
-const LIST_WIDTH: Pixels = px(320.0);
 /// How wide what is said of one beside the pointer is at most: two long texts are as high as most
 /// windows then, and not higher.
 const WHOLE_WIDTH: Pixels = px(480.0);
-const LIST_HEIGHT: Pixels = px(340.0);
 /// How far in a row starts for each that is over it, and for how many.
 const INDENT: Pixels = px(12.0);
 const MOST_INDENTS: usize = 5;
@@ -54,12 +53,7 @@ pub(super) struct Children {
 /// The list, while it is open.
 pub(super) struct List {
     pub(super) chosen: Option<SessionKey>,
-    focus: FocusHandle,
-    /// What had the keyboard, and the question that it is of, if it is of one.
-    before: Option<FocusHandle>,
-    question: Option<usize>,
-    scroll: UniformListScrollHandle,
-    _left: [Subscription; 2],
+    opened: Opened,
 }
 
 /// The whole of what is said of one, beside the pointer.
@@ -242,6 +236,10 @@ pub(crate) fn in_words(chats: &[&Chat]) -> [Option<String>; 3] {
     [rows().next().map(|_| all), asking, at_work]
 }
 
+fn take_out(panel: &mut AgentsPanel) -> Option<Opened> {
+    panel.children.list.take().map(|it| it.opened)
+}
+
 impl AgentsPanel {
     pub(super) fn rows<'a>(&self, cx: &'a App) -> &'a [Subagent] {
         self.chat.read(cx).chat().map_or(&[], Chat::subagents)
@@ -275,7 +273,7 @@ impl AgentsPanel {
     pub(super) fn follow_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut is_lost = false;
         if self.rows(cx).is_empty()
-            && let Some(list) = self.children.list.take()
+            && let Some(list) = take_out(self)
         {
             is_lost = list.focus.contains_focused(window, cx);
         }
@@ -378,51 +376,11 @@ impl AgentsPanel {
         let Some(chosen) = rows.get(at).map(|it| it.key) else {
             return;
         };
-        let (focus, scroll) = (cx.focus_handle(), UniformListScrollHandle::new());
-        scroll.scroll_to_item(at, ScrollStrategy::Top);
-        let before = self.children.list.take().map(|it| (it.before, it.question));
-        let (before, question) = before.unwrap_or_else(|| {
-            let is_in_it = self.question_focus.contains_focused(window, cx);
-            let question = self.question.as_ref().filter(|_| is_in_it);
-            (window.focused(cx), question.map(|it| it.number))
-        });
-        // The keyboard went elsewhere, and stays there. This is heard while the window is drawn.
-        let left = [
-            cx.on_focus_out(&focus, window, |this, _, _, cx| {
-                this.children.list = None;
-                let panel = cx.weak_entity();
-                cx.defer(move |cx| drop(panel.update(cx, |_, cx| cx.notify())));
-            }),
-            // To another window: it stays in the panel, where the shortcuts work, as with the
-            // options (`agent_options.rs`).
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && this.children.list.take().is_some() {
-                    window.focus(&this.focus_handle);
-                    cx.notify();
-                }
-            }),
-        ];
+        let opened = self.open_list(at, take_out, window, cx);
         self.children.list = Some(List {
             chosen: Some(chosen),
-            before,
-            question,
-            scroll,
-            _left: left,
-            focus: focus.clone(),
+            opened,
         });
-        window.focus(&focus);
-        cx.notify();
-    }
-
-    fn close_subagents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(list) = self.children.list.take() {
-            // One that came meanwhile does not get it, nor one that is in the place of another.
-            let now = self.question.as_ref().map(|it| it.number);
-            let is_there = list.question.is_none() || list.question == now;
-            let before = list.before.filter(|_| is_there);
-            window.focus(&before.unwrap_or_else(|| self.prompt.focus_handle(cx)));
-            cx.notify();
-        }
     }
 
     fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,16 +388,11 @@ impl AgentsPanel {
         let Some(list) = &mut self.children.list else {
             return;
         };
-        let last = rows.len().saturating_sub(1);
         let at = rows.iter().position(|it| Some(it.key) == list.chosen);
         let to = match event.keystroke.key.as_str() {
-            "down" => at.map_or(0, |it| (it + 1).min(last)),
-            "up" => at.map_or(last, |it| it.saturating_sub(1)),
-            "home" => 0,
-            "end" => last,
             "escape" => {
                 if !event.is_held {
-                    self.close_subagents(window, cx);
+                    self.close_list(take_out, window, cx);
                 }
                 return cx.stop_propagation();
             }
@@ -451,10 +404,13 @@ impl AgentsPanel {
                 }
                 return cx.stop_propagation();
             }
-            _ => return,
+            key => step(key, at, rows.len()),
+        };
+        let Some(to) = to else {
+            return;
         };
         list.chosen = rows.get(to).map(|it| it.key);
-        list.scroll.scroll_to_item(to, ScrollStrategy::Top);
+        list.opened.scroll.scroll_to_item(to, ScrollStrategy::Top);
         cx.stop_propagation();
         cx.notify();
     }
@@ -560,15 +516,11 @@ impl AgentsPanel {
                     })),
             )
             .child(icon(Icon::ChevronDown, px(12.0), colors.text_muted));
-        let list = self.children.list.as_ref().map(|list| {
-            let list = self.render_subagent_list(list, colors, window, cx);
-            let place = anchored()
-                .anchor(Corner::TopLeft)
-                .snap_to_window_with_margin(px(8.0))
-                .offset(point(px(0.0), px(2.0)));
-            let start = div().absolute().bottom_0().left_2();
-            start.child(deferred(place.child(list)).with_priority(1))
-        });
+        let list = self
+            .children
+            .list
+            .as_ref()
+            .map(|list| under_line(self.render_subagent_list(list, colors, window, cx)));
         let tree = div()
             .id("agent-tree-open")
             .debug_selector(|| "agent-tree-open".into())
@@ -605,41 +557,28 @@ impl AgentsPanel {
         let count = self.rows(cx).len();
         let chat = self.chat.read(cx).chat();
         let [let_go, left_out] = chat.map_or([None, None], |it| not_there(&[it]));
-        let height = (ROW_HEIGHT * count as f32)
-            .min(LIST_HEIGHT)
-            .min(window.viewport_size().height * 0.5);
+        let height = list_height(ROW_HEIGHT, count, window);
         let rows = cx.processor(|this, range, _, cx| this.render_rows(range, cx));
         let rows = uniform_list("agent-subagent-rows", count, rows);
-        xm_theme::popup(cx)
-            .id("agent-subagent-list")
-            .debug_selector(|| "agent-subagent-list".into())
-            .track_focus(&list.focus)
-            .on_key_down(cx.listener(Self::list_key))
-            .occlude()
-            // It is for closing the list, and for nothing that is there.
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.close_subagents(window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            }))
-            .on_any_mouse_down(|_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .w(LIST_WIDTH.min(window.viewport_size().width - px(16.0)))
-            .p(xm_theme::POPUP_PADDING)
-            .text_size(SMALL_SIZE)
-            .child(rows.track_scroll(list.scroll.clone()).h(height))
-            .children(let_go.map(|text| {
-                let note = div().debug_selector(|| "agent-subagents-let-go".into());
-                let note = note.px(px(10.0)).text_color(colors.text_muted);
-                note.child(text)
-            }))
-            .children(left_out.map(|text| {
-                let note = div().debug_selector(|| "agent-subagents-left-out".into());
-                let note = note.px(px(10.0)).text_color(colors.notification_warning);
-                note.child(text)
-            }))
+        self.list_popup(
+            "agent-subagent-list",
+            &list.opened.focus,
+            take_out,
+            window,
+            cx,
+        )
+        .on_key_down(cx.listener(Self::list_key))
+        .child(rows.track_scroll(list.opened.scroll.clone()).h(height))
+        .children(let_go.map(|text| {
+            let note = div().debug_selector(|| "agent-subagents-let-go".into());
+            let note = note.px(px(10.0)).text_color(colors.text_muted);
+            note.child(text)
+        }))
+        .children(left_out.map(|text| {
+            let note = div().debug_selector(|| "agent-subagents-left-out".into());
+            let note = note.px(px(10.0)).text_color(colors.notification_warning);
+            note.child(text)
+        }))
     }
 
     fn render_rows(&self, range: std::ops::Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {

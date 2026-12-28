@@ -56,6 +56,7 @@ mod account;
 mod children;
 mod choice;
 mod offered;
+mod opened;
 mod past;
 mod role;
 
