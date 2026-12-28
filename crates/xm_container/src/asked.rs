@@ -22,6 +22,9 @@ pub(crate) struct Times {
     /// asked whether the container is there, and waited on if so: a large folder is
     /// deleted, or looked through, without a word.
     pub silence: Duration,
+    /// For what ends a terminal once it is closed and xmide is gone: nothing of it is to stay
+    /// for longer than it takes to quit. While xmide is there it has as long as `answer`.
+    pub hang_up: Duration,
 }
 
 impl Default for Times {
@@ -30,6 +33,7 @@ impl Default for Times {
             start: Duration::from_secs(60),
             answer: Duration::from_secs(15),
             silence: Duration::from_secs(30),
+            hang_up: xm_process::QUIT_TIMEOUT,
         }
     }
 }

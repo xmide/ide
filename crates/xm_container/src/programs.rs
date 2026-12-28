@@ -64,18 +64,42 @@ exit 0"#;
 /// with some commands does not even end itself. So the command runs beside this, with
 /// the terminal as its input all the same, and a hang-up is acted on at once: the shell
 /// there is hung up on too, and then the command is ended.
-const TERMINAL: &str = r#"docker=$1 container=$2 file=$3 open=$4 close=$5
-shift 5
+///
+/// A command that does not answer is waited for `$6` seconds, and as long as xmide, which
+/// started this, is there, for `$7` more: until the shell there is told, it goes on. Once
+/// xmide is gone nobody is left to end what was started here. All of it goes then, by force,
+/// and what counts the time with it: they are one group, which this leads as it has a
+/// pseudo-terminal of its own.
+const TERMINAL: &str = r#"docker=$1 container=$2 file=$3 open=$4 close=$5 limit=$6 more=$(($7 * 5))
+shift 7
 how=end child=
 forget() { "$docker" exec "$container" sh -c "$close" sh "$file" "$1" </dev/null >/dev/null 2>&1; }
-trap 'how=stop; forget stop; [ -n "$child" ] && kill "$child" 2>/dev/null' HUP TERM
+hang_up() {
+    trap '' HUP TERM
+    how=stop
+    (
+        sleep "$limit"
+        while [ "$more" -gt 0 ] && kill -0 "$PPID" 2>/dev/null; do
+            sleep 0.2
+            more=$((more - 1))
+        done
+        kill -s KILL -- "-$$"
+    ) &
+    forget stop
+    [ -n "$child" ] && kill "$child" 2>/dev/null
+}
+trap hang_up HUP TERM
 exec 3<&0
 "$docker" exec -it "$container" sh -c "$open" sh "$file" "$@" <&3 &
 child=$!
+# Closed as it was being started: it was not told to end.
+[ "$how" = stop ] && kill -s KILL -- "-$$"
 wait "$child"
 code=$?
-[ "$how" = end ] && forget end
+# Beside this, for a hang-up to be acted on meanwhile.
+[ "$how" = end ] && { forget end & wait $!; }
 wait "$child" 2>/dev/null
+[ "$how" = stop ] && kill -s KILL -- "-$$"
 exit $code"#;
 
 /// The command of this machine that is a terminal in a container: its program and
@@ -90,9 +114,15 @@ pub fn terminal_command(
     folder: &Path,
     shell: Option<&str>,
 ) -> Option<(String, Vec<String>)> {
-    let docker = docker.program.to_string_lossy();
     let file = format!("xmide-terminal-{}", token());
-    let mut arguments = vec!["-c", TERMINAL, "sh", &docker, container, &file, OPEN, CLOSE];
+    let (program, times) = (docker.program.to_string_lossy(), docker.times);
+    let limit = times.hang_up.as_secs_f32().to_string();
+    let more = times.answer.saturating_sub(times.hang_up).as_secs();
+    let more = more.to_string();
+    let mut arguments = vec![
+        "-c", TERMINAL, "sh", &program, container, &file, OPEN, CLOSE,
+    ];
+    arguments.extend([limit.as_str(), &more]);
     arguments.push(folder.to_str()?);
     arguments.extend(shell);
     let arguments = arguments.into_iter().map(str::to_owned).collect();

@@ -2489,7 +2489,11 @@ impl Plugin {
         if state.there(Path::new(&root)).is_some() {
             return Err("programs on another machine cannot be profiled yet".into());
         }
-        let folder = tempfile::Builder::new().prefix("xmide-profile-").tempdir();
+        let mut folder = tempfile::Builder::new();
+        // On Linux it is in `/tmp`, where others can look.
+        #[cfg(unix)]
+        folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let folder = folder.prefix("xmide-profile-").tempdir();
         let folder =
             folder.map_err(|error| format!("cannot make a folder for the profile: {error}"))?;
         let path = folder.path().to_string_lossy().into_owned();

@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
@@ -12,7 +12,7 @@ use xm_process::{Programs, token};
 use xm_project::Files;
 
 use crate::asked::Times;
-use crate::{ContainerFiles, ContainerPrograms, Docker};
+use crate::{ContainerFiles, ContainerPrograms, Docker, terminal_command};
 
 /// More than any of these takes, and less than what never answers does.
 const LONG: Duration = Duration::from_secs(60);
@@ -41,11 +41,17 @@ impl Fake {
         Self { folder, docker }
     }
 
+    /// The group of a terminal, with a `-` before it.
+    fn terminal(&self) -> String {
+        let ids = fs::read_to_string(self.folder.join("silent")).unwrap();
+        ids.lines().next().unwrap().to_owned()
+    }
+
     /// Whether all that never answered are gone.
     fn left_nothing(&self) -> bool {
         let silent = fs::read_to_string(self.folder.join("silent")).unwrap_or_default();
         let is_there = |id: &str| {
-            let asked = Command::new("kill").args(["-0", id]).output();
+            let asked = Command::new("kill").args(["-0", "--", id]).output();
             asked.unwrap().status.success()
         };
         let started = Instant::now();
@@ -71,6 +77,7 @@ fn times(start: Duration, answer: Duration, silence: Duration) -> Times {
         start,
         answer,
         silence,
+        hang_up: answer,
     }
 }
 
@@ -188,4 +195,83 @@ fn a_program_is_stopped_here_when_docker_does_not_answer() {
     let why = "It may still be running in the container, which could not be asked to stop it.";
     assert_eq!(exit.error.as_deref(), Some(why));
     assert!(fake.left_nothing());
+}
+
+/// The terminal of a container, closed as xmide does once the fake docker has written `ready`.
+/// The process given is there in the place of xmide, still.
+fn a_closed_terminal(answers: &str, hang_up: Duration) -> (Fake, Child) {
+    // The group of the terminal is in `silent` too, for whatever is in it.
+    let answers = format!("echo \"-$PPID\" >> \"$here/silent\"\n{answers}");
+    let mut times = times(LONG, LONG, LONG);
+    times.hang_up = hang_up;
+    let fake = Fake::new(&answers, times);
+    let command = terminal_command(&fake.docker, "it", &fake.folder, Some("/bin/sh"));
+    let (program, arguments) = command.unwrap();
+    // It gives the command a terminal.
+    let mut script = Command::new("script");
+    script.args(["-q", "/dev/null", &program]).args(arguments);
+    script.stdin(Stdio::piped()).stdout(Stdio::null());
+    let script = script.stderr(Stdio::null()).spawn().unwrap();
+    let started = Instant::now();
+    while !fake.folder.join("ready").exists() {
+        assert!(started.elapsed() < LONG, "the terminal does not start");
+        std::thread::sleep(SHORT / 10);
+    }
+    hang_up_on(fake.terminal().trim_start_matches('-'));
+    (fake, script)
+}
+
+/// `id` is a process, or a group with a `-` before it.
+fn hang_up_on(id: &str) {
+    let _ = Command::new("kill").args(["-HUP", "--", id]).status();
+    std::thread::sleep(SHORT / 4);
+}
+
+/// Closes a terminal as [`a_closed_terminal`] does, and then xmide is gone. Whether all that
+/// was started for it goes with it.
+fn a_closed_terminal_leaves_nothing(answers: &str, hang_up: Duration) -> bool {
+    let (fake, mut script) = a_closed_terminal(answers, hang_up);
+    // The system hangs up on all of it then: Linux does at once.
+    hang_up_on(&fake.terminal());
+    script.kill().unwrap();
+    script.wait().unwrap();
+    fake.left_nothing()
+}
+
+/// What a terminal is there, for the fake docker: a shell that says that it runs.
+const SHELL: &str = "shift 3; echo > \"$here/ready\"; export TMPDIR=\"$here\"; exec \"$@\"";
+
+#[test]
+fn a_terminal_of_a_docker_that_does_not_answer_ends_with_the_terminal_here() {
+    // Neither what is told to end, nor what tells the shell there, ever does.
+    let deaf = "trap '' HUP TERM; echo > \"$here/ready\"; silent";
+    assert!(a_closed_terminal_leaves_nothing(deaf, SHORT));
+    // It answered until the terminal was closed.
+    let since = format!("[ \"$2\" = -it ] || silent\n{SHELL}");
+    assert!(a_closed_terminal_leaves_nothing(&since, SHORT));
+    // The shell there ended by itself, and docker does not take note of it.
+    let ended = "[ \"$2\" = -it ] || { echo > \"$here/ready\"; silent; }";
+    assert!(a_closed_terminal_leaves_nothing(ended, SHORT));
+}
+
+#[test]
+fn a_terminal_that_was_hung_up_on_is_not_waited_for() {
+    let answers = format!("[ \"$2\" = -it ] || {{ shift 2; exec \"$@\"; }}\n{SHELL}");
+    assert!(a_closed_terminal_leaves_nothing(&answers, LONG));
+    // Nor is a command that does not end by itself then: it is told to.
+    let stays = "[ \"$2\" = -it ] || exit; trap '' HUP; echo > \"$here/ready\"; exec sleep 100";
+    assert!(a_closed_terminal_leaves_nothing(stays, LONG));
+}
+
+#[test]
+fn a_slow_docker_is_waited_for_after_a_terminal_was_closed_while_xmide_is_there() {
+    // It takes longer to tell the shell there than anything is left once xmide is gone.
+    let tells = "sleep 1; shift 2; \"$@\"; echo > \"$here/told\"; exit";
+    let slow = format!("export TMPDIR=\"$here\"; [ \"$2\" = -it ] || {{ {tells}; }}");
+    let (fake, mut script) = a_closed_terminal(&format!("{slow}\n{SHELL}"), SHORT);
+    assert!(fake.left_nothing());
+    let told = fake.folder.join("told").exists();
+    let _ = script.kill();
+    script.wait().unwrap();
+    assert!(told);
 }

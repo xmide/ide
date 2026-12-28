@@ -1541,6 +1541,12 @@ fn a_plugin_records_what_a_run_configuration_does() {
     start(&mut plugin, 5, "shuffle");
     let folder = folder_of(&last());
     assert!(folder.is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "only its user can look into it");
+    }
     let comment = "x".repeat(9 * 1024 * 1024);
     let stacks = format!("#{comment}\nmain;shuffle 1000");
     fs::write(folder.join("stacks.txt"), stacks).unwrap();
