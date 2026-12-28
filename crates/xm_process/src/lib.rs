@@ -14,7 +14,10 @@
 //! - `frame`: one message on the wire: a `Content-Length` header and a body, or a line.
 //! - [`rpc`]: both directions of a conversation in JSON-RPC, for those that speak it.
 //!
-//! And [`ask`]: what a process asks its user, as ssh does for a password.
+//! Two are for programs that start xmide itself, which is then not the IDE:
+//!
+//! - [`ask`]: what a process asks its user, as ssh does for a password.
+//! - [`carry`]: the lines of an agent that uses the tools of xmide.
 //!
 //! Others are only asked something and are gone:
 //!
@@ -24,6 +27,7 @@
 
 pub mod ask;
 mod brief;
+pub mod carry;
 mod ending;
 mod frame;
 mod platform;

@@ -98,7 +98,11 @@ pub fn read_line(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, Error> {
     read_line_up_to(MAX_LINE_SIZE, reader)
 }
 
-fn read_line_up_to(most: usize, reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, Error> {
+/// [`read_line`], with another limit.
+pub(crate) fn read_line_up_to(
+    most: usize,
+    reader: &mut impl BufRead,
+) -> Result<Option<Vec<u8>>, Error> {
     loop {
         let mut line = Vec::new();
         // One byte more than allowed, for the newline.

@@ -22,6 +22,10 @@ pub use there::{ListenerThere, start_asking_there};
 /// The longest question that is heard, in bytes.
 const LONGEST: u64 = 16 * 1024;
 
+/// The longest path a socket can have, in bytes: the smallest limit of the systems we run
+/// on (macOS allows 103, Linux 107).
+pub const LONGEST_SOCKET_PATH: usize = 103;
+
 /// The variable that tells an xmide that it was started to ask, and where.
 pub const SOCKET: &str = "XMIDE_ASKPASS_SOCKET";
 
