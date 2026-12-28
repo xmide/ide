@@ -197,6 +197,7 @@ fn on_disk(folder: &Path) -> Vec<String> {
 }
 
 /// Gives a few bytes and then fails, as a transfer that is cut.
+#[derive(Clone)]
 struct Cut(bool);
 
 impl std::io::Read for Cut {
@@ -235,7 +236,7 @@ fn a_file_is_saved_whole_and_stays_as_it_was_if_the_transfer_is_cut() {
 
     // Cut on the way: the file is as it was, nothing is left beside it, and the
     // connection goes on.
-    let cut = files.in_session(|session| session.save("/a.txt", &mut Cut(false)));
+    let cut = files.in_session(|session| session.save("/a.txt", Cut(false)));
     assert_eq!(cut.unwrap_err().to_string(), "cut");
     assert_eq!(fs::read(at("a.txt")).unwrap(), b"by the link");
     assert_eq!(on_disk(&server.files), all);
@@ -243,7 +244,7 @@ fn a_file_is_saved_whole_and_stays_as_it_was_if_the_transfer_is_cut() {
     write("/a.txt", "after").unwrap();
     assert_eq!(fs::read(at("a.txt")).unwrap(), b"after");
     // Written where it is, as by a link: it may be half written, which is said.
-    let cut = files.in_session(|session| session.save("/to-a.txt", &mut Cut(false)));
+    let cut = files.in_session(|session| session.save("/to-a.txt", Cut(false)));
     let said = "cut; /to-a.txt may be half written on the server";
     assert_eq!(cut.unwrap_err().to_string(), said);
 }
@@ -338,9 +339,32 @@ fn the_permissions_of_a_file_are_read_from_what_the_server_says_of_it() {
     assert_eq!(mode_in("type=file;UNIX.mode=rwx; a.txt"), None);
 }
 
-/// A server that says yes, of files that it says have the permissions `mode`: what it was
-/// asked, a line each, once the files are closed.
+/// What a server of [`asked_of`] says.
+#[derive(Clone, Copy)]
+struct Says {
+    /// The permissions, by `MLST`; `None` for one that has neither that nor `MLSD`.
+    mode: Option<&'static str>,
+    /// Every folder, by `LIST`.
+    list: &'static str,
+    /// Whether it takes `SITE CHMOD`.
+    chmod: bool,
+    /// Whether it lets a file that is there be written over.
+    overwrite: bool,
+}
+
+/// One that agrees, of files that it says have the permissions `mode`.
 fn asked_of_one_that_agrees(mode: &'static str, ask: impl FnOnce(FtpFiles)) -> Vec<String> {
+    let says = Says {
+        mode: Some(mode),
+        list: "",
+        chmod: true,
+        overwrite: true,
+    };
+    asked_of(says, ask)
+}
+
+/// What a server that says these things was asked, a line each, once the files are closed.
+fn asked_of(says: Says, ask: impl FnOnce(FtpFiles)) -> Vec<String> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let server = crate::Server {
         host: "127.0.0.1".into(),
@@ -361,11 +385,18 @@ fn asked_of_one_that_agrees(mode: &'static str, ask: impl FnOnce(FtpFiles)) -> V
                 "PWD" => "257 \"/\" is here".into(),
                 "MKD" => "257 made".into(),
                 "CWD" if line != "CWD /" => "550 no such folder".into(),
+                "MLST" | "MLSD" if says.mode.is_none() => "500 what?".into(),
+                "SITE" if !says.chmod => "550 no".into(),
+                "STOR" if line == "STOR /a" && !says.overwrite => "550 no".into(),
                 // Of the file that is saved, and of a folder once it is made.
                 "MLST" if line.contains("held") && !asked.iter().any(|it| it == "MKD /held") => {
                     "550 nothing is there".into()
                 }
-                "MLST" => format!("250-it is\r\n type=file;UNIX.mode={mode}; x\r\n250 end"),
+                "MLST" => {
+                    let mode = says.mode.unwrap();
+                    format!("250-it is\r\n type=file;UNIX.mode={mode}; x\r\n250 end")
+                }
+                "SIZE" if says.mode.is_none() => "213 5".into(),
                 "SIZE" => "550 nothing is there".into(),
                 "PASV" => {
                     let opened = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -379,6 +410,9 @@ fn asked_of_one_that_agrees(mode: &'static str, ask: impl FnOnce(FtpFiles)) -> V
                     let mut sent = String::new();
                     if line.starts_with("STOR") {
                         transfer.read_to_string(&mut sent).unwrap();
+                    }
+                    if line == "LIST" {
+                        transfer.write_all(says.list.as_bytes()).unwrap();
                     }
                     asked.push(format!("{line} <{sent}>"));
                     "226 done".into()
@@ -441,19 +475,26 @@ fn a_private_folder_is_closed_before_it_is_used_or_there_is_none() {
     assert!(!server.files.join("held").exists());
 }
 
+/// What was done to save `/a`, with the name of the new file, another each time, as `NEW`.
+fn steps_of(asked: &[String]) -> Vec<String> {
+    let steps = only(asked, &["STOR", "SITE", "DELE", "RNTO"]);
+    let new = steps[0].split(' ').nth(1).unwrap().to_owned();
+    let steps = steps
+        .iter()
+        .filter(|it| it.contains('<') || !it.starts_with("STOR"));
+    let named = |it: &&str| match new.as_str() {
+        "/a" => (*it).to_owned(),
+        new => it.replace(new, "NEW"),
+    };
+    steps.map(named).collect()
+}
+
 #[test]
 fn a_file_that_others_may_not_read_is_never_open_to_them_while_it_is_saved() {
     let save = |mode| {
-        let asked = asked_of_one_that_agrees(mode, |files| {
+        steps_of(&asked_of_one_that_agrees(mode, |files| {
             block_on(files.write(Path::new("/a"), b"secret".to_vec())).unwrap();
-        });
-        let steps = only(&asked, &["STOR", "SITE", "DELE", "RNTO"]);
-        // The name of the new file is another each time.
-        let new = steps[0].split(' ').nth(1).unwrap().to_owned();
-        let steps = steps
-            .iter()
-            .filter(|it| it.contains('<') || !it.starts_with("STOR"));
-        steps.map(|it| it.replace(&new, "NEW")).collect::<Vec<_>>()
+        }))
     };
     let closed = ["STOR NEW <>", "SITE CHMOD 600 NEW", "STOR NEW <secret>"];
     assert_eq!(
@@ -470,4 +511,156 @@ fn a_file_that_others_may_not_read_is_never_open_to_them_while_it_is_saved() {
         save("0644"),
         ["STOR NEW <secret>", "SITE CHMOD 0644 NEW", "RNTO /a"]
     );
+    // It takes no `SITE CHMOD`, and says that the new file has them all the same.
+    let says = Says {
+        mode: Some("0644"),
+        list: "",
+        chmod: false,
+        overwrite: true,
+    };
+    let asked = asked_of(says, |files| {
+        block_on(files.write(Path::new("/a"), b"secret".to_vec())).unwrap();
+    });
+    assert_eq!(steps_of(&asked).last().unwrap(), "RNTO /a");
+}
+
+/// Servers that have no `MLST`, as vsftpd.
+#[test]
+fn a_save_keeps_the_permissions_that_only_list_says_and_asks_no_more_for_them() {
+    let save = |list, chmod| {
+        let says = Says {
+            mode: None,
+            list,
+            chmod,
+            overwrite: true,
+        };
+        let asked = asked_of(says, |files| {
+            block_on(files.write(Path::new("/a"), b"secret".to_vec())).unwrap();
+        });
+        // The one listing that is asked for the links of the folder.
+        assert_eq!(only(&asked, &["LIST <", "MLSD <"]).len(), 1);
+        steps_of(&asked)
+    };
+    let private = "-rw-------    1 1000     1000            5 Jan 01 12:00 a\r\n";
+    let (made, closed) = ("STOR NEW <>", "SITE CHMOD 600 NEW");
+    let expected = [
+        made,
+        closed,
+        "STOR NEW <secret>",
+        "SITE CHMOD 0600 NEW",
+        "RNTO /a",
+    ];
+    assert_eq!(save(private, true), expected);
+    let in_place = "STOR /a <secret>";
+    assert_eq!(save(private, false), [made, closed, "DELE NEW", in_place]);
+    let open = "-rw-r--r--    1 1000     1000            5 Jan 01 12:00 a\r\n";
+    let given = ["STOR NEW <secret>", "SITE CHMOD 0644 NEW"];
+    assert_eq!(save(open, true), [&given[..], &["RNTO /a"]].concat());
+    // The new file would not have them: a page of a site could be closed to all.
+    let expected = [&given[..], &["DELE NEW", in_place]].concat();
+    assert_eq!(save(open, false), expected);
+    // Nobody says them: it is written where it is, with or without `SITE CHMOD`.
+    for list in ["", "01-01-26  12:00PM                    5 a\r\n"] {
+        assert_eq!(save(list, true), [in_place]);
+        assert_eq!(save(list, false), [in_place]);
+    }
+}
+
+#[test]
+fn a_save_that_may_not_keep_who_can_read_the_file_is_not_done_or_says_what_is_left() {
+    let mut says = Says {
+        mode: None,
+        list: "",
+        chmod: true,
+        overwrite: false,
+    };
+    let asked = asked_of(says, |files| {
+        let refused = block_on(files.write(Path::new("/a"), b"secret".to_vec()));
+        let said = refused.unwrap_err().to_string();
+        assert!(
+            said.ends_with(
+                "; it was not saved, as a new file in its place might have other permissions"
+            ),
+            "{said}"
+        );
+    });
+    assert_eq!(only(&asked, &["STOR", "SITE", "DELE", "RN"]), ["STOR /a"]);
+    says.overwrite = true;
+    asked_of(says, |files| {
+        let cut = files.in_session(|session| session.save("/a", Cut(false)));
+        let said = "cut; /a may be half written on the server";
+        assert_eq!(cut.unwrap_err().to_string(), said);
+    });
+}
+
+#[test]
+fn a_private_file_of_a_server_stays_private_after_a_save() {
+    use std::os::unix::fs::PermissionsExt;
+    // It takes no `SITE CHMOD`, and says no permissions but by `LIST`.
+    for without_mlsd in [false, true] {
+        let Some((server, files)) = filled("save-private", without_mlsd) else {
+            return;
+        };
+        let file = server.files.join("a.txt");
+        for mode in [0o600, 0o640, 0o644] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            let text = format!("{mode:o}").into_bytes();
+            block_on(files.write(Path::new("/a.txt"), text.clone())).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), text);
+            let now = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(now, mode, "{now:o}");
+        }
+        assert_eq!(
+            on_disk(&server.files),
+            ["a.txt", "sub", "to-a.txt", "to-sub"]
+        );
+    }
+}
+
+#[test]
+fn the_permissions_are_read_from_a_line_of_list_or_are_not_known() {
+    let mode = |lines: &str, name: &str| {
+        let lines: Vec<_> = lines.lines().map(str::to_owned).collect();
+        crate::files::mode_in_list(&lines, name)
+    };
+    let whole = "total 8\n\
+        drwxr-xr-x   2 me us     4096 Jan  1  2020 sub\n\
+        -rw-r-----   1 me us        5 Jan  1  2020 a.txt\n\
+        -rwxr-xr-x 1 me us 5 Feb 11 09:05 my a.txt\n\
+        lrwxrwxrwx 1 me us 5 Jan  1  2020 to-a -> a.txt\n\
+        -rw-------.  1 me us        5 Jan  1  2020 selinux\n\
+        -rw-r--r--+  1 me us        5 Jan  1  2020 rules\n\
+        -rw-r--r--@  1 me us        5 Jan  1  2020 of-a-mac\n\
+        -rwsr-Sr-t   1 me us        5 Jan  1  2020 more\n\
+        -rw-r--r--   1 me us        5 Jan  1  2020 twice\n\
+        -rw-------   1 me us        5 Jan  1  2020 twice\n\
+        -rw-r--r--   1 me us        5 Jan  1  2020  spaced\n\
+        -rw-r--r--   1 me us        5 Jan  1  2020 .env\n\
+        -rw-r--r--   1 me domain us 5 Jan  1  2020 three\n\
+        -rw-r--r--   1 me us        5 2020-01-01 12:00 iso\n\
+        -wr-r--r--   1 me us        5 Jan  1  2020 odd\n\
+        01-01-20  12:00PM           5 dos.txt\n\
+        rubbish";
+    for (name, expected) in [
+        ("a.txt", Some("0640")),
+        ("my a.txt", Some("0755")),
+        ("selinux", Some("0600")),
+        ("more", Some("7745")),
+        ("sub", None),
+        ("to-a", None),
+        ("rules", None),
+        ("of-a-mac", None),
+        ("twice", None),
+        ("spaced", None),
+        ("three", None),
+        ("iso", None),
+        ("odd", None),
+        ("dos.txt", None),
+        ("rubbish", None),
+        (".env", None),
+        ("A.txt", None),
+    ] {
+        assert_eq!(mode(whole, name).as_deref(), expected, "{name}");
+    }
+    assert_eq!(mode("", "a.txt"), None);
 }

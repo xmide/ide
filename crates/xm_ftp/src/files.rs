@@ -43,6 +43,10 @@ pub(crate) struct Session {
     no_mlsd: bool,
 }
 
+/// Why a file that cannot be written over is not saved with another in its place.
+const NOT_KEPT: &str =
+    "; it was not saved, as a new file in its place might have other permissions";
+
 /// The files of a server reached by FTP or FTPS.
 pub struct FtpFiles {
     jobs: Sender<Job>,
@@ -161,24 +165,35 @@ impl Session {
     /// What a folder has, as the server lists it, without the folder itself and the
     /// one above.
     fn entries(&mut self, path: &str) -> io::Result<Vec<File>> {
-        let mut files = match self.no_mlsd {
-            true => self.list_with_list(path)?,
-            false => match self.ftp.mlsd(Some(path)) {
-                Ok(lines) => parsed(&lines, |line| ListParser::parse_mlsd(&link_as_link(line))),
-                Err(FtpError::UnexpectedResponse(response))
-                    if matches!(
-                        response.status,
-                        Status::BadCommand | Status::CommandNotImplemented
-                    ) =>
-                {
-                    self.no_mlsd = true;
-                    self.list_with_list(path)?
-                }
-                Err(error) => return Err(io_error(error)),
-            },
+        let mut files = match self.list_with_mlsd(path)? {
+            Some(files) => files,
+            None => files_in(&self.list_with_list(path)?),
         };
         files.retain(|file| file.name() != "." && file.name() != "..");
         Ok(files)
+    }
+
+    /// The folder as `MLSD` gives it. `None` if the server does not have it.
+    fn list_with_mlsd(&mut self, path: &str) -> io::Result<Option<Vec<File>>> {
+        if self.no_mlsd {
+            return Ok(None);
+        }
+        match self.ftp.mlsd(Some(path)) {
+            Ok(lines) => {
+                let parse = |line: &str| ListParser::parse_mlsd(&link_as_link(line));
+                Ok(Some(parsed(&lines, parse)))
+            }
+            Err(FtpError::UnexpectedResponse(response))
+                if matches!(
+                    response.status,
+                    Status::BadCommand | Status::CommandNotImplemented
+                ) =>
+            {
+                self.no_mlsd = true;
+                Ok(None)
+            }
+            Err(error) => Err(io_error(error)),
+        }
     }
 
     /// What a folder has, each with whether it is a folder.
@@ -201,14 +216,11 @@ impl Session {
     /// The folder as `LIST` gives it: a line for each file, as `ls -l` or as `dir`
     /// writes them. From inside the folder: what follows `LIST` is, for some servers,
     /// options.
-    fn list_with_list(&mut self, path: &str) -> io::Result<Vec<File>> {
+    fn list_with_list(&mut self, path: &str) -> io::Result<Vec<String>> {
         self.ftp.cwd(path).map_err(io_error)?;
         let lines = self.ftp.list(None);
         let _ = self.ftp.cwd(&self.home);
-        let lines = lines.map_err(io_error)?;
-        let either =
-            |line: &str| ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line));
-        Ok(parsed(&lines, either))
+        lines.map_err(io_error)
     }
 
     /// Whether `path` is a folder, or a link to one.
@@ -276,48 +288,52 @@ impl Session {
     /// Replaces what the file at `path` has with what `bytes` gives, or makes the file.
     ///
     /// The bytes go to a new file beside it, which then takes its place: if the transfer
-    /// is cut, the file is as it was. The new file is given the permissions of the old
-    /// one where the server says them and takes `SITE CHMOD`; elsewhere it has the ones
-    /// the server gives a new file.
+    /// is cut, the file is as it was. The new file is given the permissions of the old one.
     ///
     /// Where the server does not put one file in the place of another, the old one is
     /// removed and then the new one named: between the two there is no file by that
     /// name, and the new one is beside it. Where no file can be made in the folder, for a
-    /// file opened by a link, and for one that others may not read where the server cannot
-    /// close the new one to them, the file is written where it is: only then can it be left
-    /// half written.
-    pub(crate) fn save(&mut self, path: &str, bytes: &mut dyn Read) -> io::Result<()> {
+    /// file opened by a link, and where the server does not say the permissions or does not
+    /// give them to the new file, the file is written where it is, which keeps them: only then
+    /// can it be left half written.
+    pub(crate) fn save(&mut self, path: &str, bytes: impl Read + Clone) -> io::Result<()> {
         let old = self.ftp.mlst(Some(path)).ok();
         if old.is_none() && self.ftp.size(path).is_err() {
-            return self.send(path, bytes);
+            return self.send(path, &mut { bytes });
         }
         // A link stays a link: written through, since another file in its place would
         // not be one, and FTP does not say where it leads.
         let (folder, name) = parent_and_name(path);
-        if self.links_in(folder).iter().any(|link| link == name) {
-            return self.write_over(path, bytes);
+        let (links, lines) = self.links_and_lines(folder);
+        if links.iter().any(|link| link == name) {
+            return self.write_over(path, &mut { bytes }, "");
         }
+        // The listing was asked for the links: nothing more is asked for the permissions.
+        let mode = old.as_deref().and_then(mode_in).map(str::to_owned);
+        let Some(mode) = mode.or_else(|| mode_in_list(&lines, name)) else {
+            return self.write_over(path, &mut { bytes }, NOT_KEPT);
+        };
         let new = beside(path);
-        let mode = old.as_deref().and_then(mode_in);
-        let others_read = |mode| u32::from_str_radix(mode, 8).is_ok_and(|it| it & 0o44 == 0o44);
-        // One that others may not read is closed to them while the new one is empty. Where that
-        // cannot be, the file is written where it is, which keeps its permissions.
-        if mode.is_some_and(|mode| !others_read(mode))
-            && !(self.send(&new, &mut io::empty()).is_ok() && self.close(&new, "600"))
-        {
+        let others_read = u32::from_str_radix(&mode, 8).is_ok_and(|it| it & 0o44 == 0o44);
+        // One that others may not read is closed to them while the new one is empty.
+        if !others_read && !(self.send(&new, &mut io::empty()).is_ok() && self.close(&new, "600")) {
             let _ = self.ftp.rm(&new);
-            return self.write_over(path, bytes);
+            return self.write_over(path, &mut { bytes }, NOT_KEPT);
         }
         // Nothing of `bytes` is taken before the server lets the new file be made.
         let Ok(transfer) = self.ftp.put_with_stream(&new) else {
             let _ = self.ftp.rm(&new);
-            return self.write_over(path, bytes);
+            return self.write_over(path, &mut { bytes }, "");
         };
-        receive(transfer, bytes).inspect_err(|_| {
+        receive(transfer, &mut bytes.clone()).inspect_err(|_| {
             let _ = self.ftp.rm(&new);
         })?;
-        if let Some(mode) = mode {
-            let _ = self.ftp.site(format!("CHMOD {mode} {new}"));
+        // Where it is refused, a new file may have the same ones all the same.
+        let is_given = self.ftp.site(format!("CHMOD {mode} {new}")).is_ok()
+            || (self.ftp.mlst(Some(&new))).is_ok_and(|it| mode_in(&it) == Some(mode.as_str()));
+        if !is_given {
+            let _ = self.ftp.rm(&new);
+            return self.write_over(path, &mut { bytes }, NOT_KEPT);
         }
         if self.ftp.rename(new.as_str(), path).is_ok() {
             return Ok(());
@@ -339,9 +355,14 @@ impl Session {
         receive(transfer, bytes)
     }
 
-    /// [`Self::send`] to a file that is there. If it is cut the user is told what may be left.
-    fn write_over(&mut self, path: &str, bytes: &mut dyn Read) -> io::Result<()> {
-        let transfer = self.ftp.put_with_stream(path).map_err(io_error)?;
+    /// [`Self::send`] to a file that is there. If it is cut the user is told what may be left;
+    /// if the server does not let it be written over, nothing was done, and `why` goes after
+    /// what the server said.
+    fn write_over(&mut self, path: &str, bytes: &mut dyn Read, why: &str) -> io::Result<()> {
+        let transfer = self.ftp.put_with_stream(path).map_err(|error| {
+            let error = io_error(error);
+            io::Error::new(error.kind(), format!("{error}{why}"))
+        })?;
         receive(transfer, bytes).map_err(|error| {
             let message = format!("{error}; {path} may be half written on the server");
             io::Error::new(error.kind(), message)
@@ -431,12 +452,16 @@ impl Session {
     /// The names in a folder that are links, by either way of listing it: a server may
     /// say so in one and not in the other.
     fn links_in(&mut self, path: &str) -> Vec<String> {
-        let mut listed = self.entries(path).unwrap_or_default();
-        if !self.no_mlsd {
-            listed.extend(self.list_with_list(path).unwrap_or_default());
-        }
-        let links = listed.iter().filter(|file| file.is_symlink());
-        links.map(|file| file.name().to_owned()).collect()
+        self.links_and_lines(path).0
+    }
+
+    /// [`Self::links_in`], and the lines of `LIST`: none if the server does not give them.
+    fn links_and_lines(&mut self, path: &str) -> (Vec<String>, Vec<String>) {
+        let by_mlsd = self.list_with_mlsd(path).ok().flatten().unwrap_or_default();
+        let lines = self.list_with_list(path).unwrap_or_default();
+        let listed = by_mlsd.into_iter().chain(files_in(&lines));
+        let links = listed.filter(|file| file.is_symlink());
+        (links.map(|file| file.name().to_owned()).collect(), lines)
     }
 }
 
@@ -486,6 +511,46 @@ pub(crate) fn mode_in(facts: &str) -> Option<&str> {
     octal.then_some(mode)
 }
 
+/// The permissions of the file `name`, in octal, in what `LIST` says of its folder: servers on
+/// Unix write a line as `ls -l` does (`-rw-r--r-- 1 me us 5 Jan  1 12:00 a.txt`). `None` for
+/// whatever is not surely that, so that nobody takes a private file for an open one: a file that
+/// is not listed; one that is there twice; a line of Windows; one with a sign for more rules than
+/// these (`+`, or the `@` of macOS); and a name with a dot, as some servers leave those out, and
+/// a line for it can then be the end of another name that has a newline.
+pub(crate) fn mode_in_list(lines: &[String], name: &str) -> Option<String> {
+    if name.starts_with('.') {
+        return None;
+    }
+    let its = lines.iter().filter(|line| line.ends_with(name));
+    let mut found = its.filter_map(|line| {
+        // A dot after the letters is of SELinux, which says nothing of who may read.
+        let line = match line.as_bytes().get(10) {
+            Some(b'.') => line.replacen('.', "", 1),
+            _ => line.clone(),
+        };
+        let file = ListParser::parse_posix(&line).ok()?;
+        // One space before the name: with two, the name starts with the other.
+        let is_its = file.name() == name && !line.ends_with(&format!("  {name}"));
+        (is_its && file.is_file()).then_some(line)
+    });
+    let (Some(line), None) = (found.next(), found.next()) else {
+        return None;
+    };
+    let (mut mode, mut more) = (0, 0);
+    for (index, letter) in line.as_bytes()[1..10].iter().enumerate() {
+        let can_be: &[u8] = [b"r-", b"w-", b"x-sStT".as_slice()][index % 3];
+        if !can_be.contains(letter) {
+            return None;
+        }
+        mode = mode << 1 | u32::from(!b"-ST".contains(letter));
+        // Setuid, setgid and the sticky bit are in the place of `x`: small if it is there too.
+        if index % 3 == 2 {
+            more = more << 1 | u32::from(b"sStT".contains(letter));
+        }
+    }
+    Some(format!("{more:o}{mode:03o}"))
+}
+
 /// A line of `MLSD` whose type is a link as servers on Unix say it (`OS.unix=slink:to`,
 /// `OS.unix=symlink`), with the type that the parser knows for one.
 pub(crate) fn link_as_link(line: &str) -> std::borrow::Cow<'_, str> {
@@ -503,6 +568,13 @@ pub(crate) fn link_as_link(line: &str) -> std::borrow::Cow<'_, str> {
 fn taken(path: &str) -> io::Error {
     let message = format!("there is something at {path} already");
     io::Error::new(io::ErrorKind::AlreadyExists, message)
+}
+
+/// The files that the lines of `LIST` say something of.
+fn files_in(lines: &[String]) -> Vec<File> {
+    let either =
+        |line: &str| ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line));
+    parsed(lines, either)
 }
 
 /// The lines of a listing that say something of a file.
@@ -539,7 +611,7 @@ impl Files for FtpFiles {
 
     fn write(&self, path: &Path, bytes: Vec<u8>) -> FileTask<io::Result<()>> {
         let path = sent(&self.whole(path));
-        self.ask(move |session| session.save(&path, &mut bytes.as_slice()))
+        self.ask(move |session| session.save(&path, bytes.as_slice()))
     }
 
     fn stamp(&self, path: &Path) -> FileTask<Option<FileStamp>> {
