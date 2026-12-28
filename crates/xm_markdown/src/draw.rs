@@ -5,9 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, Font, FontStyle, FontWeight, Global, Hsla, Pixels, Point,
-    SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle, Window, div,
-    font, prelude::*, px,
+    AnyElement, AnyView, App, Bounds, Context, Font, FontStyle, FontWeight, Global, Hsla, Pixels,
+    Point, SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle,
+    Window, div, font, point, prelude::*, px,
 };
 use xm_text::HighlightSpan;
 use xm_theme::ThemeColors;
@@ -140,6 +140,33 @@ impl Markdown {
             }
         }
         Err(before)
+    }
+
+    /// The links, from the first to the last.
+    pub fn links(&self) -> Vec<Link> {
+        let mut links: Vec<Link> = Vec::new();
+        for (block, it) in self.blocks.iter().enumerate() {
+            for (range, style) in &it.pieces {
+                let Some(target) = &style.link else {
+                    continue;
+                };
+                match links.last_mut() {
+                    // A piece of it looks otherwise.
+                    Some(last)
+                        if (last.block, last.range.end) == (block, range.start)
+                            && Arc::ptr_eq(&last.target, target) =>
+                    {
+                        last.range.end = range.end;
+                    }
+                    _ => links.push(Link {
+                        block,
+                        range: range.clone(),
+                        target: target.clone(),
+                    }),
+                }
+            }
+        }
+        links
     }
 
     /// The text between two places, the first one first, as it is copied: plain, with the
@@ -288,6 +315,13 @@ fn draw_in_levels(
         .into_any_element()
 }
 
+/// A link, and where its text is.
+pub struct Link {
+    block: usize,
+    range: Range<usize>,
+    pub target: Arc<str>,
+}
+
 /// A text as it is on screen, to find what is under the pointer.
 pub struct Shown {
     blocks: Rc<[Block]>,
@@ -342,6 +376,29 @@ impl Shown {
         nearest.unwrap_or(index)
     }
 
+    /// Where a link is, line by line.
+    pub fn lines_of(&self, link: &Link) -> Vec<Bounds<Pixels>> {
+        let (layout, text) = (&self.layouts[link.block], &self.blocks[link.block].text);
+        let mut lines: Vec<Bounds<Pixels>> = Vec::new();
+        for (at, it) in text[link.range.clone()].char_indices() {
+            let from = link.range.start + at;
+            let ends = [from, from + it.len_utf8()].map(|it| layout.position_for_index(it));
+            let [Some(mut from), Some(to)] = ends else {
+                continue;
+            };
+            if from.y != to.y {
+                // The first letter of a line is said to be after the last of the one before.
+                from = point(layout.bounds().left(), to.y);
+            }
+            let to = point(to.x, to.y + layout.line_height());
+            match lines.last_mut().filter(|it| it.top() == from.y) {
+                Some(line) => *line = Bounds::from_corners(line.origin, to),
+                None => lines.push(Bounds::from_corners(from, to)),
+            }
+        }
+        lines
+    }
+
     /// The link whose text is at a point.
     pub fn link_at(&self, point: Point<Pixels>) -> Option<Arc<str>> {
         let mut blocks = self.blocks.iter().zip(&self.layouts);
@@ -364,6 +421,7 @@ impl Render for LinkTarget {
         xm_theme::tooltip(cx)
             .max_w(px(480.0))
             .text_sm()
+            .debug_selector(|| format!("link-target-{}", self.0))
             .child(self.0.clone())
     }
 }
@@ -374,7 +432,7 @@ const TARGET_LENGTH: usize = 1000;
 
 /// Where a link leads, as it is shown: with a sign for each character that is not seen, as an
 /// address with one is not the one it reads as.
-fn shown_target(target: &str) -> SharedString {
+pub fn shown_target(target: &str) -> SharedString {
     let letters = target.chars().take(TARGET_LENGTH);
     let letters = letters.map(|it| if is_hidden(it) { '\u{fffd}' } else { it });
     let more = target.chars().nth(TARGET_LENGTH).map(|_| '\u{2026}');

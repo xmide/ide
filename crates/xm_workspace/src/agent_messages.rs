@@ -28,13 +28,13 @@ use xm_agents::{
     Content, Conversation, EntryKind, MessageKind, Picture, SessionKey, ToolCall, ToolStatus,
 };
 use xm_icons::{Icon, icon};
-use xm_markdown::{Look, Markdown, Place, is_for_the_system, link_tooltip};
+use xm_markdown::{Look, Markdown, Place, link_tooltip};
 
 use crate::agent_chat::{Chat, Heading};
 use crate::agent_notices::Told;
 use crate::agent_plan::{PlanRow, rows_of};
 use crate::agent_text::{Part, cut};
-use crate::agent_things::Things;
+use crate::agent_things::{Things, address};
 use crate::agent_tool_parts::{Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
 use crate::shown_folder::{seen, shortened};
@@ -486,15 +486,26 @@ impl Messages {
         self.hovered.as_ref().map(|it| it.1.clone())
     }
 
-    /// Whether the row at this place is a text: nothing in it is used with the keyboard.
+    /// Whether the row at this place is a text without a link that can be opened. It is not read for
+    /// that: such a link says how it is opened, if not with letters that are written as numbers.
     pub fn is_only_text(&self, index: usize, conversation: &Conversation) -> bool {
-        let row = self.rows.get(index);
-        let entry = row.and_then(|row| Some((row, conversation.entries().get(row.0)?)));
-        let said = entry.and_then(|(row, it)| Some((row, Said::of(it.kind())?)));
-        said.is_some_and(|(row, said)| {
-            let is_line = said.has_line && row.1 == 0;
-            !is_line && self.picture(*row, said).is_none()
-        })
+        let Some(row) = self.rows.get(index) else {
+            return true;
+        };
+        let entry = conversation.entries().get(row.0);
+        let said = entry.and_then(|it| Said::of(it.kind()));
+        let Some(said) = said.filter(|it| !it.has_line || row.1 > 0) else {
+            return false;
+        };
+        let piece = &self.entries[row.0].pieces[row.1];
+        match said.content.get(piece.content) {
+            Some(Content::Text(text)) => {
+                let text = piece.part.source(text).to_ascii_lowercase();
+                !["http", "mailto", "&#"].iter().any(|it| text.contains(it))
+            }
+            Some(Content::Picture(_)) => false,
+            _ => true,
+        }
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -692,9 +703,9 @@ impl AgentsPanel {
         self.messages.stop_selecting();
         if let Some(target) = pressed.filter(|it| Some(it) == link)
             && self.messages.selected().is_none()
-            && is_for_the_system(&target)
+            && let Some(address) = address(&target)
         {
-            cx.open_url(&target);
+            cx.open_url(&address);
         }
     }
 
@@ -886,6 +897,7 @@ impl AgentsPanel {
         };
         let (drawn, shown) = text.draw(self.messages.selected_in(row, text), &look);
         let pressed = Rc::new(shown);
+        let mark = self.links(row, text, &pressed, cx);
         let (moved, released) = (pressed.clone(), pressed.clone());
         let hovered = self.messages.hovered.as_ref();
         let hovered = hovered.filter(|it| it.0 == row).map(|it| it.1.clone());
@@ -893,12 +905,17 @@ impl AgentsPanel {
             .id(("agent-text", row.0 << 24 | row.1))
             .flex()
             .flex_col()
+            .relative()
             .min_w_0()
             .cursor(match hovered {
                 Some(_) => CursorStyle::PointingHand,
                 None => CursorStyle::IBeam,
             })
-            .when_some(hovered, |it, target| it.tooltip(link_tooltip(target)))
+            .when_some(hovered, |it, target| {
+                // What a click opens.
+                let address = address(&target).map(Arc::from);
+                it.tooltip(link_tooltip(address.unwrap_or(target)))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -950,7 +967,8 @@ impl AgentsPanel {
                     this.release_message(link.as_ref(), cx);
                 }),
             )
-            .children(drawn);
+            .children(drawn)
+            .children(mark);
         match voice {
             Voice::Agent => its,
             Voice::You => {

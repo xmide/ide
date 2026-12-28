@@ -1,6 +1,6 @@
 //! What can be used in the conversation with an agent, with the pointer and with the keyboard.
 //!
-//! Each such thing is drawn with [`AgentsPanel::thing`], and is known by
+//! Each such thing is drawn with [`AgentsPanel::thing`], or is a link of a text, and is known by
 //! that alone. Nothing is noted of what is drawn: when a key asks for the next thing the rows are
 //! made, one after the other, up to the first that has one, and each is noted with what it does,
 //! which is what a click and Enter do.
@@ -12,12 +12,14 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Focusable, KeyDownEvent, KeyUpEvent,
     ListOffset, Pixels, SharedString, Stateful, Window, canvas, div, outline, prelude::*, px,
 };
+use xm_markdown::{Markdown, Shown, is_for_the_system, shown_target};
 use xm_theme::ThemeColors;
 
 use crate::Workspace;
@@ -34,11 +36,17 @@ const REPEATED: Duration = Duration::from_secs(2);
 const PAGE: Pixels = px(900.0);
 /// In how many frames at most what was chosen comes in view.
 const FRAMES: u8 = 5;
+/// How many lines of an address are shown: the conversation is over it, and the box under it.
+const ADDRESS: usize = 5;
+/// An address with more letters can be cut in them.
+const LONG: usize = 80;
 
 type Does = dyn Fn(&mut AgentsPanel, &ClickEvent, &mut Window, &mut Context<AgentsPanel>);
 
 struct Thing {
     id: SharedString,
+    /// Where a link leads.
+    target: Option<Arc<str>>,
     does: Rc<Does>,
 }
 
@@ -49,6 +57,7 @@ struct Chosen {
     /// Which it is of its row.
     nth: usize,
     id: SharedString,
+    target: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -95,8 +104,17 @@ impl Things {
     }
 
     #[cfg(test)]
+    pub fn target(&self) -> Option<String> {
+        Some(self.chosen.as_ref()?.target.as_ref()?.to_string())
+    }
+
+    #[cfg(test)]
     pub fn drawn(&self) -> Option<(Pixels, Pixels)> {
         self.drawn.get().filter(|_| self.is_seen)
+    }
+
+    fn is_chosen(&self, id: &str) -> bool {
+        self.chosen.as_ref().is_some_and(|it| it.id == id)
     }
 
     fn choose(&mut self, chosen: Option<Chosen>) {
@@ -127,6 +145,7 @@ impl AgentsPanel {
         if let Some(made) = &mut *self.messages.things.made.borrow_mut() {
             made.push(Thing {
                 id: id.clone(),
+                target: None,
                 does: does.clone(),
             });
         }
@@ -150,6 +169,41 @@ impl AgentsPanel {
             this.messages.toggle(entry);
             cx.notify();
         })
+    }
+
+    /// Notes the links of a text that a click opens. Gives back the mark of the chosen one, to be
+    /// drawn after the text, over all of it.
+    pub(crate) fn links(
+        &self,
+        row: Row,
+        text: &Markdown,
+        shown: &Rc<Shown>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (things, mut mark) = (&self.messages.things, None);
+        let mut made = things.made.borrow_mut();
+        // The others draw it every time, and need nothing of this.
+        if made.is_none() && things.chosen.is_none() {
+            return None;
+        }
+        let links = text.links().into_iter();
+        let links = links.filter_map(|it| Some((address(&it.target)?, it)));
+        for (nth, (target, link)) in links.enumerate() {
+            // One that leads elsewhere is another, as when the agent goes on with an address.
+            let id = format!("agent-link-{}-{}-{nth}-{}", row.0, row.1, link.target);
+            if things.is_chosen(&id) {
+                let shown = shown.clone();
+                mark = Some(self.mark(move |_| shown.lines_of(&link), cx));
+            }
+            if let Some(made) = &mut *made {
+                made.push(Thing {
+                    id: id.into(),
+                    target: Some(target.as_str().into()),
+                    does: Rc::new(move |_, _, _, cx| cx.open_url(&target)),
+                });
+            }
+        }
+        mark
     }
 
     /// The frame around the chosen one, which is not told by a colour only, over what it is in.
@@ -253,6 +307,7 @@ impl AgentsPanel {
             row: self.row_at(place),
             nth,
             id: its[nth].id.clone(),
+            target: its[nth].target.clone(),
         })
     }
 
@@ -490,7 +545,8 @@ impl AgentsPanel {
         self.messages.things.since = Some(cx.background_executor().now());
     }
 
-    /// What the keys do while the keyboard is in the conversation.
+    /// What the keys do while the keyboard is in the conversation, and where a link leads: its text
+    /// can say anything.
     pub(crate) fn render_things_line(
         &self,
         name: &SharedString,
@@ -504,9 +560,22 @@ impl AgentsPanel {
             let asks = div().text_color(colors.notification_warning);
             asks.child(format!("{name} asks you: Escape goes there"))
         });
-        let said = match things.chosen {
-            Some(_) => "Enter opens or closes it, Escape goes back",
-            None => "Up and Down go to what can be opened",
+        let target = things.chosen.as_ref().map(|it| it.target.clone());
+        let said = match target {
+            Some(Some(its)) => {
+                let target = div()
+                    .font_family(self.code_font.clone())
+                    .line_clamp(ADDRESS)
+                    .text_ellipsis()
+                    .child(shown_target(&its));
+                let said = match said_host(&its) {
+                    Some(host) => format!("Enter opens, at {host}:"),
+                    None => "Enter opens:".into(),
+                };
+                div().child(said).child(target.text_color(colors.text))
+            }
+            Some(None) => div().child("Enter opens or closes it, Escape goes back"),
+            None => div().child("Up and Down go to what can be opened"),
         };
         let line = div().debug_selector(|| "agent-things".into());
         let line = line.flex_none().px_3().pt_1().text_color(colors.text_muted);
@@ -534,4 +603,27 @@ impl Workspace {
             panel.update(cx, |it, cx| it.go_to_things(window, cx));
         }
     }
+}
+
+/// The address that is opened for a link, if the system opens it: as a browser reads it, with the
+/// name of its host in Latin letters. The system reads some in another way, as one with `\@`.
+pub(crate) fn address(target: &str) -> Option<String> {
+    let url = url::Url::parse(target).ok();
+    // Not one that is of these only without the tab in the middle of its scheme.
+    let url = url.filter(|_| is_for_the_system(target));
+    url.map(String::from)
+}
+
+/// The host of an address that does not show it at a glance: it is long, or something else is
+/// before it. Of a long host the end, which says whose it is.
+pub(crate) fn said_host(target: &str) -> Option<String> {
+    let url = url::Url::parse(target).ok()?;
+    let is_plain = url.username().is_empty() && url.password().is_none();
+    let host = url.host_str()?;
+    let hidden = host.chars().count().saturating_sub(LONG / 2);
+    let is_hard = !is_plain || target.chars().nth(LONG).is_some();
+    let more = if hidden > 0 { "\u{2026}" } else { "" };
+    let port = url.port().map(|it| format!(":{it}")).unwrap_or_default();
+    let end: String = host.chars().skip(hidden).collect();
+    is_hard.then(|| format!("{more}{end}{port}"))
 }

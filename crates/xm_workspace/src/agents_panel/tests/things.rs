@@ -458,7 +458,48 @@ fn a_picture_and_a_subagent_are_opened_and_left_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn what_grows_over_the_chosen_one_leaves_it_in_view(cx: &mut TestAppContext) {
+fn a_link_says_where_it_leads_before_it_is_opened(cx: &mut TestAppContext) {
+    let mut room = open_chat("things-links", &[], cx);
+    room.workspace.update(room.cx, |it, cx| {
+        it.secondary_dock.resize(px(220.0));
+        cx.notify();
+    });
+    let long = "Some words. ".repeat(200);
+    let links = "See [one](https://one.example) and [**two** more words than a line has room \
+                 for](HTTPS://two.example/a), not [this](file:///etc/hosts) or [that](run:me).";
+    room.say_and_leave(says(&format!("{links} {long}{links}")).trim_end());
+    room.until(ChatState::Ready);
+    room.goes_in();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let id = room.thing().unwrap();
+        let (target, frame) = room.panel.read_with(room.cx, |it, _| {
+            let things = &it.messages.things;
+            (things.target(), things.drawn())
+        });
+        // All of it is in view, over the line that says where it leads.
+        let (top, bottom) = frame.unwrap();
+        let messages = room.cx.debug_bounds("agent-messages").unwrap();
+        assert!(
+            top >= messages.top() && bottom <= messages.bottom(),
+            "{id}: {top} {bottom} {messages:?}"
+        );
+        assert!(room.cx.debug_bounds(LINE).unwrap().top() >= messages.bottom());
+        seen.push((target.unwrap(), bottom - top > px(30.0)));
+        room.goes("up");
+    }
+    let targets: Vec<_> = seen.iter().map(|it| it.0.as_str()).collect();
+    let [one, two] = ["https://one.example/", "https://two.example/a"];
+    assert_eq!(targets, [two, one, two, one]);
+    // One that goes on in the next line is one.
+    assert!(seen[0].1 && seen[2].1, "{seen:?}");
+    assert_eq!(room.cx.opened_url(), None);
+    room.goes("enter");
+    assert_eq!(room.cx.opened_url().as_deref(), Some(one));
+}
+
+#[gpui::test]
+fn what_grows_over_the_chosen_one_and_a_long_address_leave_all_in_view(cx: &mut TestAppContext) {
     let mut room = open_chat("things-grow", &["--pictures"], cx);
     room.workspace.update(room.cx, |it, cx| {
         it.secondary_dock.resize(px(220.0));
@@ -475,12 +516,84 @@ fn what_grows_over_the_chosen_one_leaves_it_in_view(cx: &mut TestAppContext) {
     room.until(ChatState::Ready);
     assert_eq!(room.goes("end").as_deref(), Some("agent-thought-5"));
     room.settle_pictures();
-    room.cx.run_until_parked();
-    let view = room.cx.debug_bounds("agent-messages").unwrap();
-    let its = room
-        .panel
-        .read_with(room.cx, |it, _| it.messages.things.drawn());
-    assert!(its.is_some_and(|it| it.0 >= view.top() && it.1 <= view.bottom()));
+    let is_whole = |room: &mut Room| {
+        room.cx.run_until_parked();
+        let view = room.cx.debug_bounds("agent-messages").unwrap();
+        let things = |it: &AgentsPanel| it.messages.things.drawn();
+        let its = room.panel.read_with(room.cx, |it, _| things(it));
+        its.is_some_and(|it| it.0 >= view.top() && it.1 <= view.bottom())
+    };
+    assert!(is_whole(&mut room));
+
+    let address = format!("https://one.example/{}", "a/".repeat(1000));
+    room.say_and_leave(says(&format!("[It]({address})")).trim_end());
+    room.until(ChatState::Ready);
+    room.goes("end");
+    assert!(is_whole(&mut room));
+    let prompt = room.cx.debug_bounds("agent-prompt").unwrap();
+    assert!(prompt.bottom() < px(700.0), "{prompt:?}");
+    room.goes("enter");
+    assert_eq!(room.cx.opened_url(), Some(address));
+}
+
+/// What macOS reads in another way than a browser, or shows in another way than it is.
+#[test]
+fn an_address_is_opened_as_a_browser_reads_it() {
+    let address = |target: &str| crate::agent_things::address(target);
+    for (target, opened) in [
+        // macOS goes to two.example.
+        (
+            r"https://one.example\@two.example/",
+            "https://one.example/@two.example/",
+        ),
+        ("https://one.exam\tple/\na", "https://one.example/a"),
+        ("HTTPS://One.Example:443/A", "https://one.example/A"),
+        ("https:one.example", "https://one.example/"),
+        // The first letter is not a Latin one.
+        (
+            "https://\u{430}pple.example/",
+            "https://xn--pple-43d.example/",
+        ),
+        ("https://one\u{3002}example/", "https://one.example/"),
+        ("http://0x7f.1/", "http://127.0.0.1/"),
+        (
+            "https://[2001:DB8::1]:8443/a",
+            "https://[2001:db8::1]:8443/a",
+        ),
+        ("mailto:one@two.example", "mailto:one@two.example"),
+    ] {
+        assert_eq!(address(target).as_deref(), Some(opened));
+    }
+    for target in [
+        "file:///etc/hosts",
+        "https://",
+        "https://[bad/",
+        "#here",
+        "ht\ttps://a.example",
+    ] {
+        assert_eq!(address(target), None, "{target}");
+    }
+}
+
+#[test]
+fn the_host_is_said_where_the_address_does_not_show_it() {
+    let host = |target: &str| crate::agent_things::said_host(target);
+    assert_eq!(host("https://one.example/a"), None);
+    assert_eq!(host("mailto:one@two.example"), None);
+    let two = Some("two.example".to_string());
+    assert_eq!(host("https://one.example@two.example/"), two);
+    let six = host("https://one.example:443@[2001:db8::1]:8443/");
+    assert_eq!(six.as_deref(), Some("[2001:db8::1]:8443"));
+    let before = "a".repeat(300);
+    assert_eq!(
+        host(&format!("https://one.example%2F{before}@two.example/")),
+        two
+    );
+    let long = host(&format!(
+        "https://one.example.{}two.example/",
+        "a.".repeat(100)
+    ));
+    assert!(long.is_some_and(|it| it.starts_with('\u{2026}') && it.ends_with(".two.example")));
 }
 
 #[gpui::test]

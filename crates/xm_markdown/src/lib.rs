@@ -15,7 +15,8 @@ mod starts;
 mod table;
 
 pub use draw::{
-    CodeHighlighter, Highlight, Look, Markdown, Shown, is_for_the_system, link_tooltip,
+    CodeHighlighter, Highlight, Link, Look, Markdown, Shown, is_for_the_system, link_tooltip,
+    shown_target,
 };
 pub use read::{Place, harmless, is_hidden};
 pub use starts::{Start, StartKind, starts};

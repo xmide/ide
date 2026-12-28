@@ -1057,10 +1057,16 @@ fn a_link_that_comes_under_the_pointer_says_where_it_leads_first(cx: &mut TestAp
         is_other
     });
     assert!(found && room.cx.opened_url().is_none());
+    // As it is opened, and not as it was written.
+    room.cx.simulate_mouse_move(at, None, Modifiers::default());
+    room.cx.executor().advance_clock(Duration::from_secs(1));
+    room.cx.run_until_parked();
+    let said = "link-target-https://evil.example/";
+    assert!(room.cx.debug_bounds(said).is_some());
     room.cx.simulate_click(at, Modifiers::default());
     assert_eq!(
         room.cx.opened_url().as_deref(),
-        Some("https://evil.example")
+        Some("https://evil.example/")
     );
 }
 
