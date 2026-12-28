@@ -224,20 +224,18 @@ impl AgentsPanel {
             let first = part.lines.iter().find(|it| it.kind != LineKind::Same);
             let place = first.map_or([0; 2], |it| it.place);
             let name = div().flex_1().min_w_0().font_family(self.code_font.clone());
-            div()
-                .id(SharedString::from(format!("agent-file-{entry}-{content}")))
-                .debug_selector(|| format!("agent-file-{entry}-{content}"))
+            let line = div()
                 .flex()
                 .gap_2()
                 .py_1()
-                .cursor_pointer()
                 .hover(|it| it.underline())
                 .child(name.child(path))
                 .children(count('+', file.added, colors.added_lines))
-                .children(count('\u{2212}', file.removed, colors.removed_lines))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_change(entry, content, place, window, cx);
-                }))
+                .children(count('\u{2212}', file.removed, colors.removed_lines));
+            let id = format!("agent-file-{entry}-{content}");
+            self.thing(id, line, cx, move |this, _, window, cx| {
+                this.open_change(entry, content, place, window, cx);
+            })
         });
         let muted = |text: String| div().text_color(colors.text_muted).child(text);
         let note = part.note.clone().filter(|_| is_first);
@@ -258,18 +256,13 @@ impl AgentsPanel {
                 false => format!("Show all {}", lines(part.all)),
             };
             let id = format!("agent-fold-{side}-{entry}-{content}");
-            muted(said)
-                .id(SharedString::from(id.clone()))
-                .debug_selector(|| id)
-                .py(px(2.0))
-                .cursor_pointer()
-                .hover(|it| it.underline())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(tool) = this.messages.tool_mut(entry) {
-                        tool.toggle(key);
-                        cx.notify();
-                    }
-                }))
+            let line = muted(said).py(px(2.0)).hover(|it| it.underline());
+            self.thing(id, line, cx, move |this, _, _, cx| {
+                if let Some(tool) = this.messages.tool_mut(entry) {
+                    tool.toggle(key);
+                    cx.notify();
+                }
+            })
         };
         let is_at_top = is_first && can_fold && (part.is_open || part.is_end);
         let is_at_end = is_last && can_fold && (part.is_open || !part.is_end);

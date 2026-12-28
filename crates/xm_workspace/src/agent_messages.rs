@@ -820,26 +820,20 @@ impl AgentsPanel {
             true => Icon::ChevronDown,
             false => Icon::ChevronRight,
         };
-        div()
-            .id(("agent-thought", entry))
-            .debug_selector(|| format!("agent-thought-{entry}"))
+        let line = div()
             .flex()
             .items_center()
             .gap_1()
             .text_size(SMALL_SIZE)
             .text_color(colors.text_muted)
-            .cursor_pointer()
             .hover(|it| it.text_color(colors.text))
             .child(icon(mark, px(12.0), colors.text_muted))
             .child(if is_going {
                 "Thinking\u{2026}"
             } else {
                 "Thought"
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.messages.toggle(entry);
-                cx.notify();
-            }))
+            });
+        self.fold(format!("agent-thought-{entry}"), line, entry, cx)
             .into_any_element()
     }
 

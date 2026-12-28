@@ -55,6 +55,7 @@ mod agent_request;
 mod agent_roles;
 mod agent_terminal;
 mod agent_text;
+mod agent_things;
 mod agent_tool_parts;
 mod agent_tools;
 mod agent_tree;

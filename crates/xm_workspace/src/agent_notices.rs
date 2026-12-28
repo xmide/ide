@@ -121,14 +121,11 @@ impl AgentsPanel {
             } else {
                 Icon::ChevronRight
             };
-            div()
-                .id(("agent-summary", entry))
-                .debug_selector(|| format!("agent-summary-{entry}"))
+            let line = div()
                 .flex()
                 .gap_1()
                 .pl(px(18.0))
                 .text_color(colors.text_muted)
-                .cursor_pointer()
                 .hover(|it| it.text_color(colors.text))
                 .child(
                     div()
@@ -140,11 +137,8 @@ impl AgentsPanel {
                         .flex_1()
                         .min_w_0()
                         .child("What the agent goes on with"),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.messages.toggle(entry);
-                    cx.notify();
-                }))
+                );
+            self.fold(format!("agent-summary-{entry}"), line, entry, cx)
         });
         tool_box(true, true, &colors)
             .debug_selector(|| format!("agent-message-{entry}-0"))

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use gpui::{
-    AnyElement, App, Context, ObjectFit, RenderImage, SharedString, Task, canvas, div, img,
+    AnyElement, App, Context, MouseButton, ObjectFit, RenderImage, Task, canvas, div, img,
     prelude::*, px,
 };
 use xm_agents::Picture;
@@ -364,6 +364,12 @@ impl AgentsPanel {
         }
         let row = (self.messages.of(), row);
         let (size, inside) = self.look_at_picture(&picture.data, Some(row), cx);
+        let shown = picture.clone();
+        let thing = |place, cx: &Context<Self>| {
+            self.thing(name.clone(), place, cx, move |this, _, window, cx| {
+                this.open_picture(&shown, window, cx);
+            })
+        };
         let (width, height) = match size {
             None => return said("A picture\u{2026}".into()),
             Some(Err(why)) => return said(not_shown(&why)),
@@ -374,14 +380,15 @@ impl AgentsPanel {
         let height = height.clamp(LEAST_SIDE, MOST_HEIGHT);
         let mut place = div().w(px(width + 2.0)).max_w_full();
         place.style().aspect_ratio = Some(width / height);
-        let place = Self::opens_picture(place.id(SharedString::from(name.clone())), picture, cx)
-            .debug_selector(|| name)
-            .relative()
+        let place = place
             .min_h(px(LEAST_SIDE))
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
             .children(inside.into_iter().flatten());
+        let place = thing(place, cx);
+        // The keyboard stays where it is, to go back there.
+        let place = place.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         // In a row: what is in a column is as wide as that.
         div().flex().py_1().child(place).into_any_element()
     }

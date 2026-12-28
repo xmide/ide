@@ -175,15 +175,8 @@ impl AgentsPanel {
             div().flex().gap_2().child(sign).child(text)
         });
         let fold = plan.fold.map(|said| {
-            muted(said)
-                .id(("agent-plan-fold", entry))
-                .debug_selector(|| format!("agent-plan-fold-{entry}"))
-                .cursor_pointer()
-                .hover(|it| it.underline())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.messages.toggle(entry);
-                    cx.notify();
-                }))
+            let id = format!("agent-plan-fold-{entry}");
+            self.fold(id, muted(said).hover(|it| it.underline()), entry, cx)
         });
         tool_box(row.1 == 0, plan.is_last, &colors)
             .debug_selector(|| format!("agent-message-{}-{}", row.0, row.1))
@@ -234,8 +227,6 @@ impl AgentsPanel {
                 step.font_family(self.code_font.clone()).one_line(it)
             }));
         let line = line
-            .id("agent-plan-line")
-            .debug_selector(|| "agent-plan-line".into())
             .flex_none()
             .px_3()
             .py_1()
@@ -243,15 +234,15 @@ impl AgentsPanel {
             .border_color(colors.border)
             .text_size(SMALL_SIZE)
             .text_color(colors.text_muted)
-            .cursor_pointer()
-            .hover(move |it| it.bg(hovered))
-            .tooltip(move |_, cx| cx.new(|_| Tooltip("Go to the plan".into())).into())
-            // The keyboard stays where it is.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .hover(move |it| it.bg(hovered));
+        let line = self
+            .thing("agent-plan-line".into(), line, cx, move |this, _, _, cx| {
                 this.messages.go_to_entry(entry);
                 cx.notify();
-            }));
+            })
+            .tooltip(move |_, cx| cx.new(|_| Tooltip("Go to the plan".into())).into())
+            // The keyboard stays where it is.
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
         Some(line)
     }
 }

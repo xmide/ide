@@ -733,13 +733,14 @@ impl AgentsPanel {
     ) -> Stateful<Div> {
         let colors = xm_theme::colors(cx);
         let line = div()
-            .id(SharedString::from(id.clone()))
-            .debug_selector(|| id)
             .flex()
             .gap_1()
             .text_size(SMALL_SIZE)
             .text_color(colors.text_muted);
         let Some((to, name)) = it.other else {
+            let line = line
+                .id(SharedString::from(id.clone()))
+                .debug_selector(|| id);
             return line.child(div().min_w_0().child(it.words));
         };
         let name = match is_whole {
@@ -750,17 +751,17 @@ impl AgentsPanel {
             false => self.render_name(name, &colors),
         };
         // A long name leaves the words whole.
-        line.child(div().flex_none().child(it.words))
+        let line = line
+            .child(div().flex_none().child(it.words))
             .child(name.text_color(colors.text))
             .when(is_whole, Styled::flex_wrap)
-            .cursor_pointer()
-            .hover(|it| it.underline())
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                // The second of two is not for what the first one brought under the pointer.
-                if click.click_count() == 1 {
-                    this.go_to_session(to, window, cx);
-                }
-            }))
+            .hover(|it| it.underline());
+        self.thing(id, line, cx, move |this, click, window, cx| {
+            // The second of two is not for what the first one brought under the pointer.
+            if click.click_count() == 1 {
+                this.go_to_session(to, window, cx);
+            }
+        })
     }
 
     /// The line over what a session said to another: whom it is from, or for.
