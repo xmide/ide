@@ -32,6 +32,7 @@
 mod activity_bar;
 mod agent_changes;
 mod agent_chat;
+mod agent_chats;
 mod agent_commands;
 mod agent_files;
 mod agent_form;
@@ -1354,8 +1355,8 @@ pub struct Workspace {
     /// The same two for the secondary side dock.
     active_secondary_panel: Option<SharedString>,
     secondary_panel_views: HashMap<SharedString, (u64, AnyView)>,
-    /// The chat with a coding agent, once the Agents panel was shown.
-    agent_chat: Option<Entity<agent_chat::AgentChat>>,
+    /// The chats with coding agents, once the Agents panel was shown.
+    agent_chats: Option<Entity<agent_chats::AgentChats>>,
     /// And for the bottom dock.
     active_bottom_panel: Option<SharedString>,
     bottom_panel_views: HashMap<SharedString, (u64, AnyView)>,
@@ -1597,7 +1598,7 @@ impl Workspace {
             // Its first panel becomes active when one is registered.
             active_secondary_panel: None,
             secondary_panel_views: HashMap::new(),
-            agent_chat: None,
+            agent_chats: None,
             active_bottom_panel: None,
             bottom_panel_views: HashMap::new(),
             hidden_bottom_panels: HashSet::new(),

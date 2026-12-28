@@ -954,7 +954,7 @@ impl AgentsPanel {
 impl Workspace {
     /// Whether the agent of this window gives something to choose.
     pub(crate) fn has_agent_options(&self, cx: &App) -> bool {
-        let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
+        let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
         let options = chat.and_then(Chat::options);
         options.is_some_and(|it| it.iter().next().is_some())
     }
@@ -983,8 +983,7 @@ impl Workspace {
         if self.in_dock_window(dock, window, cx, open) {
             return;
         }
-        let view = self.dock_panel_view(dock, window, cx);
-        if let Some(Ok(panel)) = view.map(|it| it.downcast::<AgentsPanel>()) {
+        if let Some(panel) = self.shown_agents_panel(window, cx) {
             let is_out = self.is_dock_out(dock);
             panel.update(cx, |it, cx| {
                 // It has the keyboard from then on, also when the list is closed.

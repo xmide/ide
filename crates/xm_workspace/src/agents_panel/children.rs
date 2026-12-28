@@ -785,13 +785,13 @@ impl AgentsPanel {
 impl Workspace {
     /// Whether the agent of this window has subagents.
     pub(crate) fn has_subagents(&self, cx: &App) -> bool {
-        let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
+        let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
         chat.is_some_and(|it| !it.subagents().is_empty())
     }
 
     /// Whether a subagent is read in the place of the chat.
     pub(crate) fn is_subagent_read(&self, cx: &App) -> bool {
-        let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
+        let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
         chat.is_some_and(|it| it.open_subagent().is_some())
     }
 
@@ -805,8 +805,7 @@ impl Workspace {
         if self.in_dock_window(dock, window, cx, show) {
             return;
         }
-        let view = self.dock_panel_view(dock, window, cx);
-        if let Some(Ok(panel)) = view.map(|it| it.downcast::<AgentsPanel>()) {
+        if let Some(panel) = self.shown_agents_panel(window, cx) {
             panel.update(cx, |it, cx| it.open_subagents(window, cx));
         }
     }
@@ -833,8 +832,7 @@ impl Workspace {
             });
             return;
         }
-        let view = self.dock_panel_view(dock, window, cx);
-        if let Some(Ok(panel)) = view.map(|it| it.downcast::<AgentsPanel>()) {
+        if let Some(panel) = self.shown_agents_panel(window, cx) {
             panel.update(cx, |it, cx| match key {
                 Some(key) => it.go_to_session(key, window, cx),
                 None => {

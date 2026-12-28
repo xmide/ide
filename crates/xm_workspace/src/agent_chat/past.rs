@@ -11,7 +11,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use gpui::{App, Context, EntityId, Global, SharedString, WeakEntity};
+use gpui::{App, Context, Entity, EntityId, Global, SharedString, WeakEntity};
 use xm_agents::{
     Change, Failure, PastAbilities, PastSession, PastSessions, PastWork, Session, SessionKey,
 };
@@ -276,6 +276,13 @@ impl AgentChat {
         let all = &mut cx.default_global::<AllChats>().0;
         all.retain(|it| it.upgrade().is_some());
         all.push(this);
+    }
+
+    /// The other chats, of this window and the others.
+    pub(super) fn others(&self, cx: &Context<Self>) -> Vec<Entity<Self>> {
+        let all = cx.try_global::<AllChats>().map_or(&[][..], |it| &it.0);
+        let others = all.iter().filter(|it| it.entity_id() != cx.entity_id());
+        others.filter_map(WeakEntity::upgrade).collect()
     }
 
     /// What another chat does with one that the agent of this keeps, if something: two would write

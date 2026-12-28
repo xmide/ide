@@ -286,7 +286,7 @@ impl Workspace {
 
     /// Gives an open Go to File the index's list, when the index has a newer one.
     pub(crate) fn refresh_file_finder(&mut self, cx: &mut Context<Self>) {
-        if let (Some(chat), Some(index)) = (&self.agent_chat, &self.file_index)
+        if let (Some(chat), Some(index)) = (self.agent_chat(cx).cloned(), &self.file_index)
             && chat.read(cx).files_version != index.version()
         {
             let version = index.version();

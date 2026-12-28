@@ -245,7 +245,7 @@ impl Workspace {
 
     /// Whether there is a prompt they can go with.
     pub(crate) fn can_add_pictures(&self, cx: &App) -> bool {
-        let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
+        let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
         chat.is_some_and(|it| !it.is_listing() && it.open_subagent().is_none())
     }
 

@@ -596,14 +596,21 @@ fn an_agent_with_a_chat_is_not_undone(cx: &mut TestAppContext) {
         opened.unwrap()
     });
     let other = other.root(cx).unwrap();
+    let this_id = this.entity_id();
     let chats = [this, other].map(|workspace| {
         cx.update(|window, cx| {
             workspace.update(cx, |it, cx| {
                 it.open_folder(&project, window, cx).unwrap();
                 let its = cx.weak_entity();
-                let chat = cx.new(|cx| crate::agent_chat::AgentChat::new(its, cx));
-                it.agent_chat = Some(chat.clone());
-                chat
+                let chats = cx.new(|cx| crate::agent_chats::AgentChats::new(its, window, cx));
+                it.agent_chats = Some(chats.clone());
+                // Of the other window one that is not shown.
+                if cx.entity_id() == this_id {
+                    return chats.read(cx).chat().clone();
+                }
+                let its = cx.weak_entity();
+                let panel = chats.update(cx, |it, cx| it.add(its, window, cx));
+                panel.read(cx).chat.clone()
             })
         })
     });

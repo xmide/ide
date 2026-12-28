@@ -888,26 +888,38 @@ impl AgentChat {
     fn waiting(&self) -> usize {
         self.chat().map_or(0, Chat::waiting)
     }
+
+    /// The same, with that of what waits for the agent.
+    pub(crate) fn needs_user(&self) -> usize {
+        self.waiting() + usize::from(self.is_message_asked)
+    }
 }
 
 impl Workspace {
-    /// How many answers the agent of this window, and what waits for it, need: the count on the
+    /// How many answers the agents of this window, and what waits for them, need: the count on the
     /// tab of the panel.
     pub(crate) fn agent_questions(&self, cx: &App) -> usize {
-        let chat = self.agent_chat.as_ref().map(|it| it.read(cx));
-        chat.map_or(0, |it| it.waiting() + usize::from(it.is_message_asked))
+        let chats = self.all_agent_chats(cx);
+        chats.map(|it| it.read(cx).needs_user()).sum()
     }
 
-    /// In the status bar while the agent, or what waited for it, waits for an answer, wherever
-    /// its panel is: a click shows it.
+    /// Who waits for an answer of the user, if somebody does.
+    pub(crate) fn who_asks(&self, cx: &App) -> Option<String> {
+        let chats = self.all_agent_chats(cx).map(|it| it.read(cx));
+        let mut asking = chats.filter(|it| it.needs_user() > 0);
+        let first = asking.next()?;
+        let name = &first.chat()?.name;
+        Some(match (first.waiting(), asking.count()) {
+            (0, 0) => format!("Your message to {name} waits for your answer"),
+            (_, 0) => format!("{name} waits for your answer"),
+            (_, others) => format!("{} chats wait for your answer", others + 1),
+        })
+    }
+
+    /// In the status bar while an agent, or what waited for one, waits for an answer, wherever
+    /// its panel is and whichever chat is shown: a click shows it, the next one if several do.
     pub(crate) fn render_agent_status(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let chat = self.agent_chat.as_ref()?.read(cx);
-        let name = &chat.chat()?.name;
-        let says = match chat.waiting() {
-            0 if chat.is_message_asked => format!("Your message to {name} waits for your answer"),
-            0 => return None,
-            _ => format!("{name} waits for your answer"),
-        };
+        let says = self.who_asks(cx)?;
         let color = xm_theme::colors(cx).frame_text;
         let status = div()
             .id("agent-status")
@@ -921,6 +933,7 @@ impl Workspace {
                 let show = |it: &mut AgentsPanel, window: &mut Window, cx: &mut Context<_>| {
                     window.focus(&it.focus_handle(cx));
                 };
+                this.turn_to_asking_chat(this.is_agent_chat_seen(cx), window, cx);
                 this.in_agents_panel(show, window, cx);
             }))
             .child(icon(Icon::TriangleAlert, px(13.0), color))

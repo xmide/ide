@@ -186,18 +186,15 @@ impl AgentsPanel {
 impl Workspace {
     /// Whether the agent of this window said how much it uses.
     pub(crate) fn has_agent_usage(&self, cx: &App) -> bool {
-        let chat = self.agent_chat.as_ref().and_then(|it| it.read(cx).chat());
+        let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
         chat.and_then(Chat::usage)
             .is_some_and(|it| Said::of(it).is_some())
     }
 
     /// Shows the Agents panel, with the use of the chat in a line, or without that if it is there.
     pub fn show_agent_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_seen = !self.is_subagent_read(cx)
-            && self.is_secondary_dock_shown()
-            && self.active_secondary_panel() == Some(&AgentsPanel::ID.into());
         self.in_agents_panel(
-            match is_seen {
+            match self.is_agent_chat_seen(cx) {
                 true => |it, _, cx| it.toggle_usage(cx),
                 false => |it, _, cx| {
                     it.is_usage_open = true;

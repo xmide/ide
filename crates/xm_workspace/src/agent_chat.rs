@@ -1,4 +1,4 @@
-//! The chat of a window with a coding agent: who starts the agent, hears it, and ends it.
+//! A chat of a window with a coding agent: who starts the agent, hears it, and ends it.
 //!
 //! [`AgentChat`] owns the `Sessions` of the agent. What the agent says is taken in on this
 //! thread, many pieces at a time but never for long, and whoever draws the chat
@@ -8,28 +8,30 @@
 //!   ([`Workspace::ask_agent_trust`], decision-123). Whether they still may is looked at before
 //!   the agent is told of the folder, before each prompt, and when an answer about a folder
 //!   changes: an agent at work is then ended.
-//! - Each chat has an agent process of its own. Decision-121 has one for all the sessions of an
-//!   agent: that comes with more than one chat (TASK-180, TASK-181).
+//! - Each chat has an agent process of its own, also where a window has several
+//!   (`agent_chats.rs`): the end of one, or its being slow, is of no other (decision-140).
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
 //! - Signing in to it and out is in `agent_chat/account.rs`, and its subagents are in
 //!   `agent_chat/children.rs`. The chats of before that it keeps are in `agent_chat/past.rs`.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
-//!   application quits, those that are left are ended by force: none outlives them.
+//!   application quits, those that are left are ended by force, all at the same time: none outlives
+//!   them.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::mem::discriminant;
 use std::path::PathBuf;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AUTH_REQUIRED, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Content, Elicitation,
-    ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News, OptionId, Options,
-    Permission, PermissionId, Picture, Session, SessionKey, SessionState, Sessions, StopReason,
-    ToolCall, ToolContent, Usage,
+    AUTH_REQUIRED, Agent, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Content,
+    Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
+    OptionId, Options, Permission, PermissionId, Picture, Session, SessionKey, SessionState,
+    Sessions, StopReason, ToolCall, ToolContent, Usage,
 };
 use xm_markdown::harmless;
 
@@ -190,7 +192,7 @@ fn about(call: &ToolCall, hash: &RandomState) -> (u64, Option<u64>) {
     (all.finish(), of_changes)
 }
 
-/// The chat of a window, if it has one.
+/// A place for a chat in a window, and the chat if there is one.
 pub(crate) struct AgentChat {
     workspace: WeakEntity<Workspace>,
     chat: Option<Chat>,
@@ -499,9 +501,9 @@ impl AgentChat {
         cx.observe_global::<AgentsAsked>(Self::look_at_trust)
             .detach();
         Self::join_all(cx);
-        // Quitting drops nothing.
-        cx.on_app_quit(|this, _| {
-            this.end();
+        // Quitting drops nothing. The first that hears of it ends them all.
+        cx.on_app_quit(|this, cx| {
+            this.end_all(cx);
             async {}
         })
         .detach();
@@ -915,12 +917,24 @@ impl AgentChat {
         cx.notify();
     }
 
-    /// Ends every agent now: the window closes, or the application quits.
-    pub fn end(&mut self) {
+    /// The agents that have not ended: that of the chat, and those that were left.
+    fn agents(&self) -> impl Iterator<Item = &Agent> {
         let current = self.chat.iter().filter_map(|it| it.running.as_ref());
-        for running in current.chain(&self.leaving).filter(|it| !it.has_exited) {
-            running.sessions.agent().end();
-        }
+        let all = current.chain(&self.leaving).filter(|it| !it.has_exited);
+        all.map(|it| it.sessions.agent())
+    }
+
+    /// Ends every agent now, those of the other chats too, in whichever window: the application
+    /// quits.
+    pub(crate) fn end_all(&self, cx: &Context<Self>) {
+        let others = self.others(cx);
+        let others = others.iter().flat_map(|it| it.read(cx).agents());
+        at_once(self.agents().chain(others), Agent::end);
+    }
+
+    #[cfg(test)]
+    pub fn end(&self) {
+        self.agents().for_each(Agent::end);
     }
 
     /// Looks whether the agent may still work in its folder.
@@ -972,10 +986,26 @@ impl AgentChat {
     }
 }
 
+/// Does `work` with each at the same time, and returns once all of it is done: to end an agent
+/// takes some milliseconds, but up to half a second if its processes take their time to go.
+fn at_once<'a, T: Sync + 'a>(all: impl Iterator<Item = &'a T>, work: impl Fn(&T) + Sync) {
+    let work = &work;
+    thread::scope(|scope| {
+        for it in all {
+            let started = thread::Builder::new().spawn_scoped(scope, move || work(it));
+            // Too many threads: here, then.
+            if started.is_err() {
+                work(it);
+            }
+        }
+    });
+}
+
 impl Workspace {
-    /// The folder is left: so is the chat in it.
-    pub(crate) fn leave_agent_chat(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = &self.agent_chat {
+    /// The folder is left: so are the chats in it.
+    pub(crate) fn leave_agent_chats(&mut self, cx: &mut Context<Self>) {
+        let chats: Vec<_> = self.all_agent_chats(cx).cloned().collect();
+        for chat in chats {
             chat.update(cx, |it, cx| it.leave(cx));
         }
     }
@@ -983,14 +1013,42 @@ impl Workspace {
     /// The window closes. What is not there cannot start an agent either, as an answer that
     /// comes now would.
     pub(crate) fn end_agents(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = &self.agent_chat {
-            chat.update(cx, |it, _| {
-                it.end();
-                (it.chat, it.leaving) = (None, Vec::new());
-            });
+        let chats: Vec<_> = self.all_agent_chats(cx).cloned().collect();
+        let agents = chats.iter().flat_map(|it| it.read(cx).agents());
+        at_once(agents, Agent::end);
+        for chat in chats {
+            chat.update(cx, |it, _| (it.chat, it.leaving) = (None, Vec::new()));
         }
         if let Some(terminals) = self.terminal_panel() {
             terminals.update(cx, |it, _| it.end_agents());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    #[test]
+    fn what_takes_its_time_is_done_at_the_same_time() {
+        let all: Vec<_> = (0..10).map(|_| channel::<()>()).collect();
+        let starts: Vec<_> = all.iter().map(|it| it.0.clone()).collect();
+        let heard: Vec<_> = all
+            .into_iter()
+            .map(|it| std::sync::Mutex::new(it.1))
+            .collect();
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        // Each waits for all the others to have started.
+        at_once(heard.iter(), |it| {
+            starts.iter().for_each(|it| it.send(()).unwrap());
+            let its = it.lock().unwrap();
+            for _ in 0..10 {
+                its.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert_eq!(done.into_inner(), 10);
     }
 }

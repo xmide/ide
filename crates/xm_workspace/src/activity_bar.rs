@@ -221,9 +221,18 @@ impl Workspace {
             tab(selector, state, &colors)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| match dock {
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| match dock {
                         PanelDock::Side => this.select_panel(&panel.id, cx),
-                        PanelDock::Secondary => this.select_secondary_panel(&panel.id, cx),
+                        PanelDock::Secondary => {
+                            if panel.id == AgentsPanel::ID {
+                                // The count on it is of all chats. A subagent that is read
+                                // stays, and the panel says there that the chat asks.
+                                let is_seen = this.is_secondary_dock_shown()
+                                    && this.active_secondary_panel() == Some(&panel.id);
+                                this.turn_to_asking_chat(is_seen, window, cx);
+                            }
+                            this.select_secondary_panel(&panel.id, cx);
+                        }
                         PanelDock::Bottom => this.select_bottom_panel(&panel.id, cx),
                     }),
                 )

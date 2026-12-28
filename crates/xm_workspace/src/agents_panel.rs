@@ -15,8 +15,9 @@
 //! is what can be chosen in the session, as the model (`agent_options.rs`), and over it, while a
 //! `/` is written at its start, the commands of the agent (`agent_commands.rs`), or the files of
 //! the project while one is named with an `@`, which go with the prompt (`agent_files.rs`). What
-//! is said while the agent works waits over the box (`agent_waiting.rs`). The chat itself is that
-//! of the window (`agent_chat.rs`) and goes on while the panel is not in view.
+//! is said while the agent works waits over the box (`agent_waiting.rs`). The chat itself
+//! (`agent_chat.rs`) goes on while the panel is not in view. A window can have several, each with a
+//! panel as this (`agent_chats.rs`).
 
 use std::time::Instant;
 
@@ -33,6 +34,7 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Aim, Chat, ChatState};
+use crate::agent_chats::AgentChats;
 use crate::agent_commands::Commands;
 use crate::agent_files::PromptFiles;
 use crate::agent_install::{install_button, install_line};
@@ -123,14 +125,14 @@ impl AgentsPanel {
     pub fn build() -> impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyView + 'static {
         |workspace, window, cx| {
             let its = workspace.clone();
-            let chat = cx.new(|cx| AgentChat::new(its, cx));
+            let chats = cx.new(|cx| AgentChats::new(its, window, cx));
             // The window ends the agents when it closes, and says when one waits for an answer. It
             // is being updated now.
-            let (its, of_window) = (workspace.clone(), chat.clone());
+            let of_window = chats.clone();
             cx.defer(move |cx| {
-                let _ = its.update(cx, |it, _| it.agent_chat = Some(of_window));
+                let _ = workspace.update(cx, |it, _| it.agent_chats = Some(of_window));
             });
-            cx.new(|cx| Self::new(workspace, chat, window, cx)).into()
+            chats.into()
         }
     }
 
@@ -138,14 +140,14 @@ impl AgentsPanel {
     /// `set_focus`.
     pub fn focus() -> impl Fn(&AnyView, &mut Window, &mut App) + 'static {
         |view, window, cx| {
-            if let Ok(panel) = view.clone().downcast::<Self>() {
-                let handle = panel.read(cx).focus_handle(cx);
+            if let Ok(chats) = view.clone().downcast::<AgentChats>() {
+                let handle = chats.read(cx).focus_handle(cx);
                 window.focus(&handle);
             }
         }
     }
 
-    fn new(
+    pub(crate) fn new(
         workspace: WeakEntity<Workspace>,
         chat: Entity<AgentChat>,
         window: &mut Window,

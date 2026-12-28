@@ -39,6 +39,7 @@ mod pictures;
 mod plans;
 mod printed;
 mod questions;
+mod several;
 mod unsaved;
 mod usage;
 mod waiting;
@@ -142,7 +143,8 @@ fn open_with_agents<'a>(
     cx.run_until_parked();
     let panel = workspace.update_in(cx, |it, window, cx| {
         let view = it.dock_panel_view(PanelDock::Secondary, window, cx);
-        view.unwrap().downcast::<AgentsPanel>().unwrap()
+        let chats = view.unwrap().downcast::<AgentChats>().unwrap();
+        chats.read(cx).panel().clone()
     });
     Room {
         workspace,

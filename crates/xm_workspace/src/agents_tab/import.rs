@@ -533,9 +533,8 @@ impl Import {
 /// Whether a window has a chat with an agent.
 fn has_chat(key: &AgentKey, cx: &App) -> bool {
     workspaces(cx).iter().any(|(it, _)| {
-        let chat = it.read(cx).agent_chat.as_ref();
-        let chat = chat.and_then(|it| it.read(cx).chat());
-        chat.is_some_and(|it| it.agent == *key)
+        let mut chats = it.read(cx).all_agent_chats(cx);
+        chats.any(|it| it.read(cx).chat().is_some_and(|it| it.agent == *key))
     })
 }
 

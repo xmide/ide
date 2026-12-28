@@ -2,9 +2,9 @@
 //! joined by lines (`agent_tree/place.rs` says where each is).
 //!
 //! It is the list of the Agents panel as a map: whose each is, how it goes and what it was given
-//! to do, no more than is known. It is always the chat of the window: another one takes its place,
-//! and without one the tab says so. Nothing of it is kept when the window closes, as the chat is
-//! not.
+//! to do, no more than is known. It is always the chat that is shown in the window: another one
+//! takes its place, and without one the tab says so. Nothing of it is kept when the window closes,
+//! as the chat is not.
 //!
 //! It is as wide as the tab and scrolls down, and only the cards in view are made. They are placed
 //! again when one comes or goes, not when one goes on otherwise.
@@ -168,6 +168,14 @@ impl AgentTree {
             _changed: cx.observe(&chat, |_, _, cx| cx.notify()),
             chat,
         }
+    }
+
+    /// Draws another chat of the window, the one that is shown now.
+    pub(crate) fn turn_to(&mut self, chat: Entity<AgentChat>, cx: &mut Context<Self>) {
+        self._changed = cx.observe(&chat, |_, _, cx| cx.notify());
+        // Its number and keys can be those of the one before.
+        (self.chat, self.number) = (chat, None);
+        cx.notify();
     }
 
     /// Those that are placed, in view or not.
@@ -1203,7 +1211,7 @@ impl Render for AgentTree {
 impl Workspace {
     /// Whether there is a chat with an agent in this window.
     pub(crate) fn has_agent_chat(&self, cx: &App) -> bool {
-        let chat = self.agent_chat.as_ref();
+        let chat = self.agent_chat(cx);
         chat.is_some_and(|it| it.read(cx).chat().is_some())
     }
 
@@ -1214,7 +1222,7 @@ impl Workspace {
         if let Some(view) = open.filter(|view| self.pane_of(*view, cx).is_some()) {
             return self.show_tab(view, window, cx);
         }
-        let Some(chat) = self.agent_chat.clone() else {
+        let Some(chat) = self.agent_chat(cx).cloned() else {
             return;
         };
         let workspace = cx.weak_entity();
