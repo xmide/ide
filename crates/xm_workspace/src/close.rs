@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::pin::pin;
+use std::time::Duration;
 
 use async_channel::Sender;
 use futures::future::{Either, select};
@@ -308,6 +309,11 @@ pub fn quit(cx: &mut App) {
         if asking.await {
             IS_QUITTING.set(true);
             cx.update(|cx| cx.quit()).ok();
+            // With an alert open over a window macOS does not end it, and does not say so. The user
+            // goes on then, and is to be asked again the next time.
+            let clock = cx.background_executor().clone();
+            clock.timer(Duration::from_secs(1)).await;
+            IS_QUITTING.set(false);
         }
     })
     .detach();

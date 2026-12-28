@@ -256,6 +256,23 @@ pub(crate) fn withdraw_unheard(cx: &mut App) {
     withdraw(|it| it.answer.is_closed(), cx);
 }
 
+/// The question of xmide called `title`, which is heard still, says this from now on. Its buttons stay
+/// as they are, and so does since when it is there.
+pub(crate) fn say_instead(title: &str, text: &SharedString, cx: &mut App) {
+    for (workspace, _) in workspaces(cx) {
+        workspace.update(cx, |it, cx| {
+            let shown = it.ssh_question.iter_mut().map(|it| &mut it.asked);
+            let its = shown.chain(&mut it.waiting_questions).find(|it| {
+                it.by == AskedBy::Xmide && it.words.title == title && !it.answer.is_closed()
+            });
+            if let Some(its) = its {
+                its.words.text = text.clone();
+                cx.notify();
+            }
+        });
+    }
+}
+
 fn withdraw(is_it: impl Fn(&Asked) -> bool, cx: &mut App) {
     for (workspace, _) in workspaces(cx) {
         let its = workspace.read(cx);

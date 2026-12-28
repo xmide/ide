@@ -2,10 +2,13 @@
 //! (`closing_agents.rs`).
 
 use std::cell::Cell;
+use std::io::Write as _;
 use std::rc::Rc;
+use std::sync::mpsc::RecvTimeoutError;
 
 use super::stopping::able;
 use super::*;
+use crate::close::{ask_before_quitting, is_quitting};
 use crate::closing_agents::{Closing, ask_before_closing};
 use crate::folder_window::{FolderToOpen, FolderWindow, open_folder_in};
 use crate::tests::{TestFolder, open_new_window, told};
@@ -15,6 +18,30 @@ const YES: &str = "ssh-yes";
 const NO: &str = "ssh-no";
 const KEEPS: &str = "can be opened again";
 const DONT: &str = "Don't Save";
+/// For how long no agent is at work before xmide quits by itself.
+const REST: Duration = Duration::from_secs(15);
+const SOON: &str = "No agent is at work any more. xmide quits in a moment.\n\nQuitting ends";
+const MOMENT: Duration = Duration::from_millis(100);
+
+/// Ends the tests and says which it was if one goes on for ever, as if the same is asked again and again.
+struct Limit {
+    _is_done: std::sync::mpsc::Sender<()>,
+}
+
+impl Limit {
+    fn new() -> Self {
+        let (is_done, done) = std::sync::mpsc::channel();
+        let test = std::thread::current().name().map(str::to_owned);
+        std::thread::spawn(move || {
+            if done.recv_timeout(Duration::from_secs(120)) == Err(RecvTimeoutError::Timeout) {
+                // Not `eprintln`, which the test keeps for itself.
+                let _ = writeln!(std::io::stderr(), "{test:?} goes on for ever");
+                std::process::abort();
+            }
+        });
+        Self { _is_done: is_done }
+    }
+}
 
 /// Whether it can be closed, once that is known.
 type Known = Rc<Cell<Option<bool>>>;
@@ -64,6 +91,33 @@ impl Room<'_> {
         chat.update(self.cx, |it, cx| it.stop(cx));
         self.of(panel, |room| room.until(ChatState::Ready));
         self.cx.run_until_parked();
+    }
+
+    /// Its agent gets the answer that it waits for, and ends its turn.
+    fn gets_answer(&mut self, panel: &Entity<AgentsPanel>) {
+        let chat = panel.read_with(self.cx, |it, _| it.chat.clone());
+        chat.update(self.cx, |it, cx| {
+            let session = it.chat().unwrap().session().unwrap();
+            it.answer(session.permissions()[0].id, 0, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Tells its agent this behind the question.
+    fn says_behind(&mut self, panel: &Entity<AgentsPanel>, script: &str, until: ChatState) {
+        let chat = panel.read_with(self.cx, |it, _| it.chat.clone());
+        let content = vec![Content::Text(script.into())];
+        let count = |it: &AgentChat, _: &App| {
+            let session = it.chat().unwrap().session().unwrap();
+            session.conversation().entries().len()
+        };
+        let before = chat.read_with(self.cx, count);
+        chat.update(self.cx, |it, cx| it.send(content, cx)).detach();
+        // It is ready until this is on its way.
+        wait_until(&self.workspace, "the turn", self.cx, &|cx| {
+            let state = chat.read_with(cx, |it, _| it.chat().unwrap().state());
+            chat.read_with(cx, count) > before && state == until
+        });
     }
 
     /// Writes in the text of the main area, which has unsaved changes then.
@@ -187,9 +241,25 @@ fn it_goes_when_none_is_at_work_and_nothing_is_closed(cx: &mut TestAppContext) {
     assert!(room.asked_over().is_some());
     room.gets_idle(&all[1]);
     assert_eq!(room.asked_over(), None);
-    room.go_by(HALF_SECOND * 10);
+    room.go_by(REST * 2);
     assert!(room.has_folder());
     assert_eq!(room.states(), ["Idle", "Idle"]);
+    // Nor for the folder, or another one.
+    let other = TestFolder::new("closing-idle-other", &["a"]);
+    let recent = OpenRecent(other.0.canonicalize().unwrap().into());
+    for is_closed in [true, false] {
+        room.works(&all[0], "");
+        match is_closed {
+            true => room.closes_folder(),
+            false => room.cx.dispatch_action(recent.clone()),
+        }
+        assert!(room.asked_over().is_some());
+        room.gets_idle(&all[0]);
+        assert_eq!(room.asked_over(), None);
+        room.go_by(REST * 2);
+        assert_eq!(room.folder(), "work");
+        assert_eq!(room.states(), ["Idle", "Idle"]);
+    }
     // The next time nothing is asked.
     assert!(room.cx.simulate_close());
 }
@@ -468,4 +538,157 @@ fn what_is_written_stays_when_another_folder_opens(cx: &mut TestAppContext) {
     assert_eq!(known.get(), None);
     room.answers_prompt(DONT);
     assert_eq!(known.get(), Some(true));
+}
+
+#[gpui::test]
+fn xmide_quits_once_all_agents_are_at_rest(cx: &mut TestAppContext) {
+    let _limit = Limit::new();
+    let mut room = open_chat("closing-rest", &[], cx);
+    let all = room.chats(2);
+    room.works(&all[0], "");
+    room.asks_in(&all[1]);
+    // One window more, whose agents are none, and who asks twice.
+    let mut app = room.cx.cx.clone();
+    open_new_window(&mut app);
+    room.cx.update(|_, cx| quit(cx));
+    let known = Known::default();
+    let its = known.clone();
+    room.cx.update(|_, cx| {
+        let asking = ask_before_quitting(cx);
+        cx.spawn(async move |_| its.set(Some(asking.await)))
+            .detach();
+    });
+    assert!(room.asked_words().contains("Quitting"));
+    room.gets_idle(&all[0]);
+    room.go_by(REST * 2);
+    assert!(room.asked_over().is_some(), "one waits for an answer");
+    room.gets_answer(&all[1]);
+    room.of(&all[1], |room| room.until(ChatState::Ready));
+    room.cx.run_until_parked();
+    assert!(room.asked_words().starts_with(SOON));
+    room.go_by(REST - MOMENT);
+    assert!(room.asked_over().is_some() && !is_quitting());
+    room.go_by(MOMENT);
+    assert_eq!(room.asked_over(), None);
+    assert_eq!((known.get(), is_quitting()), (Some(true), true));
+}
+
+/// Between two turns nothing says that the agent goes on.
+#[gpui::test]
+fn it_is_not_at_rest_if_one_goes_on_after_a_moment(cx: &mut TestAppContext) {
+    let _limit = Limit::new();
+    let mut room = open_chat("closing-moment", &[], cx);
+    let own = room.panel.clone();
+    // What waits is sent when the turn ends.
+    room.asks_in(&own);
+    room.click("agent-prompt");
+    room.say_meanwhile("hold");
+    let known = room.quits();
+    room.gets_answer(&own);
+    room.of(&own, |room| {
+        wait_until(&room.workspace, "the message", room.cx, &|cx| {
+            own.read_with(cx, |it, _| it.waiting.message.is_none())
+        });
+        room.until(ChatState::Working);
+    });
+    room.go_by(REST * 2);
+    assert_eq!(known.get(), None);
+    // Only a subagent goes on, and the agent after it.
+    let before = room.asked_words();
+    room.gets_idle(&own);
+    room.go_by(REST - MOMENT);
+    assert!(room.asked_words().starts_with(SOON));
+    let goes_on = able("fake-1", "a", "running");
+    room.says_behind(&own, goes_on.trim_end(), ChatState::Ready);
+    room.cx.run_until_parked();
+    assert_eq!(room.asked_words(), before, "what it said is so again");
+    room.go_by(REST * 2);
+    assert_eq!(known.get(), None);
+    let is_done = able("fake-1", "a", "idle");
+    room.says_behind(&own, is_done.trim_end(), ChatState::Ready);
+    room.go_by(REST - MOMENT);
+    room.says_behind(&own, "hold", ChatState::Working);
+    // The time starts again.
+    room.gets_idle(&own);
+    room.go_by(REST - MOMENT);
+    assert_eq!(known.get(), None);
+    assert!(room.asked_over().is_some());
+    room.go_by(MOMENT);
+    assert_eq!(known.get(), Some(true));
+}
+
+#[gpui::test]
+fn at_rest_the_texts_are_asked_about_and_then_the_agents_again(cx: &mut TestAppContext) {
+    let _limit = Limit::new();
+    let mut room = open_chat("closing-rest-texts", &[], cx);
+    let own = room.panel.clone();
+    let rests = |room: &mut Room| {
+        room.works(&own, "");
+        let known = room.quits();
+        // What is let go is not asked about again.
+        if room.cx.has_pending_prompt() {
+            room.answers_prompt(DONT);
+        }
+        assert!(room.asked_over().is_some());
+        known
+    };
+    let known = rests(&mut room);
+    room.writes_text("one");
+    room.gets_idle(&own);
+    room.go_by(REST);
+    assert_eq!((known.get(), room.asked_over()), (None, None));
+    room.answers_prompt("Cancel");
+    room.go_by(REST * 2);
+    assert_eq!(known.get(), Some(false));
+
+    let known = rests(&mut room);
+    room.gets_idle(&own);
+    room.go_by(REST);
+    assert_eq!(known.get(), Some(true));
+
+    let known = rests(&mut room);
+    room.writes_text("two");
+    room.gets_idle(&own);
+    room.go_by(REST);
+    // It goes on while a text is asked about.
+    room.says_behind(&own, "hold", ChatState::Working);
+    room.answers_prompt(DONT);
+    assert_eq!(known.get(), None);
+    assert!(room.asked_words().contains("Quitting"));
+    room.answer(NO);
+    assert_eq!(known.get(), Some(false));
+}
+
+#[gpui::test]
+fn a_question_to_quit_that_goes_otherwise_is_a_no(cx: &mut TestAppContext) {
+    let _limit = Limit::new();
+    let mut room = open_chat("closing-rest-no", &[], cx);
+    let own = room.panel.clone();
+    // The user says no in the last moment.
+    room.works(&own, "");
+    let known = room.quits();
+    room.gets_idle(&own);
+    room.go_by(REST - MOMENT);
+    room.click(NO);
+    room.go_by(REST * 2);
+    assert_eq!(known.get(), Some(false));
+    // Another question takes its place.
+    room.works(&own, "");
+    let known = room.quits();
+    room.closes_folder();
+    room.gets_idle(&own);
+    room.go_by(REST * 2);
+    assert_eq!(known.get(), Some(false));
+    assert!(room.has_folder());
+    // Its window is gone, and there is another one.
+    let mut app = room.cx.cx.clone();
+    open_new_window(&mut app);
+    room.works(&own, "");
+    let known = room.quits();
+    room.gets_idle(&own);
+    room.go_by(REST - MOMENT);
+    room.cx.update(|window, _| window.remove_window());
+    app.executor().advance_clock(REST * 2);
+    app.run_until_parked();
+    assert_eq!(known.get(), Some(false));
 }

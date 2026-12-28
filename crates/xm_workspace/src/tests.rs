@@ -2527,6 +2527,12 @@ fn who_asks_to_quit_meanwhile_gets_the_same_answer(cx: &mut TestAppContext) {
     window.simulate_prompt_answer("Don't Save");
     window.run_until_parked();
     assert!(is_quitting());
+    // It did not end: an alert is open.
+    window
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    window.run_until_parked();
+    assert!(!is_quitting());
 }
 
 /// Asked by macOS while another question is there: the answer to that one closes the window, and the

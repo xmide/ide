@@ -5,13 +5,18 @@
 //!
 //! The agents are last: how they go is another in a moment, and what is saved before stays saved
 //! whatever the user says then. If they get idle while it is asked, the question goes and nothing is
-//! closed: nobody said so.
+//! closed: nobody said so, and their last answer is to be read. Only xmide quits then, as the user
+//! wanted (decided by them).
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 
 use async_channel::Receiver;
 use gpui::{
-    App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity, Window, WindowHandle,
+    App, AsyncApp, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, Window,
+    WindowHandle,
 };
 use xm_ssh::QuestionKind;
 
@@ -21,7 +26,14 @@ use crate::agent_chats::AgentChats;
 use crate::close::asked_to_quit_in;
 use crate::folder_window::workspaces;
 use crate::shown_folder::folder_name;
-use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
+use crate::ssh_question::{AskedBy, Words, ask_in, say_instead, withdraw_unheard};
+
+/// For how long no agent is at work before xmide quits by itself. One can go on with what its subagent
+/// brought, or with what it waited for, and says nothing until its first word, which can take long.
+const AT_REST: Duration = Duration::from_secs(15);
+/// Said meanwhile, in place of how many are at work. They may have failed or been stopped.
+const QUITS_SOON: &str = "No agent is at work any more. xmide quits in a moment.";
+const QUIT: &str = "Quit xmide?";
 
 /// What is closed.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,10 +50,24 @@ struct Asked {
     closing: Closing,
     of: Vec<WeakEntity<Workspace>>,
     over: WeakEntity<Workspace>,
+    /// What it says.
+    text: SharedString,
     answered: Receiver<Option<String>>,
+    /// Whether it went because no agent is at work any more, and xmide quits.
+    is_at_rest: Rc<Cell<bool>>,
+    /// Waits for that, while none is at work.
+    rests: Option<Task<()>>,
 }
 
 impl Global for Asked {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    No,
+    Yes,
+    /// Nobody said so, but there is nothing to ask about any more.
+    AtRest,
+}
 
 /// The chats of a window that would be ended at work, or while they need the user.
 struct Going {
@@ -107,7 +133,7 @@ fn in_words(closing: Closing, all: &[Going], is_one_window: bool) -> Words {
         Closing::Folder => ("Close this folder?", "Closing it"),
         Closing::ForAnother => ("Open another folder?", "Opening another folder here"),
         Closing::Window => ("Close this window?", "Closing it"),
-        Closing::Application => ("Quit xmide?", "Quitting"),
+        Closing::Application => (QUIT, "Quitting"),
     };
     let lines = all.iter().map(|it| match is_one_window {
         true => it.in_words(),
@@ -146,15 +172,15 @@ fn in_words(closing: Closing, all: &[Going], is_one_window: bool) -> Words {
     }
 }
 
-/// Asks about the agents of these windows, if some are at work or need the user. The answer is
-/// whether they can be ended. While the same is asked already nothing more is, and the answer to
+/// Asks about the agents of these windows, if some are at work or need the user; it is a yes if none
+/// is. While the same is asked already nothing more is, and the answer to
 /// this is no; what is closed last is what is asked about. Another folder is never the same: the one
 /// chosen last is what the user wants.
-fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) -> Task<bool> {
+fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) -> Task<Answer> {
     let its = |it: &Entity<Workspace>| Some((it.clone(), Going::of(it.read(cx), cx)?));
     let (going, all): (Vec<_>, Vec<_>) = of.iter().filter_map(its).unzip();
     let Some(over) = going.first() else {
-        return Task::ready(true);
+        return Task::ready(Answer::Yes);
     };
     let weak = || of.iter().map(Entity::downgrade).collect::<Vec<_>>();
     if let Some(asked) = cx
@@ -167,7 +193,7 @@ fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) ->
                 let main = over.read(cx).main_area().window;
                 let _ = main.update(cx, |_, window, _| window.activate_window());
             }
-            return Task::ready(false);
+            return Task::ready(Answer::No);
         }
         asked.answered.close();
     }
@@ -179,6 +205,7 @@ fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) ->
     }
     withdraw_unheard(cx);
     let words = in_words(closing, &all, of.len() == 1);
+    let text = words.text.clone();
     let yes = match closing {
         Closing::Folder => "Close Folder",
         Closing::ForAnother => "Open Folder",
@@ -187,24 +214,32 @@ fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) ->
     };
     let (kind, buttons) = (QuestionKind::YesOrNo, ["Cancel", yes]);
     let answered = ask_in(over, words, kind, buttons, AskedBy::Xmide, cx);
+    let is_at_rest = Rc::<Cell<bool>>::default();
     cx.set_global(Asked {
         closing,
         of: weak(),
         over: over.downgrade(),
+        text,
         answered: answered.clone(),
+        is_at_rest: is_at_rest.clone(),
+        rests: None,
     });
     let main = over.read(cx).main_area().window.downcast();
     if let Some(its) = main.filter(|_| closing == Closing::Application) {
         let _ = its.update(cx, |_, window, cx| asked_to_quit_in(its, window, cx));
     }
     cx.spawn(async move |_| {
-        let answer = answered.recv().await.ok().flatten();
-        answer.as_deref() == Some("yes")
+        // What the user said is heard also if the question is closed since.
+        match answered.recv().await {
+            Ok(answer) if answer.as_deref() == Some("yes") => Answer::Yes,
+            Err(_) if is_at_rest.get() => Answer::AtRest,
+            _ => Answer::No,
+        }
     })
 }
 
 /// A chat goes on otherwise: takes the question about the agents back if none of them is at work or
-/// needs the user any more.
+/// needs the user any more. The one to quit only once it is so for a while.
 pub(crate) fn look_at_question(cx: &mut App) {
     let Some(asked) = cx
         .try_global::<Asked>()
@@ -213,9 +248,28 @@ pub(crate) fn look_at_question(cx: &mut App) {
         return;
     };
     let mut of = asked.of.iter().filter_map(WeakEntity::upgrade);
-    if !of.any(|it| Going::of(it.read(cx), cx).is_some()) {
+    if of.any(|it| Going::of(it.read(cx), cx).is_some()) {
+        // What it said is so again.
+        let text = asked.text.clone();
+        if cx.global_mut::<Asked>().rests.take().is_some() {
+            say_instead(QUIT, &text, cx);
+        }
+    } else if asked.closing != Closing::Application {
         asked.answered.close();
         withdraw_unheard(cx);
+    } else if asked.rests.is_none() {
+        let (answered, is_at_rest) = (asked.answered.clone(), asked.is_at_rest.clone());
+        let rest = asked.text.split_once("\n\n").unwrap_or_default().1;
+        let text = format!("{QUITS_SOON}\n\n{rest}").into();
+        let rests = cx.spawn(async move |cx| {
+            cx.background_executor().timer(AT_REST).await;
+            // Only if this is what closes it: an answer that is there already is heard, and none
+            // comes after it.
+            is_at_rest.set(answered.close());
+            let _ = cx.update(withdraw_unheard);
+        });
+        cx.global_mut::<Asked>().rests = Some(rests);
+        say_instead(QUIT, &text, cx);
     }
 }
 
@@ -277,38 +331,42 @@ pub(crate) fn ask_before_closing(
     // Looked for again after a question: another can be opened behind it.
     let now = move |cx: &App| window.map_or_else(|| all_windows(cx), |it| vec![it]);
     cx.spawn(async move |cx| {
-        let Ok(asked) = cx.update(|cx| now(cx)) else {
-            return false;
-        };
-        if !ask_about_texts(closing, &asked, cx).await {
-            return false;
-        }
-        let asking = cx.update(|cx| {
-            let windows = now(cx);
-            // The one in use is the first.
-            let mut of = workspaces(cx);
-            of.retain(|(it, _)| {
-                let main = it.read(cx).main_area().window;
-                windows.iter().any(|it| main == (*it).into())
+        let (mut before, mut answer) = (None, Answer::No);
+        loop {
+            let Ok((windows, its)) = cx.update(|cx| {
+                let windows = now(cx);
+                let its = changes(&windows, cx);
+                (windows, its)
+            }) else {
+                return false;
+            };
+            // The user may have gone on writing behind the question.
+            if before != Some(its) && !ask_about_texts(closing, &windows, cx).await {
+                return false;
+            }
+            if answer == Answer::Yes {
+                return true;
+            }
+            // At rest it is looked at again: one may go on since.
+            let asking = cx.update(|cx| {
+                let now = now(cx);
+                // The one in use is the first.
+                let mut of = workspaces(cx);
+                of.retain(|(it, _)| {
+                    let main = it.read(cx).main_area().window;
+                    now.iter().any(|it| main == (*it).into())
+                });
+                let of: Vec<_> = of.into_iter().map(|it| it.0).collect();
+                (changes(&windows, cx), ask_about_agents(closing, &of, cx))
             });
-            let of: Vec<_> = of.into_iter().map(|it| it.0).collect();
-            (changes(&asked, cx), ask_about_agents(closing, &of, cx))
-        });
-        let Ok((before, asking)) = asking else {
-            return false;
-        };
-        if !asking.await {
-            return false;
-        }
-        // The user may have gone on writing behind the question.
-        let is_same = |cx: &mut App| {
-            let windows = now(cx);
-            (changes(&windows, cx) == before, windows)
-        };
-        match cx.update(is_same) {
-            Ok((true, _)) => true,
-            Ok((false, windows)) => ask_about_texts(closing, &windows, cx).await,
-            Err(_) => false,
+            let Ok((its, asking)) = asking else {
+                return false;
+            };
+            before = Some(its);
+            answer = asking.await;
+            if answer == Answer::No {
+                return false;
+            }
         }
     })
 }
@@ -356,7 +414,7 @@ impl Workspace {
                 Some(ask_about_agents(Closing::ForAnother, &[it], cx))
             });
             if let Ok(Some(asking)) = asking
-                && asking.await
+                && asking.await == Answer::Yes
             {
                 let _ = this.update_in(cx, open);
             }
