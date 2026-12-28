@@ -104,14 +104,15 @@ pub fn open_folder_in(what: FolderToOpen, cx: &mut App) {
     // Later: whoever asks may be in the middle of something in a window.
     cx.defer(move |cx| {
         if let Err(why) = open_now(&what, cx) {
-            let text = format!("{} cannot be opened: {why}", what.folder.display());
-            let source = what.source;
-            notify(
-                Notification::new(NotificationLevel::Error, source, text),
-                cx,
-            );
+            tell_not_opened(&what, &why, cx);
         }
     });
+}
+
+fn tell_not_opened(what: &FolderToOpen, why: &str, cx: &mut App) {
+    let text = format!("{} cannot be opened: {why}", what.folder.display());
+    let told = Notification::new(NotificationLevel::Error, what.source.clone(), text);
+    notify(told, cx);
 }
 
 fn open_now(what: &FolderToOpen, cx: &mut App) -> Result<(), String> {
@@ -168,17 +169,21 @@ fn open_now(what: &FolderToOpen, cx: &mut App) -> Result<(), String> {
         workspace.update(cx, |workspace, cx| {
             if !folder.is_local() {
                 workspace.open_recent(&folder, window, cx);
-                return Ok(());
+                return;
             }
             // From a window that works on another machine it opens in a new one.
             if workspace.opens_elsewhere(std::slice::from_ref(&folder.folder), cx) {
-                return Ok(());
+                return;
             }
             window.activate_window();
-            workspace.open_folder(&folder.folder, window, cx)
+            let (what, folder) = (what.clone(), folder.folder.clone());
+            workspace.open_in_place(&folder.clone(), window, cx, move |it, window, cx| {
+                if let Err(why) = it.open_folder(&folder, window, cx) {
+                    tell_not_opened(&what, &why.to_string(), cx);
+                }
+            });
         })
     });
-    let opened = opened.map_err(|error| error.to_string())?;
     opened.map_err(|error| error.to_string())
 }
 

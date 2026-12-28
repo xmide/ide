@@ -465,6 +465,7 @@ impl Workspace {
 
     /// Makes `path` the project. It replaces the one that was open; the tabs stay, and the
     /// files that were open in this folder the last time are opened again (`session.rs`).
+    /// Its agents end without a question, which is for [`Self::open_in_place`].
     ///
     /// Fails, and changes nothing, if the path is not a directory that can be opened.
     #[allow(
@@ -778,7 +779,16 @@ impl Workspace {
     pub fn prompt_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The dialog is the system's and answers later, so this returns at once and the
         // rest runs when the answer arrives.
-        self.choose_folder(window, cx, |workspace, path, window, cx| {
+        self.choose_folder(window, cx, Self::open_chosen_folder);
+    }
+
+    pub(crate) fn open_chosen_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_place(&path.clone(), window, cx, move |workspace, window, cx| {
             if let Err(error) = workspace.open_folder(&path, window, cx) {
                 // There is no place in the window for messages yet.
                 eprintln!("xmide: cannot open {}: {error}", path.display());

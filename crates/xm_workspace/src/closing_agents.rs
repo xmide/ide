@@ -1,13 +1,18 @@
 //! What the user is asked before a folder or a window is closed, or the application quits: about the
 //! texts with unsaved changes, one after the other (`close.rs`), and then once about all agents
-//! that would be ended at work (decision-140). Closing one asks as leaving one chat does.
+//! that would be ended at work (decision-140). Closing one asks as leaving one chat does. Another
+//! folder in place of the one that is open ends them too, and the tabs stay: only they are asked about.
 //!
 //! The agents are last: how they go is another in a moment, and what is saved before stays saved
 //! whatever the user says then. If they get idle while it is asked, the question goes and nothing is
 //! closed: nobody said so.
 
+use std::path::Path;
+
 use async_channel::Receiver;
-use gpui::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity, WindowHandle};
+use gpui::{
+    App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity, Window, WindowHandle,
+};
 use xm_ssh::QuestionKind;
 
 use crate::Workspace;
@@ -22,6 +27,8 @@ use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Closing {
     Folder,
+    /// The folder, for another one that opens in its place.
+    ForAnother,
     Window,
     Application,
 }
@@ -98,6 +105,7 @@ impl Going {
 fn in_words(closing: Closing, all: &[Going], is_one_window: bool) -> Words {
     let (title, ends) = match closing {
         Closing::Folder => ("Close this folder?", "Closing it"),
+        Closing::ForAnother => ("Open another folder?", "Opening another folder here"),
         Closing::Window => ("Close this window?", "Closing it"),
         Closing::Application => ("Quit xmide?", "Quitting"),
     };
@@ -140,7 +148,8 @@ fn in_words(closing: Closing, all: &[Going], is_one_window: bool) -> Words {
 
 /// Asks about the agents of these windows, if some are at work or need the user. The answer is
 /// whether they can be ended. While the same is asked already nothing more is, and the answer to
-/// this is no; what is closed last is what is asked about.
+/// this is no; what is closed last is what is asked about. Another folder is never the same: the one
+/// chosen last is what the user wants.
 fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) -> Task<bool> {
     let its = |it: &Entity<Workspace>| Some((it.clone(), Going::of(it.read(cx), cx)?));
     let (going, all): (Vec<_>, Vec<_>) = of.iter().filter_map(its).unzip();
@@ -152,7 +161,8 @@ fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) ->
         .try_global::<Asked>()
         .filter(|it| !it.answered.is_closed())
     {
-        if asked.closing == closing && asked.of == weak() {
+        let is_same = asked.closing == closing && asked.of == weak();
+        if is_same && closing != Closing::ForAnother {
             if let Some(over) = asked.over.upgrade() {
                 let main = over.read(cx).main_area().window;
                 let _ = main.update(cx, |_, window, _| window.activate_window());
@@ -171,6 +181,7 @@ fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) ->
     let words = in_words(closing, &all, of.len() == 1);
     let yes = match closing {
         Closing::Folder => "Close Folder",
+        Closing::ForAnother => "Open Folder",
         Closing::Window => "Close Window",
         Closing::Application => "Quit",
     };
@@ -313,6 +324,44 @@ impl Workspace {
             return Task::ready(true);
         };
         ask_before_closing(closing, Some(main), cx)
+    }
+
+    /// Does `open`, which opens `folder` of this machine in place of the one that is open. If that
+    /// ends agents at work the user is asked first, and after a no nothing is done. One that is not
+    /// there is not asked about: it cannot be opened, and `open` says so. Nothing is done for the one
+    /// that is open already.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only for a folder of this machine"
+    )]
+    pub(crate) fn open_in_place(
+        &mut self,
+        folder: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let its = self.project().map(|it| it.entry(it.root()).path());
+        let its = its.and_then(|it| it.canonicalize().ok());
+        if its.is_some() && its == folder.canonicalize().ok() {
+            return;
+        }
+        if !folder.is_dir() || Going::of(self, cx).is_none() {
+            return open(self, window, cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            // Not in the window: the question looks at all there are.
+            let asking = AsyncApp::update(cx, |cx| {
+                let it = this.upgrade()?;
+                Some(ask_about_agents(Closing::ForAnother, &[it], cx))
+            });
+            if let Ok(Some(asking)) = asking
+                && asking.await
+            {
+                let _ = this.update_in(cx, open);
+            }
+        })
+        .detach();
     }
 
     /// Whether something would be lost with it that the user is asked about.

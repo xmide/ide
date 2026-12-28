@@ -147,10 +147,6 @@ impl Workspace {
     /// Opens a folder of the list, as Open Folder does. One that is not there any more is
     /// taken off the list, and the user told. One of another machine is connected to
     /// first, in a window with no folder and no file open.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "only for a recent folder of this machine; one of another is connected to first"
-    )]
     pub fn open_recent(
         &mut self,
         recent: &RecentFolder,
@@ -178,11 +174,20 @@ impl Workspace {
         if self.opens_elsewhere(&[folder.to_path_buf()], cx) {
             return;
         }
-        let open = self.project.as_ref();
-        let open = open.and_then(|it| it.entry(it.root()).path().canonicalize().ok());
-        if open.as_deref() == Some(folder) && folder.is_dir() {
-            return;
-        }
+        let recent = recent.clone();
+        self.open_in_place(folder, window, cx, move |it, window, cx| {
+            it.open_recent_here(&recent, window, cx);
+        });
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "a recent folder of this machine")]
+    fn open_recent_here(
+        &mut self,
+        recent: &RecentFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = recent.folder.as_path();
         let Err(error) = self.open_folder(folder, window, cx) else {
             return;
         };

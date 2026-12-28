@@ -7,8 +7,9 @@ use std::rc::Rc;
 use super::stopping::able;
 use super::*;
 use crate::closing_agents::{Closing, ask_before_closing};
-use crate::tests::open_new_window;
-use crate::{MoveTabToNewWindow, NewTab, quit};
+use crate::folder_window::{FolderToOpen, FolderWindow, open_folder_in};
+use crate::tests::{TestFolder, open_new_window, told};
+use crate::{MoveTabToNewWindow, NewTab, OpenRecent, quit};
 
 const YES: &str = "ssh-yes";
 const NO: &str = "ssh-no";
@@ -17,6 +18,9 @@ const DONT: &str = "Don't Save";
 
 /// Whether it can be closed, once that is known.
 type Known = Rc<Cell<Option<bool>>>;
+
+/// Opens the folder with this name.
+type Way<'a> = &'a dyn Fn(&mut Room, &str);
 
 impl Room<'_> {
     fn closes_folder(&mut self) {
@@ -29,6 +33,13 @@ impl Room<'_> {
         self.cx.run_until_parked();
         self.workspace
             .read_with(self.cx, |it, _| it.project().is_some())
+    }
+
+    /// The name of the folder that is open.
+    fn folder(&mut self) -> String {
+        self.cx.run_until_parked();
+        let name = |it: &Workspace, _: &App| it.project_name().unwrap_or_default().to_owned();
+        self.workspace.read_with(self.cx, name)
     }
 
     /// As the command to quit does, but for the end, which a test cannot see.
@@ -301,5 +312,160 @@ fn it_waits_for_another_question_which_comes_in_view(cx: &mut TestAppContext) {
     room.go_by(HALF_SECOND * 20);
     assert!(room.asked_words().contains("Quitting"));
     room.answer(YES);
+    assert_eq!(known.get(), Some(true));
+}
+
+/// Each way another folder opens in place of the one of the window, and what is said if it cannot be.
+#[gpui::test]
+fn another_folder_in_its_place_asks_first(cx: &mut TestAppContext) {
+    let others = TestFolder::new("closing-others", &["one/a", "two/b", "gone/c"]);
+    let others = others.0.canonicalize().unwrap();
+    let mut room = open_chat("closing-another", &["--stay"], cx);
+    let own = room.panel.clone();
+    let process = room.process();
+    room.works(&own, "");
+    room.writes_text("mine");
+    // With the dialog of the system, which a test does not have.
+    let chooses = |room: &mut Room, name: &str| {
+        let folder = others.join(name);
+        room.workspace.update_in(room.cx, |it, window, cx| {
+            it.open_chosen_folder(folder, window, cx);
+        });
+    };
+    let recent = |room: &mut Room, name: &str| {
+        let folder = OpenRecent(others.join(name).into());
+        room.cx.dispatch_action(folder);
+    };
+    let plugin = |room: &mut Room, name: &str| {
+        let what = FolderToOpen {
+            folder: others.join(name),
+            root: None,
+            window: FolderWindow::This,
+            owner: "acme.demo".into(),
+            source: "Demo".into(),
+        };
+        room.cx.update(|_, cx| open_folder_in(what, cx));
+    };
+    let ways: [Way; 3] = [&chooses, &recent, &plugin];
+    for way in ways {
+        way(&mut room, "one");
+        // Only the agents: the text stays in its tab.
+        assert!(!room.cx.has_pending_prompt());
+        let asked = room.asked_words();
+        let says = "1 chat is at work.\n\nOpening another folder here ends its agent and all";
+        assert!(asked.starts_with(says), "{asked}");
+        room.answer(NO);
+        assert_eq!(room.folder(), "work");
+        assert_eq!(room.how(&own), "Running");
+        // What cannot be opened ends nothing, so nothing is asked.
+        way(&mut room, "none");
+        room.cx.run_until_parked();
+        assert_eq!(room.asked_over(), None);
+        assert_eq!(room.folder(), "work");
+    }
+    let said = told(room.cx);
+    assert_eq!(said.len(), 2, "{said:?}");
+    // It goes away behind the question: the chats stay, as the folder does.
+    plugin(&mut room, "gone");
+    std::fs::remove_dir_all(others.join("gone")).unwrap();
+    room.answer(YES);
+    assert_eq!(room.folder(), "work");
+    assert_eq!(room.how(&own), "Running");
+    assert!(told(room.cx).iter().any(|it| it.contains("gone cannot")));
+    assert!(is_there(process));
+
+    // The one chosen last is opened, and the first not after it.
+    recent(&mut room, "one");
+    recent(&mut room, "two");
+    room.answer(YES);
+    assert_eq!(room.folder(), "two");
+    assert_eq!(room.asked_over(), None);
+    room.until_gone(process);
+    let text = room.workspace.read_with(room.cx, |it, cx| {
+        let editor = it.active_editor(cx).unwrap();
+        assert!(!it.modified_views(cx).is_empty());
+        editor.read(cx).buffer().text().to_string()
+    });
+    assert!(text.starts_with("mine"));
+    // With nothing at work it opens at once.
+    recent(&mut room, "one");
+    assert_eq!(room.folder(), "one");
+}
+
+/// One of another machine never opens in place of a folder, so whether it can be reached or not, the
+/// chats go on. Nor does one that is dropped on the window.
+#[gpui::test]
+fn a_folder_that_opens_elsewhere_or_not_at_all_asks_nothing(cx: &mut TestAppContext) {
+    let mut room = open_chat("closing-elsewhere", &[], cx);
+    let own = room.panel.clone();
+    room.works(&own, "");
+    let there = crate::remote_folder_argument("ssh://nobody/work").unwrap();
+    room.cx.dispatch_action(OpenRecent(there));
+    room.cx.run_until_parked();
+    assert_eq!(room.asked_over(), None);
+    let other = TestFolder::new("closing-dropped", &["a"]);
+    room.workspace.update_in(room.cx, |it, window, cx| {
+        let pane = it.area.pane.clone();
+        it.drop_paths(vec![other.0.clone()], &pane, None, window, cx);
+    });
+    room.answers_prompt("Ok");
+    assert_eq!(room.asked_over(), None);
+    assert_eq!(room.folder(), "work");
+    assert_eq!(room.how(&own), "Running");
+}
+
+/// Texts are not asked about, so none may be lost, also if the other folder had the same file open.
+#[gpui::test]
+fn what_is_written_stays_when_another_folder_opens(cx: &mut TestAppContext) {
+    let others = TestFolder::new("closing-written", &["one/a"]);
+    let one = others.0.canonicalize().unwrap().join("one");
+    let mut room = open_chat("closing-written", &[], cx);
+    let (own, work) = (room.panel.clone(), room.work());
+    let opens = |room: &mut Room, folder: &Path| {
+        room.workspace.update_in(room.cx, |it, window, cx| {
+            it.open_chosen_folder(folder.to_owned(), window, cx);
+        });
+        room.cx.run_until_parked();
+    };
+    let opens_file = |room: &mut Room, file: PathBuf| {
+        let open = |it: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            it.open_file(&file, window, cx);
+        };
+        room.workspace.update_in(room.cx, open);
+        room.cx.run_until_parked();
+    };
+    opens(&mut room, &one);
+    opens_file(&mut room, work.join("a.txt"));
+    opens(&mut room, &work);
+    room.cx.dispatch_action(NewTab);
+    room.writes_text("without a name");
+    opens_file(&mut room, work.join("a.txt"));
+    room.writes_text("in both");
+
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    room.works(&own, "");
+    // The one that is open is no other: its chat goes on, and nothing is asked.
+    opens(&mut room, &work);
+    assert_eq!(room.asked_over(), None);
+    assert_eq!(room.how(&own), "Running");
+    opens(&mut room, &one);
+    room.answer(YES);
+    assert_eq!(room.folder(), "one");
+    let mut written = room.workspace.read_with(room.cx, |it, cx| {
+        let text = |view| {
+            let document = it.view_document(view, cx).unwrap().read(cx);
+            document.buffer().text().to_string()
+        };
+        let all = it.modified_views(cx).into_iter().map(text);
+        all.collect::<Vec<_>>()
+    });
+    written.sort();
+    assert_eq!(written, ["in both", "without a name"]);
+    // Quitting right after asks about each.
+    let known = room.quits();
+    room.answers_prompt(DONT);
+    assert_eq!(known.get(), None);
+    room.answers_prompt(DONT);
     assert_eq!(known.get(), Some(true));
 }
