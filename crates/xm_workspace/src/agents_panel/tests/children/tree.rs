@@ -291,7 +291,7 @@ fn of_a_thousand_only_those_in_view_are_made(cx: &mut TestAppContext) {
             .collect()
     };
     let before: Vec<_> = room.chat(names).unwrap();
-    assert_eq!(room.chat(not_there), Some([None, None]));
+    assert_eq!(room.chat(|it| not_there(&[it])), Some([None, None]));
     room.cx.simulate_keystrokes("down down");
     assert_eq!(room.chosen_card().as_deref(), Some("s1"));
     room.does(&named("new", "Three", "running"));
@@ -300,7 +300,7 @@ fn of_a_thousand_only_those_in_view_are_made(cx: &mut TestAppContext) {
     // It was chosen, and now the one that had started it is. That one is not there is said.
     assert_eq!(room.chosen_card().as_deref(), Some("One"));
     assert!(room.is_drawn("agent-tree-not-there"));
-    assert!(room.chat(not_there).unwrap()[0].is_some());
+    assert!(room.chat(|it| not_there(&[it])).unwrap()[0].is_some());
     let branch = room.card("agent-card-0");
     room.does(&under(0, 1));
     let again: Vec<_> = room.chat(names).unwrap();

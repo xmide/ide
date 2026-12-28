@@ -1,10 +1,10 @@
-//! The tree of the chat, in a tab: a card for the chat, and under it one for each of its subagents,
-//! joined by lines (`agent_tree/place.rs` says where each is).
+//! The tree of the chats of the window, in a tab: a card for each chat, and under it one for each of
+//! its subagents, joined by lines (`agent_tree/place.rs` says where each is).
 //!
 //! It is the list of the Agents panel as a map: whose each is, how it goes and what it was given
-//! to do, no more than is known. It is always the chat that is shown in the window: another one
-//! takes its place, and without one the tab says so. Nothing of it is kept when the window closes,
-//! as the chat is not.
+//! to do, no more than is known. With one chat that is at the top, over the columns; with several
+//! each begins a branch. Without one the tab says so. Nothing of it is kept when the window closes,
+//! as the chats are not.
 //!
 //! It is as wide as the tab and scrolls down, and only the cards in view are made. They are placed
 //! again when one comes or goes, not when one goes on otherwise.
@@ -14,7 +14,7 @@
 //! where it is takes no click: that was for what was there before.
 //!
 //! What is under a card is folded by the user only: its card says then how many those are and how
-//! they go. It is kept until there is another chat or the tab is closed.
+//! they go. It is kept until the chat is left or the tab is closed.
 //!
 //! A count over the tree leaves only the cards of that state, and those over them. One that goes on
 //! to another state stays, paler, until the user does something about it: nothing goes away from
@@ -28,21 +28,22 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, Focusable, Hsla,
-    KeyDownEvent, LineFragment, MouseButton, Pixels, Point, Render, ScrollDelta, ScrollStrategy,
-    ScrollWheelEvent, SharedString, Stateful, Subscription, TouchPhase, UniformListScrollHandle,
-    WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
+    App, Bounds, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, Focusable, FontWeight,
+    Hsla, KeyDownEvent, LineFragment, MouseButton, Pixels, Point, Render, ScrollDelta,
+    ScrollStrategy, ScrollWheelEvent, SharedString, Stateful, Subscription, TouchPhase,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
-use xm_agents::{ActivityKind, SessionKey};
+use xm_agents::SessionKey;
 use xm_editor::EditorOptions;
 use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
 
 use crate::Workspace;
-use crate::agent_chat::{AgentChat, Chat, DESCRIPTION_LENGTH, Name, Subagent};
+use crate::agent_chat::{Chat, DESCRIPTION_LENGTH, FAILED, NAME_LENGTH, Name, Subagent};
+use crate::agent_chats::AgentChats;
 use crate::agents_panel::{
-    NEEDS_YOU, State, Whole, how_they_go, in_states, in_words, name_in_line, not_there,
-    state_in_count, state_in_word,
+    NEEDS_YOU, State, Whole, asking_and_others, how_they_go, in_states, in_words, name_in_line,
+    not_there, state_in_count, state_in_word,
 };
 use crate::custom_editors::CustomEditorView;
 use crate::icon_button::{Tooltip, row_button};
@@ -80,6 +81,60 @@ pub(crate) struct Card {
     pub(crate) key: Option<SessionKey>,
 }
 
+/// A chat that is drawn, and how it goes itself.
+struct One<'a> {
+    id: ChatId,
+    chat: &'a Chat,
+    state: State,
+}
+
+impl One<'_> {
+    fn card(&self) -> Card {
+        self.of(None)
+    }
+
+    fn of(&self, key: Option<SessionKey>) -> Card {
+        Card { chat: self.id, key }
+    }
+
+    fn cards(&self) -> impl Iterator<Item = (Card, State)> {
+        let its = self.chat.subagents().iter();
+        let its = its.map(|it| (self.of(Some(it.key)), it.state));
+        std::iter::once((self.card(), self.state)).chain(its)
+    }
+}
+
+/// The cards that have a place in the columns, each with how many are over it there: with one chat,
+/// which is over them, its subagents, and with several each chat with its own.
+fn rows(chats: &[One]) -> impl Iterator<Item = (Card, usize)> {
+    let several = chats.len() > 1;
+    chats.iter().flat_map(move |one| {
+        let its = one.chat.subagents().iter();
+        let its = its.map(move |it| (one.of(Some(it.key)), it.depth + usize::from(several)));
+        let own = several.then(|| (one.card(), 0));
+        own.into_iter().chain(its)
+    })
+}
+
+/// What a card in the columns is of: its chat, the subagent if it is one, and those under it.
+fn its<'a, 'b>(
+    chats: &'b [One<'a>],
+    cell: &Cell<Card>,
+) -> Option<(&'b One<'a>, Option<&'a Subagent>, &'a [Subagent])> {
+    let several = usize::from(chats.len() > 1);
+    let at = chats.iter().position(|it| it.id == cell.key.chat)?;
+    let before = chats[..at].iter();
+    let before: usize = before.map(|it| it.chat.subagents().len() + several).sum();
+    let (one, all) = (&chats[at], chats[at].chat.subagents());
+    // Its chat is over them.
+    let first = (cell.at + 1).checked_sub(before + several)?;
+    let it = match cell.key.key {
+        Some(_) => Some(all.get(first.checked_sub(1)?)?),
+        None => None,
+    };
+    Some((one, it, all.get(first..first + cell.under)?))
+}
+
 /// Where a card is, its column and row, and since when.
 type Spot = ((usize, usize), Instant);
 
@@ -94,12 +149,15 @@ struct Filter {
 
 pub(crate) struct AgentTree {
     workspace: WeakEntity<Workspace>,
-    chat: Entity<AgentChat>,
-    /// The card of the chat that is drawn. It has no place in the columns.
+    chats: Entity<AgentChats>,
+    /// The chat with an agent that was shown last.
+    shown_chat: Option<ChatId>,
+    /// Those that are drawn and, if it is only one, its card: that has no place in the columns.
+    drawn: Vec<ChatId>,
     root: Option<Card>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
-    /// The subagents as they were placed, each with how many are over it.
+    /// The cards as they were placed, each with how many are over it.
     rows: Vec<(Card, usize)>,
     placement: Placement<Card>,
     spots: HashMap<Card, Spot>,
@@ -133,7 +191,9 @@ pub(crate) struct AgentTree {
     /// How many times the cards were placed, and rows of them were made.
     #[cfg(test)]
     pub(crate) made: [usize; 2],
-    _changed: Subscription,
+    _shown: Subscription,
+    /// To each chat, in view or not: the tab is drawn only while it is in view itself.
+    changed: Vec<Subscription>,
 }
 
 impl Focusable for AgentTree {
@@ -145,11 +205,13 @@ impl Focusable for AgentTree {
 impl AgentTree {
     fn new(
         workspace: WeakEntity<Workspace>,
-        chat: Entity<AgentChat>,
+        chats: Entity<AgentChats>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let mut this = Self {
             workspace,
+            shown_chat: None,
+            drawn: Vec::new(),
             root: None,
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -173,16 +235,72 @@ impl AgentTree {
             code_font: SharedString::default(),
             #[cfg(test)]
             made: [0; 2],
-            _changed: cx.observe(&chat, |_, _, cx| cx.notify()),
-            chat,
+            _shown: cx.observe(&chats, |this, _, cx| this.listen(cx)),
+            changed: Vec::new(),
+            chats,
+        };
+        this.listen(cx);
+        this
+    }
+
+    /// There can be other chats now, or another one is shown: that, or its subagent that is read, is
+    /// the chosen one then, unless one of its is already.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        let chats = self.chats.read(cx);
+        let all: Vec<_> = chats.in_order().cloned().collect();
+        let listen = |it| cx.observe(it, |_, _, cx| cx.notify());
+        self.changed = all.iter().map(listen).collect();
+        cx.notify();
+        let Some(card) = self.shown_card(cx) else {
+            return;
+        };
+        let is_another = self.shown_chat.replace(card.chat) != Some(card.chat);
+        if is_another && self.chosen.is_none_or(|it| it.chat != card.chat) {
+            let mut chosen = Some(card);
+            if self.area.size.width > px(0.0) {
+                self.follow(cx);
+                // It can be folded in another, or not be shown by the filter.
+                chosen = self.nearest(&self.rows, card).or(self.chosen);
+            }
+            self.choose(chosen, cx);
         }
     }
 
-    /// Draws another chat of the window, the one that is shown now.
-    pub(crate) fn turn_to(&mut self, chat: Entity<AgentChat>, cx: &mut Context<Self>) {
-        self._changed = cx.observe(&chat, |_, _, cx| cx.notify());
-        self.chat = chat;
-        cx.notify();
+    /// The card of what is seen in the panel, if that is a chat with an agent.
+    fn shown_card(&self, cx: &App) -> Option<Card> {
+        let shown = self.chats.read(cx).chat();
+        let chat = shown.read(cx).chat()?;
+        Some(Card {
+            chat: (shown.entity_id(), chat.number),
+            key: chat.open_subagent().map(|it| it.key),
+        })
+    }
+
+    /// The chats that have an agent, in the order of the line over the panel.
+    fn chats<'a>(&self, cx: &'a App) -> Vec<One<'a>> {
+        let all = self.chats.read(cx).in_order().filter_map(|it| {
+            let (id, it) = (it.entity_id(), it.read(cx));
+            let chat = it.chat()?;
+            Some(One {
+                id: (id, chat.number),
+                chat,
+                // What waits to be sent asks something in the chat too.
+                state: match it.is_message_asked {
+                    true => (NEEDS_YOU, Icon::TriangleAlert),
+                    false => chat.own_state(),
+                },
+            })
+        });
+        all.collect()
+    }
+
+    /// How many rows are over the columns.
+    fn top(&self) -> usize {
+        usize::from(self.root.is_some())
+    }
+
+    fn row_count(&self) -> usize {
+        self.placement.rows() + self.top()
     }
 
     /// Those that are placed, in view or not.
@@ -192,13 +310,42 @@ impl AgentTree {
         cells.filter_map(|it| it.key.key).collect()
     }
 
+    /// The ones of each column, from the top: which chat, by its place, and which session.
+    #[cfg(test)]
+    pub(crate) fn columns_of(&self, cx: &App) -> Vec<Vec<(usize, Option<SessionKey>)>> {
+        let chats = self.chats(cx);
+        let place = |it: &Card| chats.iter().position(|one| one.id == it.chat).unwrap();
+        let of = |it: &Vec<Cell<Card>>| it.iter().map(|it| (place(&it.key), it.key.key)).collect();
+        self.placement.columns.iter().map(of).collect()
+    }
+
+    /// The chosen one: which chat, by its place, and the name of the subagent if it is one.
+    #[cfg(test)]
+    pub(crate) fn chosen_one(&self, cx: &App) -> Option<(usize, SharedString)> {
+        let (chats, chosen) = (self.chats(cx), self.chosen?);
+        let at = chats.iter().position(|it| it.id == chosen.chat)?;
+        let name = chosen.key.map(|it| chats[at].chat.name_of(it).text);
+        Some((at, name.unwrap_or_default()))
+    }
+
+    /// How many need the user, as it is said over the tree.
+    #[cfg(test)]
+    pub(crate) fn asking(&self, cx: &App) -> usize {
+        let all = self.all_states(None, cx).into_iter();
+        all.filter(|it| it.0.0 == NEEDS_YOU).map(|it| it.1).sum()
+    }
+
+    /// What is beside the pointer at this card.
+    #[cfg(test)]
+    pub(crate) fn whole_of(&self, at: usize, cx: &App) -> Whole {
+        self.whole(self.rows[at].0, cx).unwrap()
+    }
+
     /// The card of a session of the chat that is shown.
     #[cfg(test)]
     pub(crate) fn card_of(&self, key: Option<SessionKey>) -> Card {
-        Card {
-            key,
-            ..self.root.unwrap()
-        }
+        let chat = self.shown_chat.unwrap();
+        Card { chat, key }
     }
 
     #[cfg(test)]
@@ -231,38 +378,45 @@ impl AgentTree {
     /// Places the cards again if there are others, or the tab has room for more or fewer columns.
     fn follow(&mut self, cx: &App) {
         let columns = self.columns(self.size());
-        let Some(chat) = self.chat.read(cx).chat() else {
+        let chats = self.chats(cx);
+        if chats.is_empty() {
             return;
-        };
-        let root = Card {
-            chat: (self.chat.entity_id(), chat.number),
-            key: None,
-        };
-        let card = |key| Card {
-            key: Some(key),
-            ..root
-        };
-        if self.root != Some(root) {
-            self.root = Some(root);
-            self.placement = Placement::default();
-            self.spots.clear();
-            (self.chosen, self.pressed) = (self.root, None);
-            self.folded.clear();
-            self.filter = None;
         }
-        if let Some(Filter { state, kept, .. }) = &mut self.filter {
-            let its = chat.subagents().iter().filter(|it| it.state.0 == state.0);
-            for it in its {
-                self.is_folded_anew |= kept.insert(card(it.key));
+        let ids = chats.iter().map(|it| it.id);
+        if !ids.clone().eq(self.drawn.iter().copied()) {
+            let before = std::mem::replace(&mut self.drawn, ids.collect());
+            let is_there = |it: &Card| self.drawn.contains(&it.chat);
+            if !before.iter().any(|it| self.drawn.contains(it)) {
+                self.filter = None;
+            }
+            self.folded.retain(is_there);
+            if let Some(filter) = &mut self.filter {
+                filter.kept.retain(is_there);
+            }
+            let root = (chats.len() == 1).then(|| chats[0].card());
+            if self.root != root {
+                self.root = root;
+                // Its place too if there is nothing else, and what begins a branch, are others now.
+                self.placement = Placement::default();
+                self.moved = Some(cx.background_executor().now());
             }
         }
-        let rows = chat.subagents().iter().map(|it| (card(it.key), it.depth));
+        if let Some(Filter { state, kept, .. }) = &mut self.filter {
+            let all = chats.iter().flat_map(One::cards);
+            // The only chat has its place anyway.
+            let all = all.filter(|it| it.1.0 == state.0 && Some(it.0) != self.root);
+            for (card, _) in all {
+                self.is_folded_anew |= kept.insert(card);
+            }
+        }
+        let rows = rows(&chats);
         let is_same = self.placement.columns.len() == columns;
         let is_folded_anew = std::mem::take(&mut self.is_folded_anew);
-        if is_same && !is_folded_anew && rows.clone().eq(self.rows.iter().copied()) {
+        let rows: Vec<_> = rows.collect();
+        if is_same && !is_folded_anew && rows == self.rows {
             return;
         }
-        let old = std::mem::replace(&mut self.rows, rows.collect());
+        let old = std::mem::replace(&mut self.rows, rows);
         let branches = match is_same {
             true => std::mem::take(&mut self.placement.branches),
             false => HashMap::new(),
@@ -275,10 +429,11 @@ impl AgentTree {
         let now = cx.background_executor().now();
         // The chat is over the middle of the columns that have something.
         let used = self.placement.used();
-        let mut spots = vec![(root, (used.start + used.end, 0))];
+        let root = self.root.map(|it| (it, (used.start + used.end, 0)));
+        let (mut spots, top) = (Vec::from_iter(root), self.top());
         for (column, cells) in self.placement.columns.iter().enumerate() {
             let its = cells.iter().enumerate();
-            spots.extend(its.map(|(row, it)| (it.key, (column, row + 1))));
+            spots.extend(its.map(|(row, it)| (it.key, (column, row + top))));
         }
         let before = std::mem::take(&mut self.spots);
         let spots = spots.into_iter().map(|(card, place)| {
@@ -287,16 +442,23 @@ impl AgentTree {
         });
         self.spots = spots.collect();
         let is_scrolled = self.scroll.0.borrow().base_handle.offset().y < px(0.0);
-        if is_scrolled && self.shown.end > self.placement.rows() + 1 {
+        if is_scrolled && self.shown.end > self.row_count() {
             // It is shorter than what was in view: it is scrolled.
             self.moved = Some(now);
         }
         let place = |card: Option<Card>, spots: &HashMap<Card, Spot>| Some(spots.get(&card?)?.0);
         let was_at = place(self.chosen, &before);
-        // In the place of one that is gone or folded, the one that had started it.
+        // In the place of one that is gone or folded, the one that had started it. Of a chat that is
+        // gone or not shown by the filter, the one that is seen in the panel, or the first.
+        let first = || self.rows.iter().map(|it| it.0).find(|it| self.is_drawn(it));
+        let seen = || self.shown_card(cx).filter(|it| self.is_drawn(it));
         let chosen = self.chosen.and_then(|it| self.nearest(&old, it));
-        self.chosen = chosen.or(self.root);
+        self.chosen = chosen.or(self.root).or_else(seen).or_else(first);
         let is_at = place(self.chosen, &self.spots);
+        if before.is_empty() {
+            // The tab was opened: the chat that is shown can be far down.
+            self.bring_in_view();
+        }
         // The first and the last row can be in view in part.
         let is_whole = |row: usize| self.shown.start < row && row + 1 < self.shown.end;
         if was_at.is_some_and(|it| self.shown.contains(&it.1))
@@ -341,10 +503,20 @@ impl AgentTree {
     fn states(&self, cx: &App) -> Vec<(State, usize)> {
         // It can be taken away also when there is none any more.
         let its = self.filter.as_ref().map(|it| it.state);
-        let rows = self.chat.read(cx).chat().map_or(&[][..], Chat::subagents);
-        let mut states = in_states(rows, its);
+        let mut states = self.all_states(its, cx);
         states.retain(|it| it.0.0 != NEEDS_YOU);
         states
+    }
+
+    /// How many cards there are of each state. One chat alone is always there, and counts only if
+    /// the user has something to do about it.
+    fn all_states(&self, also: Option<State>, cx: &App) -> Vec<(State, usize)> {
+        let chats = self.chats(cx);
+        let is_counted = |(card, state): &(Card, State)| {
+            chats.len() > 1 || card.key.is_some() || [NEEDS_YOU, FAILED].contains(&state.0)
+        };
+        let all = chats.iter().flat_map(One::cards).filter(is_counted);
+        in_states(all.map(|it| it.1), also)
     }
 
     /// To the next state, and after the last to all.
@@ -358,17 +530,16 @@ impl AgentTree {
 
     /// Why a card is drawn that is not of the state that is filtered by. One that needs the user is
     /// as always, and so is one that such are folded in.
-    fn why_there(&self, chat: &Chat, cell: &Cell<Card>) -> Option<String> {
+    fn why_there(&self, chats: &[One], cell: &Cell<Card>) -> Option<String> {
         let filter = self.filter.as_ref()?;
-        let its = chat.subagents().get(cell.at..=cell.at + cell.under)?;
-        let is_of_it = |it: &Subagent| it.state.0 == filter.state.0;
+        let (one, it, under) = its(chats, cell)?;
+        let state = it.map_or(one.state, |it| it.state).0;
+        let is_over = under.iter().any(|it| it.state.0 == filter.state.0);
         let is_folded = self.folded.contains(&cell.key);
-        if its[0].state.0 == NEEDS_YOU || is_of_it(&its[0]) || is_folded && its.iter().any(is_of_it)
-        {
+        if state == NEEDS_YOU || state == filter.state.0 || is_folded && is_over {
             return None;
         }
         // Of one that is there for itself what is under it can be the reason too.
-        let is_over = its[1..].iter().any(is_of_it);
         Some(match filter.kept.contains(&cell.key) && !is_over {
             true => format!(
                 "It is not \u{201c}{}\u{201d}, and is there until all are placed anew (F).",
@@ -419,7 +590,7 @@ impl AgentTree {
             true => self.placement.rows(),
             false => self.place(columns, &HashMap::new()).rows(),
         };
-        px(size.row() * (rows + 1) as f32) <= self.area.size.height
+        px(size.row() * (rows + self.top()) as f32) <= self.area.size.height
     }
 
     /// Draws all in another size. The card at `place` stays there or, without one, the chosen card
@@ -468,7 +639,7 @@ impl AgentTree {
             true => at.min(height - new / 2.0).max(new / 2.0),
             false => at,
         };
-        let least = height - new * (self.placement.rows() + 1) as f32;
+        let least = height - new * self.row_count() as f32;
         let to = at - new * (row_of(self, card) + part);
         let mut scroll = self.scroll.0.borrow_mut();
         // That one was to be brought in view, wherever.
@@ -483,8 +654,9 @@ impl AgentTree {
         let used = self.placement.used();
         let column = ((x - self.area.left() - MARGIN) / self.width()).max(0.0) as usize;
         let cells = &self.placement.columns[column.clamp(used.start, used.end - 1)];
-        match row.min(cells.len()).checked_sub(1) {
-            Some(row) => Some(cells[row].key),
+        let row = row.min((cells.len() + self.top()).saturating_sub(1));
+        match row.checked_sub(self.top()) {
+            Some(row) => cells.get(row).map(|it| it.key),
             None => self.root,
         }
     }
@@ -563,35 +735,39 @@ impl AgentTree {
         pairs.filter_map(|it| (it[0].1 == 0 && it[1].1 > 0).then_some(it[0].0))
     }
 
-    /// Whether what is under a card is folded. Of the chat, whether all branches are.
-    fn is_folded(&self, card: Card) -> bool {
-        match card.key {
-            Some(_) => self.folded.contains(&card),
+    /// Whether what is under a card is folded. Without one, and of the only chat, whether all
+    /// branches are.
+    fn is_folded(&self, card: Option<Card>) -> bool {
+        match card.filter(|_| card != self.root) {
+            Some(card) => self.folded.contains(&card),
             None => self.branches().all(|it| self.folded.contains(&it)),
         }
     }
 
-    /// Folds what is under a card, or unfolds it. Of the chat, all branches: they are placed anew.
-    fn fold(&mut self, card: Card, cx: &mut Context<Self>) {
-        match (card.key, self.is_folded(card)) {
-            (Some(_), true) => {
+    /// Folds what is under a card, or unfolds it. Without one, and of the only chat, all branches:
+    /// they are placed anew.
+    fn fold(&mut self, card: Option<Card>, cx: &mut Context<Self>) {
+        match (card.filter(|_| card != self.root), self.is_folded(card)) {
+            (Some(card), true) => {
                 self.folded.remove(&card);
             }
-            (Some(_), false) if self.cell(card).is_some_and(|it| it.under > 0) => {
+            (Some(card), false) if self.cell(card).is_some_and(|it| it.under > 0) => {
                 self.folded.insert(card);
             }
             (Some(_), false) => return,
-            (None, true) => self.folded.clear(),
-            (None, false) => {
-                let all: Vec<_> = self.branches().collect();
-                self.folded.extend(all);
+            (None, is_folded) => {
+                match is_folded {
+                    true => self.folded.clear(),
+                    false => {
+                        let all: Vec<_> = self.branches().collect();
+                        self.folded.extend(all);
+                    }
+                }
+                self.placement.branches.clear();
             }
         }
-        if card.key.is_none() {
-            self.placement.branches.clear();
-        }
         // This card stays where it is. What was chosen can be in it now, or go out of view.
-        self.chosen = Some(card);
+        self.chosen = card.or(self.chosen);
         self.is_folded_anew = true;
         self.follow(cx);
         cx.notify();
@@ -617,18 +793,14 @@ impl AgentTree {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let chat = self.chat.read(cx).chat();
-        let is_there = |chat: &Chat| {
-            let mut rows = chat.subagents().iter();
-            let is_its = card.chat == (self.chat.entity_id(), chat.number);
-            is_its && (card.key.is_none() || rows.any(|it| Some(it.key) == card.key))
-        };
-        if chat.is_some_and(is_there) {
+        let chats = self.chats(cx);
+        let its = chats.iter().find(|it| it.id == card.chat);
+        if its.is_some_and(|it| it.cards().any(|it| it.0 == card)) {
             self.chosen = Some(card);
             cx.notify();
-            let _ = self
-                .workspace
-                .update(cx, |it, cx| it.show_session(card.key, by_enter, window, cx));
+            let _ = self.workspace.update(cx, |it, cx| {
+                it.show_session(card.chat.0, card.key, by_enter, window, cx);
+            });
         }
     }
 
@@ -655,23 +827,29 @@ impl AgentTree {
         // As many as have room, less one that stays in view.
         let page = (self.area.size.height / px(self.size().row())) as usize;
         let page = page.saturating_sub(1).max(1);
-        match (key, chosen.key) {
-            ("home", _) => return self.root,
-            ("end", _) => return drawn.next_back().or(self.root),
+        let row = match (key, row.checked_sub(self.top())) {
+            ("home", _) => return self.root.or_else(|| drawn.next()),
+            ("end", _) => return drawn.next_back(),
+            // It is over them.
             ("pagedown", None) => return card(self.placement.used().start, page - 1),
             ("down", None) => return drawn.next(),
-            (_, key) => key?,
+            (_, row) => row?,
         };
         match key {
-            "up" if row == 1 => self.root,
-            "up" => card(column, row - 2),
-            "down" => card(column, row),
-            "pageup" if row <= page => self.root,
-            "pageup" => card(column, row - page - 1),
-            "pagedown" => card(column, row + page - 1),
-            "right" => (column + 1..self.placement.columns.len()).find_map(|it| card(it, row - 1)),
-            "left" => over(&self.rows, chosen)
-                .or_else(|| (0..column).rev().find_map(|it| card(it, row - 1))),
+            "up" => match row.checked_sub(1) {
+                Some(row) => card(column, row),
+                None => self.root,
+            },
+            "down" => card(column, row + 1),
+            "pageup" => match row.checked_sub(page) {
+                Some(row) => card(column, row),
+                None => self.root.or_else(|| card(column, 0)),
+            },
+            "pagedown" => card(column, row + page),
+            "right" => (column + 1..self.placement.columns.len()).find_map(|it| card(it, row)),
+            "left" => {
+                over(&self.rows, chosen).or_else(|| (0..column).rev().find_map(|it| card(it, row)))
+            }
             _ => None,
         }
     }
@@ -696,14 +874,15 @@ impl AgentTree {
                     self.open(card, true, window, cx);
                 }
             }
+            "a" if !event.is_held => self.fold(None, cx),
+            "a" => {}
             "n" => self.go_to_asking(cx),
-            "space" => {
-                if let Some(card) = self.chosen.filter(|_| !event.is_held) {
-                    self.fold(card, cx);
-                    // Also with nothing to fold: it is drawn now, not when something else changes.
-                    self.choose(Some(card), cx);
-                }
+            "space" if !event.is_held && self.chosen.is_some() => {
+                self.fold(self.chosen, cx);
+                // Also with nothing to fold: it is drawn now, not when something else changes.
+                self.choose(self.chosen, cx);
             }
+            "space" => {}
             "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" => {
                 if let Some(card) = self.next(key) {
                     self.choose(Some(card), cx);
@@ -714,21 +893,16 @@ impl AgentTree {
         cx.stop_propagation();
     }
 
-    /// Chooses the next subagent that needs the user, and brings it in view: what it is in is
-    /// unfolded, and it is drawn though it is not of the state that is filtered by.
+    /// Chooses the next one that needs the user, and brings it in view: what it is in is unfolded, and
+    /// it is drawn though it is not of the state that is filtered by.
     fn go_to_asking(&mut self, cx: &mut Context<Self>) {
         self.follow(cx);
-        let rows = self.chat.read(cx).chat().map_or(&[][..], Chat::subagents);
-        let chosen = self.chosen.and_then(|it| it.key);
-        let at = rows.iter().position(|it| Some(it.key) == chosen);
-        let (before, after) = rows.split_at(at.map_or(0, |it| it + 1));
+        let chats = self.chats(cx);
+        let all: Vec<_> = chats.iter().flat_map(One::cards).collect();
+        let at = all.iter().position(|it| Some(it.0) == self.chosen);
+        let (before, after) = all.split_at(at.map_or(0, |it| it + 1));
         let mut all = after.iter().chain(before);
-        let asking = all.find(|it| it.kind == ActivityKind::Waiting);
-        if let Some((it, root)) = asking.zip(self.root) {
-            let card = Card {
-                key: Some(it.key),
-                ..root
-            };
+        if let Some(&(card, _)) = all.find(|it| it.1.0 == NEEDS_YOU) {
             if let Some(filter) = &mut self.filter {
                 self.is_folded_anew = filter.kept.insert(card);
                 self.follow(cx);
@@ -746,28 +920,38 @@ impl AgentTree {
 
     /// All of what a card says, beside the pointer.
     pub(crate) fn whole(&self, card: Card, cx: &App) -> Option<Whole> {
-        let chat = self.chat.read(cx).chat()?;
-        let its = |key| chat.subagents().iter().find(|it| it.key == key);
-        let is_whose_seen = self.size().says == Says::Given;
-        let (name, said, state) = match card.key {
-            Some(key) => {
-                let it = its(key)?;
-                let mut state = format!("{}. {}", it.state.0, it.why);
-                if let Some(cell) = self.cell(card) {
-                    let folded = self.folded_in(chat, cell).into_iter().flatten();
-                    let folded: Vec<_> = folded.collect();
-                    if !folded.is_empty() {
-                        state += &format!(" Folded under it: {}.", folded.join(", "));
-                    }
-                    if let Some(why) = self.why_there(chat, cell) {
-                        state += &format!(" {why}");
-                    }
-                }
+        let chats = self.chats(cx);
+        let one = chats.iter().find(|it| it.id == card.chat)?;
+        let (chat, is_whose_seen) = (one.chat, self.size().says == Says::Given);
+        let it = |key| chat.subagents().iter().find(|it| it.key == key);
+        let it = match card.key {
+            Some(key) => Some(it(key)?),
+            None => None,
+        };
+        let (name, said, mut state) = match it {
+            Some(it) => {
+                let state = format!("{}. {}", it.state.0, it.why);
                 (chat.longer_name(it), chat.given(it, WHOLE_LENGTH), state)
             }
-            None => (name_of(chat), [None, None], chat.own_state().0.into()),
+            None if self.root.is_some() => {
+                (Name::ours(&chat.name), [None, None], one.state.0.into())
+            }
+            None => {
+                let state = format!("{}. Chat with {}.", one.state.0, chat.name);
+                (chat.own_name(WHOLE_LENGTH), [None, None], state)
+            }
         };
-        let over = card.key.and_then(its).filter(|_| !is_whose_seen);
+        if let Some(cell) = self.cell(card) {
+            let folded = self.folded_in(&chats, cell).into_iter().flatten();
+            let folded: Vec<_> = folded.collect();
+            if !folded.is_empty() {
+                state += &format!(" Folded under it: {}.", folded.join(", "));
+            }
+            if let Some(why) = self.why_there(&chats, cell) {
+                state += &format!(" {why}");
+            }
+        }
+        let over = it.filter(|_| !is_whose_seen);
         Some(Whole {
             name,
             over: over.map(|it| chat.name_of(it.parent)),
@@ -777,9 +961,23 @@ impl AgentTree {
         })
     }
 
+    /// How many chats there are, from two on, and how many subagents.
+    pub(crate) fn how_many(&self, cx: &App) -> String {
+        let chats = self.chats(cx);
+        let its: Vec<_> = chats.iter().map(|it| it.chat).collect();
+        let [all, ..] = in_words(&its);
+        match (chats.len(), all) {
+            (1, all) => all.unwrap_or_else(|| "The chat has no subagents".into()),
+            (count, Some(all)) => format!("{count} chats, {all}"),
+            (count, None) => format!("{count} chats"),
+        }
+    }
+
     /// How many there are and how they go, always in view.
-    fn render_header(&self, chat: &Chat, colors: &ThemeColors, cx: &Context<Self>) -> Div {
-        let [all, asking, _] = in_words(chat);
+    fn render_header(&self, chats: &[One], colors: &ThemeColors, cx: &Context<Self>) -> Div {
+        let its: Vec<_> = chats.iter().map(|it| it.chat).collect();
+        let [asking, _] = asking_and_others(self.all_states(None, cx));
+        let not_there = not_there(&its);
         let asking = asking.map(|text| {
             let color = colors.notification_warning;
             div()
@@ -835,20 +1033,32 @@ impl AgentTree {
         let larger = "Larger (Command +), normal (Command 0)";
         let last = SIZES.len() - 1;
         let larger = button("agent-tree-larger", larger, Icon::Plus, true, last);
+        let fold = self.branches().next().map(|_| {
+            let title = match self.is_folded(None) {
+                true => "Unfold all (A)",
+                false => "Fold all (A)",
+            };
+            let id = "agent-tree-fold-all";
+            row_button(id.into(), title.into(), Icon::ChevronsDownUp, cx)
+                .when(self.is_folded(None), |it| {
+                    it.bg(colors.list_selection_background)
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.fold(None, cx)))
+        });
         let is_too_long = self.is_all_asked && self.size == 0 && !self.has_room(self.size());
         let line = div().flex_1().min_w_0().flex().flex_wrap().gap_x_3();
         let line = line
-            .child(all.unwrap_or_else(|| "The chat has no subagents".into()))
+            .child(self.how_many(cx))
             .children(asking)
             .children(states)
             .children(left_out)
-            .children(not_there(chat).into_iter().flatten().map(|it| {
+            .children(not_there.into_iter().flatten().map(|it| {
                 let note = div().debug_selector(|| "agent-tree-not-there".into());
                 note.child(it)
             }))
             .children(is_too_long.then(|| {
                 let note = div().debug_selector(|| "agent-tree-too-long".into());
-                note.child("Not all of it has room, however small. Folded it needs less (Space)")
+                note.child("Not all of it has room, however small. Folded it needs less (A)")
             }));
         div()
             .flex_none()
@@ -860,17 +1070,15 @@ impl AgentTree {
             .border_color(colors.border)
             .text_color(colors.text_muted)
             .child(line)
+            .children(fold)
             .child(smaller)
             .child(larger)
     }
 
     /// The cards of these rows, and the lines that come to them or go past.
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Div> {
-        let chat = self.chat.clone();
-        let chat = chat.read(cx);
-        let Some(chat) = chat.chat() else {
-            return Vec::new();
-        };
+        let app: &App = cx;
+        let chats = self.chats(app);
         // It asks for the first one alone too, before those in view.
         self.shown = range.clone();
         let colors = xm_theme::colors(cx);
@@ -883,9 +1091,9 @@ impl AgentTree {
         let rows: Vec<_> = range
             .map(|row| {
                 let root = div().relative().w_full().h(px(size.row()));
-                let Some(row) = row.checked_sub(1) else {
+                let Some(row) = row.checked_sub(self.top()) else {
                     let width = width - step;
-                    let card = self.render_card(chat, None, width, &colors, cx);
+                    let card = self.render_card(&chats, None, width, &colors, cx);
                     return root.children(card.map(|it| it.left(middle - width / 2.0)));
                 };
                 let cells = self.placement.columns.iter().enumerate();
@@ -894,7 +1102,7 @@ impl AgentTree {
                     Some((left, cells.get(row)?))
                 });
                 // From the chat to the columns.
-                let over = (row == 0).then(|| {
+                let over = (row == 0 && self.root.is_some()).then(|| {
                     let at = |column: usize| MARGIN + step / 2.0 + width * column as f32;
                     let (first, last) = (at(used.start), at(used.end - 1));
                     let end = last.max(middle);
@@ -906,9 +1114,11 @@ impl AgentTree {
                 root.children(over.into_iter().flatten())
                     .children(cells.flat_map(|(left, cell)| {
                         let in_by = step * (cell.level + 1) as f32;
-                        let card = self.render_card(chat, Some(cell), width - in_by, &colors, cx);
+                        let card = self.render_card(&chats, Some(cell), width - in_by, &colors, cx);
                         let card = card.map(|it| div().child(it.left(left + in_by)));
-                        let mut all = lines(cell, size, left, row == 0, color);
+                        // None come to a chat, nor go from one to the next.
+                        let first = usize::from(self.root.is_none());
+                        let mut all = lines(cell, size, left, (first, row == 0), color);
                         all.extend(card);
                         all
                     }))
@@ -921,44 +1131,51 @@ impl AgentTree {
         rows
     }
 
-    /// The card of a subagent, or that of the chat.
+    /// The card of a subagent or a chat. Without a cell it is that of the only chat.
     fn render_card(
         &self,
-        chat: &Chat,
+        chats: &[One],
         cell: Option<&Cell<Card>>,
         width: Pixels,
         colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let its = cell.and_then(|cell| Some((cell, chat.subagents().get(cell.at)?)));
-        let card = cell.map(|it| it.key).or(self.root)?;
+        let (one, it, under) = match cell {
+            Some(cell) => its(chats, cell)?,
+            None => (chats.first()?, None, &[][..]),
+        };
+        let chat = one.chat;
+        let card = one.of(it.map(|it| it.key));
         let (font, size) = (&self.code_font, self.size());
-        let (id, name, state, said, under) = match its {
-            Some((cell, it)) => (
-                cell.at.to_string(),
+        let id = cell.map_or("chat".into(), |it| it.at.to_string());
+        let (name, state, said) = match it {
+            Some(it) => (
                 it.name(),
                 it.state,
                 match size.says {
                     Says::Given => chat.given(it, DESCRIPTION_LENGTH),
                     _ => [None, None],
                 },
-                cell.under,
             ),
-            None => {
-                let (name, all) = (name_of(chat), self.rows.len());
-                ("chat".into(), name, chat.own_state(), [None, None], all)
-            }
+            None if cell.is_none() => (Name::ours(&chat.name), one.state, [None, None]),
+            None => (chat.own_name(NAME_LENGTH), one.state, [None, None]),
         };
-        let whose = match its {
-            Some((_, it)) => div()
+        let whose = match it {
+            Some(it) => div()
                 .debug_selector(|| format!("agent-card-whose-{id}"))
                 .flex()
                 .gap_1()
                 .child(div().flex_none().child("Subagent of"))
                 .child(name_in_line(chat.name_of(it.parent), font, colors)),
-            None => div().child("The chat"),
+            None if cell.is_none() => div().child("The chat"),
+            None => div().one_line(format!("Chat with {}", chat.name)),
         };
-        let [asking, others] = its.map_or([None, None], |(cell, _)| self.folded_in(chat, cell));
+        let folded = cell.map(|it| self.folded_in(chats, it));
+        let [asking, others] = folded.unwrap_or_default();
+        let under = match cell {
+            Some(_) => under.len(),
+            None => self.rows.len(),
+        };
         let is_asked = asking.is_some();
         let folded = (is_asked || others.is_some()).then(|| {
             let color = colors.notification_warning;
@@ -978,7 +1195,10 @@ impl AgentTree {
         let word = state.0;
         let state = state_in_word(format!("agent-card-state-{id}"), state, colors);
         let first = div().flex().items_center().gap_2();
-        let first = first.child(name_in_line(name, font, colors).flex_1());
+        let name = name_in_line(name, font, colors).flex_1();
+        // Under each other in a column, chats are told from subagents.
+        let is_chat = it.is_none() && cell.is_some();
+        let first = first.child(name.when(is_chat, |it| it.font_weight(FontWeight::SEMIBOLD)));
         // The smaller it is, the more is in the place of what is less.
         let (first, second, folded) = match (size.says, folded) {
             (Says::Nothing, _) => (first, state, None),
@@ -1019,7 +1239,7 @@ impl AgentTree {
             .children(said)
             .children(folded);
         let is_chosen = self.chosen == Some(card);
-        let is_pale = cell.is_some_and(|it| self.why_there(chat, it).is_some());
+        let is_pale = cell.is_some_and(|it| self.why_there(chats, it).is_some());
         let hovered = colors.list_selection_background;
         let this = cx.weak_entity();
         let root = div()
@@ -1069,10 +1289,9 @@ impl AgentTree {
     }
 
     /// How those go that are folded under a card, if they are.
-    fn folded_in(&self, chat: &Chat, cell: &Cell<Card>) -> [Option<String>; 2] {
-        let its = chat.subagents().get(cell.at + 1..=cell.at + cell.under);
-        let its = its.filter(|_| self.folded.contains(&cell.key));
-        its.map_or([None, None], how_they_go)
+    fn folded_in(&self, chats: &[One], cell: &Cell<Card>) -> [Option<String>; 2] {
+        let under = its(chats, cell).filter(|_| self.folded.contains(&cell.key));
+        under.map_or([None, None], |it| how_they_go(it.2))
     }
 
     /// How many are under a card, which folds and unfolds them: of the chat, all branches.
@@ -1101,13 +1320,14 @@ impl AgentTree {
             true => under.to_string(),
             false => format!("{under} under it"),
         };
-        if card.key.is_none() && self.branches().next().is_none() {
+        let is_root = Some(card) == self.root;
+        if is_root && self.branches().next().is_none() {
             return count.child(text);
         }
-        let (sign, title) = match (self.is_folded(card), card.key) {
-            (true, None) => (Icon::ChevronRight, "Unfold all (Space)"),
+        let (sign, title) = match (self.is_folded(Some(card)), is_root) {
+            (true, true) => (Icon::ChevronRight, "Unfold all (Space)"),
             (true, _) => (Icon::ChevronRight, "Unfold what is under it (Space)"),
-            (false, None) => (Icon::ChevronDown, "Fold all branches (Space)"),
+            (false, true) => (Icon::ChevronDown, "Fold all branches (Space)"),
             (false, _) => (Icon::ChevronDown, "Fold what is under it (Space)"),
         };
         let hovered = colors.border;
@@ -1122,7 +1342,7 @@ impl AgentTree {
             // The button went down on the card too. The click is for one of the two.
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.pressed.take() == Some(card) {
-                    this.fold(card, cx);
+                    this.fold(Some(card), cx);
                 }
             }))
             .child(icon(sign, px(11.0), colors.text_muted))
@@ -1136,15 +1356,6 @@ fn over(rows: &[(Card, usize)], card: Card) -> Option<Card> {
     let at = rows.iter().position(|it| it.0 == card)?;
     let its = rows[..at].iter().rfind(|it| it.1 < rows[at].1);
     its.map(|it| it.0)
-}
-
-/// What the chat is called: the agent, which has its name from its plugin or the user.
-fn name_of(chat: &Chat) -> Name {
-    Name {
-        text: chat.name.clone(),
-        is_its: false,
-        nth: None,
-    }
 }
 
 /// The first line of `text` where there is room for `width`, and all the rest for a second, which is
@@ -1169,8 +1380,15 @@ fn line(color: Hsla, (left, top): (Pixels, Pixels), (width, height): (Pixels, Pi
     line.w(width).h(height).bg(color)
 }
 
-/// The lines beside a card in a column that starts at `left`: to it, and past it to others.
-fn lines(cell: &Cell<Card>, size: &Size, left: Pixels, is_first: bool, color: Hsla) -> Vec<Div> {
+/// The lines beside a card in a column that starts at `left`: to it, and past it to others. There are
+/// none for the levels before `first`.
+fn lines(
+    cell: &Cell<Card>,
+    size: &Size,
+    left: Pixels,
+    (first, is_first): (usize, bool),
+    color: Hsla,
+) -> Vec<Div> {
     let at = |level: usize| left + px(size.step * (level as f32 + 0.5));
     // The first of a column hangs from the line under the chat.
     let top = if is_first {
@@ -1179,14 +1397,16 @@ fn lines(cell: &Cell<Card>, size: &Size, left: Pixels, is_first: bool, color: Hs
         px(0.0)
     };
     let (elbow, end) = (px(size.gap + size.name_at()), px(size.row()));
-    let past = (0..=cell.level).filter(|it| cell.goes_on & (1 << it) != 0);
+    let past = (first..=cell.level).filter(|it| cell.goes_on & (1 << it) != 0);
     let past = past.map(|it| line(color, (at(it), top), (px(1.0), end - top)));
     let its = at(cell.level);
-    past.chain([
-        line(color, (its, top), (px(1.0), elbow - top)),
-        line(color, (its, elbow), (px(size.step / 2.0), px(1.0))),
-    ])
-    .collect()
+    let own = (cell.level >= first).then(|| {
+        [
+            line(color, (its, top), (px(1.0), elbow - top)),
+            line(color, (its, elbow), (px(size.step / 2.0), px(1.0))),
+        ]
+    });
+    past.chain(own.into_iter().flatten()).collect()
 }
 
 impl Render for AgentTree {
@@ -1221,17 +1441,19 @@ impl Render for AgentTree {
             .flex()
             .flex_col()
             .text_size(px(12.0));
-        let Some(chat) = self.chat.read(cx).chat() else {
+        let app: &App = cx;
+        let chats = self.chats(app);
+        if chats.is_empty() {
             let none = "There is no chat with an agent. One that is started in the Agents panel is \
                         drawn here, with its subagents.";
             let none = div()
                 .debug_selector(|| "agent-tree-none".into())
                 .child(none);
             return root.child(none.p(MARGIN).text_color(colors.text_muted));
-        };
+        }
         let cards = is_known.then(|| {
             let rows = cx.processor(|this, range, _, cx| this.render_rows(range, cx));
-            let rows = uniform_list("agent-tree-rows", self.placement.rows() + 1, rows);
+            let rows = uniform_list("agent-tree-rows", self.row_count(), rows);
             rows.track_scroll(self.scroll.clone()).size_full()
         });
         // Over the cards, which would be scrolled first.
@@ -1239,7 +1461,7 @@ impl Render for AgentTree {
         let wheel = wheel.on_scroll_wheel(cx.listener(Self::scroll_wheel));
         let area = div().relative().flex_1().min_h_0();
         let area = area.child(measure.absolute().size_full());
-        root.child(self.render_header(chat, &colors, cx))
+        root.child(self.render_header(&chats, &colors, cx))
             .child(area.children(cards).child(wheel))
     }
 }
@@ -1247,22 +1469,22 @@ impl Render for AgentTree {
 impl Workspace {
     /// Whether there is a chat with an agent in this window.
     pub(crate) fn has_agent_chat(&self, cx: &App) -> bool {
-        let chat = self.agent_chat(cx);
-        chat.is_some_and(|it| it.read(cx).chat().is_some())
+        let mut chats = self.all_agent_chats(cx);
+        chats.any(|it| it.read(cx).chat().is_some())
     }
 
-    /// Goes to the tab with the tree of the chat, opened first if there is none.
+    /// Goes to the tab with the tree of the chats, opened first if there is none.
     pub fn show_agent_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.agent_tree.as_ref().and_then(WeakEntity::upgrade);
         let open = open.map(|tab| tab.entity_id());
         if let Some(view) = open.filter(|view| self.pane_of(*view, cx).is_some()) {
             return self.show_tab(view, window, cx);
         }
-        let Some(chat) = self.agent_chat(cx).cloned() else {
+        let Some(chats) = self.agent_chats.clone() else {
             return;
         };
         let workspace = cx.weak_entity();
-        let tab = cx.new(|cx| AgentTree::new(workspace, chat, cx));
+        let tab = cx.new(|cx| AgentTree::new(workspace, chats, cx));
         self.agent_tree = Some(tab.downgrade());
         let built = CustomEditorView::new(tab, cx);
         self.open_view_tab("Agent Tree", built, window, cx);

@@ -13,9 +13,9 @@
 use std::fmt::Display;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Corner, Div, FocusHandle, Focusable, KeyDownEvent,
-    Pixels, Render, ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle,
-    Window, anchored, deferred, div, point, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Corner, Div, EntityId, FocusHandle, Focusable,
+    KeyDownEvent, Pixels, Render, ScrollStrategy, SharedString, Stateful, Subscription,
+    UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::*, px, uniform_list,
 };
 use xm_agents::{ActivityKind, SessionKey};
 use xm_icons::{Icon, icon};
@@ -24,7 +24,7 @@ use xm_theme::{OneLine, ThemeColors};
 use super::AgentsPanel;
 use crate::Workspace;
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{AgentChat, Chat, ChatState, Heading, Name, Subagent};
+use crate::agent_chat::{AgentChat, Chat, ChatState, FAILED, Heading, Name, Subagent};
 use crate::agent_messages::{Messages, Of, SMALL_SIZE};
 use crate::agents::shown_name;
 use crate::icon_button::{Tooltip, row_button};
@@ -106,7 +106,7 @@ impl Render for Whole {
 fn color_of(state: &str, colors: &ThemeColors) -> gpui::Hsla {
     match state {
         "Needs you" => colors.notification_warning,
-        "Failed" => colors.notification_error,
+        FAILED => colors.notification_error,
         "Done" => colors.test_passed,
         _ => colors.text_muted,
     }
@@ -143,8 +143,8 @@ pub(crate) fn state_in_word(
 
 /// What there is to know of those that are not there: that some were let go, and that there are
 /// more.
-pub(crate) fn not_there(chat: &Chat) -> [Option<String>; 2] {
-    let let_go = match chat.subagents_let_go() {
+pub(crate) fn not_there(chats: &[&Chat]) -> [Option<String>; 2] {
+    let let_go = match chats.iter().map(|it| it.subagents_let_go()).sum() {
         0 => None,
         1 => Some("1 older one, with nothing left to do, is not kept".to_owned()),
         many => Some(format!(
@@ -152,7 +152,8 @@ pub(crate) fn not_there(chat: &Chat) -> [Option<String>; 2] {
         )),
     };
     let more = "There are more, which are not followed".to_owned();
-    [let_go, chat.leaves_out_subagents().then_some(more)]
+    let is_more = chats.iter().any(|it| it.leaves_out_subagents());
+    [let_go, is_more.then_some(more)]
 }
 
 /// How one goes, in the word that its card and its row say, and the sign of that.
@@ -163,16 +164,19 @@ const AT_WORK: [&str; 3] = ["Running", "Refused", "Stopping"];
 
 /// How many there are of each state that there is: first those that need the user, then those that
 /// are at work or failed. `also` is among them if there is none.
-pub(crate) fn in_states(rows: &[Subagent], also: Option<State>) -> Vec<(State, usize)> {
+pub(crate) fn in_states(
+    all: impl Iterator<Item = State>,
+    also: Option<State>,
+) -> Vec<(State, usize)> {
     let mut counts: Vec<_> = also.into_iter().map(|it| (it, 0)).collect();
-    for it in rows {
-        match counts.iter_mut().find(|(state, _)| state.0 == it.state.0) {
+    for it in all {
+        match counts.iter_mut().find(|(state, _)| state.0 == it.0) {
             Some((_, count)) => *count += 1,
-            None => counts.push((it.state, 1)),
+            None => counts.push((it, 1)),
         }
     }
     let place = |word: &str| {
-        let mut first = [NEEDS_YOU].into_iter().chain(AT_WORK).chain(["Failed"]);
+        let mut first = [NEEDS_YOU].into_iter().chain(AT_WORK).chain([FAILED]);
         first.position(|it| it == word).unwrap_or(usize::MAX)
     };
     counts.sort_by_key(|((word, _), _)| (place(word), *word));
@@ -195,7 +199,7 @@ pub(crate) fn state_in_count(state: State, count: usize, colors: &ThemeColors) -
 }
 
 /// Of these how many need the user, and of the others how many there are of each state.
-fn asking_and_others(states: Vec<(State, usize)>) -> [Option<String>; 2] {
+pub(crate) fn asking_and_others(states: Vec<(State, usize)>) -> [Option<String>; 2] {
     let words = |it: &[(State, usize)]| {
         let words: Vec<_> = it.iter().map(|it| count_in_words(it.0, it.1)).collect();
         (!words.is_empty()).then(|| words.join(", "))
@@ -208,22 +212,25 @@ fn asking_and_others(states: Vec<(State, usize)>) -> [Option<String>; 2] {
 
 /// How these go: how many need the user, and how many there are of each other state.
 pub(crate) fn how_they_go(rows: &[Subagent]) -> [Option<String>; 2] {
-    asking_and_others(in_states(rows, None))
+    asking_and_others(in_states(rows.iter().map(|it| it.state), None))
 }
 
 /// How many there are, how many need the user and how many are at work: nothing of what there is
 /// none of.
-pub(crate) fn in_words(chat: &Chat) -> [Option<String>; 3] {
-    let rows = chat.subagents();
-    let all = match rows.len() + chat.subagents_let_go() {
-        count if chat.leaves_out_subagents() => format!("More than {count} subagents"),
+pub(crate) fn in_words(chats: &[&Chat]) -> [Option<String>; 3] {
+    let rows = || chats.iter().flat_map(|it| it.subagents());
+    let let_go: usize = chats.iter().map(|it| it.subagents_let_go()).sum();
+    let all = match rows().count() + let_go {
+        count if chats.iter().any(|it| it.leaves_out_subagents()) => {
+            format!("More than {count} subagents")
+        }
         1 => "1 subagent".into(),
         count => format!("{count} subagents"),
     };
-    let mut states = in_states(rows, None);
+    let mut states = in_states(rows().map(|it| it.state), None);
     states.retain(|((word, _), _)| *word == NEEDS_YOU || AT_WORK.contains(word));
     let [asking, at_work] = asking_and_others(states);
-    [(!rows.is_empty()).then_some(all), asking, at_work]
+    [rows().next().map(|_| all), asking, at_work]
 }
 
 impl AgentsPanel {
@@ -507,7 +514,7 @@ impl AgentsPanel {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let [all, waiting, running] = in_words(self.chat.read(cx).chat()?);
+        let [all, waiting, running] = in_words(&[self.chat.read(cx).chat()?]);
         let all = all?;
         let waiting = waiting.map(|waiting| {
             let color = colors.notification_warning;
@@ -591,7 +598,7 @@ impl AgentsPanel {
     ) -> Stateful<Div> {
         let count = self.rows(cx).len();
         let chat = self.chat.read(cx).chat();
-        let [let_go, left_out] = chat.map_or([None, None], not_there);
+        let [let_go, left_out] = chat.map_or([None, None], |it| not_there(&[it]));
         let height = (ROW_HEIGHT * count as f32)
             .min(LIST_HEIGHT)
             .min(window.viewport_size().height * 0.5);
@@ -810,10 +817,11 @@ impl Workspace {
         }
     }
 
-    /// Shows the Agents panel, in the window it is in, with the conversation of a subagent of the
+    /// Shows the Agents panel, in the window it is in, with the conversation of a subagent of this
     /// chat or, without one, with that of the chat.
     pub(crate) fn show_session(
         &mut self,
+        chat: EntityId,
         key: Option<SessionKey>,
         by_enter: bool,
         window: &mut Window,
@@ -827,10 +835,15 @@ impl Workspace {
             cx.defer(move |cx| {
                 let _ = its.update(cx, |_, window, cx| {
                     window.activate_window();
-                    this.update(cx, |it, cx| it.show_session(key, by_enter, window, cx));
+                    this.update(cx, |it, cx| {
+                        it.show_session(chat, key, by_enter, window, cx)
+                    });
                 });
             });
             return;
+        }
+        if self.agent_chat(cx).map(|it| it.entity_id()) != Some(chat) {
+            self.go_to_agent_chat(chat, window, cx);
         }
         if let Some(panel) = self.shown_agents_panel(window, cx) {
             panel.update(cx, |it, cx| match key {

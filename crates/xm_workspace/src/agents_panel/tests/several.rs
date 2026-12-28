@@ -3,10 +3,10 @@
 use serde_json::json;
 
 use super::*;
-use crate::ShowAgentTree;
 
 mod account;
 mod line;
+mod tree;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
 const STATUS: &str = "agent-status";
@@ -381,82 +381,4 @@ fn what_waits_in_a_chat_that_is_not_shown_goes_to_its_agent(cx: &mut TestAppCont
         room.chat(|it| it.session().unwrap().conversation().entries().len())
     });
     assert_eq!(entries, Some(0));
-}
-
-#[gpui::test]
-fn the_tree_and_the_commands_are_of_the_chat_that_is_shown(cx: &mut TestAppContext) {
-    let mut room = open_chat("several-tree", &[], cx);
-    let all = room.chats(3);
-    let tell = |room: &mut Room, at: usize, count: usize| {
-        let child = |at| {
-            let said = json!({"sessionUpdate": "subagent_update", "sessionId": format!("c{at}"),
-                "title": format!("c{at}"), "state": {"state": "running"}});
-            format!("update {said}")
-        };
-        let script: Vec<_> = (0..count).map(child).collect();
-        room.of(&all[at], |room| {
-            room.say_and_leave(&script.join("\n"));
-            room.until(ChatState::Ready);
-        });
-    };
-    tell(&mut room, 0, 1);
-    tell(&mut room, 1, 2);
-    room.cx.dispatch_action(ShowAgentTree);
-    let tree = room.workspace.read_with(room.cx, |it, _| {
-        it.agent_tree.as_ref().unwrap().upgrade().unwrap()
-    });
-    let placed = |room: &mut Room| {
-        room.cx.run_until_parked();
-        tree.read_with(room.cx, |it, _| it.placed().len())
-    };
-    assert_eq!(placed(&mut room), 1);
-    room.go_by(HALF_SECOND);
-    room.click("agent-card-0");
-    let of_first = tree.read_with(room.cx, |it, _| it.chosen).unwrap();
-    assert!(of_first.key.is_some());
-    room.workspace
-        .read_with(room.cx, |it, cx| assert!(it.is_subagent_read(cx)));
-
-    // The keys of its cards are the same as those of the first.
-    room.show(1);
-    assert_eq!(placed(&mut room), 2);
-    let chosen = tree.read_with(room.cx, |it, _| it.chosen).unwrap();
-    assert_eq!(chosen.key, None);
-    // They were not there until now.
-    room.click("agent-card-0");
-    let is_read = |room: &mut Room| {
-        let its = |it: &Workspace, cx: &App| [it.has_subagents(cx), it.is_subagent_read(cx)];
-        room.workspace.read_with(room.cx, its)
-    };
-    assert_eq!(is_read(&mut room), [true, false]);
-    // A card of the first opens nothing of the second, though its key is there.
-    tree.update_in(room.cx, |it, window, cx| {
-        assert!(it.card_of(of_first.key) != of_first);
-        it.open(of_first, false, window, cx);
-    });
-    assert_eq!(is_read(&mut room), [true, false]);
-    room.go_by(HALF_SECOND);
-    room.click("agent-card-0");
-    assert_eq!(is_read(&mut room), [true, true]);
-    // What it says after that is drawn, and nothing of the one before.
-    tell(&mut room, 0, 5);
-    tell(&mut room, 1, 3);
-    assert_eq!(placed(&mut room), 3);
-    room.show(2);
-    assert_eq!(is_read(&mut room), [false, false]);
-    room.show(0);
-    assert_eq!((placed(&mut room), is_read(&mut room)), (5, [true, true]));
-
-    // What it asks is not seen while a subagent is read: it comes before that of the others.
-    for panel in &all[..2] {
-        room.asks_in(panel);
-    }
-    // The tab leads to the others though the subagent stays.
-    for shown in [1, 0] {
-        room.click("dock-tab-agents");
-        assert_eq!(room.shown_of(&all), shown);
-    }
-    room.click(STATUS);
-    assert_eq!(room.shown_of(&all), 0);
-    assert_eq!(is_read(&mut room), [true, false]);
 }

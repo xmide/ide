@@ -30,7 +30,7 @@ use xm_icons::Icon;
 use xm_theme::ThemeColors;
 
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{AgentChat, ChatState, Name};
+use crate::agent_chat::{AgentChat, ChatState, FAILED, Name};
 use crate::agent_terminal::tell;
 use crate::agents_panel::{NEEDS_YOU, Whole, name_in_line, state_in_word};
 use crate::icon_button::row_button;
@@ -97,13 +97,14 @@ impl Said {
             };
         };
         let needs = [chat.needs_user(), it.waiting()];
+        let own = it.own_state();
         let is_at_work = it.state() == ChatState::Ready && it.has_subagents_at_work();
         Self {
             agent: Some((it.agent.clone(), it.name.clone())),
             name: it.own_name(NAME_LENGTH),
             state: match needs {
-                [0, _] if is_at_work => ("Running", Icon::Play),
-                [0, _] => it.own_state(),
+                [0, _] if is_at_work && own.0 != FAILED => ("Running", Icon::Play),
+                [0, _] => own,
                 _ => (NEEDS_YOU, Icon::TriangleAlert),
             },
             needs,
@@ -180,6 +181,11 @@ impl AgentChats {
     /// All that may have an agent, also those that were left and have no place any more.
     pub fn chats(&self) -> impl Iterator<Item = &Entity<AgentChat>> {
         self.all.iter().chain(&self.ending).map(|it| &it.chat)
+    }
+
+    /// Those that have a place, as the line has them.
+    pub fn in_order(&self) -> impl Iterator<Item = &Entity<AgentChat>> {
+        self.all.iter().map(|it| &it.chat)
     }
 
     pub fn is_only_one(&self) -> bool {
@@ -449,7 +455,7 @@ impl Workspace {
         }
     }
 
-    /// Has the chat at this place shown wherever one is: in the panel and in the tree.
+    /// Has the chat at this place shown in the panel. The tree hears of it.
     pub(crate) fn show_agent_chat(
         &mut self,
         at: usize,
@@ -460,10 +466,6 @@ impl Workspace {
             return;
         };
         chats.update(cx, |it, cx| it.show(at, window, cx));
-        let chat = chats.read(cx).chat().clone();
-        if let Some(tree) = self.agent_tree.as_ref().and_then(WeakEntity::upgrade) {
-            tree.update(cx, |it, cx| it.turn_to(chat, cx));
-        }
     }
 
     /// The user goes to this chat: it is shown, and has the keyboard.

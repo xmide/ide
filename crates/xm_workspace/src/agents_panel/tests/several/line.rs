@@ -1,6 +1,7 @@
 //! New Chat, the line over the panel and leaving one of several.
 
 use super::*;
+use crate::ShowAgentTree;
 const LINE: &str = "agent-line";
 const NEW: &str = "agent-new-chat";
 const LEAVE: &str = "agent-leave";
@@ -19,25 +20,25 @@ const CHATS: [&str; 10] = [
 ];
 
 impl Room<'_> {
-    fn its_chats(&mut self) -> Entity<AgentChats> {
+    pub(super) fn its_chats(&mut self) -> Entity<AgentChats> {
         self.cx.run_until_parked();
         self.workspace
             .read_with(self.cx, |it, _| it.agent_chats.clone().unwrap())
     }
 
     /// The panel of the chat that is shown.
-    fn shown_panel(&mut self) -> Entity<AgentsPanel> {
+    pub(super) fn shown_panel(&mut self) -> Entity<AgentsPanel> {
         let chats = self.its_chats();
         chats.read_with(self.cx, |it, _| it.panel().clone())
     }
 
-    fn names(&mut self) -> Vec<String> {
+    pub(super) fn names(&mut self) -> Vec<String> {
         let chats = self.its_chats();
         let all = chats.read_with(self.cx, |it, _| it.in_line());
         all.iter().map(|it| it.0.to_string()).collect()
     }
 
-    fn states(&mut self) -> Vec<&'static str> {
+    pub(super) fn states(&mut self) -> Vec<&'static str> {
         let chats = self.its_chats();
         let all = chats.read_with(self.cx, |it, _| it.in_line());
         all.iter().map(|it| it.2).collect()

@@ -92,7 +92,7 @@ impl Room<'_> {
     fn line(&mut self) -> String {
         let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());
         chat.read_with(self.cx, |it, _| {
-            let words = super::super::children::in_words(it.chat().unwrap());
+            let words = super::super::children::in_words(&[it.chat().unwrap()]);
             words.into_iter().flatten().collect::<Vec<_>>().join(", ")
         })
     }

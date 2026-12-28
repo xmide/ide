@@ -17,7 +17,8 @@ use super::{AgentChat, Aim, Chat, ChatState, Content, EntryKind, Problem};
 use crate::agent_messages::words;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
-pub(super) const NAME_LENGTH: usize = 80;
+pub(crate) const NAME_LENGTH: usize = 80;
+pub(crate) const FAILED: &str = "Failed";
 pub(crate) const DESCRIPTION_LENGTH: usize = 300;
 /// And of the name of the one that is read.
 const WHOLE_LENGTH: usize = 200;
@@ -132,7 +133,7 @@ impl Subagent {
             (ActivityKind::Ended, _) => ("Ended", Icon::Square),
             (ActivityKind::Unknown, _) if child.is_history() => ("Earlier", Icon::History),
             (ActivityKind::Unknown, _) => ("Not known", Icon::Ellipsis),
-            (ActivityKind::Idle, Some(Err(_))) => ("Failed", Icon::CircleX),
+            (ActivityKind::Idle, Some(Err(_))) => (FAILED, Icon::CircleX),
             (ActivityKind::Idle, Some(Ok(StopReason::EndTurn))) => ("Done", Icon::Check),
             (ActivityKind::Idle, Some(Ok(_))) => ("Stopped", Icon::Square),
             (ActivityKind::Idle, None) => ("Idle", Icon::Minus),
@@ -244,11 +245,15 @@ impl Chat {
     pub fn own_state(&self) -> (&'static str, Icon) {
         let is_asked = self.asking().is_some_and(|it| it.waiting() > 0);
         let is_asked = is_asked || self.asked_outside().next().is_some();
+        let answer = self.session().and_then(Session::last_answer);
+        let has_failed = answer.is_some_and(Result::is_err);
         match self.state() {
             ChatState::Over => ("Ended", Icon::Square),
             state if is_asked || state == ChatState::Asking => ("Needs you", Icon::TriangleAlert),
             ChatState::Working => ("Running", Icon::Play),
             ChatState::Stopping => ("Stopping", Icon::Square),
+            // Until another prompt is sent.
+            ChatState::Ready if has_failed => (FAILED, Icon::CircleX),
             // It went on after its answer, and does not say when it is done.
             ChatState::Ready if self.may_go_on() => ("Not known", Icon::Ellipsis),
             ChatState::Ready => ("Idle", Icon::Minus),
