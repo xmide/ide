@@ -151,11 +151,12 @@ impl Programs for ContainerPrograms {
                 End::Interrupt => INTERRUPT,
                 End::Kill => STOP,
             };
-            let stopped = docker.exec(&container, script, &[&file], None);
-            match stopped {
+            // Also on the thread of the window: it may not go on for long.
+            let stop = docker.script(&container, script, &[&file], false);
+            match docker.ask(stop, docker.times.answer) {
                 Ok(stopped) if stopped.status.success() => Ok(()),
                 _ => Err(
-                    "It may still be running in the container, which was not there to stop it."
+                    "It may still be running in the container, which could not be asked to stop it."
                         .to_owned(),
                 ),
             }

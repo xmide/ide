@@ -34,9 +34,7 @@ pub(crate) fn container_command(cx: &App) -> Docker {
         let set = settings.read(cx).get::<String>(CONTAINER_COMMAND_KEY, None);
         set.filter(|set| !set.trim().is_empty())
     });
-    set.map_or_else(Docker::default, |program| Docker {
-        program: program.trim().into(),
-    })
+    set.map_or_else(Docker::default, |program| Docker::new(program.trim()))
 }
 
 impl Workspace {
@@ -48,9 +46,14 @@ impl Workspace {
         }
         let docker = container_command(cx);
         let listing = cx.background_spawn(async move { docker.containers() });
+        // Up to a minute, if Docker is just starting or does not answer.
+        let shown = self.wait_remote("Looking for containers", |_| {}, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let listed = listing.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.end_remote_wait(shown, window, cx) {
+                    return;
+                }
                 let containers = match listed {
                     Ok(containers) if !containers.is_empty() => containers,
                     Ok(_) => {

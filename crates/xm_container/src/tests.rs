@@ -38,9 +38,7 @@ fn the_containers_that_run_are_listed_and_asked_what_they_lack_on(image: &str) {
     assert!(docker.files(&running.0).is_ok());
     assert!(docker.missing("xmide-no-such-container", NEEDED).is_err());
 
-    let none = Docker {
-        program: "xmide-no-such-docker".into(),
-    };
+    let none = Docker::new("xmide-no-such-docker");
     let error = none.containers().unwrap_err();
     assert!(error.starts_with("xmide-no-such-docker could not be run"));
 }

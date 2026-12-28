@@ -27430,8 +27430,8 @@ fn containers_are_reached_with_the_command_the_settings_name(cx: &mut TestAppCon
         crate::register_container_settings(&mut registry).unwrap();
         // With no settings yet, it is docker.
         assert_eq!(
-            crate::remote_container::container_command(cx).program,
-            std::path::Path::new("docker")
+            crate::remote_container::container_command(cx),
+            xm_container::Docker::new("docker")
         );
         init_settings(registry, Some(settings.clone()), cx);
     });
@@ -27445,6 +27445,18 @@ fn containers_are_reached_with_the_command_the_settings_name(cx: &mut TestAppCon
     let said = told(cx);
     let why = "The containers were not listed: xmide-no-such-command could not be run: ";
     assert!(said[0].starts_with(why), "{said:?}");
+    let waits = |workspace: &Workspace| workspace.command_palette.is_some();
+    assert!(!workspace.read_with(cx, |it, _| waits(it)));
+
+    // It can take long: that is shown, and who gives up is told nothing more.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.choose_container(window, cx);
+        assert!(waits(workspace));
+        workspace.close_command_palette(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(told(cx), said);
+    assert!(!workspace.read_with(cx, |it, _| waits(it)));
 }
 
 #[gpui::test]

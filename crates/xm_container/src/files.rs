@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, UNIX_EPOCH};
 
+use xm_process::token;
 use xm_project::{Delete, FileStamp, FileTask, Files, Listed, OpenError};
 
 use crate::{Docker, said};
@@ -37,8 +38,15 @@ size=$(wc -c < "$1") || exit 1
 exec cat -- "$1""#;
 
 /// Into the file that is there, which keeps its owner and permissions, and through a
-/// link to what it leads to.
-const WRITE: &str = r#"cat > "$1""#;
+/// link to what it leads to. But first all of the `$3` bytes to one of its own, `$2`: if the
+/// command is ended here, what it read ends there too, and the file is left as it was. Where
+/// none can be made for that, as with a disk that is only read, it is written at once.
+const WRITE: &str = r#"new=${TMPDIR:-/tmp}/$2
+(umask 077; set -C; : > "$new") 2>/dev/null || exec cat > "$1"
+cat > "$new" && [ "$(wc -c < "$new")" -eq "$3" ] && cat < "$new" > "$1"
+code=$?
+rm -f -- "$new"
+exit $code"#;
 
 /// When it was written, in seconds since 1970, and its bytes; of what a link leads to.
 const STAMP: &str = r#"stat -L -c '%Y %s' -- "$1""#;
@@ -151,7 +159,8 @@ impl Files for ContainerFiles {
     }
 
     fn write(&self, path: &Path, bytes: Vec<u8>) -> FileTask<io::Result<()>> {
-        self.ask(WRITE, &[path], &[], Some(bytes), |output| {
+        let (new, size) = (format!("xmide-file-{}", token()), bytes.len().to_string());
+        self.ask(WRITE, &[path], &[&new, &size], Some(bytes), |output| {
             printed(output).map(drop)
         })
     }

@@ -16,9 +16,7 @@ pub fn program() -> String {
 
 /// [`program`], as what the code under test is given.
 pub fn command() -> crate::Docker {
-    crate::Docker {
-        program: program().into(),
-    }
+    crate::Docker::new(program())
 }
 
 /// A container of the tests, removed with them.
