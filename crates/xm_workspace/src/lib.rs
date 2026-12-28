@@ -462,6 +462,11 @@ actions!(
         ShowSubagents,
         /// The chat and its subagents as a tree of cards, in a tab.
         ShowAgentTree,
+        /// To the chat with an agent that is after the one that is shown, or before it.
+        NextAgentChat,
+        PreviousAgentChat,
+        /// The choice of an agent, for a chat beside those there are.
+        NewAgentChat,
         /// How full the context of the chat is, and what it cost.
         ShowAgentUsage,
         ToggleBottomDock,
@@ -645,6 +650,17 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "Agents: Show the Tree of the Chat and Its Subagents",
         ShowAgentTree,
     )?;
+    registry.register(
+        "workspace.next_agent_chat",
+        "Agents: Next Chat",
+        NextAgentChat,
+    )?;
+    registry.register(
+        "workspace.previous_agent_chat",
+        "Agents: Previous Chat",
+        PreviousAgentChat,
+    )?;
+    registry.register("workspace.new_agent_chat", "Agents: New Chat", NewAgentChat)?;
     registry.register(
         "workspace.show_agent_usage",
         "Agents: Show the Context and the Cost of the Chat",

@@ -119,7 +119,10 @@ impl AgentsPanel {
     /// The id the panel is registered under.
     pub const ID: &'static str = "agents";
 
-    /// What the keys that apply only while a prompt is written are bound in.
+    /// What the keys that apply only while the keyboard is in the panel are bound in, also in a box
+    /// of it: with less, the keys that apply everywhere come first there.
+    pub const KEY_CONTEXT: &'static str = "Agents || (Agents > Editor)";
+    /// And those only while a prompt is written.
     pub const PROMPT_KEY_CONTEXT: &'static str = "AgentPrompt > Editor";
 
     /// What to give [`SecondarySidePanelRegistry`](crate::SecondarySidePanelRegistry)'s
@@ -603,6 +606,7 @@ impl AgentsPanel {
             .children(self.render_question(&name, colors, window, cx))
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
+            .children(self.render_beside(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx));
         self.take_files(root, &name, colors, cx)
     }
@@ -651,6 +655,14 @@ impl AgentsPanel {
             .children(problem.said.map(|it| of_agent("agent-said", it)))
             .children(printed.map(|it| of_agent("agent-printed", it)));
         Some(problem)
+    }
+
+    /// That another chat is at work in the folder too. Nothing is asked by it.
+    fn render_beside(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
+        let said = self.chat.read(cx).chat()?.beside()?.to_owned();
+        let note = div().debug_selector(|| "agent-beside".into());
+        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
+        Some(note.child(said))
     }
 
     /// The box the user writes in, with how the chat is going and what can be done with it.

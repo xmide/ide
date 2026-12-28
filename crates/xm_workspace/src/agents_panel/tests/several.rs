@@ -5,6 +5,7 @@ use serde_json::json;
 use super::*;
 
 mod account;
+mod beside;
 mod line;
 mod tree;
 

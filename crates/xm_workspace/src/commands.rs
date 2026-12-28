@@ -226,6 +226,12 @@ impl Workspace {
         let root = on::<ShowSubagents>(root, self.has_subagents(cx), subagents, cx);
         let tree: Act = |it, w, cx| it.show_agent_tree(w, cx);
         let root = on::<ShowAgentTree>(root, self.has_agent_chat(cx), tree, cx);
+        let several = self.has_several_agent_chats(cx);
+        let next: Act = |it, w, cx| it.step_agent_chat(true, w, cx);
+        let previous: Act = |it, w, cx| it.step_agent_chat(false, w, cx);
+        let root = on::<NextAgentChat>(root, several, next, cx);
+        let root = on::<PreviousAgentChat>(root, several, previous, cx);
+        let root = on::<NewAgentChat>(root, true, |it, w, cx| it.start_agent_chat(w, cx), cx);
         let usage: Act = |it, w, cx| it.show_agent_usage(w, cx);
         let root = on::<ShowAgentUsage>(root, self.has_agent_usage(cx), usage, cx);
 

@@ -104,11 +104,16 @@ fn default_keymap() -> Keymap {
         // context of its own, and the workspace takes these for it.
         .bind("cmd-z", "editor.undo")
         .bind("cmd-shift-z", "editor.redo");
-    let prompt = AgentsPanel::PROMPT_KEY_CONTEXT;
+    let (agents, prompt) = (AgentsPanel::KEY_CONTEXT, AgentsPanel::PROMPT_KEY_CONTEXT);
     // After those of the editor, as its box is one: the last on the same keys wins.
     xm_editor::bind_default_keys(keymap)
         .bind("ctrl-cmd-i", "workspace.show_agents")
         .bind("cmd-alt-a", "workspace.answer_question")
+        // While the keyboard is in the panel, whose chats are its tabs. With one chat the last two
+        // are for the tabs of the editor, as elsewhere.
+        .bind_in(agents, "cmd-n", "workspace.new_agent_chat")
+        .bind_in(agents, "ctrl-tab", "workspace.next_agent_chat")
+        .bind_in(agents, "ctrl-shift-tab", "workspace.previous_agent_chat")
         .bind_in(prompt, "enter", "workspace.send_prompt")
         .bind_in(prompt, "shift-enter", "editor.newline")
         .bind_in(prompt, "cmd-.", "workspace.change_agent_options")

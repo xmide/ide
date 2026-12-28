@@ -18,7 +18,7 @@
 //!   application quits, those that are left are ended by force, all at the same time: none outlives
 //!   them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::mem::discriminant;
 use std::path::PathBuf;
@@ -42,6 +42,7 @@ use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, AgentTrust, Agents, Workspace};
 
 mod account;
+mod beside;
 mod children;
 mod past;
 
@@ -158,6 +159,9 @@ pub(crate) struct Chat {
     pub sign_ins: usize,
     subagents: children::Subagents,
     past_rows: Vec<PastRow>,
+    /// What is said of others at work in its folder, and of which it was said (`beside.rs`).
+    beside: Option<String>,
+    said_beside: HashSet<beside::Other>,
     /// As if more had been said in it than is kept.
     #[cfg(test)]
     pub seems_full: bool,
@@ -596,6 +600,8 @@ impl AgentChat {
             sign_ins: 0,
             subagents: children::Subagents::default(),
             past_rows: Vec::new(),
+            beside: None,
+            said_beside: HashSet::new(),
             #[cfg(test)]
             seems_full: false,
         });
@@ -821,6 +827,9 @@ impl AgentChat {
                 };
                 let key = running.key;
                 let sent = key.is_some_and(|key| running.sessions.prompt(key, content));
+                if sent {
+                    this.look_beside(cx);
+                }
                 // What the subagents ask is not refused any more.
                 this.refresh(cx);
                 sent

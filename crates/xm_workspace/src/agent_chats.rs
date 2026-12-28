@@ -47,6 +47,9 @@ const NAME_LENGTH: usize = 120;
 /// How long a chat is shown before it can be left: its cross is where that of another was.
 const NOT_YET: Duration = Duration::from_millis(500);
 
+/// What is done with the chats in the window that the panel is in.
+type InPanel = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+
 struct One {
     chat: Entity<AgentChat>,
     panel: Entity<AgentsPanel>,
@@ -392,7 +395,8 @@ impl Render for AgentChats {
         }
         let line = (!self.is_only_one()).then(|| self.render_line(window, cx));
         let panel = div().flex_1().min_h_0().child(self.panel().clone());
-        let root = div().size_full().flex().flex_col();
+        let root = div().key_context("Agents");
+        let root = root.size_full().flex().flex_col();
         root.children(line).child(panel)
     }
 }
@@ -482,6 +486,55 @@ impl Workspace {
             self.show_agent_chat(at, window, cx);
             window.focus(&chats.focus_handle(cx));
         }
+    }
+
+    /// Whether there is another one to go to.
+    pub(crate) fn has_several_agent_chats(&self, cx: &App) -> bool {
+        let chats = self.agent_chats.as_ref();
+        chats.is_some_and(|it| !it.read(cx).is_only_one())
+    }
+
+    /// Goes to the chat after the one that is shown in the line, or to the one before it, and
+    /// round at the end. With one chat there is nothing to do.
+    pub(crate) fn step_agent_chat(
+        &mut self,
+        is_next: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let step: InPanel = match is_next {
+            true => |it, window, cx| it.show_beside(1, window, cx),
+            false => |it, window, cx| it.show_beside(-1, window, cx),
+        };
+        if self.has_several_agent_chats(cx) {
+            self.with_agents_shown(step, window, cx);
+        }
+    }
+
+    /// The choice of an agent for another chat, in the panel, from wherever the user is.
+    pub(crate) fn start_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_agents_shown(Self::new_agent_chat, window, cx);
+    }
+
+    /// Shows the Agents panel with the keyboard in it, and does `then` in its window.
+    fn with_agents_shown(&mut self, then: InPanel, window: &mut Window, cx: &mut Context<Self>) {
+        let show = move |it: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            it.show_agents(window, cx);
+            then(it, window, cx);
+        };
+        if !self.in_dock_window(PanelDock::Secondary, window, cx, show) {
+            show(self, window, cx);
+        }
+    }
+
+    fn show_beside(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chats) = &self.agent_chats else {
+            return;
+        };
+        let its = chats.read(cx);
+        let at = its.shown as isize + by;
+        let next = &its.all[at.rem_euclid(its.all.len() as isize) as usize];
+        self.go_to_agent_chat(next.chat.entity_id(), window, cx);
     }
 
     /// The choice of an agent, for a chat beside those there are.

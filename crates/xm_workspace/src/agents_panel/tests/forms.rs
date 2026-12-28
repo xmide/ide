@@ -54,7 +54,7 @@ impl Room<'_> {
         self.let_pass(HALF_SECOND);
     }
 
-    fn keys(&mut self, keys: &str) {
+    pub(super) fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
     }
