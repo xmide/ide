@@ -163,10 +163,11 @@ pub(super) fn next_row(
 }
 
 impl AgentsTab {
-    /// What is drawn in a list to bring it to the top of the page, while `frames` has some left: in
-    /// that many of the next frames the page still goes there.
-    pub(super) fn put_at_top(
+    /// What is drawn in a part to bring it to the top of the page, or only in view, while `frames` has
+    /// some left: in that many of the next frames the page still goes there.
+    pub(super) fn put_in_page(
         &mut self,
+        is_to_top: bool,
         frames: fn(&mut Self) -> &mut u8,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
@@ -181,13 +182,19 @@ impl AgentsTab {
                         let page = &this.roles.page;
                         let (offset, most) = (page.offset(), page.max_offset().height);
                         let up = bounds.top() - page.bounds().top() - px(6.0);
+                        let down = bounds.bottom() - page.bounds().bottom() + px(6.0);
+                        let up = match is_to_top || up < px(0.0) {
+                            true => up,
+                            false => down.min(up).max(px(0.0)),
+                        };
                         let to = (offset.y - up).clamp(-most, px(0.0));
                         if (to - offset.y).abs() < px(1.0) {
                             *frames(this) = 0;
                         } else {
                             page.set_offset(point(offset.x, to));
-                            cx.notify();
                         }
+                        // Also when it is there: another part can be next.
+                        cx.notify();
                     });
                 });
             };
@@ -326,10 +333,20 @@ impl AgentsTab {
         let _ = self.workspace.update(cx, open);
     }
 
-    fn render_role_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    /// The row that is shown as the one Enter opens: none while the keys go to the instructions.
+    pub(super) fn lit_role(&self, window: &Window) -> Option<usize> {
+        (!self.instructions.focus.is_focused(window)).then_some(self.roles.chosen)
+    }
+
+    fn render_role_row(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let colors = xm_theme::colors(cx);
         let row = self.roles.rows.get(index)?;
-        let is_chosen = index == self.roles.chosen;
+        let is_chosen = self.lit_role(window) == Some(index);
         let line = |is_chosen: bool| {
             xm_theme::popup_row(is_chosen, cx)
                 .id(("agents-role", index))
@@ -413,7 +430,7 @@ impl AgentsTab {
             window.defer(cx, move |window, _| search.focus(window));
             self.roles.to_place = PLACINGS;
         }
-        let to_top = self.put_at_top(|it| &mut it.roles.to_place, cx);
+        let to_top = self.put_in_page(true, |it| &mut it.roles.to_place, cx);
         let keys =
             |this: &mut Self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<_>| {
                 match event.keystroke.key.as_str() {
@@ -429,8 +446,8 @@ impl AgentsTab {
             .child(self.roles.query.clone());
         let count = self.roles.rows.len();
         let nothing = (count == 0).then(|| small(cx).child("No roles found"));
-        let rows = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
-            let rows = range.filter_map(|at| this.render_role_row(at, cx));
+        let rows = cx.processor(|this: &mut Self, range: Range<usize>, window, cx| {
+            let rows = range.filter_map(|at| this.render_role_row(at, window, cx));
             rows.collect::<Vec<_>>()
         });
         // In a low window with the search over it, as the page does not go along with the keys.

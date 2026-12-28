@@ -6,7 +6,8 @@ use gpui::App;
 use xm_plugin_api::{AgentContribution, Manifest};
 use xm_plugin_host::PluginIcon;
 use xm_workspace::{
-    AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, OwnerIcon,
+    AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, InstructionRules,
+    OwnerIcon,
 };
 
 use crate::render_image;
@@ -34,6 +35,13 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             args: agent.args.clone(),
             env: agent.env.clone(),
             roles: agent.roles.as_ref().map(crate::agent_roles::rules),
+            instructions: agent.instructions.as_ref().map(|its| InstructionRules {
+                user: its.user.clone(),
+                user_fallback: its.user_fallback.clone(),
+                user_variable: its.user_variable.clone(),
+                project: its.project.clone(),
+                project_fallback: its.project_fallback.clone(),
+            }),
             install: agent.install.clone(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),
@@ -129,6 +137,13 @@ mod tests {
             keys = { name = "title", tools = "tools" }
             empty-tools = "all"
 
+            [contributes.agents.instructions]
+            user = [".claude/A.md"]
+            user-fallback = [".claude/B.md"]
+            user-variable = "CLAUDE_HOME"
+            project = ["C.md"]
+            project-fallback = ["D.md"]
+
             [[contributes.agents]]
             id = "opencode"
             name = "OpenCode"
@@ -200,6 +215,12 @@ mod tests {
             assert_eq!(roles.session_option.as_deref(), Some("agent"));
             let all = Some(xm_workspace::EmptyTools::AllTools);
             assert_eq!(roles.keys.empty_tools, all);
+            let its = claude.instructions.as_ref().unwrap();
+            assert_eq!(its.user, [".claude/A.md"]);
+            assert_eq!(its.user_fallback, [".claude/B.md"]);
+            assert_eq!(its.user_variable.as_deref(), Some("CLAUDE_HOME"));
+            assert_eq!(its.project, ["C.md"]);
+            assert_eq!(its.project_fallback, ["D.md"]);
             let open = agents.agent(open).unwrap();
             assert_eq!(open.args, ["acp"]);
             assert!(open.adapter.is_none());

@@ -56,6 +56,7 @@ impl Disk {
                 (InstructionState::NotThere, None) => return None,
                 (InstructionState::BrokenLink, None) => "broken".to_owned(),
                 (InstructionState::Wrong(why), None) => format!("! {why}"),
+                (InstructionState::Outside(real), None) => format!("out {}", self.name(real)),
                 (InstructionState::File { size, .. }, Some(rule)) => match rule {
                     InstructionRule::Counts => format!("{size}"),
                     InstructionRule::NotBeside(by) => format!("{size} not {}", self.name(by)),
@@ -319,10 +320,7 @@ mod unix {
             pairs(&[
                 ("home/.claude/CLAUDE.md", "10"),
                 ("site/CLAUDE.md", "4"),
-                (
-                    "site/CLAUDE.local.md",
-                    "! is a link that leads out of the project"
-                ),
+                ("site/CLAUDE.local.md", "out away/A.md"),
                 // Read by the name of the link, so it is not said that it is not.
                 ("site/AGENTS.md", "4"),
             ])
@@ -336,6 +334,12 @@ mod unix {
         };
         assert_eq!((real(0), real(3)), (real(3), disk.at("site/AGENTS.md")));
 
+        // What is no file is said to be that, wherever it is.
+        fs::remove_file(disk.at("site/CLAUDE.local.md")).unwrap();
+        symlink("/dev/null", disk.at("site/CLAUDE.local.md")).unwrap();
+        let said = disk.said(&disk.look(&claude()));
+        assert_eq!(said[2].1, "! is not a file");
+
         // A folder on the way leads out too, and one that leads nowhere is nothing for the agent.
         disk.write("away/CLAUDE.md", "x");
         symlink(disk.at("away"), disk.at("site/.claude")).unwrap();
@@ -346,10 +350,7 @@ mod unix {
             disk.said(&disk.look(&claude()))[1..],
             pairs(&[
                 ("site/CLAUDE.md", "broken"),
-                (
-                    "site/.claude/CLAUDE.md",
-                    "! is a link that leads out of the project"
-                ),
+                ("site/.claude/CLAUDE.md", "out away/CLAUDE.md"),
                 ("site/AGENTS.md", "4 ? site/.claude/CLAUDE.md"),
             ])
         );

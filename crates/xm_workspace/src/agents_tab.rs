@@ -34,6 +34,7 @@ use crate::recent_folders::recent_folder_label;
 use crate::{AgentFiles, AgentKey, Agents, DeclaredAgent, Workspace};
 
 mod import;
+pub(crate) mod instructions;
 mod own;
 pub(crate) mod roles;
 
@@ -80,6 +81,8 @@ pub(crate) struct AgentsTab {
     is_narrow: bool,
     /// The roles of the chosen agent. See `agents_tab/roles.rs`.
     pub(crate) roles: roles::RolesPart,
+    /// Its instruction files. See `agents_tab/instructions.rs`.
+    pub(crate) instructions: instructions::InstructionsPart,
     /// The file whose agents are shown in place of the chosen agent.
     import: Option<import::Import>,
     /// Of its page.
@@ -104,8 +107,11 @@ impl AgentsTab {
             let its = L::is_declared(agent).then_some(&agent.key);
             held.as_ref().map(|it| &it.0) != its
         }
-        if !is_other(&self.roles.held, agent) {
+        if !is_other(&self.roles.held, agent) && !is_other(&self.instructions.held, agent) {
             if let Some((_, files, _)) = &self.roles.held {
+                files.update(cx, AgentFiles::is_seen);
+            }
+            if let Some((_, files, _)) = &self.instructions.held {
                 files.update(cx, AgentFiles::is_seen);
             }
             return;
@@ -122,6 +128,14 @@ impl AgentsTab {
                     // Not drawn again for nothing: that would come here again.
                     if is_new {
                         this.list_roles(cx);
+                    }
+                }
+                if is_other(&this.instructions.held, &agent) {
+                    let held = this.hold(&agent, Self::list_instructions, cx);
+                    let is_new = held.is_some() || this.instructions.held.is_some();
+                    this.instructions.held = held;
+                    if is_new {
+                        this.list_instructions(cx);
                     }
                 }
             });
@@ -172,6 +186,7 @@ impl AgentsTab {
             to_name: false,
             is_narrow: false,
             roles: roles::RolesPart::new(window, cx),
+            instructions: instructions::InstructionsPart::new(cx),
             import: None,
             import_focus: cx.focus_handle(),
             _subscriptions: vec![edited, learnt],
@@ -677,6 +692,7 @@ impl AgentsTab {
         );
         all.child(self.render_whole_actions(&agent, cx))
             .children(name)
+            .children(self.render_instructions(&agent, window, cx))
             .children(self.render_roles(&agent, window, cx))
             .child(self.render_program(Part::Command, &agent, &options, window, cx))
             .children(adapter)

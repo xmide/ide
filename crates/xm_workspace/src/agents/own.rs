@@ -251,6 +251,7 @@ impl Agents {
                     args: Vec::new(),
                     env: Default::default(),
                     roles: None,
+                    instructions: None,
                     install: None,
                     adapter: None,
                     // Nobody said what opens it: the program can be a node or an npx, which

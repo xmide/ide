@@ -8,8 +8,6 @@
 //! An agent may read more: in the folders above the project and below it, what a file includes, and
 //! what its own settings name. So of a file it can be said that it counts by the rule of the agent
 //! ([`InstructionRule`]), and never that it was used.
-//!
-//! Nothing in the application looks for them yet: the page of the agent will (TASK-183.2).
 
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -68,7 +66,9 @@ pub enum InstructionState {
         /// Where it is without links. Two with the same one are one file.
         real: PathBuf,
     },
-    /// Why it is not known, or is no file of that place, for the user.
+    /// A file of the project by its name, and by a link this one, that is not in it.
+    Outside(PathBuf),
+    /// Why it is not known, or is no file, for the user.
     Wrong(String),
 }
 
@@ -202,15 +202,13 @@ fn look_at(path: &Path, within: Option<&Path>) -> InstructionState {
         Err(error) if error.kind() == ErrorKind::NotFound => return InstructionState::BrokenLink,
         Err(error) => return InstructionState::Wrong(cannot(&error)),
     };
-    if within.is_some_and(|it| !real.starts_with(it)) {
-        return InstructionState::Wrong("is a link that leads out of the project".into());
-    }
     match real.symlink_metadata() {
-        Ok(about) if about.is_file() => InstructionState::File {
+        Ok(about) if !about.is_file() => InstructionState::Wrong("is not a file".into()),
+        Ok(_) if within.is_some_and(|it| !real.starts_with(it)) => InstructionState::Outside(real),
+        Ok(about) => InstructionState::File {
             size: about.len(),
             real,
         },
-        Ok(_) => InstructionState::Wrong("is not a file".into()),
         Err(error) => without(&error),
     }
 }

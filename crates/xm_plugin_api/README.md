@@ -1333,7 +1333,8 @@ name something near it in its place:
   the first that is there is taken: all that it names are said to be read.
 
 A version of the IDE from before this table refuses the manifest, and names the key, so the plugin
-does not load there. Nothing in the application looks for the files yet.
+does not load there. The page of the agent, in Agents, lists the files that are there, and says that
+there may be more.
 
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.

@@ -68,6 +68,8 @@ pub struct DeclaredAgent {
     pub env: BTreeMap<String, String>,
     /// Where the files of its roles are, if it has them.
     pub roles: Option<xm_agents::RoleRules>,
+    /// Where the files with instructions that it reads by itself are, if that is said.
+    pub instructions: Option<xm_agents::InstructionRules>,
     /// The command that gets the program.
     pub install: Option<String>,
     pub adapter: Option<DeclaredAdapter>,
@@ -711,6 +713,7 @@ pub(crate) mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             roles: None,
+            instructions: None,
             install: None,
             adapter: None,
             own_interface: Some(DeclaredInterface::default()),

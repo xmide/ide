@@ -68,6 +68,7 @@ fn agent(id: &str, args: &[&str]) -> DeclaredAgent {
         args: args.iter().map(ToString::to_string).collect(),
         env: BTreeMap::new(),
         roles: None,
+        instructions: None,
         install: Some(format!("get {id}")),
         adapter: None,
         // Any program that waits in a terminal.

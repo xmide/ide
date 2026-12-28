@@ -38,6 +38,7 @@ mod agent_files;
 mod agent_form;
 mod agent_import;
 mod agent_install;
+mod agent_instructions;
 mod agent_launch;
 mod agent_link;
 mod agent_messages;
@@ -419,8 +420,10 @@ pub use user_snippets::{
     PROJECT_SNIPPETS, SNIPPETS_EXAMPLE, UserSnippet, parse_snippets, user_snippets_folder,
 };
 pub use window_place::saved_window_place;
-// What a plugin says of the roles of its agent.
-pub use xm_agents::{EmptyTools, RoleFormat, RoleId, RoleKeys, RoleRules, RoleWriteError};
+// What a plugin says of the files of its agent.
+pub use xm_agents::{
+    EmptyTools, InstructionRules, RoleFormat, RoleId, RoleKeys, RoleRules, RoleWriteError,
+};
 pub use xm_tests::{
     FileCoverage, RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState,
     TestSummary,
@@ -493,6 +496,8 @@ actions!(
         /// The agents of a file that the user chooses.
         ImportAgents,
         SearchAgentRoles,
+        /// The files with instructions of the agent that is chosen in its tab.
+        GoToAgentInstructions,
         /// The own interface of an agent, which the user chooses.
         OpenAgentInTerminal,
         StopTrustingFolder,
@@ -735,6 +740,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.search_agent_roles",
         "Agents: Search Roles",
         SearchAgentRoles,
+    )?;
+    registry.register(
+        "workspace.go_to_agent_instructions",
+        "Agents: Go to Instruction Files",
+        GoToAgentInstructions,
     )?;
     registry.register(
         "workspace.open_agent_in_terminal",

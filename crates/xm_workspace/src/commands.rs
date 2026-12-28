@@ -58,6 +58,8 @@ impl Workspace {
         let root = on::<ImportAgents>(root, true, import, cx);
         let search: Act = |it, w, cx| it.search_agent_roles(w, cx);
         let root = on::<SearchAgentRoles>(root, true, search, cx);
+        let files: Act = |it, w, cx| it.go_to_agent_instructions(w, cx);
+        let root = on::<GoToAgentInstructions>(root, true, files, cx);
         let choose: Act = |it, w, cx| it.choose_agent_interface(w, cx);
         let root = on::<OpenAgentInTerminal>(root, folder, choose, cx);
         let stop: Act = |it, _, cx| it.stop_trusting_folder(cx);
