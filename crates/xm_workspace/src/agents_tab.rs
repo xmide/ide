@@ -25,12 +25,13 @@ use xm_theme::OneLine;
 
 use crate::agent_install::{install_button, install_line};
 use crate::agent_launch::Part;
+use crate::agent_roles::AgentLook;
 use crate::agents::{Standing, shown_name};
 use crate::agents_panel::signed_in_in_words;
 use crate::custom_editors::CustomEditorView;
 use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
-use crate::{AgentKey, Agents, DeclaredAgent, Workspace};
+use crate::{AgentFiles, AgentKey, Agents, DeclaredAgent, Workspace};
 
 mod import;
 mod own;
@@ -93,7 +94,56 @@ impl Focusable for AgentsTab {
     }
 }
 
+/// The files of a kind of the agent that is shown, looked for while the tab is in view.
+type Held<L> = Option<(AgentKey, Entity<AgentFiles<L>>, Subscription)>;
+
 impl AgentsTab {
+    /// Looks for the files of `agent` from now on, if it is another than before.
+    fn hold_files(&mut self, agent: &DeclaredAgent, window: &mut Window, cx: &mut Context<Self>) {
+        fn is_other<L: AgentLook>(held: &Held<L>, agent: &DeclaredAgent) -> bool {
+            let its = L::is_declared(agent).then_some(&agent.key);
+            held.as_ref().map(|it| &it.0) != its
+        }
+        if !is_other(&self.roles.held, agent) {
+            if let Some((_, files, _)) = &self.roles.held {
+                files.update(cx, AgentFiles::is_seen);
+            }
+            return;
+        }
+        // Not while something is drawn, or the workspace opens this tab.
+        let (this, agent) = (cx.entity(), agent.clone());
+        window.defer(cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                if is_other(&this.roles.held, &agent) {
+                    let held = this.hold(&agent, Self::list_roles, cx);
+                    let is_new = held.is_some() || this.roles.held.is_some();
+                    this.roles.held = held;
+                    this.roles.go_to_first();
+                    // Not drawn again for nothing: that would come here again.
+                    if is_new {
+                        this.list_roles(cx);
+                    }
+                }
+            });
+        });
+    }
+
+    fn hold<L: AgentLook>(
+        &self,
+        agent: &DeclaredAgent,
+        list: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Held<L> {
+        if !L::is_declared(agent) {
+            return None;
+        }
+        let (key, tab) = (agent.key.clone(), cx.entity_id());
+        let hold = |it: &mut Workspace, cx: &mut Context<_>| it.agent_files(&key, Some(tab), cx);
+        let files = self.workspace.update(cx, hold).ok()?;
+        let watch = cx.observe(&files, move |this, _, cx| list(this, cx));
+        Some((key, files, watch))
+    }
+
     fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
@@ -595,6 +645,7 @@ impl AgentsTab {
                 return all.into_any_element();
             }
         };
+        self.hold_files(&agent, window, cx);
         self.update_fields(&agent, &options, window, cx);
         let name = agent.key.is_own().then(|| {
             section("Name", "", cx).child(self.render_field(Part::Name, &options, window, cx))

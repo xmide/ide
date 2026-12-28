@@ -21,16 +21,16 @@ use xm_agents::{
 use xm_editor::{Editor, EditorEvent};
 use xm_theme::OneLine;
 
-use super::{AgentsTab, column, section, small};
+use super::{AgentsTab, Held, column, section, small};
 use crate::agent_messages::words;
 use crate::shown_folder::seen;
-use crate::{AgentKey, AgentRoles, DeclaredAgent, NoRoles, Workspace, recent_folder_label};
+use crate::{DeclaredAgent, NoRoles, Workspace, recent_folder_label};
 
-const ROW_HEIGHT: f32 = 28.0;
+pub(super) const ROW_HEIGHT: f32 = 28.0;
 /// How many rows are seen without scrolling the list.
 const MOST_SEEN: usize = 12;
 /// How many frames it can take until the page is where it goes to.
-const PLACINGS: u8 = 4;
+pub(super) const PLACINGS: u8 = 4;
 
 /// A line of the list. The numbers are those of a folder, and of a role in it.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,7 +54,7 @@ pub(crate) enum RoleRow {
 pub(crate) struct RolesPart {
     query: Entity<Editor>,
     /// Those of the agent that is shown, looked at while the tab is there.
-    held: Option<(AgentKey, Entity<AgentRoles>, Subscription)>,
+    pub(super) held: Held<RoleList>,
     list: Option<Result<Arc<RoleList>, String>>,
     pub(crate) rows: Vec<RoleRow>,
     /// The row that Enter opens.
@@ -96,6 +96,10 @@ impl RolesPart {
             page: ScrollHandle::new(),
             _edited: edited,
         }
+    }
+
+    pub(super) fn go_to_first(&mut self) {
+        self.chosen = 0;
     }
 }
 
@@ -145,29 +149,54 @@ fn heading(folder: &RoleFolder) -> String {
     }
 }
 
+/// The next row after `from`, or before it, of `count`, that can be chosen.
+pub(super) fn next_row(
+    count: usize,
+    from: usize,
+    forward: bool,
+    is_one: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    match forward {
+        true => (from + 1..count).find(|at| is_one(*at)),
+        false => (0..from.min(count)).rev().find(|at| is_one(*at)),
+    }
+}
+
 impl AgentsTab {
-    /// Looks at the roles of the chosen agent from now on, if it is another than before.
-    fn hold_roles(&mut self, cx: &mut Context<Self>) {
-        let agents = self.agents.read(cx);
-        let its = self.chosen.clone().filter(|key| {
-            let agent = agents.agent(key);
-            agent.is_some_and(|it| it.roles.is_some())
-        });
-        if self.roles.held.as_ref().map(|it| &it.0) == its.as_ref() {
-            return;
-        }
-        let held = its.and_then(|key| {
-            let hold = |it: &mut Workspace, cx: &mut Context<_>| it.agent_roles(&key, cx);
-            let roles = self.workspace.update(cx, hold).ok()?;
-            let watch = cx.observe(&roles, |this, _, cx| this.list_roles(cx));
-            Some((key, roles, watch))
-        });
-        (self.roles.held, self.roles.chosen) = (held, 0);
-        self.list_roles(cx);
+    /// What is drawn in a list to bring it to the top of the page, while `frames` has some left: in
+    /// that many of the next frames the page still goes there.
+    pub(super) fn put_at_top(
+        &mut self,
+        frames: fn(&mut Self) -> &mut u8,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        // Where it is in the page is known once that is laid out, which can be in another way in the
+        // next frame, as when the tab was made narrow while another was in view.
+        (*frames(self) > 0).then(|| {
+            *frames(self) -= 1;
+            let this = cx.entity();
+            let place = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                window.defer(cx, move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        let page = &this.roles.page;
+                        let (offset, most) = (page.offset(), page.max_offset().height);
+                        let up = bounds.top() - page.bounds().top() - px(6.0);
+                        let to = (offset.y - up).clamp(-most, px(0.0));
+                        if (to - offset.y).abs() < px(1.0) {
+                            *frames(this) = 0;
+                        } else {
+                            page.set_offset(point(offset.x, to));
+                            cx.notify();
+                        }
+                    });
+                });
+            };
+            canvas(place, |_, (), _, _| {}).absolute().size_full()
+        })
     }
 
     /// Makes the rows, from what was found and what is searched.
-    fn list_roles(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn list_roles(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let part = &mut self.roles;
         let held = part.held.as_ref();
@@ -262,12 +291,8 @@ impl AgentsTab {
 
     fn step_role(&mut self, forward: bool, cx: &mut Context<Self>) {
         let part = &mut self.roles;
-        let is_one = |at: &usize| matches!(part.rows[*at], RoleRow::New(_) | RoleRow::Role { .. });
-        let next = match forward {
-            true => (part.chosen + 1..part.rows.len()).find(is_one),
-            false => (0..part.chosen.min(part.rows.len())).rev().find(is_one),
-        };
-        if let Some(next) = next {
+        let is_one = |at: usize| matches!(part.rows[at], RoleRow::New(_) | RoleRow::Role { .. });
+        if let Some(next) = next_row(part.rows.len(), part.chosen, forward, is_one) {
             part.chosen = next;
             part.scroll.scroll_to_item(next, ScrollStrategy::Top);
             cx.notify();
@@ -371,12 +396,8 @@ impl AgentsTab {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         agent.roles.as_ref()?;
-        if self.roles.held.as_ref().map(|it| &it.0) != Some(&agent.key) {
-            // Not while something is drawn, or the workspace opens this tab.
-            let this = cx.entity();
-            window.defer(cx, move |_, cx| this.update(cx, Self::hold_roles));
-            return None;
-        }
+        let held = self.roles.held.as_ref();
+        held.filter(|it| it.0 == agent.key)?;
         let all = section(
             "Roles",
             "What the agent can start others as. There may be more that are not here, as its own.",
@@ -392,29 +413,7 @@ impl AgentsTab {
             window.defer(cx, move |window, _| search.focus(window));
             self.roles.to_place = PLACINGS;
         }
-        // Where it is in the page is known once that is laid out, which can be in another way in the
-        // next frame, as when the tab was made narrow while another was in view.
-        let to_top = (self.roles.to_place > 0).then(|| {
-            self.roles.to_place -= 1;
-            let this = cx.entity();
-            let place = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-                window.defer(cx, move |_, cx| {
-                    this.update(cx, |this, cx| {
-                        let page = &this.roles.page;
-                        let (offset, most) = (page.offset(), page.max_offset().height);
-                        let up = bounds.top() - page.bounds().top() - px(6.0);
-                        let to = (offset.y - up).clamp(-most, px(0.0));
-                        if (to - offset.y).abs() < px(1.0) {
-                            this.roles.to_place = 0;
-                        } else {
-                            page.set_offset(point(offset.x, to));
-                            cx.notify();
-                        }
-                    });
-                });
-            };
-            canvas(place, |_, (), _, _| {}).absolute().size_full()
-        });
+        let to_top = self.put_at_top(|it| &mut it.roles.to_place, cx);
         let keys =
             |this: &mut Self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<_>| {
                 match event.keystroke.key.as_str() {

@@ -14,14 +14,16 @@
 //!
 //! The list is to be shown. It is some seconds old, and a file may be written so that it looks as
 //! it was: who starts an agent with a role reads its file anew just before (`RoleFile::read`).
+//!
+//! What else an agent has in files is looked for in the same way: [`AgentFiles`] is for any of it.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::channel::oneshot;
-use gpui::{App, AppContext, Context, Entity, Subscription, Task, WeakEntity};
+use gpui::{App, AppContext, Context, Entity, EntityId, Subscription, Task, WeakEntity};
 use xm_agents::{RoleList, RoleRules, RoleWriteError};
 use xm_project::{AgentOptions, KeptAgentOptions};
 
@@ -31,65 +33,93 @@ use crate::{AgentKey, AgentSurroundings, Agents, DeclaredAgent, Workspace};
 /// How long after a look the next one is.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Why the roles of an agent are not listed.
+/// Why the roles of an agent, or other files it has, are not listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoRoles {
     /// The agent is not there any more.
     Gone,
-    /// Its plugin says nothing of roles.
+    /// Its plugin says nothing of them.
     HasNone,
     /// The folder of the window is on another machine, where no agent works yet. Those of the
     /// user on this one are not for it. Why, for the user.
     Elsewhere(String),
 }
 
-/// The roles of an agent for the folders of a window. Whoever shows them observes it, and holds it
-/// only meanwhile.
-pub struct AgentRoles {
+/// The roles of an agent for the folders of a window.
+pub type AgentRoles = AgentFiles<RoleList>;
+
+/// A kind of files that an agent has, as they were found in a look.
+pub trait AgentLook: PartialEq + Send + Sync + Sized + 'static {
+    /// Whether the plugin of the agent says where they are.
+    fn is_declared(agent: &DeclaredAgent) -> bool;
+
+    /// Looks for them. It waits for the disk. `before` is what the last look found.
+    fn look(asked: &Asked, before: Option<&Self>) -> Option<Self>;
+}
+
+/// The files of a kind that an agent has, for the folders of a window. Whoever shows them observes
+/// it, and holds it only meanwhile.
+pub struct AgentFiles<L> {
     key: AgentKey,
     workspace: WeakEntity<Workspace>,
-    found: Option<Result<Arc<RoleList>, NoRoles>>,
+    found: Option<Result<Arc<L>, NoRoles>>,
     /// Whether the window's folder was on another machine when it last said something.
     is_elsewhere: bool,
     /// Whether the disk is being waited for, and whether another look is wanted after it: what it
     /// finds is of before, and is not taken then. A disk may never answer, so looks do not pile up.
     is_waiting: bool,
     is_wanted_again: bool,
+    /// The tab that shows them, if they are looked for only while it is in front, and whether that
+    /// stopped as it is not: it says when it is drawn again.
+    tab: Option<EntityId>,
+    is_asleep: bool,
     _workspace: Subscription,
     _looking: Task<()>,
 }
 
 /// What a look is made with, taken from the thread that draws.
-struct Asked {
-    agent: DeclaredAgent,
+pub struct Asked {
+    pub(crate) agent: DeclaredAgent,
     /// What the user changed of it, if that was read, and where it is read.
     options: Option<Result<AgentOptions, String>>,
     kept: Result<KeptAgentOptions, String>,
     surroundings: Option<AgentSurroundings>,
-    roots: Vec<PathBuf>,
+    pub(crate) roots: Vec<PathBuf>,
 }
 
 impl Asked {
-    fn look(self, before: Option<&RoleList>) -> Option<RoleList> {
-        let rules = self.agent.roles.as_ref()?;
+    pub(crate) fn home(&self) -> Option<&Path> {
+        self.surroundings.as_ref().map(|it| &*it.home)
+    }
+
+    /// The variable `name` in the environment of the agent, if it has it. If what the user changed
+    /// of the agent cannot be read, why: it is not started then, and where a variable moves its
+    /// files is not known.
+    pub(crate) fn variable(&self, name: Option<&str>) -> Result<Option<OsString>, String> {
         let key = &self.agent.key;
-        let options = self.options.unwrap_or_else(|| match &self.kept {
+        let options = self.options.clone().unwrap_or_else(|| match &self.kept {
             Ok(kept) => kept.read(&key.owner, &key.id),
             Err(_) => Ok(AgentOptions::default()),
-        });
-        let around = self.surroundings.as_ref();
-        let home = around.map(|it| &*it.home);
-        let user = match (options, &rules.user_variable) {
-            (Ok(options), Some(name)) => {
-                let variable = self.agent.variable(options, name);
-                let variable = variable.or_else(|| (around?.variable)(name));
-                rules.user_folder(home, variable)
-            }
-            (Ok(_), None) => rules.user_folder(home, None),
-            // It is not started then, and where its variable moves it is not known.
-            (Err(why), _) => rules.user.as_ref().map(|it| Err((it.into(), why))),
+        })?;
+        Ok(name.and_then(|name| {
+            let its = self.agent.variable(options, name);
+            its.or_else(|| (self.surroundings.as_ref()?.variable)(name))
+        }))
+    }
+}
+
+impl AgentLook for RoleList {
+    fn is_declared(agent: &DeclaredAgent) -> bool {
+        agent.roles.is_some()
+    }
+
+    fn look(asked: &Asked, before: Option<&Self>) -> Option<Self> {
+        let rules = asked.agent.roles.as_ref()?;
+        let user = match asked.variable(rules.user_variable.as_deref()) {
+            Ok(variable) => rules.user_folder(asked.home(), variable),
+            Err(why) => rules.user.as_ref().map(|it| Err((it.into(), why))),
         };
-        Some(RoleList::look(rules, user, &self.roots, before))
+        Some(Self::look(rules, user, &asked.roots, before))
     }
 }
 
@@ -104,20 +134,23 @@ impl DeclaredAgent {
     }
 }
 
-impl AgentRoles {
+impl<L: AgentLook> AgentFiles<L> {
     fn new(
         key: AgentKey,
         workspace: &Entity<Workspace>,
         is_elsewhere: bool,
+        tab: Option<EntityId>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             key,
+            tab,
             workspace: workspace.downgrade(),
             found: None,
             is_elsewhere,
             is_waiting: false,
             is_wanted_again: false,
+            is_asleep: false,
             _workspace: cx.observe(workspace, |this, workspace, cx| {
                 let is_elsewhere = workspace.read(cx).machine().is_some();
                 if is_elsewhere != this.is_elsewhere {
@@ -133,18 +166,29 @@ impl AgentRoles {
     }
 
     /// What was found in the last look. `None` until the first one ends.
-    pub fn found(&self) -> Option<&Result<Arc<RoleList>, NoRoles>> {
+    pub fn found(&self) -> Option<&Result<Arc<L>, NoRoles>> {
         self.found.as_ref()
     }
 
-    /// Looks now, as after a role was written.
+    /// Looks now, as after one was written.
     pub fn look_now(&mut self, cx: &mut Context<Self>) {
+        self.is_asleep = false;
         match self.is_waiting {
             true => self.is_wanted_again = true,
             false => self._looking = Self::look_on(cx),
         }
     }
 
+    /// Its tab is drawn, so it is in front: looks at once if that had stopped, as what was found is
+    /// of when it was last there.
+    pub(crate) fn is_seen(&mut self, cx: &mut Context<Self>) {
+        if self.is_asleep {
+            self.look_now(cx);
+        }
+    }
+}
+
+impl AgentRoles {
     /// Has `write` make, change or remove a role on the disk ([`RoleRules::create`] and those
     /// beside it), away from the thread that draws, and looks again. Never for a window whose
     /// folder is on another machine, also when the role was listed before it went there. Once asked
@@ -176,16 +220,22 @@ impl AgentRoles {
             told.await.unwrap_or_else(gone)
         })
     }
+}
 
+impl<L: AgentLook> AgentFiles<L> {
     /// Looks, now and every few seconds. What a look needs is asked for each time: the project,
     /// the plugin or the variables of the agent may be others.
     fn look_on(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok((asked, before)) = this.update(cx, |this, cx| {
+                let Ok(Some((asked, before))) = this.update(cx, |this, cx| {
+                    this.is_asleep = this.is_out_of_view(cx);
+                    if this.is_asleep {
+                        return None;
+                    }
                     let before = this.found.clone().and_then(Result::ok);
                     this.is_waiting = true;
-                    (this.asked(cx), before)
+                    Some((this.asked(cx), before))
                 }) else {
                     return;
                 };
@@ -193,7 +243,7 @@ impl AgentRoles {
                     Err(why) => Some(Err(why)),
                     Ok(asked) => {
                         let look = cx.background_spawn(async move {
-                            let list = asked.look(before.as_deref())?;
+                            let list = L::look(&asked, before.as_deref())?;
                             // Compared here: it has all the texts.
                             let is_same = before.is_some_and(|it| *it == list);
                             (!is_same).then(|| Arc::new(list))
@@ -220,12 +270,21 @@ impl AgentRoles {
         })
     }
 
+    /// Whether nobody sees them: another tab is in front of the one that shows them.
+    fn is_out_of_view(&self, cx: &App) -> bool {
+        self.tab.is_some_and(|tab| {
+            let workspace = self.workspace.upgrade();
+            let pane = workspace.and_then(|it| it.read(cx).pane_of(tab, cx));
+            pane.is_some_and(|it| it.read(cx).active_id() != Some(tab))
+        })
+    }
+
     fn asked(&self, cx: &mut App) -> Result<Asked, NoRoles> {
         let workspace = self.workspace.upgrade().ok_or(NoRoles::Gone)?;
         let agents = Agents::global(cx);
         let (workspace, agents) = (workspace.read(cx), agents.read(cx));
         let agent = agents.agent(&self.key).ok_or(NoRoles::Gone)?;
-        if agent.roles.is_none() {
+        if !L::is_declared(agent) {
             return Err(NoRoles::HasNone);
         }
         if let Some(why) = workspace.not_here("Working with agents") {
@@ -250,16 +309,26 @@ impl Workspace {
     /// The roles of an agent, of the user and of the folders of this window. They are looked at
     /// for as long as this is held.
     pub fn agent_roles(&self, key: &AgentKey, cx: &mut Context<Self>) -> Entity<AgentRoles> {
+        self.agent_files(key, None, cx)
+    }
+
+    /// The files of a kind that an agent has. If `tab` is given, they are looked for only while
+    /// that is in front in its pane, and at once when it comes back there ([`AgentFiles::is_seen`]).
+    pub(crate) fn agent_files<L: AgentLook>(
+        &self,
+        key: &AgentKey,
+        tab: Option<EntityId>,
+        cx: &mut Context<Self>,
+    ) -> Entity<AgentFiles<L>> {
         let (key, workspace) = (key.clone(), cx.entity());
         let is_elsewhere = self.machine().is_some();
-        cx.new(|cx| AgentRoles::new(key, &workspace, is_elsewhere, cx))
+        cx.new(|cx| AgentFiles::new(key, &workspace, is_elsewhere, tab, cx))
     }
 }
 
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use std::fs;
-    use std::path::Path;
 
     use gpui::{TestAppContext, VisualTestContext};
     use xm_agents::{FolderState, RoleFormat, RoleId, RoleRemoval, RoleUse};
@@ -298,7 +367,7 @@ pub(crate) mod tests {
     }
 
     /// A folder with a home in it, which is the one the agents are told of.
-    fn at_home(name: &str, cx: &mut TestAppContext) -> TestFolder {
+    pub(crate) fn at_home(name: &str, cx: &mut TestAppContext) -> TestFolder {
         let folder = TestFolder::new(name, &["home/x", "site/x", "lib/x"]);
         cx.update(|cx| {
             let agents = Agents::global(cx);

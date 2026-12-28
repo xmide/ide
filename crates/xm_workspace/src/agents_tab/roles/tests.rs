@@ -206,3 +206,41 @@ fn an_agent_without_roles_has_no_list(cx: &mut TestAppContext) {
     room.search();
     assert!(!room.is_drawn("agents-roles-search"));
 }
+
+/// Behind another tab nobody sees them, so the disk is left alone.
+#[gpui::test]
+fn the_roles_are_looked_for_only_while_the_tab_is_in_view(cx: &mut TestAppContext) {
+    let mut room = Room::new("role-seen", declared(), &[("other.txt", "x")], cx);
+    let tab = room.search();
+    let listed = |room: &mut Room| {
+        tab.read_with(room.cx, |it, _| {
+            let is_role = |row: &&RoleRow| matches!(row, RoleRow::Role { .. });
+            it.roles.rows.iter().filter(is_role).count()
+        })
+    };
+    room.put(&format!("{SITE}/reviewer.md"), REVIEWER);
+    next_look(room.cx);
+    assert_eq!(listed(&mut room), 1);
+
+    let other = room.folder.0.join("other.txt");
+    room.workspace
+        .update_in(room.cx, |it, window, cx| it.open_file(other, window, cx));
+    next_look(room.cx);
+    room.put(&format!("{SITE}/new.md"), "---\nname: new\n---\n");
+    next_look(room.cx);
+    next_look(room.cx);
+    assert_eq!(listed(&mut room), 1);
+    // At once when it is in front again, and not at the next look.
+    room.cx.dispatch_action(SearchAgentRoles);
+    room.cx.run_until_parked();
+    assert_eq!(listed(&mut room), 2);
+
+    // In a pane of its own it is in front also when the user works in another.
+    room.workspace.update_in(room.cx, |it, window, cx| {
+        it.split_pane(crate::Direction::Right, window, cx);
+    });
+    room.put(&format!("{SITE}/third.md"), "---\nname: third\n---\n");
+    next_look(room.cx);
+    next_look(room.cx);
+    assert_eq!(listed(&mut room), 3);
+}
