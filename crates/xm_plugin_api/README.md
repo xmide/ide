@@ -1273,9 +1273,10 @@ session. `session-option` is the id of that option (`configOptions` in the proto
 its category): `"agent"` for the adapter of Claude, `"mode"` for OpenCode. It is not an argument of
 the command, as `--agent`, and the older `modes` of the protocol cannot be named. Its values are the
 ids of roles, and may be others too, as `default`. It is 1 to 60 ASCII letters, digits, `.`, `_` or
-`-`. Leave it out if the agent has none, or if you do not know: the option can be chosen all the same,
-but the IDE does not know that it is about roles. If the agent gives the option another id later, it
-is as if this were left out, and the IDE cannot tell. No use is made of it yet. A version of the IDE
+`-`. When a chat takes a role of the project there, the IDE shows what its file has; when it finds no
+file for the value, it says so. Leave it out if the agent has none, or if you do not know: the option
+can be chosen all the same, but the IDE does not know that it is about roles. If the agent gives the
+option another id later, it is as if this were left out, and the IDE cannot tell. A version of the IDE
 from before this key refuses the manifest, and names the key, so the plugin does not load there.
 
 `keys` has what the agent calls each part of a role: `name`, `description`, `tools` (only if it is a

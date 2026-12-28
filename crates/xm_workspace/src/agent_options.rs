@@ -583,7 +583,7 @@ impl AgentsPanel {
     }
 
     /// Some words of xmide and some of the agent's, apart, as many lines as they need.
-    fn sentence(&self, said: impl IntoIterator<Item = Said>) -> Div {
+    pub(crate) fn sentence(&self, said: impl IntoIterator<Item = Said>) -> Div {
         let said = said.into_iter().map(|(text, is_its)| {
             let words = div().max_w_full().child(text);
             words.when(is_its, |it| it.font_family(self.code_font.clone()))

@@ -189,6 +189,25 @@ impl<L: AgentLook> AgentFiles<L> {
 }
 
 impl AgentRoles {
+    /// Has `then` make something of the roles that the agent has for one `folder`, all read anew,
+    /// away from the thread that draws. `None` if it has none that are listed.
+    pub(crate) fn look_once<T: Send + 'static>(
+        key: &AgentKey,
+        workspace: &WeakEntity<Workspace>,
+        folder: PathBuf,
+        then: impl FnOnce(&RoleList, &RoleRules) -> Option<T> + Send + 'static,
+        cx: &mut App,
+    ) -> Task<Option<T>> {
+        let Ok(mut asked) = Self::asked_of(key, workspace, cx) else {
+            return Task::ready(None);
+        };
+        asked.roots = vec![folder];
+        cx.background_spawn(async move {
+            let list = <RoleList as AgentLook>::look(&asked, None)?;
+            then(&list, asked.agent.roles.as_ref()?)
+        })
+    }
+
     /// Has `write` make, change or remove a role on the disk ([`RoleRules::create`] and those
     /// beside it), away from the thread that draws, and looks again. Never for a window whose
     /// folder is on another machine, also when the role was listed before it went there. Once asked
@@ -280,10 +299,18 @@ impl<L: AgentLook> AgentFiles<L> {
     }
 
     fn asked(&self, cx: &mut App) -> Result<Asked, NoRoles> {
-        let workspace = self.workspace.upgrade().ok_or(NoRoles::Gone)?;
+        Self::asked_of(&self.key, &self.workspace, cx)
+    }
+
+    fn asked_of(
+        key: &AgentKey,
+        workspace: &WeakEntity<Workspace>,
+        cx: &mut App,
+    ) -> Result<Asked, NoRoles> {
+        let workspace = workspace.upgrade().ok_or(NoRoles::Gone)?;
         let agents = Agents::global(cx);
         let (workspace, agents) = (workspace.read(cx), agents.read(cx));
-        let agent = agents.agent(&self.key).ok_or(NoRoles::Gone)?;
+        let agent = agents.agent(key).ok_or(NoRoles::Gone)?;
         if !L::is_declared(agent) {
             return Err(NoRoles::HasNone);
         }
@@ -297,7 +324,7 @@ impl<L: AgentLook> AgentFiles<L> {
         });
         Ok(Asked {
             agent: agent.clone(),
-            options: agents.options(&self.key).cloned(),
+            options: agents.options(key).cloned(),
             kept: kept_options(cx),
             surroundings: agents.surroundings().cloned(),
             roots: roots.collect(),

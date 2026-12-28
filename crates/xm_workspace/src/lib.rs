@@ -33,7 +33,6 @@ mod activity_bar;
 mod agent_changes;
 mod agent_chat;
 mod agent_chats;
-#[allow(dead_code, reason = "the panel says it in the next part")]
 mod agent_chosen_role;
 mod agent_commands;
 mod agent_files;

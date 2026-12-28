@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::ChangeAgentOptions;
 
+mod role;
+
 const HALF_SECOND: Duration = Duration::from_millis(500);
 
 fn list(id: &str, name: &str, current: &str, values: &[(&str, &str)]) -> Value {

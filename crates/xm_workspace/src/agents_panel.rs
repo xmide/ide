@@ -12,7 +12,8 @@
 //! in when the user has to (`agents_panel/account.rs`), its subagents
 //! (`agents_panel/children.rs`), what the agent asks (`agent_question.rs`),
 //! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. Under it
-//! is what can be chosen in the session, as the model (`agent_options.rs`), and over it, while a
+//! is what can be chosen in the session, as the model (`agent_options.rs`), with what a role of the
+//! project has when one is (`agents_panel/role.rs`), and over it, while a
 //! `/` is written at its start, the commands of the agent (`agent_commands.rs`), or the files of
 //! the project while one is named with an `@`, which go with the prompt (`agent_files.rs`). What
 //! is said while the agent works waits over the box (`agent_waiting.rs`). The chat itself
@@ -56,6 +57,7 @@ mod children;
 mod choice;
 mod offered;
 mod past;
+mod role;
 
 use choice::{Choice, link, marked};
 
@@ -93,6 +95,7 @@ pub struct AgentsPanel {
     account: account::Account,
     children: children::Children,
     past: past::Past,
+    role: role::ChosenRole,
     pub(crate) focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
     pub(crate) question: Option<Question>,
@@ -188,6 +191,7 @@ impl AgentsPanel {
             _changed: [
                 cx.observe(&chat, |this: &mut Self, _, cx| {
                     this.follow_waiting(cx);
+                    this.follow_role(cx);
                     // Before what that puts in the box, which the box has only later.
                     let this = cx.weak_entity();
                     cx.defer(move |cx| {
@@ -220,6 +224,7 @@ impl AgentsPanel {
             account: account::Account::default(),
             children: children::Children::default(),
             past: past::Past::new(cx),
+            role: role::ChosenRole::default(),
         }
     }
 
@@ -280,7 +285,7 @@ impl AgentsPanel {
     fn in_main_window(
         &self,
         cx: &mut Context<Self>,
-        then: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+        then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
@@ -830,6 +835,7 @@ impl AgentsPanel {
             })
             .one_line(said);
         let news = self.render_option_news(name, colors, window, cx);
+        let role = self.render_role(colors, window, cx);
         let [first, others] = self.render_options(name, colors, window, cx);
         let (usage, usage_line) = match self.is_tight(window) {
             true => (None, None),
@@ -855,6 +861,7 @@ impl AgentsPanel {
             .child(field)
             .children(self.render_files(height, colors, window, cx))
             .children(news)
+            .children(role)
             .children(others)
             .children(usage_line)
             .child(last)
