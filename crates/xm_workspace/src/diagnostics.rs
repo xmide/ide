@@ -326,6 +326,8 @@ impl Workspace {
             let encoding = encoding_of(server);
             let text = open.synced.text();
             open.diagnostics = published.map(|it| it.in_text(text, encoding)).collect();
+            open.is_judged = true;
+            open.is_outdated = false;
             self.underline_diagnostics(cx);
         } else {
             let published: Vec<Published> = published.collect();

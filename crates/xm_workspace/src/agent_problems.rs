@@ -6,7 +6,7 @@
 //! nothing is said, not even that they were left out.
 //!
 //! An empty list is easily taken for "nothing is wrong". So it is told what is not known: that no
-//! language server looks there, that one does not run. What is told of a
+//! language server looks there, that one is still at work, that one does not run. What is told of a
 //! problem are the words of the project's own tools, as they are and in a field of their own.
 
 use std::collections::BTreeMap;
@@ -191,7 +191,7 @@ impl Workspace {
         let servers: Vec<_> = self.language_servers.iter().filter(is_its).collect();
         let mut notes: Vec<_> = servers
             .iter()
-            .filter_map(|it| self.what_is_missing_of(it, looked))
+            .filter_map(|it| self.what_is_missing_of(it, looked, cx))
             .collect();
         if servers.is_empty() {
             notes.push(
@@ -209,13 +209,13 @@ impl Workspace {
         notes
     }
 
-    fn what_is_missing_of(&self, server: &Running, looked: &Looked) -> Option<String> {
+    fn what_is_missing_of(&self, server: &Running, looked: &Looked, cx: &App) -> Option<String> {
         let id = &server.declared.id;
         let is_there = |it: &&OpenDocument| {
             let real = self.real_path(&it.path).unwrap_or(&it.real_path);
             real.starts_with(&looked.target)
         };
-        let is_open = server.documents.iter().any(|it| is_there(&it));
+        let documents = || server.documents.iter().filter(is_there);
         let why = match server.state {
             LanguageServerState::Starting => {
                 "is starting and has said nothing yet. Ask again in a while."
@@ -227,8 +227,25 @@ impl Workspace {
                 "does not run, as it could not be started or ended by itself: what it would find is \
                  not known."
             }
-            LanguageServerState::Ready if looked.is_file && !is_open => {
+            LanguageServerState::Ready if server.is_at_work(cx) => {
+                "is still at work: problems can be missing, and some of these can be old. Ask again \
+                 in a while."
+            }
+            // Some never say that they are done, as one that cannot read the project.
+            LanguageServerState::Ready if server.work.is_begun() => {
+                "has said for minutes that it is at work, and may never say that it is done: \
+                 problems can be missing or old. Do not wait for it."
+            }
+            LanguageServerState::Ready if looked.is_file && documents().next().is_none() => {
                 "may not have looked at this file, as it is not open in the editor."
+            }
+            LanguageServerState::Ready if documents().any(|it| !it.is_judged) => {
+                "has said nothing yet of the text of an open file as it is now: problems can be \
+                 missing or old."
+            }
+            LanguageServerState::Ready if documents().any(|it| it.is_outdated) => {
+                "found some of the problems of an open file before its text was changed, and did not \
+                 look for them again: they can be mended already."
             }
             LanguageServerState::Ready => return None,
         };

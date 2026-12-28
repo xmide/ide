@@ -22,7 +22,7 @@ use lsp_types::{
     SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, SignatureHelpClientCapabilities,
     SignatureInformationSettings, TagSupport, TextDocumentClientCapabilities,
     TextDocumentSyncCapability, TextDocumentSyncClientCapabilities, TextDocumentSyncKind, Uri,
-    WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
+    WindowClientCapabilities, WorkspaceClientCapabilities, WorkspaceEditClientCapabilities,
     WorkspaceFileOperationsClientCapabilities, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
@@ -153,6 +153,11 @@ pub fn client_capabilities() -> ClientCapabilities {
                 ..WorkspaceFileOperationsClientCapabilities::default()
             }),
             ..WorkspaceClientCapabilities::default()
+        }),
+        // A server says then when it starts to look at the project, and when it is done.
+        window: Some(WindowClientCapabilities {
+            work_done_progress: Some(true),
+            ..WindowClientCapabilities::default()
         }),
         ..ClientCapabilities::default()
     }

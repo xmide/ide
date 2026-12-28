@@ -19,6 +19,8 @@
 //! - `--ask-project`, with `--ask-diagnostics`: it can be asked about its whole project too
 //!   (`workspace/diagnostic`). Then there is `an error` in each file of its folder that says
 //!   `wrong` on disk. With `--hold`, it answers only once there is something new to say.
+//! - `--work`: a client that says it can be told so is told that it starts to work when a document is
+//!   opened, and that it is done when `!` was typed.
 //! - `--between-files`: it says that what is wrong in a file depends on others.
 //! - `--diagnose-beside`: when a document is opened, publishes for the `quiet.card` beside
 //!   it an error with all that a diagnostic can have, and a warning far past its end. When
@@ -358,6 +360,8 @@ fn main() {
     // What the client said it can do beyond the protocol.
     let mut experimental = Value::Null;
     let mut offered = Value::Null;
+    // Whether the client can be told of its work.
+    let mut is_told_of_work = false;
     // How many times the symbols of a document were asked for.
     let mut outlines = 0;
     // How many times the inlay hints of a document were asked for.
@@ -421,6 +425,24 @@ fn main() {
             let refresh = "workspace/inlayHint/refresh";
             send(json!({"jsonrpc": "2.0", "id": "hints", "method": refresh}));
         }
+        if told("--work") && is_told_of_work {
+            let typed = message["params"]["contentChanges"][0]["text"].as_str();
+            let kinds: &[&str] = match (method, typed) {
+                (Some("textDocument/didOpen"), _) => &["begin", "report"],
+                (Some("textDocument/didChange"), Some("!")) => &["end"],
+                _ => &[],
+            };
+            if kinds.len() > 1 {
+                let create = "window/workDoneProgress/create";
+                send(json!({"jsonrpc": "2.0", "id": "work", "method": create,
+                    "params": {"token": "look"}}));
+            }
+            for kind in kinds {
+                let value = json!({"kind": kind, "title": "looks"});
+                send(json!({"jsonrpc": "2.0", "method": "$/progress",
+                    "params": {"token": "look", "value": value}}));
+            }
+        }
         if told("--diagnose-beside") && method == Some("textDocument/didOpen") {
             diagnose_beside(&message["params"]["textDocument"]["uri"]);
         }
@@ -464,6 +486,8 @@ fn main() {
             Some("initialize") => {
                 root = message["params"]["rootUri"].clone();
                 offered = message["params"]["capabilities"]["workspace"]["configuration"].clone();
+                is_told_of_work =
+                    message["params"]["capabilities"]["window"]["workDoneProgress"] == true;
                 experimental = message["params"]["capabilities"]["experimental"].clone();
                 let folder = env::current_dir().unwrap();
                 let rename = match (told("--no-rename"), told("--no-prepare")) {

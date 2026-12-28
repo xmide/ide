@@ -49,6 +49,11 @@ pub(crate) struct OpenDocument {
     pub(crate) diagnostics: Vec<Diagnostic>,
     /// What it answered when it was asked.
     pub(crate) asked: Asked,
+    /// Whether it said, in either way, what is wrong in the text as it is now, if only that nothing is.
+    pub(crate) is_judged: bool,
+    /// Whether what it published is of the text before a change. One that is asked too, as
+    /// rust-analyzer, publishes what a check found, which runs again only when a file is saved.
+    pub(crate) is_outdated: bool,
 }
 
 impl OpenDocument {
@@ -150,6 +155,8 @@ impl Workspace {
                                 *all = diagnostics.filter_map(|it| it.moved(&change)).collect();
                             }
                             open.asked.text_changed();
+                            open.is_judged = false;
+                            open.is_outdated = !open.diagnostics.is_empty();
                             changed = true;
                         }
                         open.seen = document.version();
@@ -181,6 +188,8 @@ impl Workspace {
                             synced,
                             diagnostics: known,
                             asked,
+                            is_judged: false,
+                            is_outdated: false,
                         });
                         opened = true;
                     }

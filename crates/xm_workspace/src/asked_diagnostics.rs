@@ -72,6 +72,13 @@ impl Running {
         depends.is_some()
     }
 
+    /// Whether it is asked about its open documents, and has not answered about one as it is now.
+    pub(crate) fn is_asked_about_open(&self) -> bool {
+        let mut asked = self.documents.iter().map(|open| &open.asked);
+        self.server.as_ref().and_then(is_asked).is_some()
+            && asked.any(|it| it.wanted || it.waiting.is_some())
+    }
+
     fn want_all(&mut self) {
         for open in &mut self.documents {
             open.asked.wanted = true;
@@ -161,9 +168,13 @@ impl Workspace {
                 let found = found.into_iter().map(Published::new);
                 open.asked.diagnostics = found.map(|it| it.in_text(text, encoding)).collect();
                 open.asked.known = id;
+                open.is_judged = true;
                 self.underline_diagnostics(cx);
             }
-            DiagnosticsAnswer::Unchanged(id) => open.asked.known = Some(id),
+            DiagnosticsAnswer::Unchanged(id) => {
+                open.asked.known = Some(id);
+                open.is_judged = true;
+            }
             DiagnosticsAnswer::AskAgain => {
                 open.asked.wanted = true;
                 self.ask_diagnostics_later(serial, cx);

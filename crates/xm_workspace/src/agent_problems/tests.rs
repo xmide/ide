@@ -2,17 +2,23 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use xm_editor::Editor;
 use xm_lsp::lsp_types::{Position, Range};
 
 use super::*;
 use crate::Problem;
 use crate::agent_tools::OUTSIDE;
 use crate::diagnostics::{Diagnostic, Published};
+use crate::language_servers::{BETWEEN_WORKS, LONGEST_WORK};
 use crate::tests::{TestFolder, expect_project_roots, open_cards, open_workspace, wait_until};
 
 const NOBODY: &str = "No language server looks at it";
 const OTHERS: &str = "Files that are not open";
+const AT_WORK: &str = "is still at work";
 const NOT_OPEN: &str = "may not have looked at this file";
+const NOT_YET: &str = "has said nothing yet of the text";
+const FOR_LONG: &str = "Do not wait for it";
+const OUTDATED: &str = "can be mended already";
 
 fn ask(
     workspace: &Entity<Workspace>,
@@ -31,7 +37,11 @@ fn notes(told: &Value) -> Vec<&'static str> {
     let all = [
         NOBODY,
         OTHERS,
+        AT_WORK,
         NOT_OPEN,
+        NOT_YET,
+        FOR_LONG,
+        OUTDATED,
         "is starting",
         "stopped by the user",
         "does not run",
@@ -78,6 +88,15 @@ fn wait_for_notes(
     wait_until(workspace, &format!("{expected:?}"), cx, &|cx| {
         notes(&ask(&of, folder, path, cx).unwrap()) == expected
     });
+}
+
+fn type_in(editor: &Entity<Editor>, text: &str, cx: &mut VisualTestContext) {
+    editor.update(cx, |it, cx| {
+        it.document().clone().update(cx, |it, cx| {
+            it.replace(&[(0..0, text)], cx);
+        })
+    });
+    cx.run_until_parked();
 }
 
 /// Until the server published what it finds in `a.card`.
@@ -181,21 +200,16 @@ fn the_errors_and_warnings_of_the_folder_are_told_and_of_no_other(cx: &mut TestA
 }
 
 #[gpui::test]
-fn what_is_not_saved_is_told(cx: &mut TestAppContext) {
+fn what_is_not_saved_is_told_and_that_the_server_did_not_judge_it(cx: &mut TestAppContext) {
     let (folder, workspace, editor, cx) = open_cards("agent-unsaved", &["--diagnose"], cx);
     let app = folder.0.canonicalize().unwrap().join("app");
     wait_for_a(&workspace, &app, cx);
-    editor.update(cx, |it, cx| {
-        it.document().clone().update(cx, |it, cx| {
-            it.replace(&[(0..0, "\u{1f600}")], cx);
-        })
-    });
-    cx.run_until_parked();
+    type_in(&editor, "\u{1f600}", cx);
     let told = ask(&workspace, &app, "", cx).unwrap();
     assert_eq!(told["unsaved"], json!([app.join("a.card")]));
     // In characters, however the server counts them.
     assert_eq!(told["problems"][0]["column"], 3);
-    assert_eq!(notes(&told), [OTHERS]);
+    assert_eq!(notes(&told), [NOT_YET, OTHERS]);
     let told = ask(&workspace, &app, "b.card", cx).unwrap();
     assert_eq!(
         (&told["unsaved"], &told["problems"]),
@@ -308,6 +322,61 @@ fn that_nobody_looked_is_said(cx: &mut TestAppContext) {
     let told = ask(&workspace, &app, "a.card", cx).unwrap();
     assert_eq!(notes(&told), ["stopped by the user"]);
     assert_eq!(told["problems"], json!([]));
+}
+
+#[gpui::test]
+fn a_server_that_says_that_it_works_is_at_work_until_it_is_done(cx: &mut TestAppContext) {
+    let args = ["--diagnose", "--work"];
+    let (folder, workspace, editor, cx) = open_cards("agent-at-work", &args, cx);
+    let app = folder.0.canonicalize().unwrap().join("app");
+    wait_for_notes(&workspace, &app, "a.card", &[AT_WORK], cx);
+    let told = ask(&workspace, &app, "", cx).unwrap();
+    assert_eq!(notes(&told), [AT_WORK, OTHERS]);
+    // It may never say that it is done.
+    cx.executor().advance_clock(LONGEST_WORK);
+    let told = ask(&workspace, &app, "a.card", cx).unwrap();
+    assert_eq!(notes(&told), [FOR_LONG]);
+    type_in(&editor, "!", cx);
+    // Something else may begin when that is done.
+    wait_for_notes(&workspace, &app, "a.card", &[AT_WORK], cx);
+    cx.executor().advance_clock(BETWEEN_WORKS);
+    wait_for_notes(&workspace, &app, "a.card", &[], cx);
+    let told = ask(&workspace, &app, "a.card", cx).unwrap();
+    assert_eq!(told["problems"], json!([]));
+}
+
+#[gpui::test]
+fn a_server_that_is_asked_is_at_work_until_it_answers(cx: &mut TestAppContext) {
+    let args = ["--ask-diagnostics"];
+    let (folder, workspace, editor, cx) = open_cards("agent-asked", &args, cx);
+    let app = folder.0.canonicalize().unwrap().join("app");
+    wait_for_notes(&workspace, &app, "a.card", &[], cx);
+    type_in(&editor, "!", cx);
+    // It is asked once the user stops typing.
+    let told = ask(&workspace, &app, "a.card", cx).unwrap();
+    assert_eq!(notes(&told), [AT_WORK]);
+    cx.executor()
+        .advance_clock(crate::asked_diagnostics::TYPING_PAUSE);
+    wait_for_notes(&workspace, &app, "a.card", &[], cx);
+    let told = ask(&workspace, &app, "a.card", cx).unwrap();
+    assert_eq!(told["problems"], json!([]));
+}
+
+#[gpui::test]
+fn what_was_found_before_a_change_is_told_as_such(cx: &mut TestAppContext) {
+    // It publishes what it finds in a file that is opened, and answers of each text.
+    let args = ["--diagnose", "--ask-diagnostics"];
+    let (folder, workspace, editor, cx) = open_cards("agent-outdated", &args, cx);
+    let app = folder.0.canonicalize().unwrap().join("app");
+    wait_for_notes(&workspace, &app, "a.card", &[], cx);
+    type_in(&editor, "x", cx);
+    let ask_it = crate::asked_diagnostics::TYPING_PAUSE;
+    cx.executor().advance_clock(ask_it);
+    wait_for_notes(&workspace, &app, "a.card", &[OUTDATED], cx);
+    // It publishes that nothing is wrong.
+    type_in(&editor, "!", cx);
+    cx.executor().advance_clock(ask_it);
+    wait_for_notes(&workspace, &app, "a.card", &[], cx);
 }
 
 #[gpui::test]

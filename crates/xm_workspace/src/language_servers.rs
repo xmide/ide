@@ -25,8 +25,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Context, Global, SharedString, Task};
+use gpui::{App, AppContext, Context, Global, SharedString, Task};
 use serde_json::{Value, json};
 use xm_lsp::lsp_types::FileChangeType;
 use xm_lsp::{
@@ -201,6 +202,49 @@ pub struct RunningLanguageServer {
     pub process: Option<u32>,
 }
 
+/// After so long, a server that says that it is at work is not waited for: some never say that they
+/// are done, as gopls while it cannot read the project.
+pub(crate) const LONGEST_WORK: Duration = Duration::from_secs(5 * 60);
+
+/// A server that is done with one thing often begins the next a moment later: rust-analyzer reads
+/// the project, and runs a check then.
+pub(crate) const BETWEEN_WORKS: Duration = Duration::from_secs(1);
+
+/// What a server says that it is doing (`$/progress`), as reading the project or running a check.
+#[derive(Default)]
+pub(crate) struct Work {
+    /// Since when, by the name it gave it.
+    begun: HashMap<String, Instant>,
+    /// When it was done with one last.
+    ended: Option<Instant>,
+}
+
+impl Work {
+    fn hear(&mut self, params: &Value, now: Instant) {
+        let name = params["token"].to_string();
+        match params["value"]["kind"].as_str() {
+            Some("begin") => drop(self.begun.insert(name, now)),
+            Some("end") => {
+                self.begun.remove(&name);
+                self.ended = Some(now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether there is something that it did not say it is done with, however long ago.
+    pub(crate) fn is_begun(&self) -> bool {
+        !self.begun.is_empty()
+    }
+
+    /// Whether it is at work, as far as can be known.
+    fn goes_on(&self, now: Instant) -> bool {
+        let is_new = |since: &Instant, time| now.duration_since(*since) < time;
+        self.begun.values().any(|it| is_new(it, LONGEST_WORK))
+            || self.ended.iter().any(|it| is_new(it, BETWEEN_WORKS))
+    }
+}
+
 /// A server this workspace started, or tried to.
 pub(crate) struct Running {
     /// What the user sees of `root`.
@@ -231,6 +275,8 @@ pub(crate) struct Running {
     /// What it was asked, and answered, about files that are not open. See
     /// `asked_project.rs`.
     pub(crate) project: AskedProject,
+    /// What it says that it is doing.
+    pub(crate) work: Work,
     /// The files it asked to be told of when they change on disk.
     watchers: FileWatchers,
     /// Brings the server's events to this thread.
@@ -465,6 +511,7 @@ impl Workspace {
             asking: None,
             project: AskedProject::default(),
             problems: HashMap::new(),
+            work: Work::default(),
             watchers: FileWatchers::new(folder),
             _events: None,
         };
@@ -579,9 +626,10 @@ impl Workspace {
                 let new_hints = method == "workspace/inlayHint/refresh";
                 let new_tokens = method == "workspace/semanticTokens/refresh";
                 let new_lenses = method == "workspace/codeLens/refresh";
+                let new_work = method == "window/workDoneProgress/create";
                 let answer = if method == "workspace/configuration" {
                     Ok(configuration_answer(running.settings.as_ref(), &params))
-                } else if refresh || new_hints || new_tokens || new_lenses {
+                } else if refresh || new_hints || new_tokens || new_lenses || new_work {
                     Ok(Value::Null)
                 } else {
                     let answer = running.watchers.answer(&method, &params);
@@ -608,6 +656,9 @@ impl Workspace {
             ServerEvent::Notification { method, params } => {
                 if method == "textDocument/publishDiagnostics" {
                     self.diagnostics_published(serial, params, cx);
+                } else if method == "$/progress" {
+                    let now = cx.background_executor().now();
+                    running.work.hear(&params, now);
                 }
                 return;
             }
@@ -664,6 +715,11 @@ impl Running {
     pub(crate) fn is_for(&self, file: &RoutedFile, roots: &[ProjectRoot]) -> bool {
         let root = self.declared.root_for(&file.inside, roots);
         self.declared.serves(&file.language) && root == Some(self.root.as_str())
+    }
+
+    /// Whether it says that it is not done, or has to answer what is wrong in an open file.
+    pub(crate) fn is_at_work(&self, cx: &App) -> bool {
+        self.work.goes_on(cx.background_executor().now()) || self.is_asked_about_open()
     }
 
     /// Whether it asked to be told of files that change on disk, for tests.
