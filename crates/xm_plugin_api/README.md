@@ -1253,6 +1253,7 @@ user-variable = "CODEX_HOME"   # optional: if set, it is what goes before /agent
 project = [".codex/agents"]    # their folders in a project; user, project or both are needed
 id = "name"                    # what the agent knows one by; see below
 first = "project"              # optional: whose is used when both have it, or "user"
+# session-option = "agent"     # optional: how a chat takes a role; Codex has none, see below
 keys = { name = "name", description = "description", instructions = "developer_instructions", model = "model" }
 ```
 
@@ -1266,6 +1267,16 @@ uses. That was not tried with the tools yet, so put first the one that yours pre
 `id` is `"name"`, the key of the file that `keys.name` says; `"path"`, where the file is in the folder
 without its ending, joined with `path-separator` (`/` if it is not there); or `"name-or-path"`, the
 path for a file with no name.
+
+With some agents a whole chat can work as one of its roles, which is chosen in an option of the
+session. `session-option` is the id of that option (`configOptions` in the protocol, not its name nor
+its category): `"agent"` for the adapter of Claude, `"mode"` for OpenCode. It is not an argument of
+the command, as `--agent`, and the older `modes` of the protocol cannot be named. Its values are the
+ids of roles, and may be others too, as `default`. It is 1 to 60 ASCII letters, digits, `.`, `_` or
+`-`. Leave it out if the agent has none, or if you do not know: the option can be chosen all the same,
+but the IDE does not know that it is about roles. If the agent gives the option another id later, it
+is as if this were left out, and the IDE cannot tell. No use is made of it yet. A version of the IDE
+from before this key refuses the manifest, and names the key, so the plugin does not load there.
 
 `keys` has what the agent calls each part of a role: `name`, `description`, `tools` (only if it is a
 list of names), `model`, `colour` and, needed in TOML and only there, `instructions`. Leave out what

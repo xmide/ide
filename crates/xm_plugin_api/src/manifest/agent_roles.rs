@@ -42,6 +42,9 @@ pub struct AgentRolesContribution {
     pub endings: Vec<String>,
     /// Whose role the agent uses, when the user and the project have one with the same id.
     pub first: AgentRoleOwner,
+    /// The id of the option of a session, as the agent gives it, whose values are roles: the one by
+    /// which a chat takes a role (decision-142). `None` if there is none, or it is not said.
+    pub session_option: Option<String>,
     pub keys: AgentRoleKeys,
     /// What the agent makes of a list of tools with nothing in it. `None` if that is not known.
     pub empty_tools: Option<AgentRoleEmptyTools>,
@@ -125,6 +128,7 @@ pub(super) struct RawRoles {
     endings: Option<Vec<String>>,
     #[serde(default)]
     first: AgentRoleOwner,
+    session_option: Option<String>,
     #[serde(default)]
     keys: AgentRoleKeys,
     empty_tools: Option<AgentRoleEmptyTools>,
@@ -191,6 +195,9 @@ pub(super) fn check_roles(
         }
     })?;
 
+    if let Some(id) = &raw.session_option {
+        check_word(field("session-option"), id)?;
+    }
     check_keys(field, &raw.keys, raw.format, raw.id)?;
     if raw.empty_tools.is_some() && raw.keys.tools.is_none() {
         let message = "needs keys.tools, which has the list";
@@ -241,6 +248,7 @@ pub(super) fn check_roles(
         path_separator,
         endings,
         first: raw.first,
+        session_option: raw.session_option,
         keys: raw.keys,
         empty_tools: raw.empty_tools,
         colours,
@@ -453,6 +461,14 @@ colours = ["red", "blue"]
             assert_eq!(parse(&format!("{CLAUDE}{word}")).unwrap().empty_tools, is);
         }
 
+        // Not said, as before there was such a key.
+        assert_eq!(claude.session_option, None);
+        let longest = "x".repeat(60);
+        for id in ["agent", "mode", "_acme.role-1", &longest] {
+            let its = parse(&format!("{CLAUDE}session-option = '{id}'")).unwrap();
+            assert_eq!(its.session_option.as_deref(), Some(id));
+        }
+
         // Most have none.
         assert_eq!(Manifest::parse(HEAD).unwrap().agents[0].roles, None);
     }
@@ -574,6 +590,18 @@ colours = ["red", "blue"]
                 changed("tools = \"tools\", ", "") + "empty-tools = 'all'",
                 "empty-tools",
             ),
+            (with("session-option = ''"), "session-option"),
+            (with("session-option = ' '"), "session-option"),
+            (with("session-option = 'my agent'"), "session-option"),
+            (
+                with(&format!("session-option = '{}'", "x".repeat(61))),
+                "session-option",
+            ),
+            (with("session-option = \"agent\\u200B\""), "session-option"),
+            (with("session-option = \"\\u202Eagent\""), "session-option"),
+            (with("session-option = \"a\\ngent\""), "session-option"),
+            // A letter of another alphabet that looks like an a.
+            (with("session-option = \"\\u0430gent\""), "session-option"),
             (changed(colours, "colours = 'any'"), "colours"),
             (changed(colours, "colours = []"), "colours"),
             (changed(colours, "colours = ['red', ' ']"), "colours[1]"),
@@ -603,6 +631,9 @@ colours = ["red", "blue"]
             (changed("first = \"project\"", "first = \"both\""), "both"),
             (changed("[\"red\", \"blue\"]", "3"), "\"hex\""),
             (format!("{CLAUDE}empty-tools = 'some'"), "some"),
+            (format!("{CLAUDE}session-option = ['agent']"), "a string"),
+            // What an xmide does with a key that came after it.
+            (format!("{CLAUDE}later = 'agent'"), "unknown field `later`"),
         ] {
             match parse(&text) {
                 Err(ManifestError::Syntax(message)) => assert!(message.contains(word), "{message}"),

@@ -55,6 +55,10 @@ pub struct RoleRules {
     pub endings: Vec<String>,
     /// Whether the user's role is used, and not the project's, when both have it.
     pub is_user_first: bool,
+    /// The id of the option of a session whose values are roles, by which a chat takes one
+    /// ([`crate::OptionId::Config`]). `None` if the plugin names none. Nothing looks at it yet: it
+    /// is for what is said when a role of the project is chosen there (TASK-545.3).
+    pub session_option: Option<String>,
 }
 
 /// What an agent knows a role by.

@@ -40,5 +40,6 @@ pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
         path_separator: its.path_separator.clone(),
         endings: its.endings.clone(),
         is_user_first: its.first == AgentRoleOwner::User,
+        session_option: its.session_option.clone(),
     }
 }

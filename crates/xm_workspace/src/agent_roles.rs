@@ -287,6 +287,7 @@ pub(crate) mod tests {
             path_separator: "/".into(),
             endings: vec![".md".into()],
             is_user_first: false,
+            session_option: None,
         });
         agent
     }

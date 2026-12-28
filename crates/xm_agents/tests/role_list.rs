@@ -112,6 +112,7 @@ fn rules(folder: &str) -> RoleRules {
         path_separator: "/".into(),
         endings: vec![".md".into()],
         is_user_first: false,
+        session_option: None,
     }
 }
 
