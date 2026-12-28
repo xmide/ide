@@ -249,6 +249,58 @@ fn two_of_a_folder_with_the_same_id_are_unclear() {
     assert_eq!(list.of_root(None)[0].0.root, None);
 }
 
+/// What macOS adds on some disks beside each file is passed over, by what is in it and not by its
+/// name alone: a project cannot hide a role with a header, or in TOML, in one.
+#[test]
+fn the_files_that_macos_adds_are_no_roles() {
+    // The start of one, its attributes and a resource longer than a role can be.
+    let mut apples = b"\0\x05\x16\x07\0\x02\0\0Mac OS X        \0\x02\0\0\0\x09".to_vec();
+    apples.resize(2 * 1024 * 1024, 0xb0);
+    let ends = [(RoleFormat::Markdown, ".md"), (RoleFormat::Toml, ".toml")];
+    for (at, (format, end)) in ends.into_iter().enumerate() {
+        let disk = Disk::new(&format!("apple-{at}"));
+        let mut its = rules(".one/agents");
+        (its.format, its.endings) = (format, vec![end.into()]);
+        let text = match format {
+            RoleFormat::Markdown => named("x"),
+            RoleFormat::Toml => "name = 'x'\n".into(),
+        };
+        let write = |path: &str, bytes: &[u8]| {
+            disk.write(path, "");
+            fs::write(disk.at(path), bytes).unwrap();
+        };
+        write(&format!("home/.one/agents/x{end}"), text.as_bytes());
+        for path in [
+            "home/.one/agents/",
+            "site/.one/agents/",
+            "site/.one/agents/team/",
+        ] {
+            write(&format!("{path}._x{end}"), &apples);
+        }
+        let mine = format!("home/.one/agents/x{end}");
+        for id in [RoleId::Name, RoleId::Path, RoleId::NameOrPath] {
+            its.id = id;
+            let list = disk.look(&its);
+            assert_eq!(disk.uses(&list), pairs(&[(&*mine, "used")]), "{id:?}");
+            assert!(states(&list).iter().all(|it| **it == FolderState::Looked));
+        }
+
+        // Only the name of one, or only the start of one.
+        let named = format!("site/.one/agents/._y{end}");
+        write(&named, text.replace('x', "y").as_bytes());
+        let short = format!("site/.one/agents/._z{end}");
+        write(&short, &apples[..3]);
+        let start = format!("site/.one/agents/z{end}");
+        write(&start, &apples[..64]);
+        its.id = RoleId::Name;
+        let all = disk.all(&disk.look(&its));
+        assert_eq!(all[1], (named, "y".into()));
+        let paths: Vec<_> = all[2..].iter().map(|it| &*it.0).collect();
+        assert_eq!(paths, [&*short, &*start]);
+        assert!(all[2..].iter().all(|it| it.1.starts_with('!')), "{all:?}");
+    }
+}
+
 /// More is asked about a role of the project than about one of the user, so the user's is not said to
 /// be used when the agent may take one of the project that xmide could not read.
 #[test]

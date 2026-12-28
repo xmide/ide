@@ -10,12 +10,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 use std::{fs, io};
 
-use crate::platform;
+use crate::platform::{self, open_in};
 
 use super::{LONGEST, RoleError, RoleFile, RoleFormat, RoleKeys, RoleValue};
 
@@ -380,6 +381,10 @@ struct Walk<'a> {
     more: Option<String>,
 }
 
+/// How a file in AppleDouble begins: what macOS knows of `name.md` is in one, `._name.md`, on a disk
+/// that has no other place for it, as exFAT.
+const APPLE_DOUBLE: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
+
 pub(super) const LEADS_OUT: &str = "is not read: a link leads out of the project";
 
 impl Walk<'_> {
@@ -470,7 +475,7 @@ impl Walk<'_> {
                     folders.push((at, shown.into_owned(), real));
                 }
                 Ok(about) if about.is_file() => {
-                    if ending.is_some() {
+                    if ending.is_some() && !(shown.starts_with("._") && self.is_apples(&real)) {
                         self.file(at, &real, &about, names, stem);
                     }
                 }
@@ -514,6 +519,25 @@ impl Walk<'_> {
             way.pop();
         }
         Ok(())
+    }
+
+    /// The folder that the file `real` is opened from, and where it is in that: no link is to be
+    /// followed on the way any more, as none was left.
+    fn place<'a>(&'a self, real: &'a Path) -> Option<(&'a Path, &'a Path)> {
+        let from = self.root.as_deref().or(real.parent())?;
+        Some((from, real.strip_prefix(from).ok()?))
+    }
+
+    /// Whether macOS made the file `real`, on whatever system it is seen now. By what is in it: a
+    /// project could give a role a name that is passed over, and its agent would read it. These
+    /// bytes can be written by hand too, but before them there is no header, and they are no TOML:
+    /// only an agent that takes any text for a role would have one.
+    fn is_apples(&self, real: &Path) -> bool {
+        let file = self.place(real).map(|(from, inside)| open_in(from, inside));
+        let mut start = [0; APPLE_DOUBLE.len()];
+        // One that cannot be read is listed, with why.
+        file.is_some_and(|it| it.and_then(|mut it| it.read_exact(&mut start)).is_ok())
+            && start == APPLE_DOUBLE
     }
 
     /// Whether one more can be listed. If not, it is noted.
@@ -583,10 +607,7 @@ impl Walk<'_> {
             self.roles.push((*known).clone());
             return;
         }
-        // From where links are not to be followed any more: none was left on the way.
-        let from = self.root.as_deref().or(real.parent());
-        let inside = from.and_then(|from| Some((from, real.strip_prefix(from).ok()?)));
-        let Some((from, inside)) = inside else {
+        let Some((from, inside)) = self.place(real) else {
             return self.wrong(path, RoleError::new("is not a file"), MayBe::Any);
         };
         let file = RoleFile::read_in(from, inside, self.rules.format);
