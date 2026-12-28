@@ -12,9 +12,9 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EntityInputHandler, FocusHandle, Focusable,
-    KeyDownEvent, Pixels, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EntityInputHandler, FocusHandle,
+    Focusable, KeyDownEvent, Pixels, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
+    div, prelude::*, px, uniform_list,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -27,12 +27,13 @@ use xm_theme::ThemeColors;
 use super::AgentsPanel;
 use super::children::Whole;
 use super::choice::{Choice, link};
-use crate::AgentKey;
 use crate::agent_chat::{Aim, Chat, ChatState, Name, PastRow, Problem, title_of};
+use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::icon_button::{row_button, sign_row_button};
 use crate::shown_folder::folder_name;
 use crate::user_gave_command;
+use crate::{AgentKey, NotificationLevel};
 
 const ROW_HEIGHT: Pixels = px(26.0);
 /// How much of a title is shown beside the pointer, in letters.
@@ -174,7 +175,7 @@ fn more(chat: &Chat) -> Option<(&'static str, bool)> {
 /// What the row of one says of it beside its name.
 pub(super) struct PastState {
     pub(super) word: String,
-    whole: Problem,
+    pub(super) whole: Problem,
     /// Whether it can be renamed or deleted.
     is_free: bool,
     is_wrong: bool,
@@ -262,11 +263,42 @@ impl AgentsPanel {
         }
     }
 
-    fn open_past(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the one at this place, or goes to the chat of this window that has it open.
+    pub(super) fn open_past(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         (self.past.chosen, self.past.is_more) = (at, false);
+        let (own, chat) = (self.chat.entity_id(), self.chat.read(cx));
+        let past = self.past_rows(cx).get(at).map(|it| &it.past);
+        if let Some(there) = past.and_then(|it| chat.open_here(own, it, cx)) {
+            return self.go_to_open(there.entity_id(), window, cx);
+        }
         self.chat.update(cx, |it, cx| it.open_past(at, cx));
         window.focus(&self.focus_handle(cx));
         cx.notify();
+    }
+
+    /// To that chat. The list is left: it was only to choose one.
+    fn go_to_open(&mut self, there: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let (workspace, list) = (self.workspace.clone(), self.chat.clone());
+        // This panel is being updated.
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |it, cx| {
+                it.go_to_agent_chat(there, window, cx);
+                let shown = it
+                    .agent_chats
+                    .as_ref()
+                    .map(|it| it.read(cx).panel().clone());
+                if let Some(panel) = shown {
+                    // A second Enter was for the list, and not for what is written there.
+                    panel.update(cx, |it, cx| {
+                        it.waiting.came_back = Some(cx.background_executor().now());
+                    });
+                }
+            });
+            list.update(cx, |it, cx| it.leave(cx));
+            if let Some(notice) = list.read(cx).notice.clone() {
+                tell(NotificationLevel::Warning, notice, cx);
+            }
+        });
     }
 
     /// The place of the one with this number, if a click on its row is for it: not if rows just

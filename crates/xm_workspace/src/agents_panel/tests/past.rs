@@ -11,6 +11,7 @@ const LINK: &str = "agent-past-acme-fake";
 const LATE: Duration = Duration::from_secs(10);
 
 mod changed;
+mod here;
 mod more;
 
 fn work_of(name: &str) -> PathBuf {
@@ -57,6 +58,16 @@ impl Room<'_> {
             it.past_rows().len() == count && it.past().is_some_and(|it| !it.is_asking())
         });
         self.cx.run_until_parked();
+    }
+
+    /// Another window with the same folder.
+    fn other_window(&mut self) -> gpui::WeakEntity<Workspace> {
+        let folder = self.folder.0.join("work");
+        let (other, cx) = self.cx.add_window_view(Workspace::new);
+        other.update_in(cx, |it, window, cx| {
+            it.open_folder(folder, window, cx).unwrap();
+        });
+        other.downgrade()
     }
 
     fn until_failed(&mut self) {
@@ -508,7 +519,7 @@ fn one_that_is_open_in_another_window_is_not_opened(cx: &mut TestAppContext) {
     for id in ["other", "fake"] {
         room.click(LINK);
         room.until_past(1);
-        let its = room.workspace.downgrade();
+        let its = room.other_window();
         let chat = room.cx.update(|_, cx| {
             let chat = cx.new(|cx| AgentChat::new(its, cx));
             chat.update(cx, |it, cx| it.start(key("acme", id), Aim::Past, cx));
@@ -560,7 +571,7 @@ fn one_that_was_not_opened_in_another_window_can_be_here(cx: &mut TestAppContext
     let all = [("a", json!("One"), "fail gone")];
     let mut room = open_list("past-not-other", &all, &[], cx);
     room.until_past(1);
-    let its = room.workspace.downgrade();
+    let its = room.other_window();
     let other = room.cx.update(|_, cx| cx.new(|cx| AgentChat::new(its, cx)));
     let until = |room: &mut Room, is: &dyn Fn(&Chat) -> bool| {
         wait_until(&room.workspace, "the other", room.cx, &|cx| {

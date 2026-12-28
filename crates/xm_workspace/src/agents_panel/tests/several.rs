@@ -5,6 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::ShowAgentTree;
 
+mod account;
 mod line;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -24,7 +25,7 @@ enum Way {
 
 impl Room<'_> {
     /// Another chat, which is not shown: its panel.
-    fn add_chat(&mut self) -> Entity<AgentsPanel> {
+    pub(super) fn add_chat(&mut self) -> Entity<AgentsPanel> {
         self.workspace.update_in(self.cx, |it, window, cx| {
             let chats = it.agent_chats.clone().unwrap();
             chats.update(cx, |it, cx| it.add(window, cx))
@@ -43,7 +44,7 @@ impl Room<'_> {
         all
     }
 
-    fn start_in(&mut self, panel: &Entity<AgentsPanel>, id: &str) {
+    pub(super) fn start_in(&mut self, panel: &Entity<AgentsPanel>, id: &str) {
         let key = agent(id, &[]).key;
         let chat = panel.read_with(self.cx, |it, _| it.chat.clone());
         chat.update(self.cx, |it, cx| it.start(key, Aim::New, cx));
@@ -51,7 +52,11 @@ impl Room<'_> {
     }
 
     /// What is done with the chat of `panel` as with that of the room, shown or not.
-    fn of<R>(&mut self, panel: &Entity<AgentsPanel>, act: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn of<R>(
+        &mut self,
+        panel: &Entity<AgentsPanel>,
+        act: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let own = std::mem::replace(&mut self.panel, panel.clone());
         let done = act(self);
         self.panel = own;
@@ -83,7 +88,7 @@ impl Room<'_> {
     }
 
     /// Which of these is shown.
-    fn shown_of(&mut self, all: &[Entity<AgentsPanel>]) -> usize {
+    pub(super) fn shown_of(&mut self, all: &[Entity<AgentsPanel>]) -> usize {
         self.cx.run_until_parked();
         let chats = self
             .workspace
@@ -111,7 +116,7 @@ impl Room<'_> {
         self.workspace.read_with(self.cx, |it, cx| it.who_asks(cx))
     }
 
-    fn go_by(&mut self, time: Duration) {
+    pub(super) fn go_by(&mut self, time: Duration) {
         self.cx.executor().advance_clock(time);
         self.cx.run_until_parked();
     }

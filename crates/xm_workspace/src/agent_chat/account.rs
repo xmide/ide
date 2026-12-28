@@ -9,8 +9,8 @@
 
 use gpui::{AsyncApp, Context, Window};
 use xm_agents::{
-    AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, Content, Entry, EntryKind, Failure,
-    Message, MessageKind, Picture, QUOTA_EXCEEDED, ResponseError, SignedIn,
+    AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, AuthWork, Content, Entry, EntryKind,
+    Failure, Message, MessageKind, Picture, QUOTA_EXCEEDED, ResponseError, SignedIn,
 };
 use xm_ssh::QuestionKind;
 
@@ -75,6 +75,44 @@ impl Chat {
         matches!(failure, Some(Failure::Refused(it)) if is_for_it(it))
     }
 
+    fn refusals(&self) -> usize {
+        self.auth().map_or(0, Auth::refusals)
+    }
+
+    /// Whether the agent refused something because the user is not signed in, they did not sign in
+    /// since, and that is all that is missing. Not if the agent has ended: to start it could take a
+    /// question about the folder, which nobody waits for.
+    fn waits_for_sign_in(&self) -> bool {
+        let list = self.past().and_then(|it| it.failure());
+        let is_list_refused = matches!(list, Some(Failure::Refused(it)) if is_for_it(it));
+        let is_refused = is_list_refused || self.is_refused();
+        let is_there = self.running.as_ref().is_some_and(|it| !it.has_exited);
+        self.problem.is_none()
+            && is_there
+            && self.refusals() > self.refused_before
+            && (is_refused || self.refused_prompt(AUTH_REQUIRED).is_some())
+    }
+
+    /// Whether its agent has something to answer that it may refuse.
+    fn may_be_refused(&self) -> bool {
+        match self.session() {
+            Some(_) => matches!(
+                self.state(),
+                ChatState::Starting | ChatState::Working | ChatState::Stopping
+            ),
+            None => self.is_waited_for(),
+        }
+    }
+
+    /// Whether its agent was started like this, in whichever folder: another way can be to
+    /// another account.
+    fn is_started_as(&self, spec: &AgentSpec) -> bool {
+        self.running.as_ref().is_some_and(|it| {
+            let its = &it.spec;
+            (&its.program, &its.args, &its.env) == (&spec.program, &spec.args, &spec.env)
+        })
+    }
+
     /// The prompt that the agent refused last with this code, and did nothing of: some say in the
     /// chat too why they refuse it.
     pub(super) fn refused_prompt(&self, code: i64) -> Option<(String, Vec<Picture>)> {
@@ -111,11 +149,13 @@ impl Chat {
     }
 
     /// Whether nothing is lost if the agent is started again: nothing was said, but for a prompt
-    /// that was refused and is written again.
+    /// that was refused and is written again. Of one of before that is not known: the agent does
+    /// not always say it.
     fn is_fresh(&self) -> bool {
         let entries = self.session().map(|it| it.conversation().entries().len());
         let is_at_work = matches!(self.state(), ChatState::Working | ChatState::Stopping);
         !is_at_work
+            && !self.lacks_history()
             && entries.unwrap_or(0) <= usize::from(self.refused_prompt(AUTH_REQUIRED).is_some())
     }
 }
@@ -149,7 +189,7 @@ impl AgentChat {
         if !agents.update(cx, |it, _| it.signing_in.insert(key.clone())) {
             let there = format!(
                 "You are signing in to {name} already, or are asked about it, maybe in another \
-                 chat."
+                 chat or window."
             );
             return tell(NotificationLevel::Info, there, cx);
         }
@@ -215,11 +255,18 @@ impl AgentChat {
             let _ = agents.update(cx, |it, cx| {
                 it.signing_in.remove(&key);
                 // Also when the chat was left meanwhile.
-                if let Some(started) = started.filter(|_| is_done == Some(true)) {
-                    it.set_signed_in(&key, &started, SignedIn::Yes, cx);
+                if let Some(started) = started.as_ref().filter(|_| is_done == Some(true)) {
+                    it.set_signed_in(&key, started, SignedIn::Yes, cx);
                 }
             });
             let _ = this.update(cx, |this, cx| this.login_ended(&key, is_done, cx));
+            if let Some(started) = started.filter(|_| is_done == Some(true)) {
+                let _ = cx.update(|cx| {
+                    for it in Self::all(cx) {
+                        it.update(cx, |it, cx| it.signed_in_elsewhere(&key, &started, cx));
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -239,10 +286,73 @@ impl AgentChat {
         if is_done == Some(true) {
             // Whichever way it is started again, as the conversation goes with the chat.
             let is_fresh = chat.is_fresh();
+            chat.refused_before = chat.refusals();
             self.unsent = chat.refused_prompt(AUTH_REQUIRED);
             if is_fresh {
                 self.start_again(cx);
             }
+        }
+        self.go_on_if_in(cx);
+    }
+
+    /// The agent of the chat has signed the user in, or out: the other chats with it, in whichever
+    /// window, have agents of their own that do not hear of it.
+    pub(super) fn tell_account(&mut self, work: AuthWork, cx: &mut Context<Self>) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        chat.is_in_elsewhere = false;
+        let Some(started) = chat.running.as_ref().map(|it| it.spec.clone()) else {
+            return;
+        };
+        let key = chat.agent.clone();
+        for other in self.others(cx) {
+            other.update(cx, |it, cx| match work {
+                AuthWork::SigningIn => it.signed_in_elsewhere(&key, &started, cx),
+                AuthWork::SigningOut => it.ask_if_same(&key, &started),
+            });
+        }
+    }
+
+    /// The user has signed in to the agent `key`, `started` like this, from another chat. If this
+    /// one waits for that it goes on as after its own login program: its agent is started again, or
+    /// the user is told that it has to be. Nothing is sent.
+    fn signed_in_elsewhere(&mut self, key: &AgentKey, started: &AgentSpec, cx: &mut Context<Self>) {
+        let is_same = |it: &&mut Chat| it.agent == *key && it.is_started_as(started);
+        let Some(chat) = self.chat.as_mut().filter(is_same) else {
+            return;
+        };
+        if chat.is_at_account() {
+            // Not taken from under their hands. It counts if that comes to nothing.
+            chat.is_in_elsewhere = true;
+        } else if chat.waits_for_sign_in() {
+            self.login_ended(key, Some(true), cx);
+        } else {
+            chat.is_in_elsewhere = chat.may_be_refused();
+            self.ask_auth_status();
+        }
+    }
+
+    /// Has the agent say anew whether the user is signed in, if it is this one.
+    fn ask_if_same(&self, key: &AgentKey, started: &AgentSpec) {
+        let is_same = |it: &Chat| it.agent == *key && it.is_started_as(started);
+        if self.chat().is_some_and(is_same) {
+            self.ask_auth_status();
+        }
+    }
+
+    /// Goes on if the user signed in from another chat, and nothing came of doing it in this one, or
+    /// its agent refused what it was asked before.
+    pub(super) fn go_on_if_in(&mut self, cx: &mut Context<Self>) {
+        let is_over =
+            |it: &&mut Chat| it.is_in_elsewhere && !it.is_at_account() && !it.may_be_refused();
+        let Some(chat) = self.chat.as_mut().filter(is_over) else {
+            return;
+        };
+        chat.is_in_elsewhere = false;
+        if chat.waits_for_sign_in() {
+            let key = chat.agent.clone();
+            self.login_ended(&key, Some(true), cx);
         }
     }
 
@@ -252,6 +362,7 @@ impl AgentChat {
             running.sessions.stop_auth();
             cx.notify();
         }
+        self.go_on_if_in(cx);
     }
 
     /// Asks the user, and then the agent, to sign them out.
@@ -354,6 +465,7 @@ impl AgentChat {
         };
         chat.sign_ins += 1;
         chat.login = Login::None;
+        chat.refused_before = chat.refusals();
         self.unsent = chat.refused_prompt(AUTH_REQUIRED);
         let is_listing = chat.is_listing() && chat.past_problem().is_some();
         if is_listing {

@@ -149,6 +149,11 @@ pub(crate) struct Chat {
     /// stays so.
     failed_before: usize,
     login: Login,
+    /// How many times the agent had refused something for that when they last signed in.
+    refused_before: usize,
+    /// The user signed in from another chat while they were at it in this one, or while its agent
+    /// had something to answer, which it may still refuse.
+    is_in_elsewhere: bool,
     /// How many times the agent has signed the user in.
     pub sign_ins: usize,
     subagents: children::Subagents,
@@ -586,6 +591,8 @@ impl AgentChat {
             answers: HashMap::new(),
             failed_before: 0,
             login: Login::None,
+            refused_before: 0,
+            is_in_elsewhere: false,
             sign_ins: 0,
             subagents: children::Subagents::default(),
             past_rows: Vec::new(),
@@ -736,6 +743,10 @@ impl AgentChat {
                 }
                 if done == Some(AuthWork::SigningIn) {
                     self.signed_in(cx);
+                }
+                match done {
+                    Some(work) => self.tell_account(work, cx),
+                    None => self.go_on_if_in(cx),
                 }
                 self.write_what_the_quota_refused();
                 if is_ready || done.is_some() {

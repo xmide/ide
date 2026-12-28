@@ -24,7 +24,7 @@ use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::shown_folder::ShownFolder;
 use crate::ssh_question::{AskedBy, Words, ask_in};
-use crate::{NotificationLevel, Workspace};
+use crate::{AgentKey, NotificationLevel, Workspace};
 
 /// The word for what an agent was asked, if it ended before it answered.
 const UNKNOWN: &str = "Not known";
@@ -61,13 +61,17 @@ type InUse = [&'static str; 2];
 
 const OPEN: InUse = [
     "Open",
-    "It is open in another chat: go on there, or leave it there first.",
+    "It is open in another window: go on there, or leave it there first.",
+];
+const OPEN_HERE: InUse = [
+    "Open here",
+    "It is open in this window: choosing it goes there. To rename or delete it, leave it there first.",
 ];
 const ENDING: InUse = [
     "Closing",
-    "The agent that had it open is still ending. It can be used in a moment.",
+    "An agent that used it is still ending. It can be used in a moment.",
 ];
-const CHANGING: InUse = ["Busy", "It is renamed or deleted from another chat."];
+const CHANGING: InUse = ["Busy", "It is being renamed or deleted from another chat."];
 
 /// The title in one line: it is often what the user wrote first. Empty if there is none.
 pub(crate) fn title_of(past: &PastSession, most: usize) -> SharedString {
@@ -278,11 +282,20 @@ impl AgentChat {
         all.push(this);
     }
 
+    /// The chats of all windows.
+    pub(super) fn all(cx: &App) -> Vec<Entity<Self>> {
+        let all = cx.try_global::<AllChats>().map_or(&[][..], |it| &it.0);
+        all.iter().filter_map(WeakEntity::upgrade).collect()
+    }
+
     /// The other chats, of this window and the others.
     pub(super) fn others(&self, cx: &Context<Self>) -> Vec<Entity<Self>> {
-        let all = cx.try_global::<AllChats>().map_or(&[][..], |it| &it.0);
-        let others = all.iter().filter(|it| it.entity_id() != cx.entity_id());
-        others.filter_map(WeakEntity::upgrade).collect()
+        Self::others_than(cx.entity_id(), cx).collect()
+    }
+
+    fn others_than(own: EntityId, cx: &App) -> impl Iterator<Item = Entity<Self>> + use<> {
+        let all = Self::all(cx).into_iter();
+        all.filter(move |it| it.entity_id() != own)
     }
 
     /// What another chat does with one that the agent of this keeps, if something: two would write
@@ -295,18 +308,40 @@ impl AgentChat {
         if is_ending(self) {
             return Some(ENDING);
         }
-        let all = cx.try_global::<AllChats>().map_or(&[][..], |it| &it.0);
-        let others = all.iter().filter(|it| it.entity_id() != own);
-        others.filter_map(WeakEntity::upgrade).find_map(|it| {
+        if self.open_here(own, past, cx).is_some() {
+            return Some(OPEN_HERE);
+        }
+        Self::others_than(own, cx).find_map(|it| {
             let it = it.read(cx);
             let running = it.chat().and_then(|it| it.running.as_ref());
-            // Also while the folder is looked at, before the agent is asked to open it.
-            let is_next = it.chat().is_some_and(|it| {
-                matches!(&it.aim, Aim::Open(its) if its.is(past)) && it.agent == *agent
-            });
-            let is_next = is_next && running.is_some_and(|it| it.key.is_none() && !it.has_exited);
-            let used = is_next.then_some(OPEN).or_else(|| running.and_then(uses));
+            let used = it.has_open(agent, past).then_some(OPEN);
+            let used = used.or_else(|| running.and_then(uses));
             used.or_else(|| is_ending(it).then_some(ENDING))
+        })
+    }
+
+    /// Whether the chat is this one of that agent. Also while the folder is looked at, before the
+    /// agent is asked to open it.
+    fn has_open(&self, agent: &AgentKey, past: &PastSession) -> bool {
+        let Some(chat) = self.chat().filter(|it| it.agent == *agent) else {
+            return false;
+        };
+        let is_next = matches!(&chat.aim, Aim::Open(its) if its.is(past));
+        chat.running.as_ref().is_some_and(|it| {
+            is_next && it.key.is_none() && !it.has_exited || it.uses(past) == Some(OPEN)
+        })
+    }
+
+    /// The other chat of this window that one of the list is open in, if it is: the same of the
+    /// same agent, in the same folder.
+    pub fn open_here(&self, own: EntityId, past: &PastSession, cx: &App) -> Option<Entity<Self>> {
+        let agent = &self.chat()?.agent;
+        Self::others_than(own, cx).find(|it| {
+            let it = it.read(cx);
+            let is_there = |it: &Chat| it.folder == past.folder();
+            it.workspace == self.workspace
+                && it.chat().is_some_and(is_there)
+                && it.has_open(agent, past)
         })
     }
 
@@ -423,6 +458,11 @@ impl AgentChat {
         let chat = self.chat().unwrap();
         let (number, past) = (chat.number, chat.past_rows[at].past.clone());
         self.delete_past(number, &past, cx);
+    }
+
+    #[cfg(test)]
+    pub fn pretend_in(&mut self, folder: std::path::PathBuf) {
+        self.chat.as_mut().unwrap().folder = folder;
     }
 
     #[cfg(test)]

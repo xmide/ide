@@ -443,7 +443,7 @@ fn an_agent_that_only_lists_is_not_asked_for_more(cx: &mut TestAppContext) {
 fn one_that_another_uses_or_whose_agent_still_ends_is_left_alone(cx: &mut TestAppContext) {
     let mut room = open_list("past-used", &three(), &["--stay", "--change=never"], cx);
     room.until_past(3);
-    let its = room.workspace.downgrade();
+    let its = room.other_window();
     let other = room.cx.update(|_, cx| cx.new(|cx| AgentChat::new(its, cx)));
     let until = |room: &mut Room, is: &dyn Fn(&Chat) -> bool| {
         wait_until(&room.workspace, "the other", room.cx, &|cx| {
@@ -470,8 +470,8 @@ fn one_that_another_uses_or_whose_agent_still_ends_is_left_alone(cx: &mut TestAp
     other.update(room.cx, |it, cx| it.open_past(0, cx));
     until(&mut room, &|it| it.state() == ChatState::Ready);
     room.answer("ssh-yes");
-    assert!(room.was_told().contains("open in another chat"));
-    is_left_alone(&mut room, "Open", "open in another chat");
+    assert!(room.was_told().contains("open in another window"));
+    is_left_alone(&mut room, "Open", "open in another window");
     // As it is while its agent ends, there and here.
     other.update(room.cx, AgentChat::leave);
     is_left_alone(&mut room, "Closing", "still ending");
@@ -495,14 +495,18 @@ fn one_that_another_uses_or_whose_agent_still_ends_is_left_alone(cx: &mut TestAp
         it.chat().unwrap().past_rows().len()
     });
     assert_eq!(count, 3);
-    is_left_alone(&mut room, "Busy", "renamed or deleted from another chat");
+    is_left_alone(
+        &mut room,
+        "Busy",
+        "being renamed or deleted from another chat",
+    );
 }
 
 #[gpui::test]
 fn one_whose_agent_has_ended_in_another_window_can_be_used(cx: &mut TestAppContext) {
     let mut room = open_list("past-over", &three(), &[], cx);
     room.until_past(3);
-    let its = room.workspace.downgrade();
+    let its = room.other_window();
     let other = room.cx.update(|_, cx| cx.new(|cx| AgentChat::new(its, cx)));
     let until = |room: &mut Room, is: &dyn Fn(&Chat) -> bool| {
         wait_until(&room.workspace, "the other", room.cx, &|cx| {
