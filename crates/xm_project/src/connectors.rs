@@ -55,7 +55,6 @@
 //! and what has a secret after a name and a `:`, as headers have.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -520,7 +519,7 @@ impl KeptConnectors {
 
     /// When the file of one was written, which can be again with the same in it.
     pub fn written(&self, id: &str) -> Option<SystemTime> {
-        fs::symlink_metadata(self.0.file(id)).ok()?.modified().ok()
+        self.0.written(id)
     }
 
     fn wrong(&self, id: &str, why: &str) -> String {

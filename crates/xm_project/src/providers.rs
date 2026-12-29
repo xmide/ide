@@ -19,6 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -132,6 +133,11 @@ impl KeptProviders {
     /// The file of one, to open it.
     pub fn file(&self, id: &str) -> PathBuf {
         self.0.file(id)
+    }
+
+    /// When the file of one was written last.
+    pub fn written(&self, id: &str) -> Option<SystemTime> {
+        self.0.written(id)
     }
 
     /// # Errors

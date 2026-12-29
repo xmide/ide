@@ -60,6 +60,7 @@ mod choice;
 mod edited;
 mod offered;
 mod opened;
+mod paid_by;
 mod past;
 mod role;
 
@@ -580,8 +581,6 @@ impl AgentsPanel {
             .gap_2()
             .px_3()
             .py(px(6.0))
-            .border_b_1()
-            .border_color(colors.border)
             .child(render_icon(icon.as_ref(), &name, px(16.0), colors.text, cx))
             .child(div().flex_1().min_w_0().one_line(name.clone()))
             .children(self.render_account_button(cx))
@@ -592,6 +591,14 @@ impl AgentsPanel {
                 row_button("agent-leave".into(), "Leave this Chat".into(), Icon::X, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
             }));
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(colors.border)
+            .child(header)
+            .children(self.render_paid_by(colors, cx));
         let root = div()
             .flex_1()
             .min_h_0()

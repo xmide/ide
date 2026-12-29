@@ -32,6 +32,11 @@ impl KeptFiles {
         self.0.join(format!("{id}.toml"))
     }
 
+    /// When the file of one was written last.
+    pub fn written(&self, id: &str) -> Option<SystemTime> {
+        fs::symlink_metadata(self.file(id)).ok()?.modified().ok()
+    }
+
     /// The ids of all there are, the oldest first, each with what `read` makes of it. A folder
     /// that cannot be read is told as one with no id.
     pub fn all<T>(

@@ -384,6 +384,12 @@ impl AgentChat {
     /// Opens the chat of before at this place in the list, in the place of that.
     pub fn open_past(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some(past) = self.free_past(at, "open", |it| it.load || it.resume, cx) {
+            // The agent would send all that was said in it to whoever has the key.
+            if self.chat().is_some_and(Chat::has_key) {
+                let why = "xmide cannot open a past chat with a key yet, but only with the sign-in \
+                           of its agent.";
+                return tell(NotificationLevel::Info, why.into(), cx);
+            }
             self.go_on(Aim::Open(past), cx);
         }
     }

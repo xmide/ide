@@ -140,7 +140,7 @@ pub(crate) fn open_new_window(
 
 /// With the pointer resting on the button `name`, its tooltip says `title`.
 #[track_caller]
-fn says_what_it_does(name: &'static str, title: &str, cx: &mut gpui::VisualTestContext) {
+pub(crate) fn says_what_it_does(name: &'static str, title: &str, cx: &mut gpui::VisualTestContext) {
     let button = cx.debug_bounds(name).expect("the button is drawn");
     let tooltip: &'static str = format!("tooltip: {title}").leak();
     assert!(cx.debug_bounds(tooltip).is_none(), "{title} before");

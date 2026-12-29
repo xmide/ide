@@ -60,7 +60,11 @@ fn declared(name: &str, env: &[(&str, &str)]) -> Value {
 }
 
 /// The panel in a folder that is trusted, and an empty keychain.
-fn open_with<'a>(name: &str, args: &[&str], cx: &'a mut TestAppContext) -> (Room<'a>, Memory) {
+pub(super) fn open_with<'a>(
+    name: &str,
+    args: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Room<'a>, Memory) {
     let memory = Memory::set(cx);
     let room = open(name, args, cx);
     room.trust();
@@ -88,7 +92,7 @@ impl Room<'_> {
     }
 
     /// With what the agent was asked for each of its sessions.
-    fn all_told(&mut self) -> Value {
+    pub(super) fn all_told(&mut self) -> Value {
         let (sender, answer) = channel();
         self.chat(|it| {
             let agent = it.sessions().unwrap().agent();
@@ -119,7 +123,7 @@ impl Room<'_> {
     }
 
     /// Waits until the agent is ready and nothing goes on, as when the keychain is asked.
-    fn until_keychain(&mut self, memory: &Memory, name: &str) {
+    pub(super) fn until_keychain(&mut self, memory: &Memory, name: &str) {
         let is_asked =
             |_: &mut VisualTestContext| memory.asked().iter().any(|it| it.ends_with(name));
         wait_until(&self.workspace, "the keychain", self.cx, &is_asked);

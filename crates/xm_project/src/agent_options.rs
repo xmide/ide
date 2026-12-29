@@ -57,6 +57,10 @@ pub struct AgentOptions {
     /// are not for another one that comes to speak the protocol in its place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub given_to: Option<String>,
+    /// The id of the provider of models (`providers.rs`) that it uses in place of its own account.
+    /// That is paid by use, so nothing but a choice of the user is ever written here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// All that is added to its environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
@@ -174,6 +178,7 @@ mod tests {
             // None at all is not the same as those of the plugin.
             args: Some(Vec::new()),
             given_to: Some("one".into()),
+            provider: Some("019b-1".into()),
             env: Some([("LOG".into(), "a = \"b\"\n".into())].into()),
             tools: [("a-set".into(), false), ("b-set".into(), true)].into(),
         };

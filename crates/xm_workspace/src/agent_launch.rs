@@ -118,7 +118,8 @@ type Known<'a> = (
 
 impl Agents {
     /// What to start for an agent that is to run in `folder`: the program that speaks the
-    /// protocol, which is its adapter if it has one, by its whole path.
+    /// protocol, which is its adapter if it has one, by its whole path. Without the provider of
+    /// models that it may be given: that has a key ([`Self::provider`]).
     ///
     /// # Errors
     /// Why it cannot be started, as when it was not looked for ([`Agents::look`]) or is not on

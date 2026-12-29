@@ -12,6 +12,7 @@
 //!   (`agent_chats.rs`): the end of one, or its being slow, is of no other (decision-140).
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
+//! - What it is paid by, its own account or a key of the user, is in `agent_chat/paid_by.rs`.
 //! - Signing in to it and out is in `agent_chat/account.rs`, and its subagents are in
 //!   `agent_chat/children.rs`. The files that they edited are in `agent_chat/edited.rs`, and the
 //!   chats of before that it keeps in `agent_chat/past.rs`.
@@ -31,7 +32,7 @@ use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
     AUTH_REQUIRED, AddressKind, Agent, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork,
     Content, Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
-    OptionId, Options, Permission, PermissionId, Picture, QUOTA_EXCEEDED, Quota, Session,
+    OptionId, Options, Permission, PermissionId, Picture, Provider, QUOTA_EXCEEDED, Quota, Session,
     SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent, Usage,
 };
 use xm_markdown::harmless;
@@ -42,6 +43,7 @@ use crate::agent_tools::show_the_door;
 use crate::agent_trust::AgentsAsked;
 use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, AgentTrust, Agents, NoLaunch, Workspace};
+use paid_by::PaidBy;
 
 mod account;
 mod beside;
@@ -51,6 +53,7 @@ mod edited;
 mod given;
 mod leaving;
 mod listed;
+mod paid_by;
 mod past;
 
 pub(crate) use account::Login;
@@ -61,6 +64,8 @@ pub(crate) use connectors::{
 };
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
+#[cfg(test)]
+pub(crate) use paid_by::{KEY_SECRET, key_owner};
 pub(crate) use past::{Aim, PastRow, title_of};
 
 /// How long what the agent says is taken in before others have their turn on this thread.
@@ -128,7 +133,7 @@ struct Running {
     number: u64,
     agent: AgentKey,
     sessions: Sessions,
-    /// What was started.
+    /// What was started, but for the provider of models.
     spec: AgentSpec,
     /// `None` until the agent is ready and the folder was looked at again.
     key: Option<SessionKey>,
@@ -175,8 +180,10 @@ pub(crate) struct Chat {
     given: given::Given,
     past_rows: Vec<PastRow>,
     connectors: connectors::Connectors,
-    /// What makes its session, once the agent is ready. It stops with the chat.
+    /// What makes its session, once the agent is ready, or looks for its key before that is started.
+    /// It stops with the chat.
     making: Option<Task<()>>,
+    paid_by: paid_by::PaidBy,
     /// What is said of others at work in its folder, and of which it was said (`beside.rs`).
     beside: Option<String>,
     said_beside: HashSet<beside::Other>,
@@ -253,7 +260,10 @@ impl Chat {
             return ChatState::Over;
         }
         if self.running.is_none() {
-            return ChatState::Asking;
+            return match self.is_key_looked_for() {
+                true => ChatState::Starting,
+                false => ChatState::Asking,
+            };
         }
         let Some(session) = self.session() else {
             return ChatState::Starting;
@@ -294,9 +304,10 @@ impl Chat {
         self.going().map(Session::usage)
     }
 
-    /// How much of what the account allows is used, as the agent of this chat said it.
+    /// How much of what the account allows is used, as the agent of this chat said it. Nothing if a
+    /// key is paid, as that does not count for it.
     pub fn quota(&self) -> Option<&Quota> {
-        self.going()?;
+        self.going().filter(|_| !self.has_key())?;
         self.running.as_ref()?.sessions.quota()
     }
 
@@ -400,13 +411,18 @@ impl Chat {
                 let at = running.key.and_then(|it| running.sessions.goes_on(it));
                 let is_written = self.refused_prompt(QUOTA_EXCEEDED).is_some();
                 let when = crate::agent_quota::refused(at, is_written, &crate::agent_quota::now());
+                let key = self.key_name().map(|it| format!("the key {it}"));
                 let text = format!(
-                    "{} refused the prompt: the quota of your account is used up. {when}",
-                    self.name
+                    "{} refused the prompt: the quota of {} is used up. {when}",
+                    self.name,
+                    key.as_deref().unwrap_or("your account")
                 );
                 return Some(Problem::said(text, &error.to_string()));
             }
             Err(error) => {
+                if let Some(problem) = self.refused_with_key(error) {
+                    return Some(problem);
+                }
                 let text = format!("{} did not answer the prompt.", self.name);
                 return Some(Problem::said(text, &error.to_string()));
             }
@@ -438,6 +454,9 @@ impl Chat {
 
     /// That the agent did not do `what`.
     fn failed(&self, failure: &Failure, what: &str) -> Problem {
+        if let Some(problem) = self.failed_with_key(failure) {
+            return problem;
+        }
         let name = &self.name;
         match failure {
             Failure::Refused(error) => {
@@ -646,6 +665,7 @@ impl AgentChat {
             past_rows: Vec::new(),
             connectors: connectors::Connectors::default(),
             making: None,
+            paid_by: PaidBy::Account,
             beside: None,
             said_beside: HashSet::new(),
             listed: listed::Listed::default(),
@@ -690,7 +710,7 @@ impl AgentChat {
         match trust {
             AgentTrust::Yes(folder) => {
                 chat.folder = folder;
-                self.run(cx);
+                self.run(None, cx);
             }
             AgentTrust::No | AgentTrust::NotAsked => {
                 self.notice = (trust == AgentTrust::No).then(|| {
@@ -707,13 +727,22 @@ impl AgentChat {
     /// ready ([`Self::make_session`]). Here and not on another thread,
     /// as a language server is: it takes some milliseconds, and an agent is so never on its
     /// way when the application quits.
-    fn run(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// If a key is chosen for it, it is not started without: that is looked for first, and this is
+    /// called again with the `provider` that has it.
+    fn run(&mut self, provider: Option<Provider>, cx: &mut Context<Self>) {
         let Some(chat) = &mut self.chat else {
             return;
         };
         let agents = Agents::global(cx);
         let (send, news) = async_channel::unbounded();
         let spec = agents.read(cx).launch(&chat.agent, &chat.folder);
+        if matches!(chat.paid_by, PaidBy::Account) {
+            chat.paid_by = PaidBy::of(agents.read(cx).provider(&chat.agent));
+        }
+        if chat.has_key() && provider.is_none() && spec.is_ok() {
+            return self.look_for_key(cx);
+        }
         let is_gone = matches!(spec, Err(NoLaunch::Gone));
         let spec = spec.map_err(|error| match error {
             // The chat says why.
@@ -722,7 +751,11 @@ impl AgentChat {
         });
         let started = spec.and_then(|spec| {
             let send = move |news| drop(send.try_send(news));
-            let mut sessions = Sessions::start(&spec, send).map_err(|error| error.to_string())?;
+            let paid = AgentSpec {
+                provider,
+                ..spec.clone()
+            };
+            let mut sessions = Sessions::start(&paid, send).map_err(|error| error.to_string())?;
             show_the_door(&mut sessions, cx);
             Ok((spec, sessions))
         });

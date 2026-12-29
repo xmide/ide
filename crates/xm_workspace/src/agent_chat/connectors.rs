@@ -38,7 +38,7 @@ pub(crate) const MOST_CONNECTORS: usize = 20;
 /// How large a secret can be to be given, in bytes. A server refuses a header of more.
 pub(crate) const LARGEST_SECRET: usize = 16 * 1024;
 /// How long the keychain has for all the secrets of a chat, with the time that the user takes.
-const PATIENCE: Duration = Duration::from_mins(2);
+pub(super) const PATIENCE: Duration = Duration::from_mins(2);
 /// How long it may take before the chat says that it is waited for.
 const MOMENT: Duration = Duration::from_secs(1);
 /// How many of those given are named, and how many of those left out are told one by one: over the
@@ -293,6 +293,30 @@ fn put(server: &mut UserServer, name: String, secret: &Secret) -> Result<(), Why
     Ok(())
 }
 
+/// Reads a secret, and calls `is_waiting` if the keychain takes long. `None` if it is `late` before
+/// that answers.
+pub(super) async fn read_secret(
+    owner: &SecretOwner,
+    name: &str,
+    late: &Shared<Task<()>>,
+    is_waiting: impl FnOnce(&mut AsyncApp),
+    cx: &mut AsyncApp,
+) -> Option<Result<Secret, SecretError>> {
+    let read = cx.update(|cx| Secrets::read(owner, name, cx));
+    let read = read.unwrap_or_else(|_| Task::ready(Err(SecretError::Other(None))));
+    let moment = cx.background_executor().timer(MOMENT);
+    match select(read, moment).await {
+        Either::Left((read, _)) => Some(read),
+        Either::Right((_, read)) => {
+            is_waiting(cx);
+            match select(read, late.clone()).await {
+                Either::Left((read, _)) => Some(read),
+                Either::Right(_) => None,
+            }
+        }
+    }
+}
+
 /// Reads the secrets of one, and calls `is_waiting` if the keychain takes long. One after the other:
 /// it can ask the user about each, and nothing more is asked once nobody waits for this.
 async fn fill(
@@ -308,19 +332,9 @@ async fn fill(
         if late.clone().now_or_never().is_some() {
             return Err(WhyNotGiven::NoAnswer);
         }
-        let read = cx.update(|cx| Secrets::read(&owner, &name, cx));
-        let read = read.unwrap_or_else(|_| Task::ready(Err(SecretError::Other(None))));
-        let moment = cx.background_executor().timer(MOMENT);
-        let read = match select(read, moment).await {
-            Either::Left((read, _)) => read,
-            Either::Right((_, read)) => {
-                is_waiting(&server.name, cx);
-                match select(read, late.clone()).await {
-                    Either::Left((read, _)) => read,
-                    Either::Right(_) => return Err(WhyNotGiven::NoAnswer),
-                }
-            }
-        };
+        let is_waiting = |cx: &mut AsyncApp| is_waiting(&server.name, cx);
+        let read = read_secret(&owner, &name, late, is_waiting, cx).await;
+        let read = read.ok_or(WhyNotGiven::NoAnswer)?;
         let secret = read.map_err(|why| WhyNotGiven::Secret(name.clone(), why))?;
         put(&mut server, name, &secret)?;
     }
@@ -417,6 +431,9 @@ impl Chat {
 
     /// That the keychain is waited for, if it takes long.
     pub(super) fn waits_for_keychain(&self) -> Option<String> {
+        if let Some(waits) = self.waits_for_key() {
+            return Some(waits);
+        }
         let name = self.connectors.waits_for.as_ref();
         let name = name.filter(|_| self.session().is_none())?;
         Some(format!(

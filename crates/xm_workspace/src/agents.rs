@@ -461,6 +461,12 @@ impl Agents {
         self.entry(key)?.options.as_ref()
     }
 
+    /// The id of the provider of models that the user chose for an agent, if they did.
+    pub(crate) fn provider(&self, key: &AgentKey) -> Option<&str> {
+        let options = self.options(key)?.as_ref().ok()?;
+        options.provider.as_deref()
+    }
+
     /// Has `change` change what the user changed of an agent, for what is started from now on.
     /// It is given what is written at this moment: another copy of the IDE may have changed
     /// something else meanwhile.

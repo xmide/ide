@@ -287,9 +287,13 @@ pub(crate) fn terminal_button(
     cx: &App,
 ) -> Option<Stateful<Div>> {
     agents.own_interface(key).ok()?;
+    let title = match agents.provider(key) {
+        Some(_) => "Open in a Terminal, with Its Own Sign-in",
+        None => "Open in a Terminal",
+    };
     let key = key.clone();
     let id = format!("agent-terminal-{}-{}", key.owner, key.id);
-    let button = row_button(id, "Open in a Terminal".into(), Icon::Terminal, cx);
+    let button = row_button(id, title.into(), Icon::Terminal, cx);
     Some(button.on_click(move |_, window, cx| {
         cx.stop_propagation();
         let _ = workspace.update(cx, |it, cx| {
@@ -331,7 +335,9 @@ impl AgentsTab {
             let none = "It has no interface of its own that xmide knows of.";
             return Some(section(title, none, cx));
         }
-        let its = self.agents.read(cx).own_interface(&agent.key).ok()?;
+        let agents = self.agents.read(cx);
+        let its = agents.own_interface(&agent.key).ok()?;
+        let has_key = agents.provider(&agent.key).is_some();
         let what = "The agent's own interface, in the folder of the project. It gets the variables \
                     you added or changed. The arguments, and the variables of the plugin, are for \
                     talking to xmide: it does not get them.";
@@ -346,7 +352,13 @@ impl AgentsTab {
             let names = its.given.iter().map(|it| seen(it)).collect::<Vec<_>>();
             small(cx).child(format!("With your {}.", names.join(", ")))
         });
-        let line = column(4.0).child(line).children(given);
+        let own = has_key.then(|| {
+            let own =
+                "It uses the agent's own sign-in, and not the key that is chosen for its chats.";
+            let line = small(cx).debug_selector(|| "agent-interface-own".into());
+            line.child(own)
+        });
+        let line = column(4.0).child(line).children(given).children(own);
         Some(section(title, what, cx).child(line))
     }
 }
@@ -571,6 +583,18 @@ mod tests {
         });
         room.cx.run_until_parked();
         assert!(room.cx.debug_bounds("agent-interface").is_some());
+        // It gets no key that is chosen for the chats, and says so.
+        let own = "agent-interface-own";
+        assert!(room.cx.debug_bounds(own).is_none());
+        room.agents.clone().update(room.cx, |it, cx| {
+            let give = |_: &DeclaredAgent, it: &mut xm_project::AgentOptions| {
+                it.provider = Some("work".into());
+                Ok(())
+            };
+            it.change_options(&key("acme", "one"), give, cx).unwrap();
+        });
+        room.cx.run_until_parked();
+        assert!(room.cx.debug_bounds(own).is_some());
 
         // Not before the user lets agents work there.
         room.click("agent-open-terminal");

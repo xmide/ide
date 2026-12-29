@@ -35,7 +35,11 @@ pub(crate) enum Login {
 }
 
 impl Chat {
+    /// Nothing if a key is paid, which has no part in the account.
     pub fn auth(&self) -> Option<&Auth> {
+        if self.has_key() {
+            return None;
+        }
         Some(self.running.as_ref()?.sessions.auth())
     }
 
@@ -49,14 +53,15 @@ impl Chat {
     }
 
     pub fn can_sign_out(&self) -> bool {
-        let running = self.running.as_ref().filter(|it| !it.has_exited);
+        let running = self.running.as_ref();
+        let running = running.filter(|it| !it.has_exited && !self.has_key());
         let details = running.and_then(|it| it.sessions.agent().details());
         details.is_some_and(|it| it.supports("auth.logout"))
     }
 
     /// The ways to sign in that the agent offers and that can be used now.
     pub fn ways_in(&self) -> Vec<&AuthMethod> {
-        let Some(running) = &self.running else {
+        let Some(running) = self.running.as_ref().filter(|_| !self.has_key()) else {
             return Vec::new();
         };
         let details = running.sessions.agent().details().into_iter();
@@ -272,9 +277,11 @@ impl AgentChat {
     }
 
     /// The login program of an agent has ended, well or not. `None` if it was not run. It is
-    /// known by the chat there is by now, if that is with the same agent.
+    /// known by the chat there is by now, if that is with the same agent. One with a key has no part
+    /// in it.
     fn login_ended(&mut self, key: &AgentKey, is_done: Option<bool>, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat.as_mut().filter(|it| it.agent == *key) else {
+        let is_its = |it: &&mut Chat| it.agent == *key && !it.has_key();
+        let Some(chat) = self.chat.as_mut().filter(is_its) else {
             return;
         };
         cx.notify();
@@ -423,14 +430,16 @@ impl AgentChat {
 
     /// Asks the agent of the chat whether the user is signed in, for who looks at it now.
     pub fn ask_auth_status(&self) {
-        if let Some(running) = self.chat.as_ref().and_then(|it| it.running.as_ref()) {
+        let chat = self.chat.as_ref().filter(|it| !it.has_key());
+        if let Some(running) = chat.and_then(|it| it.running.as_ref()) {
             running.sessions.ask_auth_status();
         }
     }
 
     /// Asks the agent of the chat how much of what the account allows is used.
     pub fn ask_quota(&mut self) {
-        if let Some(running) = self.chat.as_mut().and_then(|it| it.running.as_mut()) {
+        let chat = self.chat.as_mut().filter(|it| !it.has_key());
+        if let Some(running) = chat.and_then(|it| it.running.as_mut()) {
             running.sessions.ask_quota();
         }
     }
@@ -448,7 +457,7 @@ impl AgentChat {
 
     /// Keeps what the agent of the chat said of the account, for the Agents screen.
     pub(super) fn keep_signed_in(&self, said: SignedIn, cx: &mut Context<Self>) {
-        if let Some(chat) = &self.chat
+        if let Some(chat) = self.chat.as_ref().filter(|it| !it.has_key())
             && let Some(running) = &chat.running
         {
             Agents::global(cx).update(cx, |it, cx| {
