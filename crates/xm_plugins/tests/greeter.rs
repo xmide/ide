@@ -2,6 +2,8 @@
 //! component on the plugin thread, its panels in a window.
 
 use std::{
+    cell::RefCell,
+    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::Command,
@@ -1230,32 +1232,60 @@ fn the_repositories_of_a_provider_are_opened_and_what_it_says_is_kept(cx: &mut T
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_folder(&project, window, cx).unwrap();
     });
-    // Each as `name (parent) head: files of each group`.
+    // Each as `name (parent) head`.
+    let deck = |it: &xm_scm::Repository| {
+        let info = it.info.as_ref()?;
+        let parent = info.parent.as_ref().and_then(|it| it.file_name());
+        let head = &info.head.as_ref()?.name;
+        Some(format!("{} ({parent:?}) {head}", info.name))
+    };
     let decks = |cx: &mut TestAppContext| {
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            let one = |it: &xm_scm::Repository| {
-                let info = it.info.as_ref()?;
-                let parent = info.parent.as_ref().and_then(|it| it.file_name());
-                let files: Vec<_> = it.groups.iter().map(|it| it.files.len()).collect();
-                let head = &info.head.as_ref()?.name;
-                Some(format!("{} ({parent:?}) {head}: {files:?}", info.name))
-            };
-            workspace
-                .repositories(cx)
-                .filter_map(one)
-                .collect::<Vec<_>>()
+            let all = workspace.repositories(cx).filter_map(deck);
+            all.collect::<Vec<_>>()
         })
     };
-    // With two cards more, for being told that what the tool keeps may have changed: the
-    // watch of it began.
-    let both = ["p (None) main: [4, 1]", "spare (Some(\"p\")) spare: [4, 1]"];
-    wait_for("what both decks are", cx, |cx| decks(cx) == both);
-    // A file changes, and the plugin is told of it: it has one card more for that.
-    fs::write(project.join("notes/new.md"), "").unwrap();
-    let changed = ["p (None) main: [3, 1]", both[1]];
-    wait_for("what changed in one deck", cx, |cx| decks(cx) == changed);
+    // Each time the plugin says what changed in a deck: which, and the files of each group. The
+    // next time may come before the test looks again.
+    let said = Rc::new(RefCell::new(BTreeSet::new()));
+    let hears = said.clone();
+    let _hears = cx.update(|_, cx| {
+        cx.observe_global::<SourceControl>(move |cx| {
+            for it in cx.global::<SourceControl>().repositories().iter() {
+                let files: Vec<_> = it.groups.iter().map(|it| it.files.len()).collect();
+                hears.borrow_mut().insert((deck(it), it.revision, files));
+            }
+        })
+    });
+    // How often it was told of the files of a deck, or of what the tool keeps: it has one card
+    // more for the first, and two more for the other.
+    let told = |name: &str, kept: bool| {
+        let cards = if kept { [4, 5] } else { [3, 5] };
+        let is_told = |files: &[usize]| cards.iter().any(|it| files == [*it, 1]);
+        let said = said.borrow();
+        let its = said.iter().filter(|it| it.0.as_deref() == Some(name));
+        its.filter(|it| is_told(&it.2)).count()
+    };
+    // The watch of what the tool keeps began, of which it is told.
+    let both = ["p (None) main", "spare (Some(\"p\")) spare"];
+    wait_for("what both decks are", cx, |cx| {
+        decks(cx) == both && both.iter().all(|it| told(it, true) > 0)
+    });
+    // A file changes, and the plugin is told of it, of that deck alone. On a busy computer the
+    // watch of the files begins late, and then it is told once that those of both may have
+    // changed: so the file changes again until it was told twice more of the one.
+    let mut written = told(both[0], false);
+    wait_for("what changed in one deck", cx, |cx| {
+        decks(cx);
+        let (its, others) = (told(both[0], false), told(both[1], false));
+        if its >= written {
+            written = its + 1;
+            fs::write(project.join("notes/new.md"), written.to_string()).unwrap();
+        }
+        its >= others + 2
+    });
     // An action is done with what is written, and the plugin empties that.
     let id = workspace.read_with(cx, |it, cx| it.repositories(cx).next().unwrap().id);
     cx.update(|_, cx| {
