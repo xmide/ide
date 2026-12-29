@@ -1,4 +1,7 @@
+use std::fs;
+
 use super::*;
+use crate::kept_files::LARGEST;
 
 /// A folder of the test, taken away at its end.
 struct Temp(PathBuf);

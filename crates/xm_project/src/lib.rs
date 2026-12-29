@@ -14,6 +14,7 @@
 //! - `agent_options`: what the user changed of how an agent is started.
 //! - `own_agents`: the agents that are the user's own.
 //! - `connectors`: the servers of tools that the user gives to agents.
+//! - `providers`: the providers of models that the user has, for agents too.
 //! - `own_files`: which files are of these, and can have a secret.
 
 mod agent_options;
@@ -31,6 +32,7 @@ mod own_agents;
 mod own_files;
 mod place_watch;
 mod platform;
+mod providers;
 mod rail_order;
 mod recent;
 mod roots;
@@ -70,6 +72,7 @@ pub use own_agents::{KeptOwnAgents, MadeFrom, OwnAgent, is_program_name};
 pub use own_files::OwnFiles;
 pub use place_watch::{PlaceWatcher, Quiet};
 pub use platform::{has_trash, move_to_trash, user_data_dir};
+pub use providers::{ApiKind, KeptProviders, KeySent, ModelProvider};
 pub use rail_order::RailOrder;
 pub use recent::{RecentFolder, RecentFolders};
 pub use roots::{Marks, ProjectKind, ProjectRoot, find_roots};

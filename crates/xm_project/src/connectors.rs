@@ -56,24 +56,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::file::open_file;
-use crate::kept_files::KeptFiles;
+use crate::kept_files::{KeptFiles, not_written, text_of, writing};
 use crate::own_agents::is_program_name;
 use crate::secret_names::{looks_like_secret, secret_in_argument};
 
 const NAME_LENGTH: usize = 40;
 /// Of the word for an address in the keychain.
 const WORD_LENGTH: usize = 100;
-/// How large a file can be, in bytes.
-const LARGEST: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -418,14 +413,19 @@ pub fn check_secret_address(address: &str) -> Result<(), String> {
     check_address(address, false)
 }
 
-fn check_address(text: &str, is_in_file: bool) -> Result<(), String> {
+/// # Errors
+/// If it is none of the web, for the user, without the address.
+pub(crate) fn web_address(text: &str) -> Result<Url, String> {
     let url = Url::parse(text).ok();
     // What is cut away or put right in reading it would be another address than the one seen.
     let is_plain = !text.contains(|it: char| it.is_whitespace() || it.is_control());
     let is_web = |it: &Url| ["http", "https"].contains(&it.scheme()) && it.has_host();
-    let Some(url) = url.filter(|it| is_plain && is_web(it)) else {
-        return Err("its address is not one that starts with https:// or http://".into());
-    };
+    let url = url.filter(|it| is_plain && is_web(it));
+    url.ok_or_else(|| "its address is not one that starts with https:// or http://".into())
+}
+
+fn check_address(text: &str, is_in_file: bool) -> Result<(), String> {
+    let url = web_address(text)?;
     if !url.username().is_empty() || url.password().is_some() {
         return Err("its address has a user or a password in it: give them in a header".into());
     }
@@ -522,20 +522,8 @@ impl KeptConnectors {
     }
 
     fn read(&self, id: &str) -> Result<Connector, String> {
-        let file = self.0.file(id);
-        let not_read = |error| self.wrong(id, &format!("it cannot be read: {error}"));
-        // A link can lead to what somebody else writes, and a pipe never ends.
-        if !fs::symlink_metadata(&file).map_err(not_read)?.is_file() {
-            return Err(self.wrong(id, "it is a link or a folder, and not a file"));
-        }
-        let mut text = String::new();
-        let mut file = open_file(&file).map_err(not_read)?.take(LARGEST as u64 + 1);
-        file.read_to_string(&mut text).map_err(not_read)?;
-        if text.len() > LARGEST {
-            return Err(self.wrong(id, "it is too large"));
-        }
-        let connector: Connector =
-            toml::from_str(&text).map_err(|error| self.wrong(id, &why_not_read(&error, &text)))?;
+        let read = self.0.read(id);
+        let connector: Connector = read.map_err(|why| self.wrong(id, &why))?;
         connector.check().map_err(|why| self.wrong(id, &why))?;
         Ok(connector.tidied())
     }
@@ -605,44 +593,12 @@ impl KeptConnectors {
         if let Some(other) = others.find(|it| known_as(&it.name) == known) {
             return Err(has_name(&other.name));
         }
-        // A path that is not Unicode cannot be written as TOML.
-        let text =
-            toml::to_string(&connector.clone().tidied()).map_err(|error| not_written(&error))?;
-        match text.len() > LARGEST {
-            true => Err("it is too large".into()),
-            false => Ok(text),
-        }
+        text_of(&connector.clone().tidied())
     }
-}
-
-/// One at a time in this xmide, so that what was looked at is still so when it is written. Another
-/// xmide can come between, in the instant that it takes.
-fn writing() -> MutexGuard<'static, ()> {
-    static WRITING: Mutex<()> = Mutex::new(());
-    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn has_name(other: &str) -> String {
     format!("another one is called {other}, and agents do not tell the two names apart")
-}
-
-fn not_written(error: impl std::fmt::Display) -> String {
-    format!("it cannot be written: {error}")
-}
-
-/// Where a file is wrong, and what is if that can be said without a value: somebody may have
-/// written a secret there by hand.
-fn why_not_read(error: &toml::de::Error, text: &str) -> String {
-    let at = error.span().map_or(0, |it| it.start);
-    let line = text.bytes().take(at).filter(|it| *it == b'\n').count() + 1;
-    let why = error.message().trim();
-    if why.starts_with("unknown field") {
-        return format!("line {line}: {why}. It is misspelled, or a newer xmide wrote it");
-    }
-    match why.starts_with("missing field") {
-        true => format!("line {line}: {why}"),
-        false => format!("line {line} is not right"),
-    }
 }
 
 #[cfg(test)]
