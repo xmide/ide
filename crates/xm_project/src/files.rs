@@ -178,11 +178,18 @@ impl dyn Files {
         Box::pin(async move { TextFile::from_bytes(read.await?) })
     }
 
-    /// The text of a small file of a project, as one of settings: `None` if it is not there, is
-    /// no text, or has more than such a one can (`read_whole`).
-    pub fn read_small(&self, path: &Path) -> FileTask<Option<String>> {
+    /// The text of a small file of a project, as one of settings: `None` if it is not there.
+    /// One with more than such a one can have (`read_whole`) is refused. If it did not
+    /// come ([`OpenError::did_not_come`]) nothing is known of it.
+    pub fn read_small(&self, path: &Path) -> FileTask<Result<Option<String>, OpenError>> {
         let read = self.read(path, file::MAX_SMALL);
-        Box::pin(async move { Some(TextFile::from_bytes(read.await.ok()?).ok()?.text) })
+        Box::pin(async move {
+            match read.await {
+                Ok(bytes) => Ok(Some(TextFile::from_bytes(bytes)?.text)),
+                Err(OpenError::Io(why)) if is_not_there(why.kind()) => Ok(None),
+                Err(why) => Err(why),
+            }
+        })
     }
 
     /// Writes `text` to a file as `format` says, replacing what it had. Every line break is
@@ -195,6 +202,10 @@ impl dyn Files {
     ) -> FileTask<io::Result<()>> {
         self.write(path, encode(text, format).into_bytes())
     }
+}
+
+fn is_not_there(why: io::ErrorKind) -> bool {
+    matches!(why, io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
 /// Takes what is at `from` to `to`, where there is nothing: also to another disk, which a
@@ -386,10 +397,19 @@ pub(crate) mod tests {
             fs::read(&path).unwrap(),
             "\u{feff}one\r\ntwo\r\n".as_bytes()
         );
-        assert!(now(files.read_small(&path)).is_some());
+        assert!(matches!(now(files.read_small(&path)), Ok(Some(_))));
+        // Not there, also under what is no folder.
+        for missing in [path.with_extension("none"), path.join("none")] {
+            assert!(matches!(now(files.read_small(&missing)), Ok(None)));
+        }
+        let folder = now(files.read_small(path.parent().unwrap()));
+        assert!(folder.is_err_and(|why| !why.did_not_come()));
+        let lost = OpenError::Io(io::ErrorKind::TimedOut.into());
+        assert!(lost.did_not_come());
         let large = path.with_extension("large");
         fs::write(&large, "#".repeat(file::MAX_SMALL as usize + 1)).unwrap();
-        assert_eq!(now(files.read_small(&large)), None);
+        let refused = now(files.read_small(&large));
+        assert!(matches!(refused, Err(OpenError::TooLarge { .. })));
         fs::remove_file(&large).unwrap();
         let read = now(files.read_text(&path)).unwrap();
         assert_eq!(

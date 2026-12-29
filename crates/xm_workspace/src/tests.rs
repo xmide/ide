@@ -27581,17 +27581,47 @@ fn the_users_run_configurations_of_a_folder_of_another_machine_are_read_and_edit
     std::fs::write(&file, has("Saved")).unwrap();
     workspace.update(cx, |workspace, cx| {
         workspace.run_configurations_may_have_changed();
-        workspace.user_runs_were_read(std::time::Instant::now(), Some(has("Late")), cx);
+        workspace.user_runs_were_read(std::time::Instant::now(), Some(Ok(has("Late"))), cx);
     });
     wait_until(&workspace, "what was saved", cx, &|cx| {
         listed(cx) == ["Saved"]
     });
     // One that was asked for before what is known counts for nothing.
     workspace.update(cx, |workspace, cx| {
-        workspace.user_runs_were_read(before, Some(has("Late")), cx)
+        workspace.user_runs_were_read(before, Some(Ok(has("Late"))), cx)
     });
     assert_eq!(listed(cx), ["Saved"]);
     assert_eq!(told(cx), [""; 0]);
+    // One that is there and cannot be read is told once, as here, and leaves what was listed.
+    let mut expected = Vec::new();
+    let refresh = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.refresh_run_configurations(cx));
+    };
+    for (size, why) in [
+        (
+            (1 << 20) + 1,
+            "This file is too large to open (2 MB; the limit is 1 MB).",
+        ),
+        (0, "it is a folder, not a file"),
+    ] {
+        std::fs::remove_file(&file).unwrap();
+        match size {
+            0 => std::fs::create_dir(&file).unwrap(),
+            size => std::fs::write(&file, "#".repeat(size)).unwrap(),
+        }
+        refresh(cx);
+        expected.push(format!("{USER_RUN_FILE} cannot be read: {why}"));
+        wait_until(&workspace, "why it is not read", cx, &|cx| {
+            listed(cx) == ["Saved"] && told(cx) == expected
+        });
+    }
+    refresh(cx);
+    let start = std::time::Instant::now();
+    wait_until(&workspace, "another reading", cx, &|cx| {
+        listed(cx);
+        start.elapsed() > std::time::Duration::from_millis(500)
+    });
+    assert_eq!((listed(cx), told(cx)), (vec!["Saved".to_owned()], expected));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
     });
@@ -27860,7 +27890,31 @@ fn a_machine_that_stops_answering_is_noticed_and_connected_to_again(cx: &mut Tes
     };
     wait_until(&workspace, "the project", cx, &has_project);
     drop(opening);
+    // What the user's file there says can be run.
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.sync_run_roots(cx));
+        cx.update(|_, cx| {
+            let all = cx.default_global::<RunConfigurations>();
+            let owner = crate::user_run_configurations::USER_RUN_OWNER;
+            let runs = all.of(owner, &work).unwrap_or_default();
+            runs.iter().map(|it| it.label.clone()).collect::<Vec<_>>()
+        })
+    };
+    let runs = work.join(crate::user_run_configurations::USER_RUN_FILE);
+    std::fs::create_dir_all(runs.parent().unwrap()).unwrap();
+    let write = |name: &str| {
+        let text = format!("[[run]]\nname = \"{name}\"\nprogram = \"ls\"\n");
+        std::fs::write(&runs, text).unwrap();
+    };
+    write("Before");
+    workspace.update(cx, |workspace, cx| workspace.refresh_run_configurations(cx));
+    wait_until(&workspace, "the configuration", cx, &|cx| {
+        listed(cx) == ["Before"]
+    });
     other.close();
+    // Read again now, it does not come, and is not taken for a file that is gone.
+    write("After");
+    workspace.update(cx, |workspace, cx| workspace.refresh_run_configurations(cx));
 
     // The checks that only ask ssh see nothing; the one that asks the machine does.
     for _ in 0..3 {
@@ -27874,8 +27928,12 @@ fn a_machine_that_stops_answering_is_noticed_and_connected_to_again(cx: &mut Tes
     let connected = |cx: &mut gpui::VisualTestContext| {
         workspace.read_with(cx, |it, _| it.remote_state()) == RemoteState::Connected
     };
+    assert_eq!(listed(cx), ["Before"]);
     wait_until(&workspace, "the connection", cx, &connected);
     assert!(!connection.is_open());
+    wait_until(&workspace, "what it says now", cx, &|cx| {
+        listed(cx) == ["After"]
+    });
     let files = workspace.read_with(cx, |workspace, _| workspace.files());
     let listed = futures::executor::block_on(files.folder(&work));
     assert!(listed.is_ok() && told(cx).len() == 1);

@@ -149,7 +149,7 @@ impl Workspace {
         let files = self.files();
         let there = project.clone();
         let read: xm_project::FileTask<Option<String>> =
-            Box::pin(async move { files.read_small(&there?).await });
+            Box::pin(async move { files.read_small(&there?).await.ok().flatten() });
         let editor = editor.downgrade();
         self.when_files(read, cx, move |this, text, cx| {
             let mut read = |text: Option<String>, file: Option<PathBuf>| {

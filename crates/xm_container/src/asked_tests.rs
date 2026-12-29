@@ -134,6 +134,33 @@ fn a_file_is_written_and_read_whole() {
     assert_eq!(block_on(files.read(&path, 10)).unwrap(), b"");
 }
 
+#[test]
+fn a_file_that_cannot_be_read_is_told_from_one_that_did_not_come() {
+    let fake = Fake::new(RUNS, times(LONG, LONG, LONG));
+    let files: &dyn Files = &ContainerFiles::new(fake.docker.clone(), "it");
+    let path = fake.folder.join("file");
+    assert_eq!(block_on(files.read_small(&path)).unwrap(), None);
+    fs::write(&path, "").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    for (path, why) in [
+        (&path, "you have no permission to read it"),
+        (&fake.folder, "it is not a file"),
+    ] {
+        let told = block_on(files.read_small(path)).unwrap_err();
+        assert!(
+            !told.did_not_come() && told.to_string().contains(why),
+            "{told}"
+        );
+    }
+    let gone = Fake::new("exit 1", times(LONG, LONG, LONG));
+    let files: &dyn Files = &ContainerFiles::new(gone.docker.clone(), "it");
+    assert!(
+        block_on(files.read_small(&path))
+            .unwrap_err()
+            .did_not_come()
+    );
+}
+
 /// Docker is ended while a file is written: what runs in the container goes on, and reads no more.
 #[test]
 fn a_file_that_does_not_come_whole_leaves_the_old_one() {

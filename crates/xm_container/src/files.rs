@@ -16,6 +16,8 @@ const MISSING: i32 = 3;
 const TAKEN: i32 = 4;
 /// When a file has more bytes than were asked for: it prints how many.
 const TOO_LARGE: i32 = 5;
+/// When what is there cannot be read by this user, or is no file.
+const REFUSED: i32 = 6;
 
 /// What is in a directory, each name after `d` or `f` and before a zero byte: a name
 /// can have anything else in it. A link to a directory is a directory.
@@ -32,7 +34,8 @@ readlink -f -- "$1""#;
 
 /// The size is asked first, so that a huge file is never brought.
 const READ: &str = r#"[ -e "$1" ] || exit 3
-[ -f "$1" ] || { echo "it is not a file" >&2; exit 1; }
+[ -f "$1" ] || { echo "it is not a file" >&2; exit 6; }
+[ -r "$1" ] || { echo "you have no permission to read it" >&2; exit 6; }
 size=$(wc -c < "$1") || exit 1
 [ "$size" -le "$2" ] || { echo "$size"; exit 5; }
 exec cat -- "$1""#;
@@ -121,6 +124,7 @@ fn printed(output: io::Result<Output>) -> io::Result<Vec<u8>> {
         Some(0) => return Ok(output.stdout),
         Some(MISSING) => io::ErrorKind::NotFound,
         Some(TAKEN) => io::ErrorKind::AlreadyExists,
+        Some(REFUSED) => return Err(io::Error::new(io::ErrorKind::InvalidInput, said(&output))),
         _ => return Err(io::Error::other(said(&output))),
     };
     Err(kind.into())

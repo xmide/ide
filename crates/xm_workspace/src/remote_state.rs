@@ -177,6 +177,8 @@ impl Workspace {
                         this.refresh_project(cx);
                         this.read_unread_files(window, cx);
                         this.list_remote_files(cx);
+                        // What was read of it while it was gone did not come.
+                        this.run_configurations_may_have_changed();
                     }
                     Ok(Err(_)) if by_itself && !asked.load(Ordering::Relaxed) => {
                         this.remote_state = RemoteState::NotConnected;

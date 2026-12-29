@@ -136,6 +136,15 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
+impl OpenError {
+    /// Whether it says nothing of the file, as when the connection to its machine is gone:
+    /// another try may have it. Else its machine said that it cannot be read.
+    pub fn did_not_come(&self) -> bool {
+        use io::ErrorKind::{InvalidInput, PermissionDenied};
+        matches!(self, Self::Io(why) if !matches!(why.kind(), InvalidInput | PermissionDenied))
+    }
+}
+
 /// Reads a file to show in an editor. Files over [`MAX_FILE_SIZE`] and files that are not
 /// UTF-8 are refused.
 pub(crate) fn read_text_file(path: impl AsRef<Path>) -> Result<TextFile, OpenError> {

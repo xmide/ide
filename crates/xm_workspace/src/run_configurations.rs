@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{App, Context, Global, Window};
-use xm_project::ProjectRoot;
+use xm_project::{OpenError, ProjectRoot};
 
 use crate::project_roots::RootWindows;
 use crate::user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, read_user_runs};
@@ -216,7 +216,7 @@ pub(crate) struct RunRoots {
     pub(crate) before: Vec<crate::run_before::RunBefore>,
     /// The text of that file in a folder of another machine, as last read: `None` if
     /// there is none. It is read again when what can be run may have changed.
-    user_there: Option<String>,
+    user_there: Option<Result<String, String>>,
     /// That text was just read: it is what there is, and is not asked for again.
     user_fresh: bool,
     /// When that text was asked for.
@@ -308,20 +308,27 @@ impl Workspace {
         self.when_files(read, cx, move |this, text, cx| {
             let project = this.project.as_ref();
             let same_folder = project.is_some_and(|it| it.entry(it.root()).path() == folder);
+            // One that did not come, as when the connection went, leaves what was listed.
+            let text = match text {
+                Err(why) if why.did_not_come() => return,
+                Err(OpenError::Io(why)) => Some(Err(why.to_string())),
+                Err(why) => Some(Err(why.to_string())),
+                Ok(text) => text.map(Ok),
+            };
             if same_folder {
                 this.user_runs_were_read(asked, text, cx);
             }
         });
     }
 
-    /// The user's file of a folder of another machine had this `text`, as it was `asked` for
-    /// then. Answers can come in another order: one that is older than what is known counts for
-    /// nothing. If something changed since the last look, as when the user just saved the file,
+    /// The user's file of a folder of another machine had this `text`, or was not read for this
+    /// reason, as it was `asked` for then. Answers can come in another order: one that is older
+    /// than what is known counts for nothing. If something changed since the last look, as when the user just saved the file,
     /// it is not known whether the answer has that, and the file is read again.
     pub(crate) fn user_runs_were_read(
         &mut self,
         asked: Instant,
-        text: Option<String>,
+        text: Option<Result<String, String>>,
         cx: &mut Context<Self>,
     ) {
         if self.run_roots.user_asked.is_some_and(|last| asked < last) {
@@ -382,8 +389,8 @@ impl Workspace {
                 if !std::mem::take(&mut self.run_roots.user_fresh) {
                     self.read_user_runs_there(folder, cx);
                 }
-                let text = self.run_roots.user_there.as_deref();
-                text.map(|text| crate::user_run_configurations::parse_user_file(text, folder))
+                let text = self.run_roots.user_there.clone();
+                text.map(|text| crate::user_run_configurations::parse_user_file(&text?, folder))
             }
             (None, _) => None,
         };
