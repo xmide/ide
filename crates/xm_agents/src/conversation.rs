@@ -36,9 +36,11 @@ use crate::content::{Content, HELD, take, take_list, take_text};
 use crate::printed::PrintedUpdate;
 use crate::tool_call::{ToolCall, ToolCallUpdate, ToolStatus};
 
+mod cursors;
 mod notices;
 mod session_message;
 
+pub(crate) use cursors::Said;
 pub use notices::{Compaction, CompactionStatus, Notice, Severity};
 pub use session_message::SessionMessage;
 
@@ -144,6 +146,7 @@ pub struct Conversation {
     session_messages: HashMap<String, usize>,
     tool_calls: HashMap<String, usize>,
     compactions: HashMap<String, usize>,
+    cursors: cursors::Cursors,
     plan: Option<usize>,
     /// Where the last turn starts.
     turn: usize,
@@ -167,6 +170,7 @@ impl Default for Conversation {
             session_messages: HashMap::new(),
             tool_calls: HashMap::new(),
             compactions: HashMap::new(),
+            cursors: cursors::Cursors::default(),
             plan: None,
             turn: 0,
             replays: false,
@@ -205,6 +209,11 @@ impl Conversation {
             max_size,
             ..Self::default()
         }
+    }
+
+    /// Whether this entry is of the last turn.
+    pub(crate) fn is_of_last_turn(&self, entry: usize) -> bool {
+        entry >= self.turn
     }
 
     /// How much is held, more or less.
@@ -267,6 +276,11 @@ impl Conversation {
             "compaction_update" => self.compaction(update),
             "compaction_summary_chunk" => self.compaction_piece(update),
             "plan" => self.plan(take_list(&mut update, "entries")?),
+            // It changes nothing of what is drawn.
+            "cursor_update" => {
+                self.cursor(update);
+                None
+            }
             _ => None,
         }
     }

@@ -73,10 +73,12 @@ impl Sessions {
         (root(found) == root(from)).then_some(found)
     }
 
-    /// The children of a session, those of its children not among them, in the order they came.
+    /// The children of a session, those of its children not among them, in the order they came. A
+    /// copy has none until it is known to be right ([`Self::fork`]).
     pub fn children(&self, key: SessionKey) -> impl Iterator<Item = (SessionKey, &Session)> {
         let sessions = self.sessions.iter().map(|(key, session)| (*key, session));
-        sessions.filter(move |(_, it)| it.child().is_some_and(|it| it.parent == key))
+        let is_seen = self.get(key).is_some_and(|it| it.fork.is_none());
+        sessions.filter(move |(_, it)| is_seen && it.child().is_some_and(|it| it.parent == key))
     }
 
     /// The children of a session and all that are under them, each after its parent.

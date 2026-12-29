@@ -218,7 +218,7 @@ impl Sessions {
         self.past.works.insert(id, failed);
     }
 
-    fn failed(&mut self, error: RequestError) -> Failure {
+    pub(super) fn failed(&mut self, error: RequestError) -> Failure {
         match error {
             RequestError::Response(error) => {
                 if self.auth.refused(&error) {
@@ -280,6 +280,7 @@ impl Sessions {
             return self.left(&id);
         }
         let answer = answer.map_err(|error| self.failed(error));
+        let answer = answer.and_then(|it| self.check_copy(key).map(|()| it));
         let Some(session) = self.sessions.get_mut(&key) else {
             return;
         };
@@ -290,7 +291,7 @@ impl Sessions {
         let (has_failed, was_replay) = (answer.is_err(), !session.lacks_history);
         match answer {
             Ok(mut said) => {
-                session.id = Some(id);
+                session.id = Some(id.clone());
                 session.options.start(&mut said);
             }
             Err(failure) => {
@@ -313,6 +314,7 @@ impl Sessions {
                 self.changed(key, entries);
             }
         }
+        self.end_fork(key, &id, has_failed);
         self.forget_early();
     }
 
@@ -321,10 +323,10 @@ impl Sessions {
         self.root_of(key).is_some_and(Session::is_loading)
     }
 
-    /// Whether the agent is still saying what was said in it before.
+    /// Whether the agent is still saying what was said in it before, or makes it as a copy.
     pub(super) fn is_replaying(&self, key: SessionKey) -> bool {
         let root = self.root_of(key);
-        root.is_some_and(|it| it.is_loading() && !it.lacks_history())
+        root.is_some_and(|it| it.fork.is_some() || it.is_loading() && !it.lacks_history())
     }
 
     fn root_of(&self, key: SessionKey) -> Option<&Session> {

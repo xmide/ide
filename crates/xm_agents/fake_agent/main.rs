@@ -21,7 +21,7 @@
 //! - `--ended=<file>`: writes this file when one of those programs ends.
 //! - `--no-http`, `--sse`: says that it does not take servers with an address, or also the older
 //!   kind of them.
-//! - `--quote`: refuses `session/new`, `session/load` and `session/resume` with an error that has
+//! - `--quote`: refuses `session/new`, `session/load`, `session/resume` and `session/fork` with an error that has
 //!   all its servers in it: each value, the JSON of them, and that as a text in JSON.
 //! - `--quote-later`: makes the session, and refuses each prompt and option in this way.
 //! - `--signed-out`: answers `session/new` with the error of one who has to sign in.
@@ -59,6 +59,11 @@
 //! - `--change=<how>`: what it does when it is asked to delete or rename one. `never`: nothing.
 //!   `crash`: it exits with code 3. `close`: it closes its output, and exits once its input is
 //!   closed. `late`: it refuses once it is asked to open one.
+//! - `--fork=<how>`: makes copies of them, which it keeps too, and says a cursor in a script is
+//!   the number of the lines of it that are before it. `cut`: it does so up to there. `all`: it
+//!   copies the whole, wherever it is asked to. `fail`: the copy cannot be opened. `same`: it
+//!   answers with the name of the one that was to be copied. `refuse`: it does not.
+//! - `--named=<name>`: calls itself so in its answer to the greeting.
 //! - `--no-past`: says that it can only list them.
 //! - `--no-list`: says that it cannot list them.
 //! - `--no-rename`: says that it cannot rename them.
@@ -89,7 +94,7 @@
 //! - `_carry`: with what the first program of `session`, or of the last one, answers to the messages
 //!   `lines`, when it has answered `count` times. Fewer if the program ended.
 //! - `_sessions`: with what each session that is open was asked for with.
-//! - `_told`: with the sessions it was told to cancel, to close, to load, to resume or not to open
+//! - `_told`: with the sessions it was told to cancel, to close, to load, to resume, to fork or not to open
 //!   any more (`give up`), each after the word, in order.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
@@ -243,7 +248,8 @@ impl Agent {
     fn receive(&mut self, message: Value) {
         let (id, params) = (&message["id"], &message["params"]);
         if let Some(
-            what @ ("session/cancel" | "session/close" | "session/load" | "session/resume"),
+            what @ ("session/cancel" | "session/close" | "session/load" | "session/resume"
+            | "session/fork"),
         ) = message["method"].as_str()
         {
             let session = params["sessionId"].as_str().expect("a session");
@@ -251,7 +257,9 @@ impl Agent {
             self.told.push(format!("{what} {session}"));
         }
         match message["method"].as_str() {
-            Some("session/new" | "session/load" | "session/resume") if self.told("--quote") => {
+            Some("session/new" | "session/load" | "session/resume" | "session/fork")
+                if self.told("--quote") =>
+            {
                 quote(id, &params["mcpServers"]);
             }
             Some("session/prompt" | "session/set_mode") if self.told("--quote-later") => {
@@ -370,6 +378,10 @@ impl Agent {
                 }
                 self.sessions.open_kept(id, params);
             }
+            Some("session/fork") if self.value("--fork=").is_some() => {
+                let how = self.value("--fork=").unwrap_or_default().to_owned();
+                self.sessions.fork(id, params, &how);
+            }
             Some("session/resume") if self.told("--resume") => self.sessions.open_kept(id, params),
             Some("session/delete" | "session/set_title") if self.told("--keeps") => {
                 refuse(id, -32603, "it is kept");
@@ -463,8 +475,13 @@ impl Agent {
                 can[name] = json!({});
             }
         }
-        if self.told("--resume") {
-            can["resume"] = json!({});
+        for (told, name) in [
+            (self.told("--resume"), "resume"),
+            (self.value("--fork=").is_some(), "fork"),
+        ] {
+            if told {
+                can[name] = json!({});
+            }
         }
         let without = [
             ("--no-close", "close"),
@@ -492,7 +509,7 @@ impl Agent {
             "agentCapabilities": {"loadSession": loads, "mcpCapabilities": mcp,
                 "promptCapabilities": {"image": self.told("--pictures")},
                 "sessionCapabilities": can, "auth": auth},
-            "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "0.1"},
+            "agentInfo": {"name": self.value("--named=").unwrap_or("fake"), "title": "Fake Agent", "version": "0.1"},
             "authMethods": [
                 {"id": "browser", "name": "In the browser"},
                 {"id": "shell", "type": "terminal", "name": "In a terminal", "args": ["login"]},

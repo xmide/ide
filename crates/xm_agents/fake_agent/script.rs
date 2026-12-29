@@ -82,6 +82,8 @@ struct Session {
     /// Its options, as in the answer to `session/new`.
     options: Value,
     is_open: bool,
+    /// Whether it was made as a copy, and was not opened again.
+    is_fork: bool,
     lines: VecDeque<String>,
     links: Vec<Value>,
     /// The id of the prompt that was not answered.
@@ -216,6 +218,10 @@ impl Sessions {
             return refuse(id, -32002, "Resource not found");
         };
         if let Some(at) = self.find(params) {
+            let is_same = self.made[at].params["mcpServers"] == params["mcpServers"];
+            if self.made[at].is_fork && !is_same {
+                return refuse(id, -32602, "it is open with other servers");
+            }
             // The client did not close it, as it cannot.
             self.made[at].is_open = false;
         }
@@ -233,6 +239,35 @@ impl Sessions {
         if self.asks_to_sign_in {
             self.made[at].elicit(page_to_sign_in());
         }
+    }
+
+    /// Copies one of before, and has the copy open.
+    pub fn fork(&mut self, id: &Value, params: &Value, how: &str) {
+        let mut kept = self.kept.iter();
+        let kept = kept.find(|it| it["sessionId"] == params["sessionId"]);
+        let Some(mut copy) = kept.cloned().filter(|_| how != "refuse") else {
+            return refuse(id, -32002, "Resource not found");
+        };
+        if how == "same" {
+            return respond(id, json!({"sessionId": params["sessionId"]}));
+        }
+        let place = params["cursorId"].as_str().map(str::parse::<usize>);
+        let count = match how {
+            "all" => usize::MAX,
+            _ => place.expect("a cursor").expect("its own"),
+        };
+        let name = format!("{}-fork", params["sessionId"].as_str().expect("a name"));
+        let script = copy["script"].as_str().unwrap_or_default();
+        let mut lines: Vec<_> = script.lines().take(count).collect();
+        lines.extend((how == "fail").then_some("fail no more"));
+        copy["script"] = lines.join("\n").into();
+        copy["sessionId"] = name.clone().into();
+        self.kept.push(copy);
+        let mut session = Session::new(name.clone(), params.clone(), self.offered.clone());
+        session.is_fork = true;
+        session.say("agent_message_chunk", "before it is opened");
+        self.made.push(session);
+        respond(id, json!({"sessionId": name}));
     }
 
     /// See `_carry`.
@@ -501,6 +536,7 @@ impl Session {
             params,
             options,
             is_open: true,
+            is_fork: false,
             lines: VecDeque::new(),
             links: Vec::new(),
             prompt: None,

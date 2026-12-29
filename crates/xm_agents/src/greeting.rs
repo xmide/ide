@@ -170,7 +170,8 @@ pub(crate) fn params(subagents: bool) -> Value {
         "clientCapabilities": {
             "auth": {"terminal": true},
             "elicitation": {"form": {}, "url": {}},
-            "session": {"configOptions": {"boolean": {}}, "notices": {}, "compaction": {}},
+            "session": {"configOptions": {"boolean": {}}, "notices": {}, "compaction": {},
+                "cursors": {}},
             "_meta": {"terminal_output_delta": true},
         },
         "clientInfo": {

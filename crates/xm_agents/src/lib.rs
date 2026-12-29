@@ -104,7 +104,7 @@ pub use session::{
     Asked, Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session,
     SessionState, StopReason,
 };
-pub use sessions::{Change, News, SessionKey, Sessions, Way};
+pub use sessions::{Change, ForkPoint, News, SessionKey, Sessions, Way};
 pub use tool_call::{
     ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation, ToolStatus,
 };

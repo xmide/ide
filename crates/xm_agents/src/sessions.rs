@@ -36,7 +36,8 @@
 //! The agent can make sessions under those that were asked for, for its subagents. They have a key
 //! and are followed, answered and stopped as the others ([`Sessions::children`]).
 //!
-//! An agent can keep its sessions, to be opened again another day ([`Sessions::past`]).
+//! An agent can keep its sessions, to be opened again another day ([`Sessions::past`]). Some can
+//! copy one up to a message of the user, to go on from there in another way ([`Sessions::fork`]).
 //!
 //! The account of the user is of the agent and not of a session ([`Sessions::auth`]), and so is
 //! what the agent asks while it signs them in ([`Sessions::asked_outside`]), and how much of what
@@ -78,12 +79,15 @@ use crate::tools::{ToolRequest, ToolRequestId};
 use crate::user_servers::{AddressKind, Given};
 
 mod children;
+mod fork;
 mod let_go;
 mod past;
 
 use let_go::LetGo;
 
 pub use children::Way;
+pub(crate) use fork::Fork;
+pub use fork::ForkPoint;
 
 /// The code of an answer to a request that makes no sense.
 const INVALID_PARAMS: i64 = -32602;
@@ -116,6 +120,8 @@ enum Kind {
     Agent(AgentEvent),
     /// The answer to `session/new`.
     Created(SessionKey, Result<Value, RequestError>),
+    /// The answer to `session/fork`, with the agent's name for the session that was forked.
+    Forked(SessionKey, String, Result<Value, RequestError>),
     /// The answer to the request to open a session of before, with the agent's name for it.
     Loaded(SessionKey, String, Result<Value, RequestError>),
     /// The agent has closed the session that it calls so, or could not.
@@ -301,7 +307,12 @@ impl Sessions {
     /// entries of each too. A session changes with those under it, as it may be busy with them.
     pub fn take_changes(&mut self) -> BTreeSet<Change> {
         let changes = std::mem::take(&mut self.changes);
+        let is_hidden = |change: &Change| match change {
+            Change::Entry(key, _) => self.get(*key).is_some_and(|it| it.fork.is_some()),
+            _ => false,
+        };
         let mut all = changes.clone();
+        all.retain(|it| !is_hidden(it));
         for change in changes {
             if let Change::Session(key) = change {
                 let mut above = self.with_parents(key).skip(1);
@@ -326,10 +337,21 @@ impl Sessions {
     /// if the agent says that it takes them so. If not they are programs, once these have a way here
     /// ([`Self::reach_tools_by`]); without it they are left out.
     pub fn create_with_tools(&mut self, folder: &Path, given: impl Into<Given>) -> SessionKey {
+        self.create_as(folder, given.into(), |_| {})
+    }
+
+    /// The same, with what `makes` it another one than a new one.
+    fn create_as(
+        &mut self,
+        folder: &Path,
+        given: Given,
+        makes: impl FnOnce(&mut Session),
+    ) -> SessionKey {
         self.last_number += 1;
         let key = SessionKey(self.last_number);
         let mut session = Session::new(folder);
-        session.give(key, given.into());
+        session.give(key, given);
+        makes(&mut session);
         let mut is_asked_for = false;
         if let Some(exit) = &self.exit {
             session.over = Some(over(exit));
@@ -415,7 +437,24 @@ impl Sessions {
         let secrets = session.secrets.clone();
         self.given = secrets.clone();
         let (send, folder) = (self.send.clone(), session.folder.to_str());
-        let mut params = json!({"cwd": folder, "mcpServers": servers});
+        let params = json!({"cwd": folder, "mcpServers": servers});
+        if session.fork.is_some() {
+            return self.ask_to_fork(key, params);
+        }
+        if session.loading.is_some() {
+            return self.ask_to_open(key, params);
+        }
+        self.agent.request("session/new", params, move |answer| {
+            send(News(Kind::Created(key, secrets.hide_in(answer))));
+        });
+    }
+
+    /// Asks for one that the agent has: `params` are the folder and the servers.
+    fn ask_to_open(&mut self, key: SessionKey, mut params: Value) {
+        let Some(session) = self.sessions.get_mut(&key) else {
+            return;
+        };
+        let (send, secrets) = (self.send.clone(), session.secrets.clone());
         if let Some(loading) = &mut session.loading {
             let id = loading.id.clone();
             params["sessionId"] = id.clone().into();
@@ -426,11 +465,7 @@ impl Sessions {
             loading.call = Some(self.agent.request(method, params, move |answer| {
                 send(News(Kind::Loaded(key, id, secrets.hide_in(answer))));
             }));
-            return;
         }
-        self.agent.request("session/new", params, move |answer| {
-            send(News(Kind::Created(key, secrets.hide_in(answer))));
-        });
     }
 
     /// Sends the agent what the user says, which becomes an entry of the conversation. Returns
@@ -1020,6 +1055,7 @@ impl Sessions {
         let was_out = self.auth.said() == SignedIn::No;
         match news.0 {
             Kind::Created(key, answer) => self.created(key, answer),
+            Kind::Forked(key, source, answer) => self.forked(key, &source, answer),
             Kind::Loaded(key, id, answer) => self.loaded(key, id, answer),
             Kind::Left(id) => self.left(&id),
             Kind::Listed(number, page) => self.listed(number, page),
@@ -1108,18 +1144,23 @@ impl Sessions {
         None
     }
 
+    /// The agent's name for a session that it made, or why it has none.
+    fn name_in(&self, answer: &mut Value) -> Result<String, Failure> {
+        match take_text(answer, "sessionId") {
+            Some(id) if self.key_of(&id).is_none() && !self.let_go.has(&id) => Ok(id),
+            Some(_) => Err("the agent gave the session the name of another one"),
+            None => Err("the agent did not name the session it made"),
+        }
+        .map_err(|reason| Failure::Broken(reason.into()))
+    }
+
     fn created(&mut self, key: SessionKey, answer: Result<Value, RequestError>) {
         let mut said = Value::Null;
         let id = match answer {
-            Ok(mut answer) => match take_text(&mut answer, "sessionId") {
-                Some(id) if self.key_of(&id).is_none() && !self.let_go.has(&id) => {
-                    said = answer;
-                    Ok(id)
-                }
-                Some(_) => Err("the agent gave the session the name of another one"),
-                None => Err("the agent did not name the session it made"),
+            Ok(answer) => {
+                said = answer;
+                self.name_in(&mut said)
             }
-            .map_err(|reason| Failure::Broken(reason.into())),
             Err(RequestError::Response(error)) => {
                 if self.auth.refused(&error) {
                     self.changes.insert(Change::Auth);

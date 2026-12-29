@@ -17,7 +17,7 @@ use crate::elicitation::{Elicitation, ElicitationId};
 use crate::options::Options;
 use crate::secrets::Secrets;
 use crate::served::Served;
-use crate::sessions::{Change, SessionKey};
+use crate::sessions::{Change, Fork, SessionKey};
 use crate::tool_call::{ToolCall, ToolCallUpdate};
 use crate::tool_question::{ToolQuestion, ToolQuestions};
 use crate::usage::Usage;
@@ -67,6 +67,8 @@ pub struct Session {
     /// nothing from the user.
     pub(crate) loading: Option<Loading>,
     pub(crate) lacks_history: bool,
+    /// While it is made as the copy of another, up to a message of that. If that fails it stays.
+    pub(crate) fork: Option<Fork>,
 }
 
 /// A session of before that the agent was asked for, or will be.
@@ -280,6 +282,7 @@ impl Session {
             title: None,
             loading: None,
             lacks_history: false,
+            fork: None,
         }
     }
 
@@ -364,8 +367,15 @@ impl Session {
         &self.folder
     }
 
+    /// What was said and done in it. Of a fork it is empty until all of the copy is there and is what
+    /// was asked for ([`Sessions::fork`]).
+    ///
+    /// [`Sessions::fork`]: crate::Sessions::fork
     pub fn conversation(&self) -> &Conversation {
-        &self.conversation
+        match &self.fork {
+            Some(fork) => &fork.shown,
+            None => &self.conversation,
+        }
     }
 
     /// What can be chosen in it. There is nothing before the agent has made it.
