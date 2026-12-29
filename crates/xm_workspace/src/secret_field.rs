@@ -166,6 +166,14 @@ mod tests {
         cx.write_to_clipboard(ClipboardItem::new_string("mine".into()));
         cx.simulate_keystrokes("backspace enter tab cmd-a cmd-c cmd-x cmd-z");
         assert_eq!(typed(cx), "hu s");
+        // Of a command nothing is written, also where the system says what its key would.
+        let command = gpui::Keystroke {
+            modifiers: gpui::Modifiers::command(),
+            key: "a".into(),
+            key_char: Some("a".into()),
+        };
+        cx.update(|window, cx| window.dispatch_keystroke(command, cx));
+        assert_eq!(typed(cx), "hu s");
         let copied = cx.read_from_clipboard().and_then(|it| it.text());
         assert_eq!(copied.as_deref(), Some("mine"));
         cx.simulate_keystrokes("cmd-backspace");

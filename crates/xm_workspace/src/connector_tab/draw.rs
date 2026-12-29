@@ -13,7 +13,6 @@ use xm_project::Connector;
 
 use super::form::{Kind, Part};
 use super::{ConnectorTab, News};
-use crate::agent_chat::{ADDRESS_SECRET, secret_names};
 use crate::agents_tab::connectors::{ASKING, in_words};
 use crate::agents_tab::{column, section, small};
 use crate::go_to_file::check_box;
@@ -38,6 +37,7 @@ pub(super) fn placeholder(part: Part) -> &'static str {
         Part::Args => "No arguments",
         Part::Env => "NAME=value",
         Part::Url => "https://example.com/mcp",
+        Part::Word => "What you call it. This word is no secret: it is in the file",
     }
 }
 
@@ -227,7 +227,10 @@ impl ConnectorTab {
             let id = format!("connector-kind-{kind:?}");
             let how = (self.form.kind == kind, Some(at));
             self.press(&id, label, how, cx, move |this, _, cx| {
-                this.form.kind = kind;
+                // Once it is kept it stays what it is.
+                if !this.is_busy {
+                    this.form.kind = kind;
+                }
                 this.changed(cx);
             })
         });
@@ -240,29 +243,103 @@ impl ConnectorTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> [Div; 3] {
+        let command = "Without its arguments. Some programs, such as npx, look in the chat's folder \
+                       first. A project of somebody else can have a program of that name there, and it \
+                       would get the secrets.";
         let args = "One on each line, as they are: no shell reads them. Every program of this \
                     computer can see them, so no passwords or keys.";
         let env = "One on each line, as NAME=value. They are in a file as plain text, so no \
                    passwords or keys here either. It has the PATH of your shell anyway.";
         let parts = [
-            (Part::Command, "Program", "Without its arguments."),
+            (Part::Command, "Program", command),
             (Part::Args, "Arguments", args),
             (Part::Env, "Variables", env),
         ];
         let mut at = at..;
         parts.map(|(part, title, what)| {
-            let field = self.render_field(part, at.next().unwrap_or_default(), window, cx);
-            section(title, what, cx).child(field)
+            let at = at.next().unwrap_or_default();
+            let field = self.render_field(part, at, window, cx);
+            let not_found = (part == Part::Command && self.program == Some(false)).then(|| {
+                let text = "It was not found on this computer, or it is a file that may not be \
+                            started. Until it is there, chats start without this connector.";
+                Self::warning("connector-no-program", text.into(), cx)
+            });
+            let boxes = self.render_overruled(part, at, cx);
+            let all = section(title, what, cx).child(field);
+            all.children(not_found).children(boxes)
         })
     }
 
-    fn render_address(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let all = section("Address", "", cx);
-        let names = self.kept.as_ref().map(|it| secret_names(&it.1));
-        if names.is_some_and(|it| it.iter().any(|it| it == ADDRESS_SECRET)) {
-            return all.child("It is in the system's keychain.");
+    /// A box for each that looks like a secret in this part, and that the user can say is none.
+    fn render_overruled(&mut self, part: Part, at: usize, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut boxes = Vec::new();
+        for (nth, (what, is_none)) in self.form.taken_for_secrets().into_iter().enumerate() {
+            let label = match what.argument {
+                Some(at) if part == Part::Args => format!("Argument {} ({})", at + 1, what.name),
+                None if part == Part::Env => what.name.clone(),
+                _ => continue,
+            };
+            if !what.can_be_overruled {
+                continue;
+            }
+            let label = format!(
+                "{label} looks like a secret and is none: keep its value in the file, as plain text"
+            );
+            let (id, shown) = (format!("connector-no-secret-{nth}"), self.form.clone());
+            boxes.push(
+                self.render_box(&id, label, is_none, at, cx, move |this, cx| {
+                    // Only for the value that was seen.
+                    if this.form == shown {
+                        this.form.overrule(&what, !is_none);
+                        this.changed(cx);
+                    }
+                }),
+            );
         }
-        all.child(self.render_field(Part::Url, at, window, cx))
+        boxes
+    }
+
+    /// A line with a box to tick.
+    pub(super) fn render_box(
+        &mut self,
+        id: &str,
+        label: impl Into<SharedString>,
+        is_ticked: bool,
+        at: usize,
+        cx: &mut Context<Self>,
+        does: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let id = SharedString::from(id.to_owned());
+        let (handle, selector) = (self.stop(&id, Some(at), cx), id.to_string());
+        let has_keyboard = self.draws.focused.as_ref() == Some(&handle);
+        let row = xm_theme::popup_row(has_keyboard, cx)
+            .id(id)
+            .debug_selector(move || selector)
+            .track_focus(&handle)
+            .min_h(px(28.0))
+            .gap_2()
+            .whitespace_normal()
+            .child(check_box(if is_ticked { "\u{2713}" } else { "" }, cx))
+            .child(div().min_w_0().child(label.into()))
+            .on_click(cx.listener(move |this, _, _, cx| does(this, cx)));
+        div().w_full().child(row)
+    }
+
+    fn render_address(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let what = "If the service wants you to sign in, each agent does it by itself and asks you then. \
+                    Not every agent can: for those that cannot, add a token as a secret.";
+        let is_secret = self.form.is_address_secret;
+        let part = if is_secret { Part::Word } else { Part::Url };
+        let is_open = self.form.text(Part::Url).starts_with("http://");
+        let is_open = (is_open && !is_secret).then(|| {
+            let text = "With http:// all that is sent can be read on the way, also secrets. That is \
+                        right only for a service on this computer.";
+            Self::warning("connector-http", text.into(), cx)
+        });
+        let field = self.render_field(part, at, window, cx);
+        let secret = self.render_secret_address(at, cx);
+        let all = section("Address", what, cx).child(field);
+        all.children(is_open).child(secret)
     }
 
     fn render_folder(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
@@ -318,25 +395,16 @@ impl ConnectorTab {
         for (id, name) in agents {
             let is_ticked = self.form.agents.contains(&id);
             // By the agent: their order changes as they are found.
-            let selector = SharedString::from(format!("connector-agent-{id}"));
-            let handle = self.stop(&selector, Some(at), cx);
-            let has_keyboard = self.draws.focused.as_ref() == Some(&handle);
-            let row = xm_theme::popup_row(has_keyboard, cx)
-                .id(selector.clone())
-                .debug_selector(move || selector.to_string())
-                .track_focus(&handle)
-                .min_h(px(28.0))
-                .gap_2()
-                .whitespace_normal()
-                .child(check_box(if is_ticked { "\u{2713}" } else { "" }, cx))
-                .child(div().min_w_0().child(name))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.form.agents.remove(&id) {
-                        this.form.agents.insert(id.clone());
-                    }
-                    this.changed(cx);
-                }));
-            rows.push(row);
+            let selector = format!("connector-agent-{id}");
+            let why_not = is_ticked.then(|| self.why_not(&id, cx)).flatten();
+            let why_not = why_not.map(|it| Self::warning("connector-not-given", it, cx));
+            let row = self.render_box(&selector, name, is_ticked, at, cx, move |this, cx| {
+                if !this.form.agents.remove(&id) {
+                    this.form.agents.insert(id.clone());
+                }
+                this.changed(cx);
+            });
+            rows.push(row.children(why_not));
         }
         section("Agents", what, cx)
             .child(column(0.0).children(rows))

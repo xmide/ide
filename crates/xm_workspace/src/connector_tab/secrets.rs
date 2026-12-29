@@ -9,7 +9,7 @@ use gpui::{
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{Connector, KeptConnectors, Server};
 
-use super::form::Kind;
+use super::form::{Kind, Part};
 use super::{ConnectorTab, Kept};
 use crate::agent_chat::{ADDRESS_SECRET, check_secret, secret_names, secret_owner};
 use crate::agents_tab::{column, section, small};
@@ -29,12 +29,15 @@ enum Name {
     /// Of one that is in the keychain.
     Kept(String),
     New(Entity<Editor>),
+    /// The address, which was none before.
+    Address,
 }
 
 impl Row {
     fn name(&self, cx: &App) -> String {
         match &self.name {
             Name::Kept(name) => name.clone(),
+            Name::Address => ADDRESS_SECRET.to_owned(),
             Name::New(it) => {
                 let text = it.read(cx).document().read(cx).buffer().text();
                 text.trim().to_owned()
@@ -72,10 +75,43 @@ impl ConnectorTab {
 
     /// The names that it has once it is saved.
     pub(super) fn secret_names(&self, cx: &App) -> Vec<String> {
+        let names = self.counting(cx).map(|it| it.name(cx));
+        names.filter(|it| !it.is_empty()).collect()
+    }
+
+    /// Without those that go. A program has no address, which can be there of before it was one.
+    fn counting(&self, cx: &App) -> impl Iterator<Item = &Row> {
+        let is_program = self.form.kind == Kind::Program;
         let all = self.secrets.iter().filter(|it| !it.is_removed);
-        all.map(|it| it.name(cx))
-            .filter(|it| !it.is_empty())
-            .collect()
+        all.filter(move |it| !is_program || it.name(cx) != ADDRESS_SECRET)
+    }
+
+    /// Whether the address is a secret from now on.
+    fn set_address_secret(&mut self, is_secret: bool, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
+        self.form.is_address_secret = is_secret;
+        let is_its = |it: &Row| matches!(&it.name, Name::Kept(name) if name == ADDRESS_SECRET);
+        self.secrets.retain(|it| !matches!(it.name, Name::Address));
+        if let Some(row) = self.secrets.iter_mut().find(|it| is_its(it)) {
+            (row.typed, row.is_removed) = (None, !is_secret);
+        } else if is_secret {
+            self.secrets.push(Row {
+                name: Name::Address,
+                typed: Some(Self::secret_field(cx)),
+                is_removed: false,
+            });
+        }
+        if is_secret {
+            // It may be there already as what it is not to be.
+            self.form.texts.insert(Part::Url, String::new());
+        } else {
+            // The one in the file, if it was ticked by mistake.
+            let url = self.given.texts[&Part::Url].clone();
+            self.form.texts.insert(Part::Url, url);
+        }
+        self.show_form(cx);
     }
 
     /// What was typed, each with its name.
@@ -86,10 +122,10 @@ impl ConnectorTab {
         let is_program = self.form.kind == Kind::Program;
         let mut names = BTreeSet::new();
         let mut typed = Vec::new();
-        for row in self.secrets.iter().filter(|it| !it.is_removed) {
+        for row in self.counting(cx) {
             let name = row.name(cx);
             let field = row.typed.as_ref().filter(|_| row.is_typed(cx));
-            let is_new = matches!(row.name, Name::New(_));
+            let is_new = !matches!(row.name, Name::Kept(_));
             match field {
                 None if is_new && name.is_empty() => continue,
                 None if is_new => return Err(format!("{name} has no value")),
@@ -166,17 +202,21 @@ impl ConnectorTab {
         let what = match self.form.kind {
             Kind::Program => {
                 "Tokens, passwords and keys, each a variable of the program. They are kept in the \
-                 system's keychain and in no file. A value is not shown again."
+                 system's keychain and in no file. A value is not shown again. After an update of \
+                 xmide the system can ask you to allow it again."
             }
             Kind::Http | Kind::Sse => {
                 "Tokens, passwords and keys, each a header. Often the name is Authorization, and the \
                  value is Bearer, a space and the token. They are kept in the system's keychain and in \
-                 no file. A value is not shown again."
+                 no file. A value is not shown again. After an update of xmide the system can ask you \
+                 to allow it again."
             }
         };
         let mut rows = Vec::new();
         for nth in 0..self.secrets.len() {
-            rows.push(self.render_secret(nth, at, cx));
+            if self.secrets[nth].name(cx) != ADDRESS_SECRET {
+                rows.push(self.render_secret(nth, at, cx));
+            }
         }
         let add = self.press(
             "connector-secret-add",
@@ -195,11 +235,26 @@ impl ConnectorTab {
         all.child(div().flex().child(add))
     }
 
+    /// Whether the address is a secret, and what there is of it then.
+    pub(super) fn render_secret_address(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
+        let is_secret = self.form.is_address_secret;
+        let label = "It has a key in it, as some services give it: keep it in the keychain";
+        let tick = self.render_box("connector-address-secret", label, is_secret, at, cx, {
+            move |this, cx| this.set_address_secret(!is_secret, cx)
+        });
+        let nth = (0..self.secrets.len()).find(|it| self.secrets[*it].name(cx) == ADDRESS_SECRET);
+        let nth = nth.filter(|_| is_secret);
+        let its = nth.map(|nth| self.render_secret(nth, at, cx));
+        column(8.0).child(tick).children(its)
+    }
+
     fn render_secret(&mut self, nth: usize, at: usize, cx: &mut Context<Self>) -> Div {
         let row = &self.secrets[nth];
         let (is_removed, is_replaced) = (row.is_removed, row.typed.is_some());
         let (name, is_kept) = match &row.name {
+            Name::Kept(it) if it == ADDRESS_SECRET => (div(), true),
             Name::Kept(it) => (div().child(it.clone()), true),
+            Name::Address => (div(), false),
             Name::New(it) => {
                 self.draws.stops.push((it.focus_handle(cx), Some(at)));
                 let field = xm_theme::field(cx).w_full();
@@ -207,7 +262,8 @@ impl ConnectorTab {
                 (div().w_full().child(field.child(it.clone())), false)
             }
         };
-        let can_go = !matches!(&row.name, Name::Kept(it) if it == ADDRESS_SECRET);
+        // The box over it says whether it is one.
+        let can_go = row.name(cx) != ADDRESS_SECRET;
         let typed = row.typed.clone().filter(|_| !is_removed);
         if let Some(typed) = &typed {
             self.draws.stops.push((typed.focus_handle(cx), Some(at)));

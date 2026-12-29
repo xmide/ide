@@ -234,6 +234,8 @@ struct Said {
     signed_in: SignedIn,
     /// Whether it takes the tools that xmide lends.
     takes_tools: Option<bool>,
+    /// Whether it takes a connector with an address.
+    takes_addresses: Option<bool>,
 }
 
 struct GlobalAgents(Entity<Agents>);
@@ -391,6 +393,22 @@ impl Agents {
         cx: &mut Context<Self>,
     ) {
         self.keep_said(key, started, |it| it.takes_tools = Some(takes), cx);
+    }
+
+    /// Whether an agent takes a connector with an address, if one of its chats said so.
+    pub(crate) fn takes_addresses(&self, key: &AgentKey) -> Option<bool> {
+        self.said.get(key)?.takes_addresses
+    }
+
+    /// Keeps it: see [`Self::set_takes_tools`].
+    pub(crate) fn set_takes_addresses(
+        &mut self,
+        key: &AgentKey,
+        started: &AgentSpec,
+        takes: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_said(key, started, |it| it.takes_addresses = Some(takes), cx);
     }
 
     /// Keeps what an agent that was `started` said. Not of one that would be started in another way

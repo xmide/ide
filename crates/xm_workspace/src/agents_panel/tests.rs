@@ -1392,7 +1392,8 @@ fn whether_an_agent_takes_the_tools_is_known_once_it_ran(cx: &mut TestAppContext
     room.click("agent-acme-fake");
     room.until(ChatState::Ready);
     agents.read_with(room.cx, |it, _| {
-        assert_eq!(it.takes_tools(&key), Some(false))
+        assert_eq!(it.takes_tools(&key), Some(false));
+        assert_eq!(it.takes_addresses(&key), Some(true));
     });
 }
 

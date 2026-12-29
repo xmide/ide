@@ -34,7 +34,7 @@ use crate::secrets::{Secret, SecretError, SecretOwner, Secrets};
 use crate::{AgentKey, Agents, SessionStore};
 
 /// How many a chat is given at most: a model reads what all their tools are for.
-const MOST: usize = 20;
+pub(crate) const MOST_CONNECTORS: usize = 20;
 /// How large a secret can be to be given, in bytes. A server refuses a header of more.
 pub(crate) const LARGEST_SECRET: usize = 16 * 1024;
 /// How long the keychain has for all the secrets of a chat, with the time that the user takes.
@@ -118,7 +118,7 @@ impl fmt::Display for WhyNotGiven {
                 "It was changed or removed meanwhile. Another chat is given what there is now."
                     .into()
             }
-            Self::TooMany => format!("A chat is given {MOST} at most."),
+            Self::TooMany => format!("A chat is given {MOST_CONNECTORS} at most."),
         })
     }
 }
@@ -165,7 +165,9 @@ impl Look {
         for (id, connector) in self.kept.all() {
             let (name, one) = match connector {
                 Ok(it) if !self.counts(&it) => continue,
-                Ok(it) if found.len() == MOST => (Some(it.name), Err(WhyNotGiven::TooMany)),
+                Ok(it) if found.len() == MOST_CONNECTORS => {
+                    (Some(it.name), Err(WhyNotGiven::TooMany))
+                }
                 Ok(it) => (Some(it.name.clone()), self.find(id, it)),
                 Err(why) => (None, Err(WhyNotGiven::File(why))),
             };

@@ -2,12 +2,14 @@
 //! list of them is in `agents_tab/connectors.rs`.
 //!
 //! Saving is at once: who gets it, what will be started and where is over the form all the time,
-//! beside the button. Nothing is started or asked to try it, so nothing says that it works.
+//! beside the button. What is known now of why it would not be given is said too. Nothing is started
+//! or asked to try it, so nothing says that it works.
 //!
 //! What another window made of it meanwhile is taken, unless something was typed here: then the
 //! user says when to load it.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use futures::channel::oneshot;
@@ -16,8 +18,11 @@ use gpui::{
     Subscription, Task, WeakEntity, Window,
 };
 use xm_editor::{Editor, EditorEvent};
+use xm_process::find_program;
 use xm_project::{Connector, KeptConnectors, RealFolder, agent_in_file};
 
+use crate::agent_chat::MOST_CONNECTORS;
+use crate::agent_launch::read_program;
 use crate::agent_messages::words;
 use crate::agents::{Standing, shown_name};
 use crate::agents_tab::connectors::{ConnectorsChanged, MOMENT};
@@ -27,7 +32,7 @@ mod draw;
 mod form;
 mod secrets;
 
-use form::{Form, Part};
+use form::{Form, Kind, Part};
 
 /// What became of the file since the form was opened, while something was typed.
 #[derive(Debug, PartialEq)]
@@ -52,6 +57,10 @@ pub(crate) struct ConnectorTab {
     offered: BTreeSet<String>,
     /// The folder of the window, as chats have it.
     here: Option<PathBuf>,
+    /// Whether its program was found, when it was looked for last.
+    program: Option<bool>,
+    /// All that are kept, to count those that an agent has.
+    all: Vec<Kept>,
     news: Option<News>,
     problem: Option<String>,
     secrets: Vec<secrets::Row>,
@@ -65,6 +74,7 @@ pub(crate) struct ConnectorTab {
     draws: draw::Draws,
     scroll: ScrollHandle,
     _reading: Task<()>,
+    _looking: Task<()>,
     _moment: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -103,6 +113,7 @@ impl ConnectorTab {
                     this.form.texts.insert(part, text);
                     this.changed(cx);
                     this.name_tab(cx);
+                    this.look_for_program(cx);
                 }
             }));
             (part, editor)
@@ -143,6 +154,8 @@ impl ConnectorTab {
             fields: fields.into(),
             offered: BTreeSet::new(),
             here: None,
+            program: None,
+            all: Vec::new(),
             news: None,
             problem: None,
             secrets: Vec::new(),
@@ -154,6 +167,7 @@ impl ConnectorTab {
             draws: draw::Draws::default(),
             scroll: ScrollHandle::new(),
             _reading: Task::ready(()),
+            _looking: Task::ready(()),
             _moment: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -183,6 +197,7 @@ impl ConnectorTab {
             document.update(cx, |document, cx| document.reload(&text, cx));
         }
         self.changed(cx);
+        self.look_for_program(cx);
     }
 
     fn is_modified(&self, cx: &App) -> bool {
@@ -220,7 +235,55 @@ impl ConnectorTab {
                 }
             }
         }
+        // Where programs are is known only once they were looked for.
+        self.look_for_program(cx);
         cx.notify();
+    }
+
+    fn look_for_program(&mut self, cx: &mut Context<Self>) {
+        let command = read_program(self.form.text(Part::Command), true);
+        // As the chats look for it: a `PATH` among the variables is the one that counts.
+        let path = self.form.variables().get("PATH").map(OsString::from);
+        let path = path.or_else(|| Some(self.agents.read(cx).path()?.folders.clone()));
+        // What was found before stays until then, or a warning would go and come with each letter.
+        let (Ok(Some(command)), Some(path)) = (command, path) else {
+            self.program = None;
+            self._looking = Task::ready(());
+            return;
+        };
+        let found = cx.background_spawn(async move { find_program(&command, &path).is_some() });
+        self._looking = cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                this.program = Some(found);
+                cx.notify();
+            });
+        });
+    }
+
+    /// Why a chat of this agent would not be given it, as far as that is known.
+    fn why_not(&self, agent: &str, cx: &App) -> Option<String> {
+        let agents = self.agents.read(cx);
+        let mut listed = agents.listed().into_iter().map(|it| &it.1.key);
+        let key = listed.find(|it| agent_in_file(&it.owner, &it.id) == agent)?;
+        if self.form.kind != Kind::Program && agents.takes_addresses(key) == Some(false) {
+            return Some(
+                "It takes no connector with an address: its chats start without it.".into(),
+            );
+        }
+        // The oldest come first.
+        let id = self.kept.as_ref().map(|it| &it.0);
+        let before = self.all.iter().take_while(|it| Some(&it.0) != id);
+        let counts = |it: &&Kept| {
+            let (one, other) = (&it.1.folder, &self.form.folder);
+            it.1.agents.contains(agent) && (one.is_none() || other.is_none() || one == other)
+        };
+        let before = before.filter(counts).count();
+        (before >= MOST_CONNECTORS).then(|| {
+            format!(
+                "It has {before} before this one, and a chat is given {MOST_CONNECTORS} at most."
+            )
+        })
     }
 
     /// Reads what is kept: another window may have changed it.
@@ -238,6 +301,10 @@ impl ConnectorTab {
 
     fn learn(&mut self, read: Vec<(String, Result<Connector, String>)>, cx: &mut Context<Self>) {
         cx.notify();
+        let all = read
+            .iter()
+            .filter_map(|(id, it)| Some((id.clone(), it.clone().ok()?)));
+        self.all = all.collect();
         let Some((id, was)) = self.kept.as_ref().filter(|_| !self.is_busy) else {
             return;
         };
@@ -344,7 +411,16 @@ impl ConnectorTab {
         let sessions = cx.try_global::<SessionStore>().map(|it| it.0.clone());
         let made = self.typed_secrets(cx).and_then(|typed| {
             let names = self.secret_names(cx);
-            let connector = form.connector(names, was.as_ref().map(|it| &it.1))?;
+            let connector = form.connector(names).map_err(|why| {
+                let taken = form.taken_for_secrets().into_iter();
+                let mut boxes = taken.filter(|(it, is_none)| it.can_be_overruled && !is_none);
+                match boxes.next() {
+                    Some(_) if why.contains("looks like a secret") => {
+                        format!("{why}. If it is no secret, tick the box that says so")
+                    }
+                    _ => why,
+                }
+            })?;
             let sessions = sessions.ok_or("nothing is kept now")?;
             Ok((KeptConnectors::new(&sessions), connector, typed))
         });

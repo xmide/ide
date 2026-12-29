@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
-    AUTH_REQUIRED, Agent, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork, Content,
-    Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
+    AUTH_REQUIRED, AddressKind, Agent, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork,
+    Content, Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
     OptionId, Options, Permission, PermissionId, Picture, QUOTA_EXCEEDED, Quota, Session,
     SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent, Usage,
 };
@@ -58,7 +58,7 @@ pub(crate) use children::{DESCRIPTION_LENGTH, FAILED, Heading, NAME_LENGTH, Name
 #[cfg(test)]
 pub(crate) use connectors::WhyNotGiven;
 pub(crate) use connectors::{
-    ADDRESS_SECRET, LARGEST_SECRET, check_secret, secret_names, secret_owner,
+    ADDRESS_SECRET, LARGEST_SECRET, MOST_CONNECTORS, check_secret, secret_names, secret_owner,
 };
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
@@ -820,8 +820,11 @@ impl AgentChat {
                     }
                     if is_ready {
                         let takes = sessions.takes_tools();
+                        let details = sessions.agent().details();
+                        let web = details.is_some_and(|it| AddressKind::Http.is_taken_by(it));
                         Agents::global(cx).update(cx, |it, cx| {
                             it.set_takes_tools(agent, &running.spec, takes, cx);
+                            it.set_takes_addresses(agent, &running.spec, web, cx);
                         });
                     }
                 }
