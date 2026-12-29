@@ -17,8 +17,9 @@
 //! same prefix, as a project's settings do.
 //!
 //! The files of a language are read when a file of it first asks for completions, and
-//! again after one of them is saved in a window. What is wrong in one is told then, with
-//! the file and the entry; the entries that are right still work.
+//! again after one of them is saved in a window, or if the machine of the project did not
+//! answer. What is wrong in one is told then, with the file and the entry; the entries that
+//! are right still work.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use std::sync::Arc;
 
 use gpui::{App, Context, Entity, Window};
 use xm_editor::{Completion, Editor};
+use xm_project::OpenError;
 use xm_settings::Settings;
 
 use crate::user_run_configurations::ensure_file;
@@ -117,6 +119,8 @@ pub fn user_snippets_folder(cx: &App) -> Option<PathBuf> {
 #[derive(Default)]
 pub(crate) struct UserSnippets {
     by_language: HashMap<Arc<str>, Arc<[UserSnippet]>>,
+    /// How often they were forgotten: what was asked for before the last time is not kept.
+    forgotten: u64,
 }
 
 impl Workspace {
@@ -148,13 +152,30 @@ impl Workspace {
         let project = folder.map(|folder| folder.join(PROJECT_SNIPPETS).join(&name));
         let files = self.files();
         let there = project.clone();
-        let read: xm_project::FileTask<Option<String>> =
-            Box::pin(async move { files.read_small(&there?).await.ok().flatten() });
-        let editor = editor.downgrade();
+        let read: xm_project::FileTask<Result<Option<String>, OpenError>> = Box::pin(async move {
+            match there {
+                Some(there) => files.read_small(&there).await,
+                None => Ok(None),
+            }
+        });
+        let (editor, forgotten) = (editor.downgrade(), self.user_snippets.forgotten);
         self.when_files(read, cx, move |this, text, cx| {
-            let mut read = |text: Option<String>, file: Option<PathBuf>| {
-                let (snippets, problems) = parse_snippets(&text.unwrap_or_default());
-                if let Some(file) = file.filter(|_| !problems.is_empty()) {
+            // One was saved meanwhile, or another folder opened: these may be of before.
+            if this.user_snippets.forgotten != forgotten {
+                if let Some(editor) = editor.upgrade() {
+                    this.request_snippets(&editor, place, cx);
+                }
+                return;
+            }
+            // As when the connection went: the user's do for now, and all is read, and told, again.
+            let did_not_come = matches!(&text, Err(why) if why.did_not_come());
+            let mut read = |text: Result<Option<String>, OpenError>, file: Option<PathBuf>| {
+                let (snippets, problems) = match text {
+                    Ok(text) => parse_snippets(&text.unwrap_or_default()),
+                    Err(why) if why.did_not_come() => Default::default(),
+                    Err(why) => (Vec::new(), vec![why.to_string()]),
+                };
+                if let Some(file) = file.filter(|_| !problems.is_empty() && !did_not_come) {
                     let text = format!("{}: {}", file.display(), problems.join("; "));
                     notify(
                         Notification::new(NotificationLevel::Error, "Snippets", text),
@@ -165,10 +186,11 @@ impl Workspace {
             };
             let of_project = read(text, project);
             let (text, file) = user.unzip();
-            let snippets: Arc<[UserSnippet]> = together(of_project, read(text, file)).into();
-            this.user_snippets
-                .by_language
-                .insert(language, snippets.clone());
+            let snippets: Arc<[UserSnippet]> = together(of_project, read(Ok(text), file)).into();
+            if !did_not_come {
+                let known = &mut this.user_snippets.by_language;
+                known.insert(language, snippets.clone());
+            }
             if let Some(editor) = editor.upgrade() {
                 give(&editor, place, &snippets, cx);
             }
@@ -178,6 +200,7 @@ impl Workspace {
     /// The snippets are read again when next they are needed.
     pub(crate) fn forget_snippets(&mut self) {
         self.user_snippets.by_language.clear();
+        self.user_snippets.forgotten += 1;
     }
 
     /// The file at `path` was written: if it is one of snippets, they are read again
@@ -185,7 +208,7 @@ impl Workspace {
     pub(crate) fn snippets_may_have_changed(&mut self, path: &Path) {
         let folder = path.parent().and_then(Path::file_name);
         if folder.is_some_and(|name| name == "snippets") {
-            self.user_snippets.by_language.clear();
+            self.forget_snippets();
         }
     }
 

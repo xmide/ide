@@ -179,6 +179,7 @@ impl Workspace {
                         this.list_remote_files(cx);
                         // What was read of it while it was gone did not come.
                         this.run_configurations_may_have_changed();
+                        this.forget_snippets();
                     }
                     Ok(Err(_)) if by_itself && !asked.load(Ordering::Relaxed) => {
                         this.remote_state = RemoteState::NotConnected;

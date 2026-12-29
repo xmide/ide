@@ -30964,6 +30964,159 @@ fn the_users_snippets_are_offered_with_the_completions(cx: &mut TestAppContext) 
     );
 }
 
+/// A window on two folders with snippets of their own beside the user's, whose files answer as
+/// those of another machine. `a.card` of the first, `one`, is open.
+struct SnippetsThere<'a> {
+    workspace: Entity<Workspace>,
+    cx: &'a mut gpui::VisualTestContext,
+    root: PathBuf,
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _folder: TestFolder,
+}
+
+impl<'a> SnippetsThere<'a> {
+    fn new(name: &str, cx: &'a mut TestAppContext) -> Self {
+        let files = ["user", "one/.xmide", "two/.xmide"].map(|it| format!("{it}/snippets/a"));
+        let files = files
+            .iter()
+            .map(String::as_str)
+            .chain(["one/a.card", "two/b.card"]);
+        let folder = TestFolder::new(name, &files.collect::<Vec<_>>());
+        let root = folder.0.canonicalize().unwrap();
+        cx.update(|cx| {
+            let settings = root.join("user/settings.toml");
+            init_settings(Default::default(), Some(settings), cx);
+            let languages = cx.default_global::<LanguageIdRegistry>();
+            languages.register("cards", "card", |name| name.ends_with(".card").then_some(5));
+        });
+        let (workspace, cx) = open_workspace(cx);
+        workspace.update_in(cx, |it, window, cx| {
+            it.open_folder(root.join("one"), window, cx).unwrap();
+            it.open_file(root.join("one/a.card"), window, cx);
+        });
+        let lost = use_files_elsewhere(&workspace, cx);
+        let this = Self {
+            workspace,
+            cx,
+            root,
+            lost,
+            _folder: folder,
+        };
+        this.write("user", "t_user");
+        this.write("one/.xmide", "t_one");
+        this.write("two/.xmide", "t_two");
+        this
+    }
+
+    fn file(&self, of: &str) -> PathBuf {
+        self.root.join(of).join("snippets/card.toml")
+    }
+
+    fn write(&self, of: &str, prefix: &str) {
+        let text = format!("[[snippet]]\nprefix = '{prefix}'\nbody = 'b'\n");
+        std::fs::write(self.file(of), text).unwrap();
+    }
+
+    fn ask(&mut self) {
+        self.cx.simulate_keystrokes("escape");
+        self.cx.simulate_input(" t");
+        self.cx.run_until_parked();
+    }
+
+    /// What is offered once all answers are there.
+    fn offered(&mut self) -> Vec<String> {
+        pass_time(500, self.cx);
+        self.workspace.read_with(self.cx, |it, cx| {
+            let editor = it.active_editor(cx).unwrap().read(cx);
+            let items = editor.shown_completions().0;
+            items.iter().map(|it| it.label.clone()).collect()
+        })
+    }
+}
+
+#[gpui::test]
+fn snippets_that_are_saved_while_they_are_read_are_read_again(cx: &mut TestAppContext) {
+    let mut there = SnippetsThere::new("snippets-saved", cx);
+    there.ask();
+    // The user's were read by now, and the project's are on their way.
+    there.write("user", "t_saved");
+    let saved = there.file("user");
+    there
+        .workspace
+        .update(there.cx, |it, _| it.snippets_may_have_changed(&saved));
+    assert_eq!(there.offered(), ["t_one", "t_saved"]);
+    there.ask();
+    assert_eq!(there.offered(), ["t_one", "t_saved"]);
+}
+
+#[gpui::test]
+fn snippets_of_the_last_folder_are_not_those_of_the_next(cx: &mut TestAppContext) {
+    let mut there = SnippetsThere::new("snippets-next", cx);
+    there.ask();
+    let two = there.root.join("two");
+    there.workspace.update_in(there.cx, |it, window, cx| {
+        it.open_folder(&two, window, cx).unwrap();
+        it.open_file(two.join("b.card"), window, cx);
+    });
+    pass_time(500, there.cx);
+    there.workspace.update_in(there.cx, |it, window, cx| {
+        it.focus_active_tab(window, cx);
+    });
+    there.ask();
+    assert_eq!(there.offered(), ["t_two", "t_user"]);
+}
+
+#[gpui::test]
+fn snippets_that_did_not_come_are_read_again_and_too_many_are_told(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut there = SnippetsThere::new("snippets-lost", cx);
+    // Something is wrong in the user's, which is not told each time while the others do not come.
+    let users = there.file("user");
+    let text = std::fs::read_to_string(&users).unwrap();
+    std::fs::write(&users, format!("odd = 1\n{text}")).unwrap();
+    there.lost.store(true, Relaxed);
+    for _ in 0..2 {
+        there.ask();
+        assert_eq!(there.offered(), ["t_user"]);
+    }
+    assert_eq!(told(there.cx), [""; 0]);
+    there.lost.store(false, Relaxed);
+    for _ in 0..2 {
+        there.ask();
+        assert_eq!(there.offered(), ["t_one", "t_user"]);
+    }
+    let odd = "\"odd\" is not known: snippets are [[snippet]] tables";
+    let odd = format!("{}: {odd}", users.display());
+    assert_eq!(told(there.cx), std::slice::from_ref(&odd));
+
+    let file = there.file("one/.xmide");
+    std::fs::write(&file, "#".repeat((1 << 20) + 1)).unwrap();
+    there
+        .workspace
+        .update(there.cx, |it, _| it.snippets_may_have_changed(&file));
+    for _ in 0..2 {
+        there.ask();
+        assert_eq!(there.offered(), ["t_user"]);
+    }
+    let why = "This file is too large to open (2 MB; the limit is 1 MB).";
+    let why = format!("{}: {why}", file.display());
+    assert_eq!(told(there.cx), [&*odd, &*why, &*odd]);
+
+    // What is no file is told once too, and not asked for at each word.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    there
+        .workspace
+        .update(there.cx, |it, _| it.snippets_may_have_changed(&file));
+    for _ in 0..2 {
+        there.ask();
+        assert_eq!(there.offered(), ["t_user"]);
+    }
+    let folder = "This file could not be read: it is a folder, not a file.";
+    let folder = format!("{}: {folder}", file.display());
+    assert_eq!(told(there.cx), [&*odd, &*why, &*odd, &*folder, &*odd]);
+}
+
 /// Export Settings writes what one machine has, and Import Settings puts it in the files of
 /// another, once the user says so.
 #[gpui::test]
