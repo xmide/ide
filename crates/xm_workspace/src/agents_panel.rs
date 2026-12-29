@@ -673,6 +673,7 @@ impl AgentsPanel {
             .children(self.render_gone(colors, cx))
             .children(self.render_account(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
+            .children(self.render_due(colors, cx))
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
             .children(connectors)
@@ -753,6 +754,27 @@ impl AgentsPanel {
         });
         let note = div().px_3().pt_2().text_color(colors.text_muted);
         (given.is_some() || left_out.is_some()).then(|| note.children(given).children(left_out))
+    }
+
+    /// That something the user said yes to waits for the agent.
+    fn render_due(&self, colors: &ThemeColors, cx: &Context<Self>) -> Option<Div> {
+        let said = self.chat.read(cx).chat()?.is_due_in_words()?;
+        let note = div().debug_selector(|| "agent-due".into());
+        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
+        let undo = link(false, colors)
+            .id("agent-due-undo")
+            .debug_selector(|| "agent-due-undo".into())
+            .text_color(colors.text)
+            .cursor_pointer()
+            .hover(|it| it.underline())
+            .child("Take it back")
+            // The keyboard stays where the user writes.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.chat.update(cx, AgentChat::take_back_due);
+            }));
+        let note = note.flex().flex_col().items_start();
+        Some(note.child(said).child(undo))
     }
 
     /// That its agent is not in the list any more.

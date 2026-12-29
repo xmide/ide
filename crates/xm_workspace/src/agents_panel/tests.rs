@@ -26,6 +26,7 @@ mod children;
 mod choice;
 mod commands;
 mod connectors;
+mod deeds;
 mod edit;
 mod files;
 mod forms;

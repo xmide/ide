@@ -799,6 +799,7 @@ impl AgentChat {
             && let Some(running) = &mut chat.running
         {
             running.sessions.cancel_with_children(key);
+            chat.deeds.forget_yeses();
             self.refresh(cx);
         }
     }

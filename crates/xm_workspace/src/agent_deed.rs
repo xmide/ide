@@ -11,17 +11,35 @@
 
 use std::path::PathBuf;
 
-use gpui::App;
+use gpui::{App, Task};
 use xm_agents::ToolRequest;
+use xm_icons::Icon;
 
 use crate::Workspace;
 use crate::agent_request::Request;
+
+/// The answers there are, and what each does. No is where the keys start, and what counts for longest
+/// is the furthest from it.
+pub(crate) const ANSWERS: [(DeedAnswer, &str, Icon); 3] = [
+    (DeedAnswer::No, "No", Icon::X),
+    (DeedAnswer::Once, "Yes, this once", Icon::Check),
+    (DeedAnswer::ForChat, "Yes, for this chat", Icon::Check),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeedAnswer {
+    No,
+    Once,
+    ForChat,
+}
 
 /// How the tools of a set do something. A set without it only reads.
 #[derive(Clone, Copy)]
 pub(crate) struct Acts {
     /// What it would do now, or why not, in words for the agent. Nothing is done here.
     pub plan: fn(&mut Workspace, &ToolRequest, &App) -> Result<Vec<Step>, String>,
+    /// Does it, and says what came out.
+    pub act: fn(&mut Workspace, &Deed, &mut App) -> Task<Result<String, String>>,
 }
 
 /// One thing that is run.
@@ -66,6 +84,13 @@ impl Deed {
             }
             false => Ok(deed),
         }
+    }
+
+    /// Whether it is about the same as `other`, though it may do something else by now.
+    pub fn is_about(&self, other: &Self) -> bool {
+        let what = |it: &Self| it.steps.last().map(|it| (it.kind, it.name.clone()));
+        (&self.set, &self.tool, &self.asked_in) == (&other.set, &other.tool, &other.asked_in)
+            && what(self) == what(other)
     }
 
     /// What is shown of it, each under what it is.
@@ -114,6 +139,19 @@ impl Deed {
         let warnings = changed.into_iter().chain(left).collect();
         Request::quoting(format!("Run this for {agent}?"), &quotes, warnings)
     }
+}
+
+/// What is to be known of all of them, a line for each.
+pub(crate) fn facts(agent: &str) -> [String; 2] {
+    [
+        format!(
+            "It can do anything that you can do on this computer, also what {agent} itself is not \
+             allowed to do."
+        ),
+        "With a yes for this chat you are not asked again while all of this stays the same. xmide \
+         does not notice when a file that it runs is changed."
+            .into(),
+    ]
 }
 
 #[cfg(test)]

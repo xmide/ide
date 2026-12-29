@@ -247,6 +247,21 @@ impl Workspace {
         Deed::new(asked, (acts.plan)(self, asked, cx)?)
     }
 
+    /// Does what the user said yes to for the agent `key`, and says what came out.
+    pub(crate) fn do_deed(
+        &mut self,
+        key: &AgentKey,
+        deed: &Deed,
+        cx: &mut App,
+    ) -> Task<Result<String, String>> {
+        let acts = acts_of(&deed.set).ok_or(GONE);
+        // It can be switched off since the yes.
+        match is_lent(&deed.set, key, cx).and(acts) {
+            Ok(acts) => (acts.act)(self, deed, cx),
+            Err(why) => Task::ready(Err(why.into())),
+        }
+    }
+
     pub(crate) fn look_for_problems(
         &self,
         trusted: &Path,

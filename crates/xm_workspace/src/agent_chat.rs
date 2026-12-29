@@ -14,6 +14,8 @@
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
 //! - What it is paid by, its own account or a key of the user, is in `agent_chat/paid_by.rs`.
 //!   Which chats of before were paid by one is in `agent_chat/paid_before.rs`.
+//! - What xmide asks before one of its tools does something for the agent is in
+//!   `agent_chat/deeds.rs`.
 //! - Signing in to it and out is in `agent_chat/account.rs`, and its subagents are in
 //!   `agent_chat/children.rs`. The files that they edited are in `agent_chat/edited.rs`, and the
 //!   chats of before that it keeps in `agent_chat/past.rs`.
@@ -50,6 +52,7 @@ mod account;
 mod beside;
 mod children;
 mod connectors;
+mod deeds;
 mod edit;
 mod edited;
 mod given;
@@ -184,6 +187,7 @@ pub(crate) struct Chat {
     given: given::Given,
     past_rows: Vec<PastRow>,
     connectors: connectors::Connectors,
+    deeds: deeds::Deeds,
     /// What makes its session, once the agent is ready, or looks for its key before that is started.
     /// It stops with the chat.
     making: Option<Task<()>>,
@@ -279,6 +283,8 @@ impl Chat {
             SessionState::Starting => ChatState::Starting,
             SessionState::Failed | SessionState::Ended => ChatState::Over,
             _ if session.is_cancelling() => ChatState::Stopping,
+            // The question stays, and the agent has ended its turn: the user can go on.
+            _ if Self::is_only_asked_by_xmide(session) => ChatState::Ready,
             SessionState::Working | SessionState::WaitingForUser => ChatState::Working,
             SessionState::Idle if self.is_choosing_again() => ChatState::Starting,
             SessionState::Idle => ChatState::Ready,
@@ -321,8 +327,9 @@ impl Chat {
 
     /// The session, if what the agent asks in it can be answered.
     fn asking(&self) -> Option<&Session> {
-        let is_working = self.state() == ChatState::Working;
-        self.session().filter(|_| is_working)
+        // When it is ready only xmide can ask something for it.
+        let is_going = matches!(self.state(), ChatState::Working | ChatState::Ready);
+        self.session().filter(|_| is_going)
     }
 
     /// What the agent asks permission for and waits for the answer of, in order.
@@ -600,8 +607,12 @@ impl AgentChat {
             .detach();
         Self::join_all(cx);
         let agents = Agents::global(cx);
-        cx.observe(&agents, |this, _, cx| this.follow_agent(cx))
-            .detach();
+        cx.observe(&agents, |this, _, cx| {
+            this.follow_agent(cx);
+            // Its tools may be switched off now.
+            this.look_at_deeds(cx);
+        })
+        .detach();
         // Quitting drops nothing. The first that hears of it ends them all.
         cx.on_app_quit(|this, cx| {
             this.end_all(cx);
@@ -678,6 +689,7 @@ impl AgentChat {
             given: given::Given::default(),
             past_rows: Vec::new(),
             connectors: connectors::Connectors::default(),
+            deeds: deeds::Deeds::default(),
             making: None,
             paid_by: PaidBy::Account,
             noted: HashSet::new(),
@@ -831,6 +843,7 @@ impl AgentChat {
         };
         let started = Instant::now();
         let (mut printed, mut is_ready) = (String::new(), false);
+        let mut wanted = Vec::new();
         let mut next = Some(first);
         while let Some(it) = next {
             match running.sessions.receive(it) {
@@ -855,8 +868,8 @@ impl AgentChat {
                     let later = self
                         .workspace
                         .update(cx, |it, cx| it.answer_agent_tools(agent, sessions, cx));
-                    // No set asks the user first yet: that is the next part of TASK-295.4.
-                    let (later, _) = later.unwrap_or_default();
+                    let (later, deeds) = later.unwrap_or_default();
+                    wanted = deeds;
                     for asked in later {
                         cx.spawn(async move |this, cx| {
                             let looked = asked.looked.await;
@@ -940,6 +953,7 @@ impl AgentChat {
                 cx.notify();
             }
         }
+        self.ask_first(wanted, cx);
     }
 
     /// Asks the agent for its session once it is ready, or for the list of those of before, if the

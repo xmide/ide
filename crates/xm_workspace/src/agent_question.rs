@@ -8,6 +8,10 @@
 //! start. So is a form that it asks to fill in (`agent_form.rs`), which can have the keyboard in
 //! its fields too.
 //!
+//! What xmide itself asks before one of its tools does something (`agent_deed.rs`) is in that line
+//! too, with a sign and an edge of its own: no word there is of the agent. A yes to that does nothing
+//! before the end of what will be done was in view for a moment, and goes on to it until then.
+//!
 //! It stands between the agent and the machine of the user:
 //! - What will be done is what the agent said of it (`agent_request.rs`), quoted apart from what
 //!   xmide says. It is said when some of it is left out, and when there is more to scroll to.
@@ -48,6 +52,7 @@ use xm_theme::{OneLine, ThemeColors};
 
 use crate::Workspace;
 use crate::agent_chat::{AgentChat, Chat};
+use crate::agent_deed::{self, DeedAnswer};
 use crate::agent_form::{self, Filling};
 use crate::agent_link::{self, Page};
 use crate::agent_request::{Part, Quote, Request, is_turned, one_line};
@@ -70,6 +75,8 @@ const WHAT: (&str, &str) = (
     "agent-question-more",
     "There is more of what it will do: scroll down",
 );
+/// Said of what xmide asks: until then a yes only goes on to it.
+const TO_READ: &str = "Read to its end before a yes: scroll down";
 const ANSWERS: (&str, &str) = ("agent-answers-more", "More answers: scroll down");
 /// How much of the name of an answer is shown, in letters.
 const NAME_LENGTH: usize = 80;
@@ -90,6 +97,8 @@ pub(crate) struct Question {
     /// of neither.
     pub(crate) number: usize,
     since: Instant,
+    /// When the end of what will be done was in view first.
+    read: Option<Instant>,
     /// Whether the button of the mouse went down when it could be answered.
     is_pressed: bool,
     /// Whether the user answered it.
@@ -118,6 +127,8 @@ pub(crate) enum AnswersTo {
     Page(Page),
     /// And here those of [`agent_form::ANSWERS`].
     Form(Box<Filling>),
+    /// Those of [`agent_deed::ANSWERS`], with what is to be known.
+    Deed([String; 2]),
 }
 
 /// A row of the answers.
@@ -164,13 +175,16 @@ fn meaning(kind: PermissionKind) -> (&'static str, Icon) {
     }
 }
 
-/// Which question `asked` is, and its revision.
-fn id_of(asked: Asked<'_>) -> (AskedId, u64) {
+/// Which question `asked` in `chat` is, and its revision.
+fn id_of(chat: &Chat, asked: Asked<'_>) -> (AskedId, u64) {
     match asked {
         Asked::Permission(it) => (AskedId::Permission(it.id), it.revision),
         // Nothing changes it.
         Asked::Elicitation(it) => (AskedId::Elicitation(it.id), 0),
-        Asked::Tool(it) => (AskedId::Tool(it.request().id), 0),
+        Asked::Tool(it) => {
+            let id = it.request().id;
+            (AskedId::Tool(id), chat.deed_revision(id))
+        }
     }
 }
 
@@ -181,6 +195,14 @@ fn overflow(scroll: &ScrollHandle) -> (bool, bool) {
 }
 
 impl Question {
+    /// Goes so many pages down in what will be done.
+    fn scroll(&self, pages: f32) {
+        let (offset, most) = (self.what.offset(), self.what.max_offset().height);
+        let y = offset.y - self.what.bounds().size.height * pages;
+        let y = y.clamp(-most, px(0.0));
+        self.what.set_offset(point(offset.x, y));
+    }
+
     #[cfg(test)]
     pub fn request(&self) -> &Request {
         &self.request
@@ -216,7 +238,7 @@ impl AgentsPanel {
             }
             return;
         };
-        let (number, (asked_id, revision)) = (chat.number, id_of(asked));
+        let (number, (asked_id, revision)) = (chat.number, id_of(chat, asked));
         let known = self.question.as_mut();
         let known = known.filter(|it| (it.chat, it.id) == (number, asked_id));
         let is_another = known.is_none();
@@ -264,10 +286,20 @@ impl AgentsPanel {
                 let rows = (0..count).map(Row::Answer);
                 (request, rows.collect(), answers_to)
             }
-            // No tool asks yet: its card is the second half of TASK-295.4.
-            Asked::Tool(_) => return,
+            Asked::Tool(it) => {
+                let Some(request) = chat.deed_in_words(it.request().id) else {
+                    return;
+                };
+                let rows = (0..agent_deed::ANSWERS.len()).map(Row::Answer);
+                let facts = agent_deed::facts(&chat.name);
+                (request, rows.collect(), AnswersTo::Deed(facts))
+            }
         };
         self.questions += 1;
+        // What was read is, also when something else is said beside it now.
+        let known = self.question.as_ref().filter(|_| !is_another);
+        let known = known.filter(|it| it.request.parts == request.parts);
+        let read = known.and_then(|it| it.read);
         // It is not where the one before was. More that is said of the same one leaves it there.
         if is_in_it && is_another {
             window.focus(match is_loose {
@@ -286,6 +318,7 @@ impl AgentsPanel {
             answers_to,
             number: self.questions,
             since: cx.background_executor().now(),
+            read,
             is_pressed: false,
             is_answered: false,
             chosen: None,
@@ -320,7 +353,7 @@ impl AgentsPanel {
     /// and it is still what the agent asks.
     pub(crate) fn can_answer(&self, cx: &App) -> bool {
         let chat = self.chat.read(cx).chat();
-        let asked = chat.and_then(|it| Some((it.number, id_of(it.asked_first()?))));
+        let asked = chat.and_then(|it| Some((it.number, id_of(it, it.asked_first()?))));
         self.question.as_ref().is_some_and(|it| {
             let now = cx.background_executor().now();
             now.duration_since(it.since) >= NOT_YET
@@ -368,6 +401,18 @@ impl AgentsPanel {
                 }
                 cx.notify();
             }
+            (AskedId::Tool(id), AnswersTo::Deed(_)) => {
+                let answer = agent_deed::ANSWERS[option].0;
+                let now = cx.background_executor().now();
+                let read = question.read.map(|it| now.duration_since(it));
+                if answer != DeedAnswer::No && read.is_none_or(|it| it < NOT_YET) {
+                    question.scroll(0.8);
+                    return cx.notify();
+                }
+                self.chat
+                    .update(cx, |it, cx| it.answer_deed(id, answer, cx));
+                question.is_answered = true;
+            }
             _ => {}
         }
     }
@@ -395,13 +440,6 @@ impl AgentsPanel {
         let mut answers = (0..question.rows.len()).filter(is_answer);
         let (first, last) = (answers.clone().next(), answers.clone().next_back());
         let chosen = question.chosen;
-        let scroll = |pages: f32| {
-            let (offset, most) = (question.what.offset(), question.what.max_offset().height);
-            let y = offset.y - question.what.bounds().size.height * pages;
-            question
-                .what
-                .set_offset(point(offset.x, y.clamp(-most, px(0.0))));
-        };
         match event.keystroke.key.as_str() {
             "down" => {
                 let next = answers.find(|it| chosen.is_none_or(|chosen| *it > chosen));
@@ -412,8 +450,8 @@ impl AgentsPanel {
                 let before = answers.rfind(|it| chosen.is_some_and(|chosen| *it < chosen));
                 question.chosen = before.or(first);
             }
-            "pagedown" => scroll(0.8),
-            "pageup" => scroll(-0.8),
+            "pagedown" => question.scroll(0.8),
+            "pageup" => question.scroll(-0.8),
             "escape" => {
                 question.chosen = None;
                 window.focus(&self.prompt.focus_handle(cx));
@@ -450,21 +488,37 @@ impl AgentsPanel {
     ) -> Option<Div> {
         let question = self.question.as_ref()?;
         let request = &question.request;
+        let is_of_xmide = matches!(question.answers_to, AnswersTo::Deed(_));
         let warning =
             |text: SharedString| div().text_color(colors.notification_warning).child(text);
         let waiting = self.chat.read(cx).waiting();
         // In a low window the answers need the room.
         let is_low = window.viewport_size().height < LOW;
+        let facts = match &question.answers_to {
+            AnswersTo::Deed(facts) => Some(facts),
+            _ => None,
+        };
         let asks = div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD);
         let title = div()
             .flex_none()
             .flex()
             .gap_2()
-            .child(icon(
-                Icon::TriangleAlert,
-                px(14.0),
-                colors.notification_warning,
-            ))
+            .child(match facts {
+                // An agent can be called so too, but none of its questions has this.
+                Some(_) => div()
+                    .debug_selector(|| "agent-question-of-xmide".into())
+                    .flex_none()
+                    .px_1()
+                    .rounded(xm_theme::CONTROL_RADIUS)
+                    .bg(colors.button_background)
+                    .text_color(colors.button_foreground)
+                    .child("xmide asks")
+                    .into_any_element(),
+                None => {
+                    let color = colors.notification_warning;
+                    icon(Icon::TriangleAlert, px(14.0), color).into_any_element()
+                }
+            })
             .child(match is_low {
                 true => asks.one_line(request.asks.clone()),
                 false => asks.child(request.asks.clone()),
@@ -505,7 +559,7 @@ impl AgentsPanel {
             AnswersTo::Permission(_, options) => &options[..],
             _ => &[],
         };
-        let is_tool = !options.is_empty();
+        let is_tool = !options.is_empty() || facts.is_some();
         let mut options = options.iter();
         let is_turned = request.is_turned || options.any(|it| is_turned(&it.name));
         let (cut, more) = match is_tool {
@@ -513,6 +567,7 @@ impl AgentsPanel {
                 "Not all of what it says is shown",
                 "There is more: scroll down",
             ),
+            true if is_of_xmide => ("", TO_READ),
             true => ("Not all of what it will do is shown", WHAT.1),
         };
         let filling = self.filling();
@@ -557,17 +612,33 @@ impl AgentsPanel {
             let line = line.text_color(colors.notification_warning);
             line.child(it.clone()).into_any_element()
         });
-        let notes: Vec<_> = end.chain(warnings).chain(notes).collect();
-        // Beside the answers, or first of all where they would push those out of view.
-        let (first, beside) = match is_low {
-            true => (notes, Vec::new()),
-            false => (Vec::new(), notes),
+        let facts = facts.map(|facts| {
+            let facts = facts.iter().map(|it| div().flex_none().child(it.clone()));
+            let facts = facts.collect::<Vec<_>>();
+            let mut all = div()
+                .id(("agent-question-facts", question.number))
+                .debug_selector(|| "agent-question-facts".into())
+                .min_h(px(18.0))
+                .overflow_y_scroll()
+                .text_color(colors.text_muted);
+            // After what will be done, and before the answers.
+            all.style().flex_shrink = Some(100.0);
+            all.flex().flex_col().gap_1().children(facts)
+        });
+        let notes = end.chain(warnings).chain(notes);
+        // Beside the answers, or where they would push those out of view first of all, and what is
+        // so of each last.
+        let (first, last, beside, facts) = match is_low {
+            true => (notes.collect(), facts, Vec::new(), None),
+            false => (Vec::new(), None, notes.collect(), facts),
         };
         // What is over the fields in what scrolls.
         let over = first.len() + request.parts.len() + usize::from(request.tool.is_some());
         let fields = self.render_form(question, over, colors, window, cx);
         let [most, least] = match filling.is_some_and(Filling::is_open) {
             true => FORM_HEIGHT,
+            // It is read to its end, so as much as there is room for.
+            false if is_of_xmide => [FORM_HEIGHT[0], WHAT_HEIGHT[1]],
             false => WHAT_HEIGHT,
         };
         let mut what = div()
@@ -582,11 +653,13 @@ impl AgentsPanel {
             .children(parts)
             .children(request.is_empty().then(|| warning(nothing.into())))
             .children(fields)
-            .children(since);
-        if filling.is_some() && !is_low {
+            .children(since)
+            .children(last);
+        if filling.is_some() && !is_low || is_of_xmide {
+            // The answers to xmide are all in view.
             // What is to be known before a form is sent is at the end of the answers: its fields
             // get lower first, and the answers only where a long prompt leaves no more room.
-            what.style().flex_shrink = Some(1000.0);
+            what.style().flex_shrink = Some(10_000.0);
         }
         let rows = question.rows.iter().enumerate();
         let over = |text: String| {
@@ -661,6 +734,7 @@ impl AgentsPanel {
                 .border_1()
                 .border_color(match has_keyboard {
                     true => colors.accent,
+                    false if is_of_xmide => colors.notification_info,
                     false => colors.notification_warning,
                 })
                 .child(title)
@@ -668,6 +742,7 @@ impl AgentsPanel {
                 .child(what)
                 .children(self.render_more((WHAT.0, more), &question.what, colors, cx))
                 .children(beside)
+                .children(facts)
                 .child(answers)
                 .children(self.render_more(ANSWERS, &question.answers, colors, cx))
                 .child(
@@ -691,10 +766,21 @@ impl AgentsPanel {
     ) -> Vec<AnyElement> {
         let drawn = overflow(scroll);
         let (panel, scroll) = (cx.weak_entity(), scroll.clone());
+        let unread = self.question.as_ref().filter(|it| it.read.is_none());
+        let unread = unread.filter(|_| name == WHAT.0).map(|it| it.number);
         let look = canvas(
             move |_, _, cx| {
-                if overflow(&scroll) != drawn {
-                    cx.defer(move |cx| drop(panel.update(cx, |_, cx| cx.notify())));
+                let now = overflow(&scroll);
+                let read = unread.filter(|_| !now.1);
+                if now != drawn || read.is_some() {
+                    let look = move |this: &mut Self, cx: &mut Context<Self>| {
+                        let question = this.question.as_mut();
+                        if let Some(question) = question.filter(|it| Some(it.number) == read) {
+                            question.read = Some(cx.background_executor().now());
+                        }
+                        cx.notify();
+                    };
+                    cx.defer(move |cx| drop(panel.update(cx, look)));
                 }
             },
             |_, (), _, _| {},
@@ -780,6 +866,10 @@ impl AgentsPanel {
                 let name = if is_sent { &filling.agent } else { "" };
                 (name, None, (does, sign))
             }
+            AnswersTo::Deed(_) => {
+                let (_, does, sign) = agent_deed::ANSWERS[option];
+                ("", None, (does, sign))
+            }
         };
         let is_accept = option == agent_form::ANSWERS.len() - 1;
         let secret = self.filling().filter(|_| is_accept);
@@ -813,6 +903,9 @@ impl AgentsPanel {
             let line = line.debug_selector(|| format!("agent-answer-cut-{option}"));
             line.child("Its name is longer than this")
         });
+        let is_too_soon = matches!(question.answers_to, AnswersTo::Deed(_))
+            && agent_deed::ANSWERS[option].0 != DeedAnswer::No
+            && question.read.is_none();
         let number = question.number;
         let hovered = colors.list_selection_background;
         div()
@@ -830,6 +923,7 @@ impl AgentsPanel {
                 false => colors.surface_border,
             })
             .when(question.chosen == Some(row), |it| it.bg(hovered))
+            .when(is_too_soon, |it| it.opacity(0.5))
             .cursor_pointer()
             .hover(move |it| it.bg(hovered))
             .child(

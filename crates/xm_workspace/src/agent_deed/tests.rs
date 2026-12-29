@@ -11,6 +11,8 @@ use crate::agent_tools::LentSet;
 pub(crate) struct OfTest {
     /// What each would do now, or why not.
     pub plan: Option<Result<Vec<Step>, String>>,
+    /// What was done, by its commands.
+    pub done: Vec<String>,
 }
 
 thread_local! {
@@ -46,6 +48,14 @@ pub(crate) fn with_those_of_a_test(mut sets: Vec<LentSet>) -> Vec<LentSet> {
     };
     let acts = Acts {
         plan: |_, _, _| of_test(|it| it.plan.clone().unwrap()),
+        act: |_, deed, _| {
+            let commands: Vec<_> = deed.steps.iter().map(|it| &*it.command).collect();
+            let count = of_test(|it| {
+                it.done.push(commands.join(" && "));
+                it.done.len()
+            });
+            Task::ready(Ok(format!("done {count}")))
+        },
     };
     let set = LentSet {
         set: ToolSet {
@@ -125,7 +135,7 @@ fn what_cannot_be_shown_whole_is_not_done() {
 }
 
 #[test]
-fn each_part_makes_it_another() {
+fn each_part_makes_it_another_and_its_name_tells_what_it_is_about() {
     let one = deed(vec![step("One", "ls")]).unwrap();
     let mut others = vec![
         deed(vec![step("One", "ls -a")]).unwrap(),
@@ -139,7 +149,7 @@ fn each_part_makes_it_another() {
     with_value.variables[0].1 = "2".into();
     others.extend([elsewhere, with_variable, with_value].map(|it| deed(vec![it]).unwrap()));
     for (at, other) in others.iter().enumerate() {
-        assert!(one != *other, "{at}");
+        assert!(one != *other && one.is_about(other), "{at}");
         assert!(others[..at].iter().all(|it| it != other), "{at}");
     }
     // It is said that it is a value, as the card is the same but for that.
@@ -153,5 +163,5 @@ fn each_part_makes_it_another() {
     not_it[1].tool = "b".into();
     not_it[2].asked_in = "/work/b".into();
     not_it[3].steps[0].name = "Two".into();
-    assert!(not_it.iter().all(|it| one != *it));
+    assert!(not_it.iter().all(|it| !one.is_about(it) && one != *it));
 }
