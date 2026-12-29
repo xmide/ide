@@ -1,6 +1,7 @@
 //! The page of the Agents tab with the user's connectors, which are servers of tools (MCP): all there
 //! are, whichever agents have them, in place of the chosen agent. Up and down go through them,
-//! Backspace removes one after a question, and Escape closes the page.
+//! Enter opens the form of one (`connector_tab.rs`), Backspace removes it
+//! after a question, and Escape closes the page.
 //!
 //! They are read again when the user comes back to the tab or to the window: a file that is wrong is
 //! mended by hand, and another window or another xmide can change them.
@@ -39,7 +40,7 @@ const ASKING: &str = "Waiting for the system's keychain. It may be asking you, i
                       own.";
 
 /// Set when the files of the connectors were changed from here: the pages read them again.
-struct ConnectorsChanged;
+pub(crate) struct ConnectorsChanged;
 
 impl Global for ConnectorsChanged {}
 
@@ -248,6 +249,10 @@ impl AgentsTab {
                 part.is_open = false;
                 return cx.notify();
             }
+            "enter" if !event.is_held => {
+                let at = part.chosen;
+                return self.edit_connector(at, window, cx);
+            }
             "backspace" | "delete" if !event.is_held => {
                 let at = part.chosen;
                 return self.ask_to_remove_connector(at, window, cx);
@@ -262,6 +267,16 @@ impl AgentsTab {
         } else if !forward {
             part.scroll.set_offset(point(px(0.0), px(0.0)));
             cx.notify();
+        }
+    }
+
+    fn edit_connector(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.connectors.kept.as_ref().and_then(|it| it.get(at));
+        if let Some((id, Ok(connector))) = kept.cloned() {
+            let open = |it: &mut Workspace, cx: &mut Context<_>| {
+                it.open_connector((id, connector), window, cx);
+            };
+            let _ = self.workspace.update(cx, open);
         }
     }
 
@@ -411,6 +426,16 @@ impl AgentsTab {
                 }))
         });
         let open = open.filter(|_| !id.is_empty());
+        let edit = its.is_ok().then(|| {
+            button("agents-connector-edit", "Edit", cx)
+                .id(("agents-connector-edit", at))
+                .debug_selector(move || format!("agents-connector-{at}-edit"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.connectors.chosen = at;
+                    this.edit_connector(at, window, cx);
+                }))
+        });
         let remove = (!id.is_empty() && part.removing.is_none()).then(|| {
             button("agents-connector-remove", "Remove...", cx)
                 .id(("agents-connector-remove", at))
@@ -422,7 +447,7 @@ impl AgentsTab {
                 }))
         });
         let buttons = div().flex().flex_none().ml_auto().gap_2();
-        let buttons = buttons.children(open).children(remove);
+        let buttons = buttons.children(edit).children(open).children(remove);
         // The buttons go under the name where there is no room for both.
         let head = div().flex().flex_wrap().items_center().w_full().gap_2();
         let name = div()
@@ -514,4 +539,4 @@ impl AgentsTab {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

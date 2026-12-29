@@ -34,7 +34,7 @@ use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
 use crate::{AgentFiles, AgentKey, Agents, DeclaredAgent, Workspace};
 
-mod connectors;
+pub(crate) mod connectors;
 mod import;
 pub(crate) mod instructions;
 mod own;
@@ -1083,7 +1083,7 @@ pub(crate) mod tests {
         (tab.unwrap().upgrade().unwrap(), cx)
     }
 
-    pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    pub(crate) fn click(selector: &'static str, cx: &mut VisualTestContext) {
         let bounds = cx.debug_bounds(selector).expect(selector);
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.run_until_parked();

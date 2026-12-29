@@ -267,7 +267,12 @@ impl Connector {
 
 fn check_name(name: &str) -> Result<(), String> {
     let is_letter = |it: char| it.is_ascii_alphanumeric() || "-_".contains(it);
-    if name.is_empty() || name.len() > NAME_LENGTH || !name.chars().all(is_letter) {
+    if name.is_empty() {
+        return Err(format!(
+            "give it a name, of letters without accents, digits, - and _, at most {NAME_LENGTH}"
+        ));
+    }
+    if name.len() > NAME_LENGTH || !name.chars().all(is_letter) {
         return Err(format!(
             "its name is to be of letters without accents, digits, - and _, at most {NAME_LENGTH}"
         ));

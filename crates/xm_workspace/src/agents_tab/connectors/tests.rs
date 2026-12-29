@@ -13,7 +13,7 @@ use crate::secrets::tests::Memory;
 /// What macOS says when the user refuses.
 const REFUSED: &str = "delete password failed: -128";
 
-fn program(name: &str, secrets: &[&str]) -> Connector {
+pub(crate) fn program(name: &str, secrets: &[&str]) -> Connector {
     Connector {
         name: name.into(),
         folder: None,
@@ -29,7 +29,7 @@ fn program(name: &str, secrets: &[&str]) -> Connector {
     }
 }
 
-fn address(name: &str, url: Option<&str>) -> Connector {
+pub(crate) fn address(name: &str, url: Option<&str>) -> Connector {
     Connector {
         folder: Some("/work/site".into()),
         agents: [].into(),
@@ -43,16 +43,16 @@ fn address(name: &str, url: Option<&str>) -> Connector {
 }
 
 /// The Agents tab of a machine with one agent, and an empty keychain.
-struct Page<'a> {
-    folder: PathBuf,
-    kept: KeptConnectors,
-    memory: Memory,
-    tab: Entity<AgentsTab>,
-    cx: &'a mut VisualTestContext,
+pub(crate) struct Page<'a> {
+    pub folder: PathBuf,
+    pub kept: KeptConnectors,
+    pub memory: Memory,
+    pub tab: Entity<AgentsTab>,
+    pub cx: &'a mut VisualTestContext,
 }
 
 impl<'a> Page<'a> {
-    fn new(name: &str, connectors: &[Connector], cx: &'a mut TestAppContext) -> Self {
+    pub(crate) fn new(name: &str, connectors: &[Connector], cx: &'a mut TestAppContext) -> Self {
         let folder = machine(name);
         write_program(&folder.join("one"), "echo 1.0.0");
         let memory = Memory::set(cx);
@@ -76,9 +76,18 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         let all = self.kept.all().into_iter();
         all.map(|(id, it)| it.map_or(id, |it| it.name)).collect()
+    }
+
+    /// The names in the page, of those that can be used.
+    pub(crate) fn listed(&mut self) -> Vec<String> {
+        self.tab.read_with(self.cx, |tab, _| {
+            let kept = tab.connectors.kept.iter().flatten();
+            let names = kept.filter_map(|it| it.1.as_ref().ok());
+            names.map(|it| it.name.clone()).collect()
+        })
     }
 
     fn problem(&mut self) -> String {
@@ -86,7 +95,7 @@ impl<'a> Page<'a> {
         self.tab.read_with(self.cx, problem).unwrap_or_default().1
     }
 
-    fn is_drawn(&mut self, selector: &'static str) -> bool {
+    pub(crate) fn is_drawn(&mut self, selector: &'static str) -> bool {
         self.cx.debug_bounds(selector).is_some()
     }
 

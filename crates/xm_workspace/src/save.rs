@@ -45,8 +45,9 @@ impl Workspace {
         }
         if self.editor_data.contains_key(&view) {
             // The form of a role shows first what will be written: not where nobody sees it, as when
-            // all are saved.
-            let is_form = self.role_tabs.iter().any(|it| it.entity_id() == view);
+            // all are saved. That of a connector says in itself why one cannot be saved.
+            let is_form = self.role_tabs.iter().any(|it| it.entity_id() == view)
+                || self.connector_tabs.iter().any(|it| it.entity_id() == view);
             if is_form && self.area.pane.read(cx).active_id() != Some(view) {
                 self.show_tab(view, window, cx);
             }

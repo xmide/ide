@@ -90,6 +90,7 @@ mod commands;
 mod commits_tab;
 mod compared_text;
 mod conflicts;
+mod connector_tab;
 mod context_menu;
 mod contributions;
 mod coverage_markers;
@@ -1312,6 +1313,8 @@ pub struct Workspace {
     agent_tree: Option<gpui::WeakEntity<agent_tree::AgentTree>>,
     /// The forms of roles that are open. See `role_tab.rs`.
     role_tabs: Vec<gpui::WeakEntity<role_tab::RoleTab>>,
+    /// The forms of connectors that are open. See `connector_tab.rs`.
+    connector_tabs: Vec<gpui::WeakEntity<connector_tab::ConnectorTab>>,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
     /// The pages with all the changes of a group, or of a set that a provider shows. See
@@ -1645,6 +1648,7 @@ impl Workspace {
             agents_tab: None,
             agent_tree: None,
             role_tabs: Vec::new(),
+            connector_tabs: Vec::new(),
             keys_tab: None,
             group_pages: Vec::new(),
             viewed_files: group_page::ViewedFiles::default(),
