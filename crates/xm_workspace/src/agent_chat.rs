@@ -46,6 +46,7 @@ use crate::{AgentKey, AgentTrust, Agents, NoLaunch, Workspace};
 mod account;
 mod beside;
 mod children;
+mod connectors;
 mod edited;
 mod leaving;
 mod listed;
@@ -53,6 +54,8 @@ mod past;
 
 pub(crate) use account::Login;
 pub(crate) use children::{DESCRIPTION_LENGTH, FAILED, Heading, NAME_LENGTH, Name, Subagent};
+#[cfg(test)]
+pub(crate) use connectors::{ADDRESS_SECRET, WhyNotGiven, secret_owner};
 pub(crate) use edited::EditedFile;
 pub(crate) use past::{Aim, PastRow, title_of};
 
@@ -166,6 +169,9 @@ pub(crate) struct Chat {
     subagents: children::Subagents,
     edited: edited::Edited,
     past_rows: Vec<PastRow>,
+    connectors: connectors::Connectors,
+    /// What makes its session, once the agent is ready. It stops with the chat.
+    making: Option<Task<()>>,
     /// What is said of others at work in its folder, and of which it was said (`beside.rs`).
     beside: Option<String>,
     said_beside: HashSet<beside::Other>,
@@ -326,6 +332,9 @@ impl Chat {
         if let Some(problem) = &self.problem {
             return Some(problem.clone().into());
         }
+        if let Some(waits) = self.waits_for_keychain() {
+            return Some(waits.into());
+        }
         // It may wait for the user.
         let is_late = self.is_late && self.state() == ChatState::Starting;
         if is_late && self.waiting() == 0 && self.is_waited_for() {
@@ -469,6 +478,11 @@ impl Chat {
     }
 
     #[cfg(test)]
+    pub fn sessions(&self) -> Option<&Sessions> {
+        Some(&self.running.as_ref()?.sessions)
+    }
+
+    #[cfg(test)]
     pub fn process_id(&self) -> Option<u32> {
         let running = self.running.as_ref()?;
         Some(running.sessions.agent().process_id())
@@ -528,6 +542,7 @@ impl Chat {
         // One that ends before it has a session: made now, it says why and nothing is sent.
         if running.key.is_none() && running.has_exited && self.problem.is_none() {
             running.key = Some(running.sessions.create(&self.folder));
+            self.making = None;
         }
         let Some(key) = running.key else {
             return;
@@ -623,6 +638,8 @@ impl AgentChat {
             subagents: children::Subagents::default(),
             edited: edited::Edited::default(),
             past_rows: Vec::new(),
+            connectors: connectors::Connectors::default(),
+            making: None,
             beside: None,
             said_beside: HashSet::new(),
             listed: listed::Listed::default(),
@@ -847,7 +864,10 @@ impl AgentChat {
             return;
         };
         let workspace = self.workspace.clone();
-        cx.spawn(async move |this, cx| {
+        let connectors = self.look_for_connectors(number, cx);
+        let making = cx.spawn(async move |this, cx| {
+            let (servers, not_given) = connectors.await;
+            // After them: the keychain may have asked the user something, for minutes.
             let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
             let Ok(looked) = looked else {
                 return;
@@ -859,12 +879,17 @@ impl AgentChat {
                     && let Some(running) = &mut chat.running
                     && running.key.is_none()
                 {
-                    running.key = running.ask_for(&chat.aim, &folder, cx);
+                    running.key = running.ask_for(&chat.aim, &folder, servers, cx);
+                    if chat.has_connectors(not_given) {
+                        this.expect_answer(number, cx);
+                    }
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        });
+        if let Some(chat) = self.chat_mut(number) {
+            chat.making = Some(making);
+        }
     }
 
     /// Sends what the user says to the agent, with links to files, if it takes a prompt now and
@@ -896,6 +921,7 @@ impl AgentChat {
                 let key = running.key;
                 let sent = key.is_some_and(|key| running.sessions.prompt(key, content));
                 if sent {
+                    chat.has_said_left_out();
                     this.look_beside(cx);
                 }
                 // What the subagents ask is not refused any more.
@@ -1078,6 +1104,7 @@ impl AgentChat {
         if is_trusted || chat.problem.is_some() {
             return;
         }
+        chat.making = None;
         // Nothing that it asked can be answered any more.
         if let Some(key) = running.key {
             running.sessions.cancel_with_children(key);

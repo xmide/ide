@@ -1,0 +1,578 @@
+//! The connectors that a chat is given (`agent_chat/connectors.rs`). The keychain is one in memory,
+//! and no program of a connector is ever started: the fake agent only keeps what it is told.
+
+use std::sync::mpsc::channel;
+
+use serde_json::{Value, json};
+use xm_project::{Address, Connector, KeptConnectors, Server, agent_in_file};
+
+use super::*;
+use crate::agent_chat::{ADDRESS_SECRET, WhyNotGiven, secret_owner};
+use crate::secrets::tests::Memory;
+use crate::secrets::{Secret, SecretError, Secrets};
+
+/// After it the chat says that it waits for the keychain, and after the other it does not wait.
+const MOMENT: Duration = Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_mins(2);
+
+fn connector(name: &str, server: Server) -> Connector {
+    Connector {
+        name: name.into(),
+        folder: None,
+        agents: [agent_in_file("acme", "fake")].into(),
+        server,
+    }
+}
+
+/// A program that is in the `PATH` of every machine, with these secrets.
+fn program(name: &str, secrets: &[&str]) -> Connector {
+    let server = Server::Program {
+        command: "cat".into(),
+        args: vec!["-u".into()],
+        env: [("LOG".into(), "some".into())].into(),
+        env_in_keychain: secrets.iter().map(ToString::to_string).collect(),
+        args_not_secret: [].into(),
+        env_not_secret: [].into(),
+    };
+    connector(name, server)
+}
+
+fn address(name: &str, url: Option<&str>, headers: &[&str]) -> Connector {
+    let server = Server::Http(Address {
+        url: url.map(Into::into),
+        url_in_keychain: url.is_none().then(|| "a word".into()),
+        headers_in_keychain: headers.iter().map(ToString::to_string).collect(),
+    });
+    connector(name, server)
+}
+
+/// As a program is declared: these variables in the place of its own.
+fn declared(name: &str, env: &[(&str, &str)]) -> Value {
+    let path = std::env::var("PATH").unwrap();
+    let cat = xm_process::find_program("cat".as_ref(), path.as_ref()).unwrap();
+    let all = [("LOG", "some"), ("PATH", &path)];
+    let all = all.iter().chain(env);
+    let env: Vec<_> = all
+        .map(|(name, value)| json!({"name": name, "value": value}))
+        .collect();
+    json!({"name": name, "command": cat, "args": ["-u"], "env": env})
+}
+
+/// The panel in a folder that is trusted, and an empty keychain.
+fn open_with<'a>(name: &str, args: &[&str], cx: &'a mut TestAppContext) -> (Room<'a>, Memory) {
+    let memory = Memory::set(cx);
+    let room = open(name, args, cx);
+    room.trust();
+    (room, memory)
+}
+
+impl Room<'_> {
+    fn add(&mut self, connector: &Connector) -> String {
+        let kept = KeptConnectors::new(&self.sessions.0);
+        kept.add(connector).unwrap()
+    }
+
+    fn keep_secret(&mut self, id: &str, name: &str, value: &str) {
+        let secret = Secret::new(value.into());
+        let owner = secret_owner(id);
+        let kept = self
+            .cx
+            .update(|_, cx| Secrets::write(&owner, name, secret, cx));
+        assert_eq!(self.cx.executor().block_test(kept), Ok(()));
+    }
+
+    fn start(&mut self) {
+        self.click("agent-acme-fake");
+        self.until(ChatState::Ready);
+    }
+
+    /// With what the agent was asked for each of its sessions.
+    fn all_told(&mut self) -> Value {
+        let (sender, answer) = channel();
+        self.chat(|it| {
+            let agent = it.sessions().unwrap().agent();
+            agent.request("_sessions", Value::Null, move |it| drop(sender.send(it)));
+        });
+        answer
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The servers that it was told of with the only one.
+    fn servers(&mut self) -> Value {
+        let mut told = self.all_told();
+        assert_eq!(told.as_array().unwrap().len(), 1);
+        told[0]["mcpServers"].take()
+    }
+
+    fn said_left_out(&mut self) -> Vec<String> {
+        self.chat(Chat::left_out).unwrap()
+    }
+
+    /// Waits until the agent is ready and nothing goes on, as when the keychain is asked.
+    fn until_keychain(&mut self, memory: &Memory, name: &str) {
+        let is_asked =
+            |_: &mut VisualTestContext| memory.asked().iter().any(|it| it.ends_with(name));
+        wait_until(&self.workspace, "the keychain", self.cx, &is_asked);
+    }
+}
+
+#[gpui::test]
+fn a_chat_without_connectors_is_asked_for_as_before(cx: &mut TestAppContext) {
+    // Without a keychain either: nothing asks for it.
+    let mut room = open_chat("connectors-none", &[], cx);
+    let work = room.work();
+    assert_eq!(room.all_told(), json!([{"cwd": work, "mcpServers": []}]));
+    assert!(room.said_left_out().is_empty() && !room.is_drawn("agent-left-out"));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_chat_is_given_those_of_its_agent_and_folder_with_their_secrets(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors", &[], cx);
+    let work = room.work();
+    let here = Connector {
+        folder: Some(work.clone()),
+        ..program("here", &["TOKEN"])
+    };
+    let id = room.add(&here);
+    room.keep_secret(&id, "TOKEN", "hush");
+    // Of another agent, of the folder around, and of one inside.
+    let agents = [
+        agent_in_file("acme", "other"),
+        agent_in_file("other", "fake"),
+    ];
+    let other = Connector {
+        agents: agents.into(),
+        ..program("other", &["TOKEN"])
+    };
+    room.add(&other);
+    for (name, folder) in [
+        ("around", work.parent().unwrap()),
+        ("inside", &work.join("in")),
+    ] {
+        let folder = Some(folder.to_owned());
+        room.add(&Connector {
+            folder,
+            ..program(name, &["TOKEN"])
+        });
+    }
+    let web = address("web", Some("https://a.example/mcp"), &["Authorization"]);
+    let id = room.add(&web);
+    room.keep_secret(&id, "Authorization", "Bearer hush");
+    let id = room.add(&address("hidden", None, &[]));
+    room.keep_secret(&id, ADDRESS_SECRET, "https://b.example/hush/mcp");
+    // It has a PATH of its own, where its program is looked for too.
+    let its = Path::new(fake_agent()).parent().unwrap().to_str().unwrap();
+    let mut own = program("own", &[]);
+    if let Server::Program { command, env, .. } = &mut own.server {
+        *command = Path::new(fake_agent()).file_name().unwrap().into();
+        env.insert("PATH".into(), its.into());
+    }
+    room.add(&own);
+    let id_of_path = room.add(&program("secret-path", &["PATH"]));
+    room.keep_secret(&id_of_path, "PATH", "/hush");
+    memory.take_asked();
+
+    room.start();
+    let variables =
+        |path: &str| json!([{"name": "LOG", "value": "some"}, {"name": "PATH", "value": path}]);
+    let own =
+        json!({"name": "own", "command": fake_agent(), "args": ["-u"], "env": variables(its)});
+    let mut secret_path = declared("secret-path", &[]);
+    secret_path["env"] = variables("/hush");
+    let all = json!([
+        declared("here", &[("TOKEN", "hush")]),
+        {"type": "http", "name": "web", "url": "https://a.example/mcp",
+            "headers": [{"name": "Authorization", "value": "Bearer hush"}]},
+        {"type": "http", "name": "hidden", "url": "https://b.example/hush/mcp", "headers": []},
+        own,
+        secret_path,
+    ]);
+    assert_eq!(room.servers(), all);
+    assert!(room.said_left_out().is_empty());
+    // Of no other was the keychain asked.
+    assert_eq!(memory.take_asked().len(), 4);
+
+    // What changed counts for the next chat.
+    room.keep_secret(&id, ADDRESS_SECRET, "https://c.example/hush");
+    room.leave_anyway();
+    room.start();
+    assert_eq!(room.servers()[2]["url"], "https://c.example/hush");
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn one_that_cannot_be_given_is_left_out_and_the_chat_says_why(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors-left", &["--no-http"], cx);
+    room.add(&program("missing", &["TOKEN"]));
+    let mut gone = program("gone", &["TOKEN"]);
+    if let Server::Program { command, .. } = &mut gone.server {
+        *command = "xmide-no-such-program".into();
+    }
+    room.add(&gone);
+    room.add(&address(
+        "web",
+        Some("https://a.example"),
+        &["Authorization"],
+    ));
+    let id = room.add(&program("large", &["TOKEN"]));
+    room.keep_secret(&id, "TOKEN", &"hush".repeat(5000));
+    let id = room.add(&program("refused", &["REFUSED"]));
+    room.keep_secret(&id, "REFUSED", "hush");
+    memory.refuse("/REFUSED", "reading password failed: -25293");
+    room.add(&program("good", &[]));
+    let wrong = room.sessions.0.join("connectors/0-wrong.toml");
+    std::fs::write(&wrong, "name = 1").unwrap();
+    memory.take_asked();
+
+    room.start();
+    assert_eq!(room.servers(), json!([declared("good", &[])]));
+    let secret = |why| WhyNotGiven::Secret("TOKEN".into(), why);
+    let not_given = room.chat(|it| it.not_given().collect::<Vec<_>>()).unwrap();
+    let of = |name: &str| {
+        let mut all = not_given.iter();
+        let one = all.find(|it| it.name.as_deref() == Some(name));
+        one.unwrap_or_else(|| panic!("no {name}")).why.clone()
+    };
+    assert_eq!(not_given.len(), 6);
+    assert_eq!(of("missing"), secret(SecretError::NotGiven));
+    assert_eq!(
+        of("gone"),
+        WhyNotGiven::Command("xmide-no-such-program".into())
+    );
+    assert_eq!(
+        of("web").to_string(),
+        "The agent takes none with an address."
+    );
+    assert!(
+        of("large")
+            .to_string()
+            .contains("TOKEN is larger than 16 KB")
+    );
+    assert_eq!(
+        of("refused").to_string(),
+        "It needs REFUSED. The system's keychain did not allow it."
+    );
+    let file = not_given.iter().find(|it| it.name.is_none()).unwrap();
+    assert!(file.why.to_string().contains("0-wrong.toml cannot be used"));
+    // Nothing is asked about one that is left out anyway.
+    assert_eq!(memory.take_asked().len(), 3);
+
+    let said = room.said_left_out();
+    assert!(
+        said.len() == 4 && said[3] == "3 more were left out.",
+        "{said:?}"
+    );
+    assert!(!format!("{said:?}{not_given:?}").contains("hush"));
+    assert!(room.is_drawn_now("agent-left-out"));
+    room.say("say One.");
+    assert!(room.said_left_out().is_empty() && !room.is_drawn_now("agent-left-out"));
+    // The panel of TASK-182.6 has them still.
+    assert_eq!(room.chat(|it| it.not_given().count()), Some(6));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_value_that_would_break_the_request_is_not_given(cx: &mut TestAppContext) {
+    let (mut room, _memory) = open_with("connectors-broken", &[], cx);
+    let id = room.add(&address("line", Some("https://a.example"), &["X-Key"]));
+    room.keep_secret(&id, "X-Key", "hush\n");
+    let id = room.add(&address("no-address", None, &[]));
+    room.keep_secret(&id, ADDRESS_SECRET, "hush");
+    let id = room.add(&program("nothing", &["TOKEN"]));
+    room.keep_secret(&id, "TOKEN", "hu\0sh");
+    // Lines are good in a variable.
+    let id = room.add(&program("lines", &["KEY"]));
+    room.keep_secret(&id, "KEY", "one\ntwo");
+    room.start();
+    assert_eq!(
+        room.servers(),
+        json!([declared("lines", &[("KEY", "one\ntwo")])])
+    );
+    let said = room.said_left_out();
+    assert!(said[0].contains("X-Key has a line break"), "{said:?}");
+    assert!(said[1].contains("starts with https://"), "{said:?}");
+    assert!(said[2].contains("TOKEN has a line break"), "{said:?}");
+    assert!(!said.concat().contains("hush"), "{said:?}");
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn no_more_than_a_model_can_use_are_given(cx: &mut TestAppContext) {
+    let (mut room, _memory) = open_with("connectors-many", &[], cx);
+    for at in 0..22 {
+        room.add(&program(&format!("n{at}"), &[]));
+    }
+    room.start();
+    let given = room.servers();
+    assert_eq!(given.as_array().unwrap().len(), 20);
+    assert_eq!(
+        (&given[0]["name"], &given[19]["name"]),
+        (&json!("n0"), &json!("n19"))
+    );
+    let said = room.said_left_out();
+    assert_eq!(said.len(), 2);
+    assert_eq!(
+        said[1],
+        "The connector n21 was left out. A chat is given 20 at most."
+    );
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_keychain_that_does_not_answer_is_waited_for_and_not_for_ever(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors-silent", &[], cx);
+    let id = room.add(&program("quick", &["TOKEN"]));
+    room.keep_secret(&id, "TOKEN", "hush");
+    room.add(&program("slow", &["SILENT"]));
+    room.add(&program("later", &["TOKEN"]));
+    room.add(&program("plain", &[]));
+    let _silent = memory.ignore("/SILENT");
+    room.click("agent-acme-fake");
+    room.until_keychain(&memory, "/SILENT");
+    assert_eq!(
+        (room.state(), room.problem()),
+        (Some(ChatState::Starting), String::new())
+    );
+    room.let_pass(MOMENT);
+    let waits = "Waiting for the system's keychain, which has a secret of the connector slow.";
+    assert!(room.problem().starts_with(waits), "{}", room.problem());
+    // Not that the agent does not answer.
+    room.let_pass(Duration::from_secs(30));
+    assert!(room.problem().starts_with(waits), "{}", room.problem());
+    assert_eq!(room.all_told(), json!([]));
+    memory.take_asked();
+
+    // Not much more than that: from there on the agent has its own time to answer.
+    room.let_pass(PATIENCE - Duration::from_secs(30));
+    // The time that the keychain took is not that of the agent.
+    assert_eq!(room.problem(), "");
+    room.until(ChatState::Ready);
+    let given = json!([
+        declared("quick", &[("TOKEN", "hush")]),
+        declared("plain", &[])
+    ]);
+    assert_eq!(room.servers(), given);
+    let not_given = room.chat(|it| it.not_given().collect::<Vec<_>>()).unwrap();
+    let names: Vec<_> = not_given
+        .iter()
+        .map(|it| it.name.as_deref().unwrap())
+        .collect();
+    assert_eq!(names, ["slow", "later"]);
+    assert!(not_given.iter().all(|it| it.why == WhyNotGiven::NoAnswer));
+    // Who did not answer one question is not asked another.
+    assert!(memory.take_asked().is_empty());
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_chat_that_waits_for_the_keychain_can_be_left(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors-leave", &[], cx);
+    room.add(&program("slow", &["SILENT"]));
+    room.add(&program("later", &["TOKEN"]));
+    let silent = memory.ignore("/SILENT");
+    room.click("agent-acme-fake");
+    room.until_keychain(&memory, "/SILENT");
+    room.let_pass(MOMENT);
+    memory.take_asked();
+    room.click("agent-leave");
+    assert_eq!(room.state(), None);
+    // The answer comes too late, and nothing more is asked for a chat that is not there.
+    drop(silent);
+    room.cx.run_until_parked();
+    assert_eq!(room.state(), None);
+    assert!(memory.take_asked().is_empty());
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn nothing_is_given_in_a_folder_that_is_not_trusted_any_more(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors-trust", &[], cx);
+    room.add(&program("slow", &["SILENT"]));
+    let id = room.add(&program("quick", &["TOKEN"]));
+    room.keep_secret(&id, "TOKEN", "hush");
+    let _silent = memory.ignore("/SILENT");
+    room.click("agent-acme-fake");
+    room.until_keychain(&memory, "/SILENT");
+    memory.take_asked();
+    let trusted = TrustedFolders::new(Some(&room.sessions.0));
+    trusted.forget(&room.work()).unwrap();
+    room.let_pass(PATIENCE);
+    room.until(ChatState::Over);
+    let problem = room.problem();
+    assert!(problem.starts_with("Agents may not work in "), "{problem}");
+    assert!(room.chat(|it| it.session().is_none()).unwrap());
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn one_that_is_changed_while_the_keychain_is_asked_is_not_given(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors-changed", &[], cx);
+    let kept = KeptConnectors::new(&room.sessions.0);
+    let web = address("web", Some("https://a.example/mcp"), &["X-Key"]);
+    let web_id = room.add(&web);
+    room.keep_secret(&web_id, "X-Key", "hush");
+    let taken = program("taken", &["TOKEN"]);
+    let taken_id = room.add(&taken);
+    room.keep_secret(&taken_id, "TOKEN", "hush");
+    let removed = room.add(&program("removed", &[]));
+    room.add(&program("slow", &["SILENT"]));
+    room.add(&program("same", &[]));
+    let silent = memory.ignore("/SILENT");
+    room.click("agent-acme-fake");
+    room.until_keychain(&memory, "/SILENT");
+    // A secret of now would go to the address of before, and to an agent that is not to have it.
+    let other = address("web", Some("https://b.example/mcp"), &["X-Key"]);
+    kept.write(&web_id, &web, &other).unwrap();
+    let nobody = Connector {
+        agents: [].into(),
+        ..taken.clone()
+    };
+    kept.write(&taken_id, &taken, &nobody).unwrap();
+    kept.remove(&removed).unwrap();
+    drop(silent);
+    room.until(ChatState::Ready);
+    assert_eq!(room.servers(), json!([declared("same", &[])]));
+    let not_given = room.chat(|it| it.not_given().collect::<Vec<_>>()).unwrap();
+    let changed = not_given.iter().filter(|it| it.why == WhyNotGiven::Changed);
+    let names: Vec<_> = changed.map(|it| it.name.as_deref().unwrap()).collect();
+    assert_eq!(names, ["web", "taken", "removed"]);
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn an_agent_that_ends_meanwhile_is_told_as_such(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors-ends", &[], cx);
+    room.add(&program("slow", &["SILENT"]));
+    room.add(&program("later", &["TOKEN"]));
+    let silent = memory.ignore("/SILENT");
+    room.click("agent-acme-fake");
+    room.until_keychain(&memory, "/SILENT");
+    room.let_pass(MOMENT);
+    memory.take_asked();
+    room.chat(|it| it.sessions().unwrap().agent().close());
+    room.until(ChatState::Over);
+    assert!(!room.problem().contains("keychain"), "{}", room.problem());
+    drop(silent);
+    room.cx.run_until_parked();
+    assert!(memory.take_asked().is_empty());
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_chat_of_before_is_given_them_too_and_the_list_of_those_asks_nothing(cx: &mut TestAppContext) {
+    let name = "connectors-past";
+    let folder = format!("xmide-agents-{name}-{}/work", std::process::id());
+    let folder = std::env::temp_dir().canonicalize().unwrap().join(folder);
+    let kept = json!([{"sessionId": "a", "title": "One", "cwd": folder,
+        "updatedAt": "2020-01-02T03:04:05Z"}]);
+    let (mut room, memory) = open_with(name, &[&format!("--kept={kept}")], cx);
+    let id = room.add(&program("one", &["TOKEN"]));
+    room.keep_secret(&id, "TOKEN", "hush");
+    memory.take_asked();
+    room.click("agent-past-acme-fake");
+    room.until_chat("the list", |it| it.past_rows().len() == 1);
+    assert!(memory.take_asked().is_empty());
+    room.click("agent-past-0");
+    room.until(ChatState::Ready);
+    assert_eq!(
+        room.servers(),
+        json!([declared("one", &[("TOKEN", "hush")])])
+    );
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_secret_is_not_shown_when_the_agent_says_it(cx: &mut TestAppContext) {
+    let (mut room, _memory) = open_with("connectors-said", &[], cx);
+    let id = room.add(&program("one", &["TOKEN"]));
+    // As what the fake agent prints.
+    let secret = "x".repeat(30);
+    room.keep_secret(&id, "TOKEN", &secret);
+    room.start();
+    let notice = json!({"sessionUpdate": "notice", "severity": "error",
+        "title": format!("one: {secret}"), "description": secret});
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "mcp__one__startup",
+        "title": "one", "status": "failed", "content": [{"type": "content",
+            "content": {"type": "text", "text": format!("no {secret}")}}]});
+    room.say(&format!("update {notice}\nupdate {call}\nprint 30"));
+    let session = |it: &Chat| format!("{:?}", &it.session().unwrap().conversation().entries()[1..]);
+    // The first entry is the prompt, which the user wrote.
+    let all = room.chat(session).unwrap();
+    assert!(!all.contains(&secret), "{all}");
+    assert_eq!(all.matches("[hidden]").count(), 3, "{all}");
+    room.until_chat("what it printed", |it| it.printed().ends_with("[hidden]"));
+
+    // Much more than is kept of it: no part of the secret is left at the start.
+    let lines = "print 30\n".repeat(400);
+    room.say(&lines);
+    room.until_chat("the rest", |it| it.printed().len() > 100);
+    let printed = room.chat(Chat::printed).unwrap();
+    assert!(!printed.contains('x'), "{printed}");
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn nor_when_the_session_that_it_was_for_is_gone(cx: &mut TestAppContext) {
+    let account = std::env::temp_dir().join(format!("xm-account-said-{}", std::process::id()));
+    let _ = std::fs::remove_file(&account);
+    let its = format!("--account={}", account.display());
+    let (mut room, memory) = open_with("connectors-gone", &[&its, "--print-refused"], cx);
+    let id = room.add(&program("one", &["TOKEN"]));
+    room.keep_secret(&id, "TOKEN", "hush");
+    room.click("agent-acme-fake");
+    room.until_chat("what it printed", |it| it.printed().contains("TOKEN"));
+    room.until(ChatState::Over);
+    memory.take_asked();
+    let _silent = memory.ignore("/TOKEN");
+    // Once the user signed in it is asked for another, which waits for the keychain.
+    room.choose("agent-way-0");
+    room.until_keychain(&memory, "/TOKEN");
+    assert!(room.chat(|it| it.session().is_none()).unwrap());
+    let printed = room.chat(Chat::printed).unwrap();
+    assert!(
+        printed.contains("[hidden]") && !printed.contains("hush"),
+        "{printed}"
+    );
+    std::fs::remove_file(&account).unwrap();
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn the_time_of_the_keychain_is_not_that_of_the_agent(cx: &mut TestAppContext) {
+    let name = "connectors-clock";
+    let folder = format!("xmide-agents-{name}-{}/work", std::process::id());
+    let folder = std::env::temp_dir().canonicalize().unwrap().join(folder);
+    // It takes long to open this one.
+    let kept = json!([{"sessionId": "a", "title": "One", "cwd": folder, "script": "hold",
+        "updatedAt": "2020-01-02T03:04:05Z"}]);
+    let (mut room, memory) = open_with(name, &[&format!("--kept={kept}")], cx);
+    room.add(&program("slow", &["SILENT"]));
+    let silent = memory.ignore("/SILENT");
+    room.click("agent-past-acme-fake");
+    room.until_chat("the list", |it| it.past_rows().len() == 1);
+    room.click("agent-past-0");
+    room.until_keychain(&memory, "/SILENT");
+    room.let_pass(Duration::from_secs(30));
+    assert!(
+        room.problem().starts_with("Waiting for"),
+        "{}",
+        room.problem()
+    );
+    drop(silent);
+    room.cx.run_until_parked();
+    assert!(room.chat(|it| it.session().is_some()).unwrap());
+    assert_eq!(
+        (room.state(), room.problem()),
+        (Some(ChatState::Starting), String::new())
+    );
+    room.let_pass(Duration::from_secs(10));
+    assert!(
+        room.problem().contains("is still opening this chat"),
+        "{}",
+        room.problem()
+    );
+    remove_machine(&room.folder.0);
+}

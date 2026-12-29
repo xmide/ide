@@ -626,6 +626,7 @@ impl AgentsPanel {
             .children(self.render_question(&name, colors, window, cx))
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
+            .children(self.render_left_out(colors, cx))
             .children(self.render_beside(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx));
         self.take_files(root, &name, colors, cx)
@@ -675,6 +676,19 @@ impl AgentsPanel {
             .children(problem.said.map(|it| of_agent("agent-said", it)))
             .children(printed.map(|it| of_agent("agent-printed", it)));
         Some(problem)
+    }
+
+    /// The connectors that the chat was not given, and why.
+    fn render_left_out(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
+        let said = self.chat.read(cx).chat()?.left_out();
+        let note = div().debug_selector(|| "agent-left-out".into());
+        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
+        // The path of a file can be in it.
+        let said = said
+            .iter()
+            .map(|it| shortened(&harmless(it), PROBLEM_LENGTH));
+        let said: Vec<_> = said.map(|it| div().child(it)).collect();
+        (!said.is_empty()).then(|| note.children(said))
     }
 
     /// That its agent is not in the list any more.

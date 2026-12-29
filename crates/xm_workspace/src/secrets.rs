@@ -250,4 +250,4 @@ impl Secrets {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -19,6 +19,10 @@ struct Kept {
     entries: HashMap<String, Vec<u8>>,
     /// What the keychain says instead of doing anything with an entry that ends so.
     refuses: Option<(&'static str, &'static str)>,
+    /// It does not answer about an entry that ends so, until the sender of this goes.
+    ignores: Option<(&'static str, async_channel::Receiver<()>)>,
+    /// What it was asked about, in order.
+    asked: Vec<String>,
 }
 
 impl Memory {
@@ -37,6 +41,14 @@ impl Memory {
     ) -> Task<gpui::Result<T>> {
         let kept = self.0.clone();
         cx.background_spawn(async move {
+            let ignored = {
+                let mut kept = kept.lock().unwrap();
+                kept.asked.push(entry.clone());
+                kept.ignores.clone().filter(|it| entry.ends_with(it.0))
+            };
+            if let Some((_, until)) = ignored {
+                let _ = until.recv().await;
+            }
             let mut kept = kept.lock().unwrap();
             match kept.refuses {
                 Some((end, text)) if entry.ends_with(end) => {
@@ -75,8 +87,24 @@ impl Memory {
         entries
     }
 
-    fn refuse(&self, end: &'static str, text: &'static str) {
+    pub(crate) fn refuse(&self, end: &'static str, text: &'static str) {
         self.0.lock().unwrap().refuses = Some((end, text));
+    }
+
+    /// Has it not answer about an entry that ends so, until what this gives is dropped.
+    pub(crate) fn ignore(&self, end: &'static str) -> async_channel::Sender<()> {
+        let (sender, until) = async_channel::bounded(1);
+        self.0.lock().unwrap().ignores = Some((end, until));
+        sender
+    }
+
+    pub(crate) fn asked(&self) -> Vec<String> {
+        self.0.lock().unwrap().asked.clone()
+    }
+
+    /// What it was asked about since this was last called.
+    pub(crate) fn take_asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap().asked)
     }
 }
 

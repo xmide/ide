@@ -1,0 +1,403 @@
+//! The connectors that a chat is given: the user's own servers of tools (MCP), as xm_project keeps
+//! them, with their secrets from the system's keychain (decisions 148 and 149).
+//!
+//! They are looked at each time that an agent is asked for a session: a new one, one of before, or
+//! another after the user signed in. A chat at work keeps what it was given.
+//!
+//! - One counts if the user gave it to this agent, for every folder or for the one of the chat. Not
+//!   for those inside it: a token goes nowhere that the user did not name, and what is in a folder
+//!   can be of somebody else.
+//! - Nothing is asked of the keychain for one that is left out anyway, as of a kind that the agent
+//!   does not take or whose program is not found.
+//! - The files and the keychain are read on other threads. The keychain can ask the user something
+//!   and wait for minutes, so the chat says that it waits, and can be left. Those that it did not
+//!   give in [`PATIENCE`] are left out, and the chat starts.
+//! - One that lacks a secret is never given without it. The chat says which are left out and why,
+//!   until the first message is sent. The rest is of TASK-182.6.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use futures::FutureExt;
+use futures::future::{Either, Shared, select};
+use gpui::{App, AppContext, AsyncApp, Context, Task};
+use xm_agents::{AddressKind, LeftOut, Reached, Session, UserServer, WhyLeftOut};
+use xm_process::find_program;
+use xm_project::{Address, Connector, KeptConnectors, Server, check_secret_address};
+
+use super::{AgentChat, Aim, Chat};
+use crate::secrets::{Secret, SecretError, SecretOwner, Secrets};
+use crate::{AgentKey, Agents, SessionStore};
+
+/// How many a chat is given at most: a model reads what all their tools are for.
+const MOST: usize = 20;
+/// How large a secret can be to be given, in bytes. A server refuses a header of more.
+const LARGEST: usize = 16 * 1024;
+/// How long the keychain has for all the secrets of a chat, with the time that the user takes.
+const PATIENCE: Duration = Duration::from_mins(2);
+/// How long it may take before the chat says that it is waited for.
+const MOMENT: Duration = Duration::from_secs(1);
+/// How many of those left out are told one by one.
+const MOST_SAID: usize = 3;
+
+/// The name of the secret that is an address itself. No header can have it, for the space.
+pub(crate) const ADDRESS_SECRET: &str = "the address";
+
+/// Whose the secrets of the connector `id` are.
+pub(crate) fn secret_owner(id: &str) -> SecretOwner {
+    SecretOwner {
+        kind: "connector",
+        id: id.to_owned(),
+    }
+}
+
+/// A connector that a chat was not given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NotGiven {
+    /// `None` if its file cannot be read. It is not known then for which agents it is, either.
+    pub name: Option<String>,
+    pub why: WhyNotGiven,
+}
+
+/// Nothing here is secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WhyNotGiven {
+    /// The agent would not take it, or take it for another.
+    Agent(WhyLeftOut),
+    /// Its file cannot be used, for the reason that is there with its path.
+    File(String),
+    /// This program was not found.
+    Command(PathBuf),
+    /// The keychain does not give the secret of this name.
+    Secret(String, SecretError),
+    /// The keychain did not answer in time.
+    NoAnswer,
+    /// What the keychain has cannot be used: what is wrong with it.
+    Value(String),
+    /// The user changed it, or took it from the agent, while the keychain was asked.
+    Changed,
+    TooMany,
+}
+
+impl fmt::Display for WhyNotGiven {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use WhyLeftOut::{Kind, NameOfXmide, SameName};
+        f.write_str(&match self {
+            Self::Agent(Kind(AddressKind::Http)) => "The agent takes none with an address.".into(),
+            Self::Agent(Kind(AddressKind::Sse)) => {
+                "The agent does not take the older kind of address (SSE).".into()
+            }
+            Self::Agent(SameName(other)) => format!("The agent would take it for {other}."),
+            Self::Agent(NameOfXmide) => "Its name is as of xmide's own tools.".into(),
+            Self::File(why) => format!("{why}."),
+            Self::Command(it) => format!("Its program was not found: {}.", it.display()),
+            Self::Secret(name, why) => format!("It needs {name}. {why}"),
+            Self::NoAnswer => "The system's keychain did not answer.".into(),
+            Self::Value(what) => format!("What the system's keychain has is wrong: {what}."),
+            Self::Changed => {
+                "It was changed or removed meanwhile. Another chat is given what there is now."
+                    .into()
+            }
+            Self::TooMany => format!("A chat is given {MOST} at most."),
+        })
+    }
+}
+
+/// What the connectors of a chat are.
+#[derive(Default)]
+pub(super) struct Connectors {
+    /// The connector whose secret the keychain takes long to give.
+    waits_for: Option<String>,
+    not_given: Vec<NotGiven>,
+    /// Whether the user wrote to the agent since that was said.
+    is_said: bool,
+}
+
+/// What there is to give, and what is left out.
+pub(super) type Looked = (Vec<UserServer>, Vec<NotGiven>);
+
+/// What counts for one chat.
+struct Look {
+    kept: KeptConnectors,
+    agent: AgentKey,
+    folder: PathBuf,
+    /// The `PATH` of the user's shell.
+    path: OsString,
+    /// The kinds of address that the agent takes.
+    takes: Vec<AddressKind>,
+}
+
+/// One that is given if the keychain has its secrets.
+struct Found {
+    id: String,
+    /// As it was then.
+    connector: Connector,
+    server: UserServer,
+    secrets: Vec<String>,
+}
+
+impl Look {
+    /// Reads the files, and looks for the programs.
+    fn look(&self) -> (Vec<Found>, Vec<NotGiven>) {
+        let (mut found, mut not_given) = (Vec::new(), Vec::new());
+        for (id, connector) in self.kept.all() {
+            let (name, one) = match connector {
+                Ok(it) if !self.counts(&it) => continue,
+                Ok(it) if found.len() == MOST => (Some(it.name), Err(WhyNotGiven::TooMany)),
+                Ok(it) => (Some(it.name.clone()), self.find(id, it)),
+                Err(why) => (None, Err(WhyNotGiven::File(why))),
+            };
+            match one {
+                Ok(one) => found.push(one),
+                Err(why) => not_given.push(NotGiven { name, why }),
+            }
+        }
+        (found, not_given)
+    }
+
+    fn counts(&self, connector: &Connector) -> bool {
+        let is_here = connector
+            .folder
+            .as_ref()
+            .is_none_or(|it| *it == self.folder);
+        is_here && connector.is_for(&self.agent.owner, &self.agent.id)
+    }
+
+    fn find(&self, id: String, connector: Connector) -> Result<Found, WhyNotGiven> {
+        let as_it_is = connector.clone();
+        let (reached, secrets) = match connector.server {
+            Server::Program {
+                command,
+                args,
+                mut env,
+                env_in_keychain,
+                ..
+            } => {
+                let own = env.get("PATH").map(OsString::from);
+                let program = find_program(&command, own.as_ref().unwrap_or(&self.path));
+                let program = program.and_then(|it| it.into_os_string().into_string().ok());
+                let program = program.ok_or(WhyNotGiven::Command(command))?;
+                // What it runs itself, as the `node` of a script, may be nowhere else.
+                if own.is_none() && !env_in_keychain.contains("PATH") {
+                    env.insert("PATH".into(), self.path.to_string_lossy().into_owned());
+                }
+                let env = env.into_iter().collect();
+                let reached = Reached::Program {
+                    command: program,
+                    args,
+                    env,
+                };
+                (reached, env_in_keychain.into_iter().collect())
+            }
+            Server::Http(it) => self.reach(it, AddressKind::Http)?,
+            Server::Sse(it) => self.reach(it, AddressKind::Sse)?,
+        };
+        let name = connector.name;
+        Ok(Found {
+            id,
+            connector: as_it_is,
+            server: UserServer { name, reached },
+            secrets,
+        })
+    }
+
+    fn reach(
+        &self,
+        address: Address,
+        kind: AddressKind,
+    ) -> Result<(Reached, Vec<String>), WhyNotGiven> {
+        if !self.takes.contains(&kind) {
+            return Err(WhyNotGiven::Agent(WhyLeftOut::Kind(kind)));
+        }
+        let is_secret = address.url.is_none();
+        let own = is_secret.then(|| ADDRESS_SECRET.to_owned());
+        let secrets = own.into_iter().chain(address.headers_in_keychain);
+        let reached = Reached::Address {
+            kind,
+            url: address.url.unwrap_or_default(),
+            headers: Vec::new(),
+            is_secret,
+        };
+        Ok((reached, secrets.collect()))
+    }
+}
+
+/// Puts the secret `name` where it belongs in `server`.
+fn put(server: &mut UserServer, name: String, secret: &Secret) -> Result<(), WhyNotGiven> {
+    let value = secret.expose();
+    let is_program = matches!(server.reached, Reached::Program { .. });
+    let is_wrong = |it: char| it == '\0' || !is_program && it.is_control();
+    if value.len() > LARGEST {
+        let what = format!("{name} is larger than {} KB", LARGEST / 1024);
+        return Err(WhyNotGiven::Value(what));
+    }
+    if value.contains(is_wrong) {
+        let what = format!("{name} has a line break, or another letter that it cannot have");
+        return Err(WhyNotGiven::Value(what));
+    }
+    match &mut server.reached {
+        Reached::Program { env, .. } => env.push((name, value.into())),
+        Reached::Address { url, .. } if name == ADDRESS_SECRET => {
+            check_secret_address(value).map_err(WhyNotGiven::Value)?;
+            *url = value.into();
+        }
+        Reached::Address { headers, .. } => headers.push((name, value.into())),
+    }
+    Ok(())
+}
+
+/// Reads the secrets of one, and calls `is_waiting` if the keychain takes long. One after the other:
+/// it can ask the user about each, and nothing more is asked once nobody waits for this.
+async fn fill(
+    found: Found,
+    late: &Shared<Task<()>>,
+    is_waiting: impl Fn(&str, &mut AsyncApp),
+    cx: &mut AsyncApp,
+) -> Result<UserServer, WhyNotGiven> {
+    let mut server = found.server;
+    let owner = secret_owner(&found.id);
+    for name in found.secrets {
+        // The user did not answer one question: they are not asked another.
+        if late.clone().now_or_never().is_some() {
+            return Err(WhyNotGiven::NoAnswer);
+        }
+        let read = cx.update(|cx| Secrets::read(&owner, &name, cx));
+        let read = read.unwrap_or_else(|_| Task::ready(Err(SecretError::Other(None))));
+        let moment = cx.background_executor().timer(MOMENT);
+        let read = match select(read, moment).await {
+            Either::Left((read, _)) => read,
+            Either::Right((_, read)) => {
+                is_waiting(&server.name, cx);
+                match select(read, late.clone()).await {
+                    Either::Left((read, _)) => read,
+                    Either::Right(_) => return Err(WhyNotGiven::NoAnswer),
+                }
+            }
+        };
+        let secret = read.map_err(|why| WhyNotGiven::Secret(name.clone(), why))?;
+        put(&mut server, name, &secret)?;
+    }
+    Ok(server)
+}
+
+impl AgentChat {
+    /// Looks which connectors the chat with this number is given.
+    pub(super) fn look_for_connectors(&self, number: u64, cx: &mut Context<Self>) -> Task<Looked> {
+        let chat = self.chat.as_ref().filter(|it| it.aim != Aim::Past);
+        let Some(look) = chat.and_then(|it| it.connectors_look(cx)) else {
+            return Task::ready(Looked::default());
+        };
+        cx.spawn(async move |this, cx| {
+            let kept = look.kept.clone();
+            let looked = cx.background_spawn(async move { look.look() });
+            let (found, mut not_given) = looked.await;
+            let late = cx.background_executor().timer(PATIENCE).shared();
+            let is_waiting = |name: &str, cx: &mut AsyncApp| {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(chat) = this.chat_mut(number) {
+                        chat.connectors.waits_for = Some(name.to_owned());
+                        cx.notify();
+                    }
+                });
+            };
+            let mut filled = Vec::new();
+            for one in found {
+                let (id, connector) = (one.id.clone(), one.connector.clone());
+                let server = fill(one, &late, is_waiting, cx).await;
+                filled.push((id, connector, server));
+            }
+            // The user had time to change one, or to take it from the agent, and the secret can be
+            // for the address that it has now.
+            let kept = cx.background_spawn(async move { kept.all() }).await;
+            let mut servers = Vec::new();
+            for (id, connector, server) in filled {
+                let name = Some(connector.name.clone());
+                let why = match server {
+                    _ if !kept.contains(&(id, Ok(connector))) => WhyNotGiven::Changed,
+                    Ok(server) => {
+                        servers.push(server);
+                        continue;
+                    }
+                    Err(why) => why,
+                };
+                not_given.push(NotGiven { name, why });
+            }
+            (servers, not_given)
+        })
+    }
+}
+
+impl Chat {
+    fn connectors_look(&self, cx: &mut App) -> Option<Look> {
+        let sessions = cx.try_global::<SessionStore>()?;
+        let kept = KeptConnectors::new(&sessions.0);
+        let path = Agents::global(cx).read(cx).path()?.folders.clone();
+        let agent = self.running.as_ref()?.sessions.agent();
+        let takes = |kind: &AddressKind| agent.details().is_some_and(|it| kind.is_taken_by(it));
+        let kinds = [AddressKind::Http, AddressKind::Sse].into_iter();
+        Some(Look {
+            kept,
+            agent: self.agent.clone(),
+            folder: self.folder.clone(),
+            path,
+            takes: kinds.filter(takes).collect(),
+        })
+    }
+
+    /// The session is asked for, without these. Whether the keychain was waited for, which is not the
+    /// time of the agent.
+    pub(super) fn has_connectors(&mut self, not_given: Vec<NotGiven>) -> bool {
+        let waited = self.connectors.waits_for.is_some();
+        self.connectors = Connectors {
+            not_given,
+            ..Connectors::default()
+        };
+        waited
+    }
+
+    /// The user goes on without those that are left out.
+    pub(super) fn has_said_left_out(&mut self) {
+        self.connectors.is_said = true;
+    }
+
+    /// That the keychain is waited for, if it takes long.
+    pub(super) fn waits_for_keychain(&self) -> Option<String> {
+        let name = self.connectors.waits_for.as_ref();
+        let name = name.filter(|_| self.session().is_none())?;
+        Some(format!(
+            "Waiting for the system's keychain, which has a secret of the connector {name}. It may \
+             be asking you, in a window of its own. After {} minutes the chat starts without it, and \
+             you can leave the chat with the cross above.",
+            PATIENCE.as_secs() / 60
+        ))
+    }
+
+    /// The connectors that the user has for this agent and folder, and that it was not given.
+    pub(crate) fn not_given(&self) -> impl Iterator<Item = NotGiven> {
+        let by_agent = self.session().map_or(&[][..], Session::left_out);
+        let by_agent = by_agent
+            .iter()
+            .cloned()
+            .map(|LeftOut { name, why }| NotGiven {
+                name: Some(name),
+                why: WhyNotGiven::Agent(why),
+            });
+        self.connectors.not_given.iter().cloned().chain(by_agent)
+    }
+
+    /// The same in words, until the first message is sent.
+    pub(crate) fn left_out(&self) -> Vec<String> {
+        let all = self.not_given().filter(|_| !self.connectors.is_said);
+        let mut said: Vec<_> = all
+            .map(|NotGiven { name, why }| match name {
+                Some(name) => format!("The connector {name} was left out. {why}"),
+                None => format!("A connector was left out. {why}"),
+            })
+            .collect();
+        let more = said.split_off(said.len().min(MOST_SAID)).len();
+        said.extend((more > 0).then(|| format!("{more} more were left out.")));
+        said
+    }
+}

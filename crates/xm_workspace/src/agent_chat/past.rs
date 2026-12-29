@@ -13,7 +13,8 @@ use std::path::Path;
 
 use gpui::{App, Context, Entity, EntityId, Global, SharedString, WeakEntity};
 use xm_agents::{
-    Change, Failure, PastAbilities, PastSession, PastSessions, PastWork, Session, SessionKey,
+    Change, Failure, Given, PastAbilities, PastSession, PastSessions, PastWork, Session,
+    SessionKey, UserServer,
 };
 use xm_ssh::QuestionKind;
 
@@ -112,13 +113,20 @@ impl Running {
         }
     }
 
-    /// Asks the agent for what the chat is for, with the tools that it is lent now. Gives back its
-    /// session, if there is one now.
-    pub(super) fn ask_for(&mut self, aim: &Aim, folder: &Path, cx: &mut App) -> Option<SessionKey> {
+    /// Asks the agent for what the chat is for, with the tools that it is lent now and these
+    /// `servers` of the user. Gives back its session, if there is one now.
+    pub(super) fn ask_for(
+        &mut self,
+        aim: &Aim,
+        folder: &Path,
+        servers: Vec<UserServer>,
+        cx: &mut App,
+    ) -> Option<SessionKey> {
         let tools = Workspace::agent_tool_sets(&self.agent, cx);
+        let given = Given { tools, servers };
         match aim {
-            Aim::New => Some(self.sessions.create_with_tools(folder, tools)),
-            Aim::Open(past) => self.sessions.open_past(past, tools),
+            Aim::New => Some(self.sessions.create_with_tools(folder, given)),
+            Aim::Open(past) => self.sessions.open_past(past, given),
             Aim::Past => {
                 // The next part, or from the start if there is nothing yet. A second click may
                 // come here once the first has what it asked for: the list stays then.
