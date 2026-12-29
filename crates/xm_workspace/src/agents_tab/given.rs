@@ -4,16 +4,20 @@
 //! An agent says only while it runs whether it takes one with an address. Of one that does not there is
 //! the reason in the place of the switch, but if it is switched on: then it can be switched off.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
+
 use gpui::{Context, Div, FocusHandle, Focusable, KeyDownEvent, Window, div, prelude::*, px};
+use xm_process::find_program;
 use xm_project::{Connector, KeptConnectors, Server, agent_in_file};
 
 use super::connectors::{Changing, ConnectorsChanged, counts_in, in_words, what_it_is};
 use super::roles::{PLACINGS, next_row};
 use super::{AgentsTab, button, column, section, small};
-use crate::agent_chat::secret_names;
+use crate::agent_chat::{WhyNotGiven, secret_names};
 use crate::agents::shown_name;
 use crate::go_to_file::check_box;
-use crate::{AgentKey, DeclaredAgent, SessionStore};
+use crate::{AgentKey, DeclaredAgent, SessionStore, Workspace};
 
 /// Of this the agent did not say anything that is kept.
 const OLDER: &str =
@@ -23,8 +27,11 @@ pub(super) struct GivenPart {
     /// The id of the one that Enter switches. The first, if there is none of it.
     chosen: Option<String>,
     focus: FocusHandle,
-    /// In how many of the next frames the page still goes to the chosen one.
+    /// In how many of the next frames the page still goes to the chosen one, or to the section.
     to_place: u8,
+    to_show: u8,
+    /// Those whose program was not found when it was looked for last, by id, and that in words.
+    not_found: HashMap<String, String>,
     /// One is being switched.
     is_writing: bool,
     /// Which one was not switched, and why.
@@ -44,6 +51,8 @@ impl GivenPart {
             chosen: None,
             focus: cx.focus_handle(),
             to_place: 0,
+            to_show: 0,
+            not_found: HashMap::new(),
             is_writing: false,
             problem: None,
         }
@@ -63,6 +72,39 @@ impl AgentsTab {
         let kept = self.connectors.kept.iter().flatten();
         let usable = kept.filter_map(|(id, it)| Some((id.clone(), it.clone().ok()?)));
         usable.collect()
+    }
+
+    /// Looks for their programs where a chat does: when they were read, and once it is known where the
+    /// programs of the user are.
+    pub(super) fn look_for_programs(&self, cx: &mut Context<Self>) {
+        let Some(path) = self.agents.read(cx).path().map(|it| it.folders.clone()) else {
+            return;
+        };
+        let all = self.usable();
+        let looked = cx.background_spawn(async move {
+            let not_found = all.into_iter().filter_map(|(id, it)| {
+                let Server::Program { command, env, .. } = it.server else {
+                    return None;
+                };
+                let own = env.get("PATH").map(OsString::from);
+                let found = find_program(&command, own.as_ref().unwrap_or(&path));
+                let why = WhyNotGiven::Command(command).to_string();
+                found.is_none().then_some((id, why))
+            });
+            not_found.collect::<HashMap<_, _>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let looked = looked.await;
+            let _ = this.update(cx, |this, cx| {
+                let is_other = this.given.not_found != looked;
+                this.given.not_found = looked;
+                // It is not in the page of the connectors.
+                if is_other && !this.connectors.is_open {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Where the chosen one is among them.
@@ -148,6 +190,12 @@ impl AgentsTab {
         }
     }
 
+    /// Whether this agent is shown, and its connectors have the keyboard.
+    #[cfg(test)]
+    pub(crate) fn is_at_connectors_of(&self, agent: &AgentKey, window: &Window) -> bool {
+        self.chosen.as_ref() == Some(agent) && self.given.focus.is_focused(window)
+    }
+
     fn choose_connector(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.given.chosen = Some(id);
         self.given.to_place = PLACINGS;
@@ -197,6 +245,7 @@ impl AgentsTab {
         let folder = connector.folder.as_deref().map(|it| counts_in(Some(it)));
         let is_older = has_switch && matches!(connector.server, Server::Sse(_));
         let older = is_older.then(|| OLDER.to_owned());
+        let not_found = self.given.not_found.get(&id).cloned();
         // As its own page says it.
         let half_saved = (!connector.half_saved.is_empty()).then(|| {
             div()
@@ -215,6 +264,7 @@ impl AgentsTab {
             older,
             secrets,
             no_use,
+            not_found,
         ];
         // Under the name, beside the box.
         let words = words.into_iter().flatten();
@@ -267,7 +317,7 @@ impl AgentsTab {
         let usable = self.usable();
         let chosen = self.chosen_connector(&usable);
         let has_keyboard = self.given.focus.is_focused(window);
-        if has_keyboard && usable.is_empty() {
+        if has_keyboard && usable.is_empty() && self.connectors.kept.is_some() {
             let search = self.query.focus_handle(cx);
             window.defer(cx, move |window, _| search.focus(window));
         }
@@ -313,12 +363,45 @@ impl AgentsTab {
             .children(rows);
         let all = button("agents-given-all", "All Connectors", cx);
         let all = all.on_click(cx.listener(|this, _, window, cx| this.open_connectors(window, cx)));
+        let to_top = self.put_in_page(true, |it| &mut it.given.to_show, cx);
         section("Connectors", what, cx)
             .debug_selector(|| "agents-given".into())
+            .relative()
+            .children(to_top)
             .child(rows)
             .children(not_known)
             .children(note)
             .child(div().flex().child(all))
+    }
+}
+
+impl Workspace {
+    /// Goes to the Agents tab, and to the connectors of this agent there, if it is in the list.
+    pub(crate) fn go_to_agent_connectors(
+        &mut self,
+        agent: AgentKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_agents(window, cx);
+        if let Some(tab) = self.agents_tab.as_ref().and_then(|it| it.upgrade()) {
+            tab.update(cx, |tab, cx| {
+                if tab.agents.read(cx).agent(&agent).is_none() {
+                    return;
+                }
+                tab.choose(agent.clone(), cx);
+                if tab.chosen.as_ref() != Some(&agent) {
+                    // Something typed at another agent was refused, and its switches are still there.
+                    return;
+                }
+                tab.scroll_to_chosen(cx);
+                tab.given.to_show = PLACINGS;
+                let focus = tab.given.focus.clone();
+                // Once the list is there.
+                window.defer(cx, move |window, _| focus.focus(window));
+                cx.notify();
+            });
+        }
     }
 }
 

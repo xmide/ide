@@ -798,3 +798,70 @@ fn and_one_that_is_asked_for_before_the_session_is_there(cx: &mut TestAppContext
     assert_eq!(room.said_given(), "The agent was given the connector mail.");
     remove_machine(&room.folder.0);
 }
+
+impl Room<'_> {
+    /// The rows of what was given, with those left out after a `|`, and what is said of the last.
+    fn given_list(&mut self) -> (Vec<String>, String) {
+        self.cx.run_until_parked();
+        self.panel.read_with(self.cx, |it, _| {
+            let rows = &it.edited.as_ref().expect("a list").given.rows;
+            let said = rows
+                .iter()
+                .map(|it| format!("{}|{}: {}", it.name, it.left_out, it.what));
+            let last = rows.last().map(|it| it.whole.to_string());
+            (said.collect(), last.unwrap_or_default())
+        })
+    }
+}
+
+#[gpui::test]
+fn they_are_one_row_of_what_was_given_and_it_leads_to_their_switches(cx: &mut TestAppContext) {
+    let (mut room, _memory) = open_with("connectors-row", &["--no-http"], cx);
+    room.add(&program("github", &[]));
+    room.add(&program("postgres", &[]));
+    room.start();
+    room.say("say One.");
+    // One that was given all is not told of for good.
+    assert_eq!(
+        room.panel.read_with(room.cx, AgentsPanel::said_in_line),
+        None
+    );
+    room.leave_anyway();
+    room.add(&address("figma", Some("https://a.example"), &[]));
+    room.start();
+    let line = |room: &mut Room| room.panel.read_with(room.cx, AgentsPanel::said_in_line);
+    // It is said over the prompt until then.
+    assert_eq!(line(&mut room), None);
+    room.say("say One.");
+    assert_eq!(line(&mut room).as_deref(), Some("1 connector left out"));
+
+    room.click("agent-edited");
+    let (rows, whole) = room.given_list();
+    assert_eq!(rows, ["github, postgres|left out: figma: connectors"]);
+    let expected = [
+        "The agent was given the connectors github and postgres.",
+        "Whether they work is not known.",
+        "The connector figma was left out. The agent takes none with an address.",
+        "A click goes to the connectors of the agent.",
+    ];
+    assert_eq!(whole, expected.join("\n"));
+    room.click("agent-given-0");
+    room.cx.run_until_parked();
+    assert!(room.panel.read_with(room.cx, |it, _| it.edited.is_none()));
+    assert!(room.is_drawn("agents-given"));
+    let tab = room
+        .workspace
+        .read_with(room.cx, |it, _| it.agents_tab.clone());
+    let tab = tab.unwrap().upgrade().unwrap();
+    let has_keyboard = |tab: &mut crate::agents_tab::AgentsTab,
+                        window: &mut Window,
+                        _: &mut Context<crate::agents_tab::AgentsTab>| {
+        let key = AgentKey {
+            owner: "acme".into(),
+            id: "fake".into(),
+        };
+        tab.is_at_connectors_of(&key, window)
+    };
+    assert!(tab.update_in(room.cx, has_keyboard));
+    remove_machine(&room.folder.0);
+}

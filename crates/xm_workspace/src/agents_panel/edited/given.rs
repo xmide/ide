@@ -7,6 +7,8 @@
 //!   agent read it. What is in its context now is not said either.
 //! - The role and the instruction files are looked for when the list opens, once, on another thread.
 //!   They come after what went with the prompts: no row moves from under the pointer or the keys.
+//! - The connectors are one row, the last, that leads to where they are switched. Those left out are
+//!   named apart, in the colour of a warning.
 
 use std::ops::Range;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
@@ -31,12 +33,22 @@ pub(super) const ROW_HEIGHT: Pixels = px(24.0);
 const READ_NOT_KNOWN: &str = "Whether it read the instructions is not known.";
 const OF_BEFORE: &str = "The agent may not say all that went with the prompts of before.";
 
+/// Where a row leads.
+#[derive(Clone)]
+enum To {
+    Sent(Sent),
+    /// To the connectors of the agent, in the Agents tab.
+    Connectors,
+}
+
 pub(in crate::agents_panel) struct Row {
-    to: Sent,
+    to: To,
     pub name: String,
+    /// The connectors that were left out.
+    pub left_out: String,
     /// What it is, and that with more words beside the pointer.
     pub what: String,
-    whole: &'static str,
+    pub whole: SharedString,
     is_wrong: bool,
 }
 
@@ -73,10 +85,11 @@ impl Given {
                 }
             };
             Row {
-                to: sent.clone(),
+                to: To::Sent(sent.clone()),
                 name,
+                left_out: String::new(),
                 what: "in a prompt".into(),
-                whole,
+                whole: whole.into(),
                 is_wrong: false,
             }
         });
@@ -99,9 +112,10 @@ fn of_roles(list: &RoleList, folder: &Path, id: &str) -> Vec<Row> {
     };
     let row = |path: PathBuf| Row {
         name: name_of(&path, folder),
-        to: Sent::File(path),
+        to: To::Sent(Sent::File(path)),
+        left_out: String::new(),
         what: what.into(),
-        whole,
+        whole: whole.into(),
         is_wrong: false,
     };
     files.into_iter().map(row).collect()
@@ -120,20 +134,51 @@ fn of_instructions(list: &InstructionList) -> Vec<Row> {
             is_wrong,
             can_open: true,
         } => Some(Row {
-            to: Sent::File(path),
+            to: To::Sent(Sent::File(path)),
             name,
+            left_out: String::new(),
             what: match (what.is_empty(), &place.root) {
                 (false, _) => what,
                 (true, Some(_)) => "instructions".into(),
                 (true, None) => "your instructions".into(),
             },
             whole: "It is there for this agent, which reads such files by itself. That it read \
-                    this one is not known. A click opens it.",
+                    this one is not known. A click opens it."
+                .into(),
             is_wrong,
         }),
         _ => None,
     });
     rows.collect()
+}
+
+/// Those that the agent was given, and those that it was not.
+fn of_connectors(chat: &Chat) -> Option<Row> {
+    let given = chat.given_connectors();
+    let left_out = chat.not_given();
+    let left_out = left_out.map(|it| it.name.unwrap_or_else(|| "one that cannot be used".into()));
+    let left_out: Vec<_> = left_out.collect();
+    let what = match given.len() + left_out.len() {
+        0 => return None,
+        1 => "connector".into(),
+        _ => "connectors".into(),
+    };
+    let not_known = (!given.is_empty()).then(|| "Whether they work is not known.".to_owned());
+    let whole = chat.given_in_words().into_iter().chain(not_known);
+    let whole = whole.chain(chat.left_out().into_iter().map(|it| seen(&it)));
+    let whole = whole.chain(["A click goes to the connectors of the agent.".into()]);
+    Some(Row {
+        to: To::Connectors,
+        name: given.join(", "),
+        // Not by the colour alone.
+        left_out: match left_out.is_empty() {
+            true => String::new(),
+            false => format!("left out: {}", left_out.join(", ")),
+        },
+        what,
+        whole: whole.collect::<Vec<_>>().join("\n").into(),
+        is_wrong: false,
+    })
 }
 
 impl AgentsPanel {
@@ -144,6 +189,7 @@ impl AgentsPanel {
         let Some(chat) = chat.filter(|it| it.open_subagent().is_none()) else {
             return;
         };
+        let connectors = of_connectors(chat);
         let (key, folder) = (chat.agent.clone(), chat.folder.clone());
         let agent = agents.read(cx).agent(&key);
         let role = agent.and_then(|it| role_in(chat.options()?, it));
@@ -166,6 +212,8 @@ impl AgentsPanel {
                     given.notes.extend(are_there.then_some(READ_NOT_KNOWN));
                     given.rows.extend(roles.unwrap_or_default());
                     given.rows.extend(instructions);
+                    given.rows.extend(connectors);
+                    given.looking = None;
                     cx.notify();
                 }
             });
@@ -179,8 +227,20 @@ impl AgentsPanel {
         let row = self.edited.as_ref().and_then(|it| it.given.rows.get(at));
         match row.map(|it| it.to.clone()) {
             None => {}
-            Some(Sent::Picture(session, entry)) => self.go_to_edit((session, entry), window, cx),
-            Some(Sent::File(path)) => {
+            Some(To::Connectors) => {
+                let agent = self.chat.read(cx).chat().map(|it| it.agent.clone());
+                self.close_list(take_out, window, cx);
+                let Some(agent) = agent else {
+                    return;
+                };
+                self.in_main_window(cx, move |it, window, cx| {
+                    it.go_to_agent_connectors(agent, window, cx);
+                });
+            }
+            Some(To::Sent(Sent::Picture(session, entry))) => {
+                self.go_to_edit((session, entry), window, cx);
+            }
+            Some(To::Sent(Sent::File(path))) => {
                 self.close_list(take_out, window, cx);
                 self.in_main_window(cx, move |it, window, cx| it.open_file(path, window, cx));
             }
@@ -207,9 +267,14 @@ impl AgentsPanel {
                 .border_color(colors.border)
                 .child(heading)
         });
+        if given.rows.is_empty() {
+            // It is open for what comes after the role and the instruction files.
+            let is_looking = !has_heading && given.looking.is_some();
+            return is_looking.then(|| part.child(div().px(px(10.0)).child("Looking...")));
+        }
         let notes = div().px(px(10.0)).pt_1().children(given.notes.clone());
         let part = part.child(div().text_color(colors.text).child(rows));
-        (!given.rows.is_empty()).then(|| part.child(notes))
+        Some(part.child(notes))
     }
 
     fn render_given_rows(&self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -221,14 +286,26 @@ impl AgentsPanel {
             let row = given.rows.get(at)?;
             let path = row.name.rsplit_once(MAIN_SEPARATOR);
             let (folder, name) = path.unwrap_or(("", &row.name));
-            let whole = Whole::of(&row.name, row.whole.into(), &self.code_font);
+            let all = format!("{} {}", row.name, row.left_out);
+            let whole = Whole::of(all.trim(), row.whole.to_string(), &self.code_font);
+            let left_out = (!row.left_out.is_empty()).then(|| {
+                let left_out = div().min_w_0().one_line(row.left_out.clone());
+                left_out.text_color(colors.notification_warning)
+            });
+            let mut name = div().min_w_0().one_line(name.to_owned());
+            if left_out.is_some() && !row.name.is_empty() {
+                // What was left out is cut last, but for the start of what was given.
+                name.style().flex_shrink = Some(1000.0);
+                name = name.min_w(px(48.0));
+            }
             // It is cut before the name.
             let mut folder = div().min_w_0().one_line(folder.to_owned());
             folder.style().flex_shrink = Some(1000.0);
             let place = div().flex_1().min_w_0().flex().items_center().gap_2();
             let place = place
                 .font_family(self.code_font.clone())
-                .child(div().min_w_0().one_line(name.to_owned()))
+                .child(name)
+                .children(left_out)
                 .child(folder.text_size(px(11.0)).text_color(colors.text_muted));
             let what = div().max_w(gpui::relative(0.6)).flex_none();
             let what = what

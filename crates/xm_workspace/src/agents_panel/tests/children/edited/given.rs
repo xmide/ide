@@ -429,6 +429,8 @@ fn of_a_chat_of_before_it_is_as_its_agent_says_it(cx: &mut TestAppContext) {
     };
     let picture = encoded([40, 20], image::ImageFormat::Png);
     let text = json!({"type": "text", "text": "Look"});
+    let child = json!({"sessionUpdate": "subagent_update", "sessionId": "sub", "title": "Sub",
+        "state": {"state": "running"}});
     let script = [
         said(text.clone()),
         said(link("a.txt")),
@@ -436,6 +438,9 @@ fn of_a_chat_of_before_it_is_as_its_agent_says_it(cx: &mut TestAppContext) {
         said(json!({"type": "resource_link", "name": "c.txt", "uri": "https://a.b/c.txt"})),
         // Not what the agent names itself.
         said_by("agent", link("d.txt")),
+        // Nor what a subagent was told.
+        format!("in a {child}\n"),
+        said(link("e.txt")).replacen("in a ", "in sub ", 1),
         // More of the first one.
         said(text),
         said(link("b.txt")),

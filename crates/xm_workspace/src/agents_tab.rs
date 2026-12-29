@@ -213,6 +213,7 @@ impl AgentsTab {
     /// The agents changed. The first is chosen until the user chooses: when it is known which
     /// that is, as those found go before the others.
     fn learn(&mut self, cx: &mut Context<Self>) {
+        self.look_for_programs(cx);
         let agents = self.agents.read(cx);
         let is_there = |key: &AgentKey| {
             agents.agent(key).is_some() || agents.unusable().any(|(it, ..)| it == key)

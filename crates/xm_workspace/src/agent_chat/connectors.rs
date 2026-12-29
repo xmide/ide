@@ -457,6 +457,17 @@ impl Chat {
         !self.given_connectors().is_empty() || self.not_given().next().is_some()
     }
 
+    /// How many were left out, for a line that stays: once the chat does not say it over the prompt.
+    /// Nothing while a subagent is read.
+    pub(crate) fn left_out_in_words(&self) -> Option<String> {
+        let is_there = self.connectors.is_said && self.open_subagent().is_none();
+        match self.not_given().filter(|_| is_there).count() {
+            0 => None,
+            1 => Some("1 connector left out".into()),
+            count => Some(format!("{count} connectors left out")),
+        }
+    }
+
     /// Those given in words.
     pub(crate) fn given_in_words(&self) -> Option<String> {
         let names = self.given_connectors();

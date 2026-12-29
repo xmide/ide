@@ -4,6 +4,7 @@ use xm_project::{Address, agent_in_file};
 use super::super::connectors::tests::{Page, address, program};
 use super::super::tests::{click, write};
 use super::*;
+use crate::agents::tests::{agent, wait_for_the_look, write_program};
 
 const PROBLEM: &str = "agents-given-problem";
 const NOT_KNOWN: &str = "agents-given-not-known";
@@ -212,6 +213,43 @@ fn one_that_was_changed_meanwhile_is_not_switched_and_it_is_said(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_program_that_is_not_found_is_said_until_it_is_there(cx: &mut TestAppContext) {
+    let all = [
+        program("github", &[]),
+        address("mail", Some("https://a.example")),
+    ];
+    let mut page = Page::new("given-program", &all, cx);
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    wait_for_the_look(&agents, page.cx);
+    page.cx.run_until_parked();
+    let id = page.kept.all().remove(0).0;
+    let not_found = |page: &mut Page| {
+        page.tab
+            .read_with(page.cx, |tab, _| tab.given.not_found.clone())
+    };
+    // As a chat says it.
+    let why = "Its program was not found: npx.".to_owned();
+    assert_eq!(not_found(&mut page), [(id, why)].into());
+    write_program(&page.folder.join("npx"), "echo");
+    click("agents-look-again", page.cx);
+    wait_for_the_look(&agents, page.cx);
+    page.cx.run_until_parked();
+    assert!(not_found(&mut page).is_empty());
+    // It is looked for in the PATH that it has itself, once its file says so.
+    let (id, was) = page.kept.all().remove(0);
+    let was = was.unwrap();
+    let mut now = was.clone();
+    if let Server::Program { env, .. } = &mut now.server {
+        env.insert("PATH".into(), "/not/there".into());
+    }
+    page.kept.write(&id, &was, &now).unwrap();
+    page.cx.update(|_, cx| cx.set_global(ConnectorsChanged));
+    page.cx.run_until_parked();
+    assert_eq!(not_found(&mut page).len(), 1);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
 fn what_was_typed_in_the_form_stays_when_it_is_switched(cx: &mut TestAppContext) {
     let mut page = Page::new("given-form", &[program("github", &[])], cx);
     page.cx.simulate_resize(gpui::size(px(1000.0), px(3000.0)));
@@ -263,6 +301,35 @@ fn one_that_was_changed_by_hand_is_seen_on_coming_back_to_the_window(cx: &mut Te
     page.cx.update(|window, _| window.activate_window());
     page.cx.run_until_parked();
     assert_eq!(states(&mut page), ["on"]);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn the_keyboard_does_not_go_to_the_switches_of_another_agent(cx: &mut TestAppContext) {
+    let mut page = Page::new("given-other", &[program("github", &[])], cx);
+    page.cx.simulate_resize(gpui::size(px(1000.0), px(3000.0)));
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    agents.update(page.cx, |it, cx| it.register(agent("acme", "two"), cx));
+    wait_for_the_look(&agents, page.cx);
+    page.cx.run_until_parked();
+    let go_to = |page: &mut Page, id: &str| {
+        let key = AgentKey {
+            id: id.into(),
+            ..key()
+        };
+        page.workspace().update_in(page.cx, |it, window, cx| {
+            it.go_to_agent_connectors(key, window, cx);
+        });
+        page.cx.run_until_parked();
+        let chosen = |tab: &AgentsTab, _: &_| tab.chosen.clone().unwrap().id.to_string();
+        (page.tab.read_with(page.cx, chosen), has_keyboard(page))
+    };
+    // What is refused is to be seen before it is lost: the first agent stays.
+    write("agent-field-Command", "one", page.cx);
+    assert_eq!(go_to(&mut page, "two"), ("one".into(), false));
+    assert_eq!(go_to(&mut page, "two"), ("two".into(), true));
+    // One whose plugin is gone.
+    assert_eq!(go_to(&mut page, "gone").0, "two");
     crate::agents::tests::remove_machine(&page.folder);
 }
 

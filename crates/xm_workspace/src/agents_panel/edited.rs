@@ -93,9 +93,11 @@ impl List {
     }
 }
 
-/// What the line says: what was edited, or else what was given.
+/// What the line says: what was edited, or else what was given. For connectors it is there only if one
+/// was left out: else it would be over every chat that has one.
 fn in_words(chat: &Chat) -> Option<String> {
-    chat.edited_in_words().or_else(|| chat.sent_in_words())
+    let said = chat.edited_in_words().or_else(|| chat.sent_in_words());
+    said.or_else(|| chat.left_out_in_words())
 }
 
 impl AgentsPanel {

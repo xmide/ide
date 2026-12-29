@@ -236,6 +236,7 @@ impl AgentsTab {
                 let its = its.and_then(|its| read.iter().position(|it| it.0 == its.0));
                 part.chosen = its.unwrap_or(part.chosen.min(read.len().saturating_sub(1)));
                 part.kept = Some(read);
+                this.look_for_programs(cx);
                 cx.notify();
             });
         });
