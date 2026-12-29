@@ -6,17 +6,13 @@ use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
+use common::runs;
 use xm_process::{End, Patience, Program, finish_ending, run_whole};
+
+mod common;
 
 /// More than any of this takes.
 const LONG: Duration = Duration::from_secs(60);
-
-/// Whether a process runs. One that ended and was not waited for yet does not.
-fn runs(id: &str) -> bool {
-    let asked = Command::new("ps").args(["-o", "stat=", "-p", id]).output();
-    let state = asked.unwrap().stdout;
-    !state.is_empty() && !state.starts_with(b"Z")
-}
 
 #[test]
 fn what_is_being_ended_is_waited_for_and_no_longer() {

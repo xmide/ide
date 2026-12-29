@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use xm_dap::{AdapterEvent, AdapterSpec, DebugAdapter, Exit, STOP_TIMEOUT, Start, StartError};
 use xm_process::{LocalPrograms, Pipes, Program, Programs};
 
+#[path = "../../xm_process/tests/common/mod.rs"]
+mod common;
+
 const WAIT: Duration = Duration::from_secs(20);
 
 /// The folder the adapters of these tests run in, as the system names it.
@@ -52,15 +55,6 @@ impl Programs for Patient {
         };
         Program::start_command(command, program, Some(Box::new(there)))
     }
-}
-
-/// Whether a process runs. One that ended and was not waited for yet does not.
-#[cfg(unix)]
-fn runs(id: u32) -> bool {
-    let id = id.to_string();
-    let asked = Command::new("ps").args(["-o", "stat=", "-p", &id]).output();
-    let state = asked.unwrap().stdout;
-    !state.is_empty() && !state.starts_with(b"Z")
 }
 
 /// Starts the fake adapter, told to misbehave as `arguments` say.
@@ -261,7 +255,7 @@ fn an_adapter_dropped_without_a_word_is_killed_at_once() {
     // At once is before `drop` returns: one that is given time still runs then. No clock says
     // so, as a busy machine makes any time pass.
     #[cfg(unix)]
-    assert!(!runs(id));
+    assert!(!common::runs(id));
     assert_eq!(exit(&events), ended(None, false));
 }
 

@@ -6,17 +6,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use common::runs;
 use xm_process::{End, Patience, Program, finish_ending, run_whole};
+
+mod common;
 
 /// More than any of this takes.
 const LONG: Duration = Duration::from_secs(60);
-
-/// Whether a process runs. One that ended and was not waited for yet does not.
-fn runs(id: &str) -> bool {
-    let asked = Command::new("ps").args(["-o", "stat=", "-p", id]).output();
-    let state = asked.unwrap().stdout;
-    !state.is_empty() && !state.starts_with(b"Z")
-}
 
 #[test]
 fn nothing_is_left_here_of_what_was_being_ended_and_all_have_one_time() {
@@ -63,7 +59,7 @@ fn nothing_is_left_here_of_what_was_being_ended_and_all_have_one_time() {
         }
         ids.push(std::fs::read_to_string(said).unwrap().trim().to_owned());
     }
-    assert!(ids.iter().all(|id| runs(id)));
+    assert!(ids.iter().all(runs));
 
     let before = Instant::now();
     assert!(!finish_ending(Duration::from_millis(100)), "they are left");
