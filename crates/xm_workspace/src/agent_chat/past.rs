@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui::{App, Context, Entity, EntityId, Global, SharedString, WeakEntity};
 use xm_agents::{
@@ -19,6 +20,7 @@ use xm_agents::{
 use xm_ssh::QuestionKind;
 
 use super::children::NAME_LENGTH;
+use super::edit::Edit;
 use super::{AgentChat, Chat, LATE, Name, Problem, Running};
 use crate::agent_messages::words;
 use crate::agent_terminal::tell;
@@ -41,6 +43,8 @@ pub(crate) enum Aim {
     Past,
     /// The one that was chosen.
     Open(PastSession),
+    /// To go on from a message of another chat.
+    Edit(Rc<Edit>),
 }
 
 /// A chat of before, as it is listed.
@@ -126,6 +130,10 @@ impl Running {
         let given = Given { tools, servers };
         match aim {
             Aim::New => Some(self.sessions.create_with_tools(folder, given)),
+            Aim::Edit(it) => match it.point() {
+                Some(point) => self.sessions.fork(point, folder, given),
+                None => Some(self.sessions.create_with_tools(folder, given)),
+            },
             Aim::Open(past) => self.sessions.open_past(past, given),
             Aim::Past => {
                 // The next part, or from the start if there is nothing yet. A second click may
@@ -148,9 +156,13 @@ impl Chat {
         self.aim == Aim::Past && !has_session && self.problem.is_none()
     }
 
-    /// Whether this is a chat of before, or was to be one.
+    /// Whether this is a chat of before, or was to be one; or a copy of one.
     pub fn is_of_before(&self) -> bool {
-        self.aim != Aim::New
+        match &self.aim {
+            Aim::New => false,
+            Aim::Edit(it) => it.is_copy(),
+            Aim::Past | Aim::Open(_) => true,
+        }
     }
 
     pub fn past(&self) -> Option<&PastSessions> {

@@ -827,7 +827,11 @@ impl AgentsPanel {
                         .child(who_wrote(self.messages.of))
                 });
                 let text = div().debug_selector(|| name).child(text);
-                outer.children(said).child(text)
+                let can_edit = row.1 == 0 && self.can_edit(row.0, cx);
+                let group = format!("agent-message-{}", row.0);
+                let edit = can_edit.then(|| self.render_edit(row.0, voice, group.clone(), cx));
+                let outer = outer.relative().group(group);
+                outer.children(said).child(text).children(edit)
             }
             Drawn::Told(told) => {
                 let is_open = self.messages.open.contains(&row.0);

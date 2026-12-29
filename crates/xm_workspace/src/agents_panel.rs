@@ -16,9 +16,10 @@
 //! project has when one is (`agents_panel/role.rs`), and over it, while a
 //! `/` is written at its start, the commands of the agent (`agent_commands.rs`), or the files of
 //! the project while one is named with an `@`, which go with the prompt (`agent_files.rs`). What
-//! is said while the agent works waits over the box (`agent_waiting.rs`). The chat itself
-//! (`agent_chat.rs`) goes on while the panel is not in view. A window can have several, each with a
-//! panel as this (`agent_chats.rs`).
+//! is said while the agent works waits over the box (`agent_waiting.rs`). A message that was sent
+//! can be edited, in a new chat (`agents_panel/edit.rs`). The chat itself (`agent_chat.rs`) goes on
+//! while the panel is not in view. A window can have several, each with a panel as this
+//! (`agent_chats.rs`).
 
 use std::time::Instant;
 
@@ -57,6 +58,7 @@ use crate::{
 mod account;
 mod children;
 mod choice;
+mod edit;
 mod edited;
 mod offered;
 mod opened;
@@ -71,6 +73,7 @@ pub(crate) use children::{
     NEEDS_YOU, State, Whole, asking_and_others, how_they_go, in_states, in_words, name_in_line,
     not_there, plan_beside, state_in_count, state_in_word,
 };
+pub(crate) use edit::EDIT;
 
 /// How many lines of a prompt are shown; with more it scrolls.
 const MOST_LINES: usize = 10;
@@ -99,6 +102,7 @@ pub struct AgentsPanel {
     choices: choice::Choices,
     account: account::Account,
     children: children::Children,
+    edits: edit::Edits,
     edited: Option<edited::List>,
     past: past::Past,
     paid_by: paid_by::Choice,
@@ -231,6 +235,7 @@ impl AgentsPanel {
             choices: choice::Choices::default(),
             account: account::Account::default(),
             children: children::Children::default(),
+            edits: edit::Edits::default(),
             edited: None,
             past: past::Past::new(cx),
             paid_by: paid_by::Choice::default(),
@@ -271,14 +276,23 @@ impl AgentsPanel {
     }
 
     fn start(&mut self, agent: AgentKey, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
-        // It was of the agent before.
-        self.attached.problem = None;
         // It is so again when the chat is left.
         self.choices.last = Some(match aim {
             Aim::New => Choice::Agent(agent.clone()),
             _ => Choice::Past(agent.clone()),
         });
-        self.chat.update(cx, |chat, cx| chat.start(agent, aim, cx));
+        self.begin(window, cx, |chat, cx| chat.start(agent, aim, cx));
+    }
+
+    fn begin(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        start: impl FnOnce(&mut AgentChat, &mut Context<AgentChat>),
+    ) {
+        // It was of the agent before.
+        self.attached.problem = None;
+        self.chat.update(cx, start);
         // The question about the folder takes the keyboard, and gives it back.
         window.focus(&self.focus_handle(cx));
     }
@@ -661,6 +675,7 @@ impl AgentsPanel {
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
             .children(connectors)
+            .children(self.render_begins_from(colors, cx))
             .children(self.render_beside(colors, cx))
             .children(self.render_without_tools(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx));
@@ -860,15 +875,17 @@ impl AgentsPanel {
         let is_empty = self.has_nothing_to_send(cx) || self.attached.is_reading();
         let chat = self.chat.read(cx).chat();
         let (is_of_before, is_gone, is_full) = (
-            chat.is_some_and(Chat::is_of_before),
+            // Begun again it is the same copy, while nothing was said in it.
+            chat.is_some_and(|it| it.is_of_before() && it.begins_from().is_none()),
             chat.is_some_and(Chat::is_agent_gone),
             chat.is_some_and(Chat::is_full),
         );
         let can_wait = state == ChatState::Working && !is_empty && self.question.is_none();
         let said = match state {
             ChatState::Asking => "Waiting for your answer".into(),
-            ChatState::Starting if is_of_before => "Opening the chat\u{2026}".into(),
-            ChatState::Starting => format!("Starting {name}\u{2026}"),
+            ChatState::Starting => chat
+                .map(|it| edit::starting_in_words(it, name))
+                .unwrap_or_default(),
             ChatState::Working if self.question.is_some() => "Waiting for your answer".into(),
             // As Enter does. Stop says that the agent works too.
             ChatState::Working if can_wait => "Send later".into(),

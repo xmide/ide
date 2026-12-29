@@ -286,7 +286,7 @@ impl Chat {
         let title = self.session().and_then(|it| described(it.title()?, most));
         let title = title.or_else(|| match &self.aim {
             Aim::Open(past) => described(past.title()?, most),
-            Aim::New | Aim::Past => None,
+            Aim::New | Aim::Past | Aim::Edit(_) => None,
         });
         let written = |it: &Entry| match it.kind() {
             EntryKind::Message(it) if it.kind == MessageKind::User => {
@@ -299,10 +299,13 @@ impl Chat {
         };
         let entries = self.session().map(|it| it.conversation().entries());
         let first = || entries?.iter().take(FIRST).find_map(written);
-        match title.or_else(first) {
-            Some(it) => Name::of(it, None),
-            None => Name::ours(self.name.clone()),
-        }
+        // What was said first in a copy was said in the other one.
+        let is_copy = matches!(&self.aim, Aim::Edit(it) if it.is_copy());
+        let title = title.or_else(|| first().filter(|_| !is_copy));
+        let title = title.map(|it| Name::of(it, None));
+        self.name_of_edit(title.as_ref())
+            .or(title)
+            .unwrap_or_else(|| Name::ours(self.name.clone()))
     }
 
     /// What a subagent was given to do, `most` letters of it: what is said of it or, without that,

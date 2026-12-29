@@ -26,7 +26,7 @@ use crate::Workspace;
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::Chat;
 use crate::agent_messages::Row;
-use crate::agents_panel::AgentsPanel;
+use crate::agents_panel::{AgentsPanel, EDIT};
 
 /// How long after another was chosen in the place of one that is gone Enter does nothing.
 const NOT_YET: Duration = Duration::from_millis(500);
@@ -135,8 +135,13 @@ impl Things {
         self.drawn.get().filter(|_| self.is_seen)
     }
 
-    fn is_chosen(&self, id: &str) -> bool {
+    pub fn is_chosen(&self, id: &str) -> bool {
         self.chosen.as_ref().is_some_and(|it| it.id == id)
+    }
+
+    fn is_at_edit(&self) -> bool {
+        let chosen = self.chosen.as_ref();
+        chosen.is_some_and(|it| it.id.starts_with(EDIT))
     }
 
     fn choose(&mut self, chosen: Option<Chosen>) {
@@ -296,7 +301,8 @@ impl AgentsPanel {
             None => drop(self.render_plan_line(&xm_theme::colors(cx), window, cx)),
             // A text is long to read.
             Some(row)
-                if seen.is_some_and(|it| self.messages.is_only_text(row, it.conversation())) => {}
+                if seen.is_some_and(|it| self.messages.is_only_text(row, it.conversation()))
+                    && !self.is_edited_at(row, cx) => {}
             Some(row) => drop(self.render_message(row, window, cx)),
         }
         self.messages.things.made.take().unwrap_or_default()
@@ -618,6 +624,9 @@ impl AgentsPanel {
                     None => "Enter opens:".into(),
                 };
                 div().child(said).child(target.text_color(colors.text))
+            }
+            Some(None) if things.is_at_edit() => {
+                div().child("Enter asks whether to edit it in a new chat, Escape goes back")
             }
             Some(None) => div().child("Enter opens or closes it, Escape goes back"),
             None => div().child("Up and Down go to what can be opened"),

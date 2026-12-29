@@ -50,6 +50,7 @@ mod account;
 mod beside;
 mod children;
 mod connectors;
+mod edit;
 mod edited;
 mod given;
 mod leaving;
@@ -64,6 +65,7 @@ pub(crate) use connectors::{
     ADDRESS_SECRET, LARGEST_SECRET, MOST_CONNECTORS, WhyNotGiven, check_secret, secret_names,
     secret_owner,
 };
+pub(crate) use edit::Edit;
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
 #[cfg(test)]
@@ -192,6 +194,7 @@ pub(crate) struct Chat {
     beside: Option<String>,
     said_beside: HashSet<beside::Other>,
     listed: listed::Listed,
+    begun: edit::Begun,
     /// As if more had been said in it than is kept.
     #[cfg(test)]
     pub seems_full: bool,
@@ -379,11 +382,16 @@ impl Chat {
         let unanswered = self.unanswered(false).map(|it| format!(" {it}"));
         let unanswered = unanswered.unwrap_or_default();
         if let Some(failure) = session.failure() {
+            let edit = self.begins_from();
             let what = match self.is_of_before() {
+                true if edit.is_some() => "copy the chat up to your message",
                 true => "open this chat",
                 false => "start a session",
             };
             let mut problem = self.failed(failure, what);
+            if edit.is_some() {
+                problem.text += " Your text is in the box, and the other chat is as it was.";
+            }
             problem.text += &unanswered;
             return Some(problem);
         }
@@ -674,6 +682,7 @@ impl AgentChat {
             beside: None,
             said_beside: HashSet::new(),
             listed: listed::Listed::default(),
+            begun: edit::Begun::default(),
             #[cfg(test)]
             seems_full: false,
         });
@@ -698,6 +707,8 @@ impl AgentChat {
                 return self.say_gone(cx);
             }
             let aim = match chat.is_of_before() {
+                // The same again, as nothing was said in it.
+                _ if chat.is_begun_again() => chat.aim.clone(),
                 true => Aim::Past,
                 false => Aim::New,
             };
@@ -950,6 +961,13 @@ impl AgentChat {
                     && running.key.is_none()
                 {
                     running.key = running.ask_for(&chat.aim, &folder, servers, cx);
+                    if running.key.is_none() && matches!(chat.aim, Aim::Edit(_)) {
+                        chat.problem = Some(format!(
+                            "{} cannot copy the chat up to your message any more. Your text is in \
+                             the box, and the other chat is as it was.",
+                            chat.name
+                        ));
+                    }
                     if chat.has_connectors(not_given) {
                         this.expect_answer(number, cx);
                     }
@@ -992,6 +1010,7 @@ impl AgentChat {
                 let sent = key.is_some_and(|key| running.sessions.prompt(key, content));
                 if sent {
                     chat.has_said_connectors();
+                    chat.is_used();
                     this.look_beside(cx);
                 }
                 // What the subagents ask is not refused any more.

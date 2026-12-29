@@ -208,6 +208,11 @@ impl AgentChats {
             .collect()
     }
 
+    #[cfg(test)]
+    pub fn panels(&self) -> impl Iterator<Item = &Entity<AgentsPanel>> {
+        self.all.iter().map(|it| &it.panel)
+    }
+
     pub fn panel(&self) -> &Entity<AgentsPanel> {
         &self.all[self.shown].panel
     }
@@ -309,6 +314,28 @@ impl AgentChats {
             self.all.push(One::new(self.workspace.clone(), window, cx));
             self.all.len() - 1
         })
+    }
+
+    /// Another place in which nothing is written.
+    pub fn unused_place(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AgentsPanel> {
+        let at = self.all.iter().position(|it| it.is_unused(cx));
+        let at = at.unwrap_or_else(|| {
+            self.all.push(One::new(self.workspace.clone(), window, cx));
+            self.all.len() - 1
+        });
+        self.all[at].panel.clone()
+    }
+
+    /// The number of another chat that is called as one that is here.
+    pub fn next_number(&self, name: &Name, cx: &App) -> usize {
+        let all = self.all.iter().filter_map(|it| it.chat.read(cx).chat());
+        let all = all.map(|it| it.own_name(NAME_LENGTH));
+        let alike = all.filter(|it| it.text == name.text);
+        alike.filter_map(|it| it.nth).max().unwrap_or(1) + 1
     }
 
     /// The one that needs the user and is next to be shown: the one that is shown, unless the user
