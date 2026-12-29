@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext, Context, Task};
-use xm_agents::{Change, SessionKey, ToolCall, ToolContent, ToolKind, ToolStatus};
+use xm_agents::{Change, Child, Session, SessionKey, ToolCall, ToolContent, ToolKind, ToolStatus};
 
 use super::{AgentChat, Chat, tool_call};
 
@@ -238,6 +238,52 @@ impl Chat {
         })
     }
 
+    /// What is not among them, and why.
+    pub fn not_in_edited(&self) -> Vec<&'static str> {
+        let (open, sessions) = (self.open_subagent(), self.sessions_seen());
+        let running = self.running.as_ref();
+        let sessions = sessions.iter();
+        let sessions = sessions.filter_map(|it| running?.sessions.get(*it));
+        let is_full = self.is_full_in(open) || {
+            let mut all = sessions.clone();
+            all.any(|it| it.conversation().is_full())
+        };
+        let has_no_start =
+            |it: &Session| it.lacks_history() || it.child().is_some_and(Child::was_let_go);
+        let has_no_start = sessions.clone().any(has_no_start);
+        let are_some_gone =
+            open.is_none() && (self.leaves_out_subagents() || self.subagents_let_go() > 0);
+        let all = [
+            (true, "What commands changed is not in this list."),
+            (
+                is_full,
+                "A conversation is full: what was edited after that is not in it either.",
+            ),
+            (
+                has_no_start,
+                "Nor what was edited before, where the start of a conversation is not known.",
+            ),
+            (
+                are_some_gone,
+                "Nor what subagents edited that are not kept or not followed.",
+            ),
+            (
+                self.edited.missing.is_nameless,
+                "Some edits did not say which file they changed.",
+            ),
+            (
+                self.edited.missing.is_cut,
+                "There are more files, which are not in it.",
+            ),
+            (
+                self.edited.missing.is_late,
+                "Not all are in it: the disk does not answer.",
+            ),
+        ];
+        let said = all.into_iter().filter(|(is_so, _)| *is_so);
+        said.map(|(_, said)| said).collect()
+    }
+
     /// The chat with all its subagents, or the one that is read with those under it.
     fn sessions_seen(&self) -> HashSet<SessionKey> {
         let rows = self.subagents();
@@ -289,6 +335,15 @@ impl AgentChat {
     #[cfg(test)]
     pub fn disk_is_silent(&mut self) {
         self.chat.as_mut().unwrap().edited.waits = true;
+    }
+
+    /// Has it looked again whether the files are still there.
+    pub(crate) fn look_for_edited(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat {
+            let edited = &mut chat.edited;
+            edited.to_look.extend(edited.places.keys().cloned());
+            self.look_at_edited(cx);
+        }
     }
 
     /// Looks where the files are of which that is not known.

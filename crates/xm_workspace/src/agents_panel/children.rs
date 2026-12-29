@@ -53,7 +53,7 @@ pub(super) struct Children {
 /// The list, while it is open.
 pub(super) struct List {
     pub(super) chosen: Option<SessionKey>,
-    opened: Opened,
+    pub(super) opened: Opened,
 }
 
 /// The whole of what is said of one, beside the pointer.

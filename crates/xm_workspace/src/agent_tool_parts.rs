@@ -125,7 +125,7 @@ pub(crate) fn tool_box(is_first: bool, is_last: bool, colors: &ThemeColors) -> D
 }
 
 /// `path` as it is shown: from `folder`, if it is in it whatever is linked there.
-fn shown_path(path: &Path, folder: &Path) -> String {
+pub(crate) fn shown_path(path: &Path, folder: &Path) -> String {
     let goes_up = path.components().any(|it| it == Component::ParentDir);
     let inside = path.strip_prefix(folder).ok().filter(|_| !goes_up);
     let path = inside.unwrap_or(path).display().to_string();

@@ -1,5 +1,5 @@
-//! A list that a line over the conversation opens, as that of the subagents: it has the keyboard
-//! while it is open, and gives it back.
+//! A list that a line over the conversation opens, as that of the subagents and that of the files
+//! that were edited: it has the keyboard while it is open, and gives it back.
 
 use gpui::{
     Context, Corner, Div, FocusHandle, Focusable, IntoElement, Pixels, ScrollStrategy, Stateful,
@@ -8,6 +8,7 @@ use gpui::{
 
 use super::AgentsPanel;
 use crate::agent_messages::SMALL_SIZE;
+use crate::agent_things::Back;
 
 const WIDTH: Pixels = px(320.0);
 const HEIGHT: Pixels = px(340.0);
@@ -17,6 +18,8 @@ pub(super) struct Opened {
     /// What had the keyboard, and the question that it is of, if it is of one.
     before: Option<FocusHandle>,
     question: Option<usize>,
+    /// Where Escape goes from an edit, if it was opened there.
+    pub(super) back: Option<Back>,
     pub(super) scroll: UniformListScrollHandle,
     _left: [Subscription; 2],
 }
@@ -53,8 +56,8 @@ pub(super) fn list_height(row: Pixels, count: usize, window: &Window) -> Pixels 
 }
 
 impl AgentsPanel {
-    /// Gives the keyboard to a list that opens at the row `at`, in the place of what `take_out`
-    /// takes out.
+    /// Gives the keyboard to a list that opens at the row `at`, in the place of the one that is open.
+    /// `take_out` takes it out.
     pub(super) fn open_list(
         &mut self,
         at: usize,
@@ -64,11 +67,15 @@ impl AgentsPanel {
     ) -> Opened {
         let (focus, scroll) = (cx.focus_handle(), UniformListScrollHandle::new());
         scroll.scroll_to_item(at, ScrollStrategy::Top);
-        let before = take_out(self).map(|it| (it.before, it.question));
-        let (before, question) = before.unwrap_or_else(|| {
+        // Or in that of the other list, whose keyboard goes with it.
+        let before = self.children.list.take().map(|it| it.opened);
+        let before = before.or(self.edited.take().map(|it| it.opened));
+        let before = before.map(|it| (it.before, it.question, it.back));
+        let (before, question, back) = before.unwrap_or_else(|| {
             let is_in_it = self.question_focus.contains_focused(window, cx);
             let question = self.question.as_ref().filter(|_| is_in_it);
-            (window.focused(cx), question.map(|it| it.number))
+            let back = self.messages.things.way_back();
+            (window.focused(cx), question.map(|it| it.number), back)
         });
         // The keyboard went elsewhere, and stays there. This is heard while the window is drawn.
         let left = [
@@ -92,6 +99,7 @@ impl AgentsPanel {
             focus,
             before,
             question,
+            back,
             scroll,
             _left: left,
         }
@@ -109,6 +117,9 @@ impl AgentsPanel {
             let is_there = list.question.is_none() || list.question == now;
             let before = list.before.filter(|_| is_there);
             window.focus(&before.unwrap_or_else(|| self.prompt.focus_handle(cx)));
+            if let Some(back) = list.back {
+                self.messages.things.set_way_back(back);
+            }
             cx.notify();
         }
     }

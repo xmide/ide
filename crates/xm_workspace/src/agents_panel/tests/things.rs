@@ -153,10 +153,15 @@ fn each_thing_is_reached_and_enter_does_what_a_click_does(cx: &mut TestAppContex
     for it in up {
         assert_eq!(room.goes("up"), *it);
     }
-    // The line of the plan is over all of them.
+    // The line of the plan is over all of them, with the edited files on its right.
     let line = Some("agent-plan-line".to_owned());
+    let edited = Some("agent-edited".to_owned());
+    assert_eq!(room.goes("up"), edited);
     assert_eq!(room.goes("up"), line);
     assert_eq!(room.goes("up"), line);
+    assert_eq!(room.goes("down"), edited);
+    // From there to what is in view.
+    assert_eq!(room.goes("down"), thought);
     assert_eq!(room.goes("home"), thought);
     assert_eq!(room.goes("end"), fold);
     assert_eq!(room.goes("down"), fold);

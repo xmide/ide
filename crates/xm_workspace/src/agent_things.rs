@@ -52,7 +52,8 @@ struct Thing {
 
 #[derive(Clone)]
 struct Chosen {
-    /// `None` for the line of the plan, which is over the conversation and so before all rows.
+    /// `None` for the line of the plan and the edited files, which is over the conversation and so
+    /// before all rows.
     row: Option<Row>,
     /// Which it is of its row.
     nth: usize,
@@ -68,6 +69,8 @@ pub(crate) struct Things {
     is_by_key: bool,
     /// Whether the end was in view when they came: Escape goes back there.
     was_at_end: bool,
+    /// Where they were, if they came to an edit from elsewhere: there it goes back then.
+    was_at: Option<ListOffset>,
     chosen: Option<Chosen>,
     /// When it came to be chosen, if not by a key.
     since: Option<Instant>,
@@ -82,6 +85,14 @@ pub(crate) struct Things {
     drawn: Rc<Cell<Option<(Pixels, Pixels)>>>,
 }
 
+/// Where the user came to an edit from.
+#[derive(Clone, Copy)]
+pub(crate) struct Back {
+    /// The end was in view.
+    is_end: bool,
+    at: ListOffset,
+}
+
 impl Things {
     /// Whether the conversation stays where it is, also while the agent writes at its end.
     pub fn is_by_key(&self) -> bool {
@@ -93,8 +104,19 @@ impl Things {
         self.to_show = 0;
     }
 
+    /// Where Escape goes, while the user is at an edit.
+    pub fn way_back(&self) -> Option<Back> {
+        let is_end = self.was_at_end;
+        self.was_at.map(|at| Back { is_end, at })
+    }
+
+    /// The user is at an edit, and came from there.
+    pub fn set_way_back(&mut self, back: Back) {
+        (self.is_by_key, self.was_at_end, self.was_at) = (true, back.is_end, Some(back.at));
+    }
+
     pub fn leave(&mut self) {
-        self.is_by_key = false;
+        (self.is_by_key, self.was_at) = (false, None);
         self.choose(None);
     }
 
@@ -366,6 +388,26 @@ impl AgentsPanel {
         self.choose_thing(last, cx);
     }
 
+    /// Gives the conversation the keyboard at an entry, wherever that is. Escape goes back from
+    /// there: to `back`, or without it to what was seen before.
+    pub(crate) fn go_to_entry_by_key(
+        &mut self,
+        entry: usize,
+        back: Option<Back>,
+        window: &mut Window,
+    ) {
+        window.focus(self.messages.focus());
+        let back = back.unwrap_or_else(|| Back {
+            is_end: self.messages.is_at_end(),
+            at: self.messages.list().logical_scroll_top(),
+        });
+        self.messages.things.leave();
+        self.messages.things.set_way_back(back);
+        // What is above it can grow: it stays where it is all the same.
+        self.messages.stay();
+        self.messages.go_to_entry(entry);
+    }
+
     fn choose_thing(&mut self, chosen: Option<Chosen>, cx: &mut Context<Self>) {
         self.messages.things.since = None;
         self.messages.things.choose(chosen);
@@ -403,8 +445,8 @@ impl AgentsPanel {
         if let Some(chosen) = chosen {
             let place = self.place_of(chosen.row);
             match (place, is_down) {
-                // From the line of the plan to what is in view, which can be far down.
-                (0, true) => {}
+                // From the line to what is in view, which can be far down.
+                (0, true) if chosen.nth + 1 >= self.things_at(0, window, cx).len() => {}
                 _ => {
                     let its = self.things_at(place, window, cx);
                     let nth = match is_down {
@@ -459,9 +501,12 @@ impl AgentsPanel {
             // While a subagent is read it goes back to the chat.
             "escape" if !self.is_reading() => {
                 if !event.is_held {
+                    let was_at = self.messages.things.was_at;
                     self.messages.things.leave();
                     if std::mem::take(&mut self.messages.things.was_at_end) {
                         self.messages.go_to_end();
+                    } else if let Some(at) = was_at {
+                        self.messages.list().scroll_to(at);
                     }
                     // To what the agent asks, if it does: no key answers it that was not for it.
                     window.focus(&self.focus_handle(cx));

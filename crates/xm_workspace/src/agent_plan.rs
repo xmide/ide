@@ -261,17 +261,18 @@ impl AgentsPanel {
         let plan = self
             .plan_in_line(cx)
             .map(|it| self.render_progress(it, colors, cx));
-        let edited = self.render_edited(cx);
+        let edited = self.render_edited(colors, cx);
         if plan.is_none() && edited.is_none() {
             return None;
         }
-        let line = div().flex_none().flex().justify_end();
+        let line = div().relative().flex_none().flex().justify_end();
         let line = line
             .border_b_1()
             .border_color(colors.border)
             .text_size(SMALL_SIZE)
             .text_color(colors.text_muted);
-        Some(line.children(plan).children(edited))
+        let list = self.render_edited_list(colors, window, cx);
+        Some(line.children(plan).children(edited).children(list))
     }
 
     fn render_progress(

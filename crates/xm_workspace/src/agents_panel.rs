@@ -10,7 +10,7 @@
 //! (`agents_panel/choice.rs`). With one it
 //! has the conversation (`agent_messages.rs`), what went wrong if something did, the ways to sign
 //! in when the user has to (`agents_panel/account.rs`), its subagents
-//! (`agents_panel/children.rs`), what the agent asks (`agent_question.rs`),
+//! (`agents_panel/children.rs`), the files they edited (`agents_panel/edited.rs`), what the agent asks (`agent_question.rs`),
 //! and the box the user writes in: Enter sends what is there, Shift-Enter makes a line. Under it
 //! is what can be chosen in the session, as the model (`agent_options.rs`), with what a role of the
 //! project has when one is (`agents_panel/role.rs`), and over it, while a
@@ -96,6 +96,7 @@ pub struct AgentsPanel {
     choices: choice::Choices,
     account: account::Account,
     children: children::Children,
+    edited: Option<edited::List>,
     past: past::Past,
     role: role::ChosenRole,
     pub(crate) focus_handle: FocusHandle,
@@ -225,6 +226,7 @@ impl AgentsPanel {
             choices: choice::Choices::default(),
             account: account::Account::default(),
             children: children::Children::default(),
+            edited: None,
             past: past::Past::new(cx),
             role: role::ChosenRole::default(),
         }
@@ -495,13 +497,8 @@ impl AgentsPanel {
             })
     }
 
-    /// The conversation, and what is under it.
-    fn render_chat(
-        &mut self,
-        colors: &ThemeColors,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// Has the messages as they are in the conversation that is seen.
+    fn follow_messages(&mut self, cx: &mut Context<Self>) {
         let chat = self.chat.clone();
         chat.update(cx, |chat, cx| {
             if let Some((chat, session)) = chat.chat().and_then(|it| Some((it, it.seen()?))) {
@@ -509,6 +506,16 @@ impl AgentsPanel {
                 self.messages.follow(of, session.conversation(), cx);
             }
         });
+    }
+
+    /// The conversation, and what is under it.
+    fn render_chat(
+        &mut self,
+        colors: &ThemeColors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.follow_messages(cx);
         self.work_out_tools(cx);
         self.follow_things(window, cx);
         let rows = cx.processor(|this, index, window, cx| this.render_message(index, window, cx));
@@ -909,6 +916,7 @@ impl Render for AgentsPanel {
         self.code_font = EditorOptions::of_window(window_id, None, cx).font_family;
         self.follow_question(window, cx);
         self.follow_subagents(window, cx);
+        self.follow_edited(window, cx);
         self.follow_past(window, cx);
         self.follow_choice(window, cx);
         self.follow_large_picture(window, cx);
