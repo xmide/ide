@@ -78,7 +78,7 @@ impl Room<'_> {
             .is_some_and(|(it, then)| then - it == MORE)
     }
 
-    fn go_to(&mut self, at: usize) {
+    pub(super) fn go_to(&mut self, at: usize) {
         self.panel.update_in(self.cx, |it, window, cx| {
             let key = it.rows(cx)[at].key;
             it.go_to_session(key, window, cx);

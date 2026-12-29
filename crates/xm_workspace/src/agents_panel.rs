@@ -55,6 +55,7 @@ use crate::{AgentKey, Agents, CloseActiveTab, DeclaredAgent, NoLaunch, SendPromp
 mod account;
 mod children;
 mod choice;
+mod edited;
 mod offered;
 mod opened;
 mod past;

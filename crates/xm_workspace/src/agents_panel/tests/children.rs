@@ -10,6 +10,7 @@ use crate::ShowSubagents;
 
 mod asking;
 mod choosing;
+mod edited;
 mod filtering;
 mod folding;
 mod plans;

@@ -1,5 +1,5 @@
 //! The plan of an agent, or its to-do list: drawn where it was first said, and how far it is in a
-//! line that stays in view.
+//! line that stays in view, beside how many files were edited (`agents_panel/edited.rs`).
 //!
 //! - The agent says all of it each time, and it stays one entry through a turn. In the next turn it
 //!   is another: the one before stays as it was, and the line is of the last turn only.
@@ -12,7 +12,9 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, App, Context, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, Pixels, SharedString, Stateful, Window, div, prelude::*, px,
+};
 use xm_agents::{PlanItem, PlanPriority, PlanStatus, Session};
 use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
@@ -28,6 +30,8 @@ const FEW: usize = 12;
 const BEFORE: usize = 2;
 /// How many are in one row of the list.
 const ROW_STEPS: usize = 40;
+/// How wide the line is at least, for its numbers beside the edited files.
+const LINE_WIDTH: Pixels = px(92.0);
 /// How much of a step is shown, in letters.
 const STEP_LENGTH: usize = 300;
 
@@ -251,35 +255,53 @@ impl AgentsPanel {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         // What is asked needs the room.
-        let plan = self.plan_in_line(cx).filter(|_| !self.is_tight(window));
-        let (entry, progress, step) = plan?;
+        if self.is_tight(window) {
+            return None;
+        }
+        let plan = self
+            .plan_in_line(cx)
+            .map(|it| self.render_progress(it, colors, cx));
+        let edited = self.render_edited(cx);
+        if plan.is_none() && edited.is_none() {
+            return None;
+        }
+        let line = div().flex_none().flex().justify_end();
+        let line = line
+            .border_b_1()
+            .border_color(colors.border)
+            .text_size(SMALL_SIZE)
+            .text_color(colors.text_muted);
+        Some(line.children(plan).children(edited))
+    }
+
+    fn render_progress(
+        &self,
+        (entry, progress, step): (usize, String, Option<String>),
+        colors: &ThemeColors,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let hovered = colors.list_selection_background;
         let line: Div = div().flex().items_center().gap_2();
         let line = line
-            .child(div().flex_none().child(progress))
+            .child(progress_line(&progress))
             .children(step.map(|it| {
                 // The words of the agent are apart from those of xmide.
                 let step = div().flex_1().min_w_0().text_color(colors.text);
                 step.font_family(self.code_font.clone()).one_line(it)
             }));
         let line = line
-            .flex_none()
+            .flex_1()
+            .min_w(LINE_WIDTH)
             .px_3()
             .py_1()
-            .border_b_1()
-            .border_color(colors.border)
-            .text_size(SMALL_SIZE)
-            .text_color(colors.text_muted)
             .hover(move |it| it.bg(hovered));
-        let line = self
-            .thing("agent-plan-line".into(), line, cx, move |this, _, _, cx| {
-                this.messages.go_to_entry(entry);
-                cx.notify();
-            })
-            .tooltip(move |_, cx| cx.new(|_| Tooltip("Go to the plan".into())).into())
-            // The keyboard stays where it is.
-            .on_any_mouse_down(|_, window, _| window.prevent_default());
-        Some(line)
+        self.thing("agent-plan-line".into(), line, cx, move |this, _, _, cx| {
+            this.messages.go_to_entry(entry);
+            cx.notify();
+        })
+        .tooltip(move |_, cx| cx.new(|_| Tooltip("Go to the plan".into())).into())
+        // The keyboard stays where it is.
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
     }
 }
 

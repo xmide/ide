@@ -13,7 +13,8 @@
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
 //! - Signing in to it and out is in `agent_chat/account.rs`, and its subagents are in
-//!   `agent_chat/children.rs`. The chats of before that it keeps are in `agent_chat/past.rs`.
+//!   `agent_chat/children.rs`. The files that they edited are in `agent_chat/edited.rs`, and the
+//!   chats of before that it keeps in `agent_chat/past.rs`.
 //! - An agent that is left is told to end, and kept until it has. When the window closes or the
 //!   application quits, those that are left are ended by force, all at the same time: none outlives
 //!   them.
@@ -44,6 +45,7 @@ use crate::{AgentKey, AgentTrust, Agents, NoLaunch, Workspace};
 mod account;
 mod beside;
 mod children;
+mod edited;
 mod leaving;
 mod listed;
 mod past;
@@ -160,6 +162,7 @@ pub(crate) struct Chat {
     /// How many times the agent has signed the user in.
     pub sign_ins: usize,
     subagents: children::Subagents,
+    edited: edited::Edited,
     past_rows: Vec<PastRow>,
     /// What is said of others at work in its folder, and of which it was said (`beside.rs`).
     beside: Option<String>,
@@ -605,6 +608,7 @@ impl AgentChat {
             is_in_elsewhere: false,
             sign_ins: 0,
             subagents: children::Subagents::default(),
+            edited: edited::Edited::default(),
             past_rows: Vec::new(),
             beside: None,
             said_beside: HashSet::new(),
@@ -794,6 +798,7 @@ impl AgentChat {
                 if done == Some(AuthWork::SigningIn) {
                     self.signed_in(cx);
                 }
+                self.look_at_edited(cx);
                 match done {
                     Some(work) => self.tell_account(work, cx),
                     None => self.go_on_if_in(cx),

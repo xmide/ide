@@ -246,6 +246,12 @@ impl Chat {
         }
     }
 
+    /// Its key.
+    pub fn seen_key(&self) -> Option<SessionKey> {
+        let own = self.running.as_ref()?.key;
+        self.open_subagent().map(|it| it.key).or(own)
+    }
+
     /// How the agent of the chat goes, as it is said of a subagent.
     pub fn own_state(&self) -> (&'static str, Icon) {
         let is_asked = self.asking().is_some_and(|it| it.waiting() > 0);
@@ -767,13 +773,14 @@ impl Chat {
                 is_plan_other |= self.look_at_plan(*key);
             }
         }
+        let are_edited_other = self.follow_edited(changes);
         self.take_past(changes);
-        let seen = self.open_subagent().map(|it| it.key).or(own);
+        let seen = self.seen_key();
         let is_seen = |it: &Change| match it {
             Change::Entry(key, at) if Some(*key) != seen => self.is_told(*key, *at),
             _ => true,
         };
-        is_plan_other || changes.iter().any(is_seen)
+        is_plan_other || are_edited_other || changes.iter().any(is_seen)
     }
 }
 
@@ -795,6 +802,7 @@ impl AgentChat {
         {
             let changes = running.sessions.take_changes();
             chat.take_changes(&changes);
+            self.look_at_edited(cx);
             cx.notify();
         }
     }
@@ -833,6 +841,7 @@ impl AgentChat {
             if let Some(running) = &mut chat.running {
                 running.sessions.keep(key);
             }
+            chat.count_edited();
             cx.notify();
         }
     }
