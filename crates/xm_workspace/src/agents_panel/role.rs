@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use gpui::{Context, Div, Global, Stateful, Task, Window, div, prelude::*, px};
-use xm_agents::{OptionId, RoleList, RoleRules};
+use xm_agents::{OptionId, Options, RoleList};
 use xm_icons::Icon;
 use xm_theme::ThemeColors;
 
@@ -20,7 +20,7 @@ use crate::agent_chat::ChatState;
 use crate::agent_chosen_role::{Told, Wanted};
 use crate::agents::shown_name;
 use crate::icon_button::{Tooltip, row_button};
-use crate::{AgentKey, AgentRoles, Agents};
+use crate::{AgentKey, AgentRoles, Agents, DeclaredAgent};
 
 /// What is beside the pointer at a key in the colour of a warning.
 const GUESS: &str = "By its words this may do things without asking, or start programs. xmide only \
@@ -52,6 +52,12 @@ struct Began {
     at: SystemTime,
 }
 
+/// What the agent calls the role that its session works as, if its plugin says which option that is.
+pub(super) fn role_in(options: &Options, agent: &DeclaredAgent) -> Option<String> {
+    let option = agent.roles.as_ref()?.session_option.clone()?;
+    Some(options.get(&OptionId::Config(option))?.current.clone())
+}
+
 impl AgentsPanel {
     /// Looks at the role that the chat works as, if it is another than before.
     pub(super) fn follow_role(&mut self, cx: &mut Context<Self>) {
@@ -79,9 +85,7 @@ impl AgentsPanel {
             return;
         };
         let agent = agents.read(cx).agent(&chat.agent);
-        let option = agent.and_then(|it| it.roles.as_ref()?.session_option.clone());
-        let option = option.and_then(|it| options.get(&OptionId::Config(it)));
-        let value = option.map(|it| it.current.clone());
+        let value = agent.and_then(|it| role_in(options, it));
         if value == self.role.value {
             return;
         }
@@ -101,7 +105,10 @@ impl AgentsPanel {
         let of = was
             .is_none()
             .then(|| (key.clone(), folder.clone(), wanted.id.clone()));
-        let then = move |list: &RoleList, rules: &RoleRules| wanted.told(list, rules);
+        let then = move |list: &RoleList, its: &DeclaredAgent| {
+            let rules = its.roles.as_ref()?;
+            wanted.told(list, rules)
+        };
         let looked = AgentRoles::look_once(&key, &self.workspace, folder, then, cx);
         self.role.looking = Some(cx.spawn(async move |this, cx| {
             let told = looked.await;

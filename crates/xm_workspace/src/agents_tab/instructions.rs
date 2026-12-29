@@ -84,7 +84,7 @@ fn name_of(path: &Path, place: &InstructionPlace) -> String {
 }
 
 /// The row of a file, if there is one.
-fn row_of(file: &InstructionFile, place: &InstructionPlace) -> Option<InstructionRow> {
+pub(crate) fn row_of(file: &InstructionFile, place: &InstructionPlace) -> Option<InstructionRow> {
     let what = match (&file.state, &file.rule) {
         (InstructionState::NotThere, _) => return None,
         (InstructionState::BrokenLink, _) => "a link to nothing".into(),

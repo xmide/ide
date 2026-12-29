@@ -8,6 +8,7 @@ use crate::agent_chosen_role::tests::rules;
 use crate::picture::tests::encoded;
 
 const GIVEN: &str = "agent-given";
+const READ_NOT_KNOWN: &str = "Whether it read the instructions is not known.";
 
 /// A chat whose agent has roles, instructions and an option for the role, with these files in the
 /// folder of the test: `work` is the project and `home` that of the user.
@@ -141,14 +142,30 @@ fn what_it_was_given_is_listed_and_each_opens(cx: &mut TestAppContext) {
     room.send_with("nothing", &["a.txt"]);
     assert_eq!(room.files_line().unwrap(), "Given 2 files");
     assert!(!room.is_drawn(EDITS));
-    let expected = ["src/main.rs: in a prompt", "a.txt: in a prompt"];
-    room.click(EDITED);
-    assert_eq!(room.given_rows(), expected);
-    assert!(room.given_notes().is_empty());
-    assert!(!room.is_open("work/src/main.rs"));
-    room.click("agent-given-0");
-    assert!(room.is_open("work/src/main.rs") && !room.is_list_open());
-    room.cx.dispatch_action(ShowAgents);
+    let expected = [
+        "src/main.rs: in a prompt",
+        "a.txt: in a prompt",
+        ".one/agents/evil.md: role",
+        "~/.one/ONE.md: your instructions",
+        "AGENTS.md: instructions",
+    ];
+    for (at, file) in [
+        ("agent-given-0", "work/src/main.rs"),
+        ("agent-given-2", "work/.one/agents/evil.md"),
+        ("agent-given-3", "home/.one/ONE.md"),
+        ("agent-given-4", "work/AGENTS.md"),
+    ] {
+        room.click(EDITED);
+        assert_eq!(room.given_rows(), expected);
+        assert_eq!(room.given_notes(), [READ_NOT_KNOWN]);
+        assert!(!room.is_open(file));
+        room.click(at);
+        assert!(room.is_open(file) && !room.is_list_open(), "{file}");
+        room.cx.dispatch_action(ShowAgents);
+    }
+
+    // Nor is anything said there of edits, until there is one.
+    assert!(!room.is_drawn("agent-edited-note-0"));
 
     // With the keyboard, also over from one part to the other.
     room.does(&edit("fake-1", "1", "b.txt"));
@@ -159,16 +176,136 @@ fn what_it_was_given_is_listed_and_each_opens(cx: &mut TestAppContext) {
     assert!(room.is_drawn("agent-edited-note-0"));
     room.cx.simulate_keystrokes("down");
     assert_eq!(room.chosen_file().unwrap(), "main.rs");
-    room.cx.simulate_keystrokes("end");
+    room.cx.simulate_keystrokes("end up up up");
     assert_eq!(room.chosen_file().unwrap(), "a.txt");
-    room.cx.simulate_keystrokes("up up up");
+    room.cx.simulate_keystrokes("up up");
     assert_eq!(room.chosen_file().unwrap(), "b.txt");
     assert!(!room.is_open("work/a.txt"));
     // Space is for what changed, and does nothing here.
-    room.cx.simulate_keystrokes("end space");
+    room.cx.simulate_keystrokes("down down space");
     assert!(room.is_list_open());
     room.cx.simulate_keystrokes("enter");
     assert!(room.is_open("work/a.txt") && !room.is_list_open());
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn what_is_not_known_or_does_not_count_is_not_there(cx: &mut TestAppContext) {
+    let (project, own) = (role("evil"), role("default"));
+    let files = [
+        ("work/.one/agents/evil.md", &*project),
+        ("work/.two/agents/evil.md", &*project),
+        ("home/.one/agents/default.md", &*own),
+        ("work/ONE.md", "one"),
+        ("work/AGENTS.md", "all"),
+    ];
+    let mut room = open_given("unknown", "evil", &files, cx);
+    room.send_with("nothing", &["a.txt"]);
+    room.click(EDITED);
+    let expected = [
+        "a.txt: in a prompt",
+        ".one/agents/evil.md: may be its role",
+        ".two/agents/evil.md: may be its role",
+        // The other one is skipped by this agent.
+        "ONE.md: instructions",
+    ];
+    assert_eq!(room.given_rows(), expected);
+    // Nothing is looked for while it is open, and it is when it opens again.
+    room.write_at("work/ONE.md", "");
+    std::fs::remove_dir_all(room.folder.0.join("work/.two")).unwrap();
+    room.cx.executor().advance_clock(Duration::from_secs(5));
+    assert_eq!(room.given_rows(), expected);
+    room.cx.simulate_keystrokes("escape");
+    room.click(EDITED);
+    let now = room.given_rows();
+    assert_eq!(room.given_notes(), [READ_NOT_KNOWN]);
+    let expected = [
+        "a.txt: in a prompt",
+        ".one/agents/evil.md: role",
+        "ONE.md: empty",
+        "AGENTS.md: may be skipped, as ONE.md is empty",
+    ];
+    assert_eq!(now, expected);
+    room.cx.simulate_keystrokes("escape");
+
+    // One of the agent's own has no file, and one of the user's has it in their folder.
+    std::fs::remove_file(room.folder.0.join("home/.one/agents/default.md")).unwrap();
+    let to_default = |room: &mut Room| {
+        let options = json!([{"id": "agent", "name": "Agent", "type": "select",
+            "currentValue": "default", "options": [{"value": "default", "name": "default"}]}]);
+        let update = json!({"sessionUpdate": "config_option_update", "configOptions": options});
+        room.does(&format!("update {update}"));
+    };
+    to_default(&mut room);
+    std::fs::remove_file(room.folder.0.join("work/ONE.md")).unwrap();
+    std::fs::remove_file(room.folder.0.join("work/AGENTS.md")).unwrap();
+    room.click(EDITED);
+    assert_eq!(room.given_rows(), ["a.txt: in a prompt"]);
+    room.cx.simulate_keystrokes("escape");
+    room.write_at("home/.one/agents/default.md", &own);
+    room.click(EDITED);
+    let expected = ["a.txt: in a prompt", "~/.one/agents/default.md: role"];
+    assert_eq!(room.given_rows(), expected);
+    assert!(room.given_notes().is_empty());
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn what_comes_later_moves_nothing(cx: &mut TestAppContext) {
+    let files = [
+        ("work/.one/agents/evil.md", &*role("evil")),
+        ("work/AGENTS.md", "all"),
+    ];
+    let mut room = open_given("later", "evil", &files, cx);
+    room.send_with("nothing", &["a.txt"]);
+    let one = |it| edit("fake-1", &format!("e{it}"), &format!("{it}.txt"));
+    let edits: String = (0..40).map(one).collect();
+    // Without a file that was edited, and then with more than there is room for.
+    for edits in ["nothing", &edits] {
+        room.does(edits);
+        if edits != "nothing" {
+            room.until_edited("Edited 40 files");
+        }
+        let open = |it: &mut AgentsPanel, window: &mut Window, cx: &mut Context<AgentsPanel>| {
+            it.open_edited(window, cx);
+        };
+        room.panel.update_in(room.cx, open);
+        let seen = |room: &mut Room| {
+            let row = room.cx.debug_bounds("agent-given-0").unwrap();
+            room.panel.read_with(room.cx, |it, _| {
+                let list = it.edited.as_ref().unwrap();
+                let (rows, chosen) = (&list.given.rows, list.chosen().to_owned());
+                (rows.len(), (row.top(), rows[0].name.clone(), chosen))
+            })
+        };
+        // The disk was not looked at yet.
+        let before = seen(&mut room);
+        room.cx.run_until_parked();
+        let after = seen(&mut room);
+        assert_eq!((before.0, after.0), (1, 3));
+        assert_eq!(before.1, after.1);
+        room.cx.simulate_keystrokes("escape");
+    }
+    remove_machine(&room.folder.0);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_link_out_of_the_project_is_said_to_be_one(cx: &mut TestAppContext) {
+    let mut room = open_given("link", "default", &[("out/other.md", "one")], cx);
+    std::os::unix::fs::symlink("../out/other.md", room.work().join("ONE.md")).unwrap();
+    // Not one that leads to nothing, which cannot be opened.
+    std::os::unix::fs::symlink("none", room.work().join("AGENTS.md")).unwrap();
+    room.send_with("nothing", &["a.txt"]);
+    room.click(EDITED);
+    let rows = room.given_rows();
+    assert!(
+        rows[1].starts_with("ONE.md: a link out of the project, to "),
+        "{rows:?}"
+    );
+    assert_eq!((rows.len(), &*rows[0]), (2, "a.txt: in a prompt"));
+    room.click("agent-given-1");
+    assert!(room.is_open("out/other.md"));
     remove_machine(&room.folder.0);
 }
 
@@ -194,7 +331,10 @@ fn nothing_is_said_of_what_a_subagent_was_given(cx: &mut TestAppContext) {
     room.send_with(&script, &["a.txt"]);
     room.until_edited("Edited 20 files");
     room.click(EDITED);
-    assert_eq!(room.given_rows(), ["a.txt: in a prompt"]);
+    assert_eq!(
+        room.given_rows(),
+        ["a.txt: in a prompt", "AGENTS.md: instructions"]
+    );
     room.cx.simulate_keystrokes("enter");
     assert!(room.panel.read_with(room.cx, |it, _| it.is_reading()));
     room.click(EDITED);
@@ -265,7 +405,7 @@ fn under_many_files_what_was_given_is_in_view(cx: &mut TestAppContext) {
         assert!(given.top() - list.top() > px(76.0));
         room.cx.simulate_keystrokes("end");
         room.cx.run_until_parked();
-        let last = room.cx.debug_bounds("agent-given-29").unwrap();
+        let last = room.cx.debug_bounds("agent-given-30").unwrap();
         assert!(last.bottom() <= given.bottom() && last.top() > given.top());
         room.cx.simulate_keystrokes("escape");
     }

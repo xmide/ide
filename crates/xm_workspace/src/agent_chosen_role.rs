@@ -12,7 +12,9 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use xm_agents::{Role, RoleDoubt, RoleField, RoleFile, RoleList, RoleRules, RoleUse, RoleValue};
+use xm_agents::{
+    Role, RoleDoubt, RoleField, RoleFile, RoleFolder, RoleList, RoleRules, RoleUse, RoleValue,
+};
 
 use crate::agent_messages::words;
 use crate::agent_options::{Said, its, ours, seems_unasked};
@@ -125,6 +127,36 @@ pub(crate) struct Wanted {
     pub is_first: bool,
 }
 
+type Found<'a> = (&'a RoleFolder, &'a Role, Option<RoleUse>);
+
+fn all_of<'a>(list: &'a RoleList, root: &Path, id: &str) -> Vec<Found<'a>> {
+    let mut all = list.of_root(Some(root));
+    all.retain(|(_, role, _)| role.id.as_deref() == Some(id));
+    all
+}
+
+/// Those that may be the one that the agent takes.
+fn used_of<'a>(all: &'a [Found<'a>]) -> impl Iterator<Item = &'a Found<'a>> + Clone {
+    // That of two folders of the project the first counts was not tried with the agents.
+    let is_other = |path: &Path| {
+        all.iter()
+            .any(|it| it.0.root.is_some() && it.1.path == *path)
+    };
+    all.iter().filter(move |it| match &it.2 {
+        Some(RoleUse::Hidden(by)) => it.0.root.is_some() && is_other(by),
+        _ => true,
+    })
+}
+
+/// The files that may be the role that an agent calls `id`, the project's and the user's, and
+/// whether it is known that it is the only one.
+pub(crate) fn files_of(list: &RoleList, root: &Path, id: &str) -> (Vec<PathBuf>, bool) {
+    let all = all_of(list, root, id);
+    let is_sure = used_of(&all).all(|it| it.2 == Some(RoleUse::Used));
+    let files = used_of(&all).map(|it| it.1.path.clone());
+    (files.collect(), is_sure)
+}
+
 /// The keys of a role that are told: all but its name, when to use it, its colour and its
 /// instructions, and those too if they have no text, as that is not what the agent has the key for.
 fn told_of<'a>(file: &'a RoleFile, rules: &RoleRules) -> impl Iterator<Item = &'a RoleField> {
@@ -165,19 +197,8 @@ impl Wanted {
 
     /// What is to be said, if something is.
     pub fn told(&self, list: &RoleList, rules: &RoleRules) -> Option<Told> {
-        let all = list.of_root(Some(&self.root)).into_iter();
-        let all: Vec<_> = all
-            .filter(|(_, role, _)| role.id.as_deref() == Some(&*self.id))
-            .collect();
-        // That of two folders of the project the first counts was not tried with the agents.
-        let is_other = |path: &Path| {
-            all.iter()
-                .any(|it| it.0.root.is_some() && it.1.path == *path)
-        };
-        let used = all.iter().filter(|it| match &it.2 {
-            Some(RoleUse::Hidden(by)) => it.0.root.is_some() && is_other(by),
-            _ => true,
-        });
+        let all = all_of(list, &self.root, &self.id);
+        let used = used_of(&all);
         let of_project: Vec<_> = used.clone().filter(|it| it.0.root.is_some()).collect();
         let doubt = used.clone().find_map(|it| match &it.2 {
             Some(RoleUse::Unclear(doubt)) => self.doubt(doubt),

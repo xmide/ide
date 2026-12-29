@@ -140,6 +140,7 @@ impl AgentsPanel {
             given: given.unwrap_or_default(),
         });
         self.look_beside(cx);
+        self.look_for_given(cx);
     }
 
     fn edited_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
