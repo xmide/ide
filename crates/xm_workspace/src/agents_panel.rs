@@ -203,6 +203,7 @@ impl AgentsPanel {
                 cx.observe(&chat, |this: &mut Self, _, cx| {
                     this.follow_waiting(cx);
                     this.follow_role(cx);
+                    this.follow_edit(cx);
                     // Before what that puts in the box, which the box has only later.
                     let this = cx.weak_entity();
                     cx.defer(move |cx| {

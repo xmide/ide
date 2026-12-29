@@ -263,6 +263,36 @@ fn in_words(agent: &str, news: &OptionNews, is_switch: bool) -> Vec<Said> {
     }
 }
 
+/// What is not as it was in the chat that another goes on from, one sentence for each: how it was,
+/// and is. Those that may not ask any more are the first: there may be no room for all.
+pub(crate) fn not_as_before(all: &[(&SessionOption, Option<&SessionOption>)]) -> Vec<Vec<Said>> {
+    let said = all.iter().map(|(was, now)| {
+        let was = Button::of(was, false);
+        let now = now.map(|it| Button::of(it, false));
+        let asks = !now
+            .as_ref()
+            .is_some_and(|it| it.is_unasked && !was.is_unasked);
+        let mut said = vec![ours("Not as in the other chat:"), was.name];
+        match now {
+            None => said.extend([ours("was"), was.value, ours("there, and is not here.")]),
+            Some(now) => {
+                said.extend([ours("is"), now.value, ours("here, and was"), was.value]);
+                said.push(ours("there."));
+                if !asks {
+                    said.push(ours(
+                        "By its words it may do things here without asking you. xmide only guesses \
+                         that.",
+                    ));
+                }
+            }
+        }
+        (asks, said)
+    });
+    let mut said: Vec<_> = said.collect();
+    said.sort_by_key(|it| it.0);
+    said.into_iter().map(|it| it.1).collect()
+}
+
 /// The whole of a name and of a value, beside the pointer, and the font of code.
 #[derive(Clone)]
 struct Whole([Said; 2], SharedString);

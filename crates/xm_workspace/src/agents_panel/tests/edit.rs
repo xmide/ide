@@ -11,6 +11,7 @@ const HALF_SECOND: Duration = Duration::from_millis(500);
 const EDIT: usize = 2;
 const FIRST: usize = 0;
 const NOTE: &str = "agent-begins-from";
+const OTHERS: &str = "agent-not-as-before";
 
 fn update(said: &Value) -> String {
     format!("update {said}\n")
@@ -43,6 +44,27 @@ fn script(more: &str) -> String {
     all.concat() + more
 }
 
+fn mode(current: &str) -> Value {
+    let values = [
+        ("ask", "Ask"),
+        ("plan", "Plan"),
+        ("all", "Bypass permissions"),
+    ];
+    let values = values.map(|(id, name)| json!({"value": id, "name": name}));
+    json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+        "currentValue": current, "options": values})
+}
+
+fn model(current: &str) -> Value {
+    let values = ["Small", "Big"].map(|it| json!({"value": it, "name": it}));
+    json!({"id": "model", "name": "Model", "type": "select", "currentValue": current,
+        "options": values})
+}
+
+fn told(options: &[Value]) -> String {
+    update(&json!({"sessionUpdate": "config_option_update", "configOptions": options}))
+}
+
 /// The panel with that chat opened from the past ones of the agent.
 fn open_past<'a>(name: &str, script: &str, args: &[&str], cx: &'a mut TestAppContext) -> Room<'a> {
     let name = format!("edit-{name}");
@@ -57,6 +79,22 @@ fn open_past<'a>(name: &str, script: &str, args: &[&str], cx: &'a mut TestAppCon
     room.click("agent-past-0");
     room.until(ChatState::Ready);
     room.cx.run_until_parked();
+    room
+}
+
+/// The same, whose agent begins each chat with the first options. In this one it has the others.
+fn open_chosen<'a>(
+    name: &str,
+    options: [&[Value]; 2],
+    args: &[&str],
+    cx: &'a mut TestAppContext,
+) -> Room<'a> {
+    let first = format!("--options={}", json!({"configOptions": options[0]}));
+    let mut room = open_past(name, &script(""), &[&[&*first], args].concat(), cx);
+    room.click("agent-prompt");
+    room.run(told(options[1]).trim());
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    room.cx.simulate_event(gpui::KeyUpEvent { keystroke });
     room
 }
 
@@ -147,6 +185,18 @@ impl Room<'_> {
         format!("{}{nth}", name.text)
     }
 
+    /// What was chosen, by the names, and what is said not to be as before.
+    fn chosen_there(&mut self) -> (String, String) {
+        self.cx.run_until_parked();
+        self.panel.read_with(self.cx, |it, cx| {
+            let others = it.chat.read(cx).chat().unwrap().not_as_before();
+            let others = crate::agent_options::not_as_before(&others);
+            let others = others.iter().flatten().map(|it| it.0.to_string());
+            let others = others.collect::<Vec<_>>().join(" ");
+            (it.selectors.read().join(", "), others)
+        })
+    }
+
     fn can_edit(&mut self, entry: usize) -> bool {
         self.panel.update(self.cx, |it, cx| it.can_edit(entry, cx))
     }
@@ -187,7 +237,10 @@ fn a_message_is_edited_in_a_new_chat_and_the_old_one_stays(cx: &mut TestAppConte
         super::super::edit::starting_in_words(it.chat.read(cx).chat().unwrap(), "x")
     });
     assert_eq!(starting, "Copying the chat\u{2026}");
+    // Nor once it is there, for a moment: an Enter was for what was seen before.
     room.until(ChatState::Ready);
+    room.cx.simulate_keystrokes("enter");
+    room.cx.run_until_parked();
     assert_eq!(room.said_lines(), ["> first", "one"]);
     assert_eq!(room.written(), "second\u{fffd} @a.txt");
     assert_eq!(room.name(), "Fix it #2");
@@ -225,7 +278,8 @@ fn a_message_is_edited_in_a_new_chat_and_the_old_one_stays(cx: &mut TestAppConte
 #[gpui::test]
 fn the_first_message_is_edited_in_a_chat_that_begins_with_it(cx: &mut TestAppContext) {
     // The agent would fail to copy.
-    let mut room = open_past("first", &script(""), &["--fork=refuse"], cx);
+    let options = [&[mode("ask")][..], &[mode("plan")]];
+    let mut room = open_chosen("first", options, &["--fork=refuse"], cx);
     room.click_edit(FIRST);
     let (_, asked) = room.asked_over().unwrap();
     assert!(asked.contains("a new chat begins with it"), "{asked}");
@@ -234,6 +288,7 @@ fn the_first_message_is_edited_in_a_chat_that_begins_with_it(cx: &mut TestAppCon
     assert_eq!(room.written(), "first");
     room.until(ChatState::Ready);
     assert!(room.said_lines().is_empty() && room.is_drawn_now(NOTE));
+    assert_eq!(room.chosen_there(), ("Mode: Plan".into(), String::new()));
     assert_eq!(room.name(), "Fix it #2");
     room.cx.executor().advance_clock(HALF_SECOND);
     room.cx.simulate_keystrokes("enter");
@@ -326,6 +381,114 @@ fn a_chat_whose_first_prompt_was_refused_is_begun_as_it_was(cx: &mut TestAppCont
     assert!(room.chat(|it| it.number).unwrap() > before);
     assert!(room.is_drawn_now(NOTE));
     assert_eq!(room.name(), "Fix it #2");
+}
+
+#[gpui::test]
+fn what_was_chosen_is_chosen_again_before_anything_is_sent(cx: &mut TestAppContext) {
+    let options = [[mode("ask"), model("Small")], [mode("plan"), model("Big")]];
+    let options = [&options[0][..], &options[1]];
+    let mut room = open_chosen("options", options, &["--fork=cut", "--set=hold"], cx);
+    room.edit_in_new(EDIT);
+    room.until_chat("the copy", |it| {
+        it.session().is_some_and(|it| it.was_made())
+    });
+    // The agent has not answered: nothing goes.
+    let asked = |room: &mut Room| {
+        room.chat(|it| {
+            let options = it.session().unwrap().options();
+            let asked = options.iter().filter(|it| options.asked(&it.id).is_some());
+            asked.count()
+        })
+    };
+    // One at a time, whatever it says meanwhile.
+    room.panel.update(room.cx, |it, cx| {
+        it.chat.update(cx, |it, _| it.pretend_news());
+    });
+    assert_eq!(asked(&mut room), Some(1));
+    assert_eq!(room.state(), Some(ChatState::Starting));
+    room.cx.executor().advance_clock(HALF_SECOND);
+    room.cx.simulate_keystrokes("enter");
+    assert_eq!(room.written(), "second\u{fffd} @a.txt");
+    assert_eq!(room.said_lines(), ["> first", "one"]);
+    // It may never: the user is told, and can leave it.
+    room.cx.executor().advance_clock(Duration::from_secs(10));
+    room.cx.run_until_parked();
+    let problem = room.problem();
+    assert!(problem.contains("has not answered"), "{problem}");
+}
+
+/// Else that one would begin as the agent does, and nothing would be said of it.
+#[gpui::test]
+fn a_copy_is_not_edited_before_it_has_what_was_chosen(cx: &mut TestAppContext) {
+    let first = format!("--options={}", json!({"configOptions": [mode("all")]}));
+    let args = ["--fork=cut", "--set=hold", &*first];
+    let more = said("user", "u2", "third") + &place(5, "u2") + &said("agent", "m2", "three");
+    let mut room = open_past("early", &script(&more), &args, cx);
+    room.click("agent-prompt");
+    room.run(told(&[mode("ask")]).trim());
+    room.edit_in_new(4);
+    room.until_chat("the copy", |it| {
+        it.session().is_some_and(|it| it.was_made())
+    });
+    assert_eq!(room.said_lines().len(), 4);
+    assert!(!room.can_edit(FIRST) && !room.can_edit(EDIT));
+}
+
+/// The agent of the first chat has not answered yet.
+#[gpui::test]
+fn what_was_asked_for_last_is_what_was_chosen(cx: &mut TestAppContext) {
+    let options = format!("--options={}", json!({"configOptions": [mode("ask")]}));
+    let args = ["--fork=cut", "--set=hold", &options];
+    let mut room = open_past("last", &script(""), &args, cx);
+    room.panel.update(room.cx, |it, cx| {
+        it.chat.update(cx, |it, cx| {
+            let chat = it.chat().unwrap();
+            let id = chat.options().unwrap().iter().next().unwrap().id.clone();
+            it.set_option(chat.number, &id, "plan", cx);
+        });
+    });
+    room.edit_in_new(EDIT);
+    let asked = |it: &Chat| {
+        let options = it.session()?.options();
+        let id = &options.iter().next()?.id;
+        Some(options.asked(id)?.id == "plan")
+    };
+    room.until_chat("the mode", |it| asked(it) == Some(true));
+}
+
+#[gpui::test]
+fn all_that_was_chosen_is_as_before(cx: &mut TestAppContext) {
+    let options = [[mode("ask"), model("Small")], [mode("all"), model("Big")]];
+    let options = [&options[0][..], &options[1]];
+    let mut room = open_chosen("again", options, &["--fork=cut"], cx);
+    room.edit_in_new(EDIT);
+    room.until(ChatState::Ready);
+    let all = "! Mode: Bypass permissions, Model: Big";
+    assert_eq!(room.chosen_there(), (all.into(), String::new()));
+    assert!(!room.is_drawn_now("agent-option-news"));
+}
+
+#[gpui::test]
+fn a_mode_that_is_not_as_before_is_said_above_all_one_that_does_not_ask(cx: &mut TestAppContext) {
+    let mut other = model("Big");
+    other["id"] = "effort".into();
+    other["name"] = "Effort".into();
+    let options = [
+        &[mode("all"), model("Small")][..],
+        // What may not ask is said first, wherever the agent has it.
+        &[other, model("Small"), mode("ask")],
+    ];
+    let mut room = open_chosen("mode", options, &["--fork=cut", "--set=refuse"], cx);
+    room.edit_in_new(EDIT);
+    room.until(ChatState::Ready);
+    let said = "Not as in the other chat: Mode is Bypass permissions here, and was Ask there. By its \
+                words it may do things here without asking you. xmide only guesses that. Not as in \
+                the other chat: Effort was Big there, and is not here.";
+    let (buttons, others) = room.chosen_there();
+    assert_eq!(buttons, "! Mode: Bypass permissions, Model: Small");
+    assert_eq!(others, said);
+    // Once, and not as news too.
+    assert!(room.is_drawn_now(OTHERS) && !room.is_drawn_now("agent-option-news"));
 }
 
 /// The agent does it so, and the copy fails for that.
@@ -526,6 +689,51 @@ fn what_is_written_in_another_place_is_left_alone(cx: &mut TestAppContext) {
     assert_eq!((room.panels().len(), &room.panel), (4, &empty));
     room.panel = draft;
     assert_eq!(room.written(), "a draft");
+}
+
+/// Another option is not left as it was asked for: the model has a mode of its own.
+#[gpui::test]
+fn a_mode_that_the_model_changes_is_asked_for_again(cx: &mut TestAppContext) {
+    let options = [[mode("ask"), model("Small")], [mode("plan"), model("Big")]];
+    let options = [&options[0][..], &options[1]];
+    let then = format!("--then={}", json!([mode("ask")]));
+    let mut room = open_chosen("twice", options, &["--fork=cut", &then], cx);
+    room.edit_in_new(EDIT);
+    room.until(ChatState::Ready);
+    let all = "Mode: Plan, Model: Big";
+    assert_eq!(room.chosen_there(), (all.into(), String::new()));
+    assert!(!room.is_drawn_now("agent-option-news"));
+}
+
+/// Nor is it asked for without end, and it is said until the user chooses it.
+#[gpui::test]
+fn a_mode_that_does_not_stay_is_said_until_the_user_chooses_it(cx: &mut TestAppContext) {
+    let mut effort = [model("Small"), model("Big")];
+    for it in &mut effort {
+        it["id"] = "effort".into();
+        it["name"] = "Effort".into();
+    }
+    let [low, high] = effort;
+    let options = [
+        &[mode("ask"), model("Small"), low][..],
+        &[mode("plan"), model("Big"), high],
+    ];
+    let then = format!("--then={}", json!([mode("ask")]));
+    let mut room = open_chosen("ignored", options, &["--fork=cut", &then], cx);
+    room.edit_in_new(EDIT);
+    room.until(ChatState::Ready);
+    let said = "Not as in the other chat: Mode is Ask here, and was Plan there.";
+    let now = |mode: &str| format!("Mode: {mode}, Model: Big, Effort: Big");
+    assert_eq!(room.chosen_there(), (now("Ask"), said.into()));
+    room.panel.update(room.cx, |it, cx| {
+        it.chat.update(cx, |it, cx| {
+            let chat = it.chat().unwrap();
+            let id = chat.options().unwrap().iter().next().unwrap().id.clone();
+            it.set_option(chat.number, &id, "plan", cx);
+        });
+    });
+    room.until_chat("the mode", |it| it.not_as_before().is_empty());
+    assert_eq!(room.chosen_there(), (now("Plan"), String::new()));
 }
 
 #[gpui::test]

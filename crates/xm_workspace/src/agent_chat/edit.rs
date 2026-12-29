@@ -4,12 +4,18 @@
 //!
 //! - It is begun as a new chat is: the folder is trusted anew, and its agent is given the tools and
 //!   connectors of now. Nothing is done to the other chat, which goes on.
+//! - An agent can begin it in another mode than the other had, as it is another process. So it is
+//!   asked for all that was chosen there before the chat takes a prompt, and what it is not is said.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
 use gpui::Context;
-use xm_agents::{Content, Conversation, EntryKind, ForkPoint, Message, MessageKind, Picture};
+use xm_agents::{
+    Content, Conversation, EntryKind, ForkPoint, Message, MessageKind, OptionId, Picture, Session,
+    SessionOption,
+};
 use xm_markdown::harmless;
 
 use super::children::NAME_LENGTH;
@@ -18,12 +24,17 @@ use crate::AgentKey;
 use crate::agents::shown_name;
 use crate::ssh_question::Words;
 
+/// How many times one option is asked for: another can change it again, as a model does the mode.
+const TRIES: usize = 2;
+
 /// What a chat goes on from.
 pub(crate) struct Edit {
     /// `None` before the first message, where there is nothing to copy.
     point: Option<ForkPoint>,
     /// What the other chat is called, with another number.
     name: Name,
+    /// What was chosen there.
+    options: Vec<SessionOption>,
 }
 
 /// One is the same only as itself.
@@ -42,6 +53,9 @@ impl fmt::Debug for Edit {
 /// How far such a chat is.
 #[derive(Default)]
 pub(super) struct Begun {
+    tries: HashMap<OptionId, usize>,
+    /// Those that are not as they were in the other chat, once all were asked for.
+    others: Option<Vec<OptionId>>,
     /// Whether a prompt was sent in it.
     is_used: bool,
 }
@@ -102,6 +116,8 @@ impl Chat {
     pub fn place_to_edit(&self, entry: usize) -> Option<Option<ForkPoint>> {
         let running = self.running.as_ref()?;
         let is_seen = self.open_subagent().is_none() && !self.is_agent_gone();
+        // What was chosen in the first one is not in this one yet.
+        let is_seen = is_seen && !self.is_choosing_again();
         let key = running.key.filter(|_| is_seen)?;
         let conversation = self.session()?.conversation();
         // Something of it would not be in the box.
@@ -144,11 +160,20 @@ impl Chat {
         if !message.sent {
             text = harmless(&text).into_owned();
         }
+        let options = session.options();
+        let chosen = |it: &SessionOption| {
+            let mut it = it.clone();
+            if let Some(asked) = options.asked(&it.id) {
+                it.current.clone_from(&asked.id);
+            }
+            it
+        };
         Some(ToEdit {
             agent: self.agent.clone(),
             edit: Edit {
                 point,
                 name: self.own_name(NAME_LENGTH),
+                options: options.iter().map(chosen).collect(),
             },
             written: (text, pictures),
         })
@@ -184,6 +209,68 @@ impl Chat {
         })
     }
 
+    /// Whether the agent is still to be asked for what was chosen in the other chat.
+    pub(super) fn is_choosing_again(&self) -> bool {
+        self.edit().is_some() && self.begun.others.is_none()
+    }
+
+    /// Asks for the next that is not as it was in the other chat, in the order of the agent, one
+    /// after the other: what can be chosen of one can hang on another.
+    pub(super) fn choose_again(&mut self) {
+        let edit = self.edit().filter(|_| self.is_choosing_again()).cloned();
+        let running = self.running.as_mut();
+        let Some((edit, running)) = edit.zip(running) else {
+            return;
+        };
+        let Some(key) = running.key else {
+            return;
+        };
+        let is_other = |session: &Session, it: &SessionOption| {
+            let now = session.options().get(&it.id);
+            now.is_none_or(|now| now.current != it.current)
+        };
+        for option in &edit.options {
+            let session = running.sessions.get(key);
+            let Some(session) = session.filter(|it| it.was_made() && it.failure().is_none()) else {
+                return;
+            };
+            if session.options().asked(&option.id).is_some() {
+                return;
+            }
+            let tries = self.begun.tries.entry(option.id.clone()).or_default();
+            if is_other(session, option) && *tries < TRIES {
+                *tries += 1;
+                if running
+                    .sessions
+                    .set_option(key, &option.id, &option.current)
+                {
+                    return;
+                }
+            }
+        }
+        let Some(session) = running.sessions.get(key).filter(|it| it.was_made()) else {
+            return;
+        };
+        let others = edit.options.iter().filter(|it| is_other(session, it));
+        self.begun.others = Some(others.map(|it| it.id.clone()).collect());
+        // What is not as it was is said here.
+        running.sessions.forget_option_news(key);
+    }
+
+    /// What is not as it was in the other chat, though the agent was asked for it: how it was there,
+    /// and is here if there is such a thing.
+    pub fn not_as_before(&self) -> Vec<(&SessionOption, Option<&SessionOption>)> {
+        let parts = self.begins_from().zip(self.begun.others.as_ref());
+        let Some(((edit, others), options)) = parts.zip(self.options()) else {
+            return Vec::new();
+        };
+        let was = edit.options.iter().filter(|it| others.contains(&it.id));
+        was.map(|was| (was, options.get(&was.id)))
+            // The user chose it since.
+            .filter(|(was, now)| now.is_none_or(|now| now.current != was.current))
+            .collect()
+    }
+
     /// What it is called: as the other one, with another number, until it has a name of its own.
     pub(super) fn name_of_edit(&self, own: Option<&Name>) -> Option<Name> {
         let name = &self.edit()?.name;
@@ -204,5 +291,11 @@ impl AgentChat {
         it.edit.name.nth = Some(nth);
         self.start(it.agent, Aim::Edit(Rc::new(it.edit)), cx);
         self.unsent = Some(it.written);
+    }
+
+    /// As if the agent had said something.
+    #[cfg(test)]
+    pub fn pretend_news(&mut self) {
+        self.chat.as_mut().unwrap().react();
     }
 }

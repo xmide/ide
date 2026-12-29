@@ -18,6 +18,7 @@ use xm_theme::ThemeColors;
 use super::AgentsPanel;
 use crate::agent_chat::{Chat, ChatState, Edit};
 use crate::agent_messages::{Of, Voice};
+use crate::agent_options::{Said, not_as_before};
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::files::in_open_window;
@@ -36,6 +37,8 @@ pub(super) struct Edits {
     known: HashMap<usize, bool>,
     /// Whether the user is asked.
     is_asked: bool,
+    /// The number of the chat that goes on from a message and takes a prompt since it was seen last.
+    ready: Option<u64>,
 }
 
 impl AgentsPanel {
@@ -127,7 +130,20 @@ impl AgentsPanel {
         .detach();
     }
 
-    /// That files are as they are now.
+    /// Once a chat that goes on from a message takes a prompt, Enter sends nothing for a moment: it
+    /// may say only now that it is not all as in the other one.
+    pub(super) fn follow_edit(&mut self, cx: &Context<Self>) {
+        let chat = self.chat.read(cx).chat();
+        let chat = chat.filter(|it| it.begins_from().is_some() && it.state() == ChatState::Ready);
+        let ready = chat.map(|it| it.number);
+        if ready.is_some() && self.edits.ready != ready {
+            self.waiting.came_back = Some(cx.background_executor().now());
+        }
+        self.edits.ready = ready;
+    }
+
+    /// That files are as they are now, and what the agent was asked for and is not as in the other
+    /// chat.
     pub(super) fn render_begins_from(
         &self,
         colors: &ThemeColors,
@@ -145,12 +161,18 @@ impl AgentsPanel {
             }
         };
         let said = format!("{begins} Files are not put back: they are as {agent} left them.");
+        let others = not_as_before(&chat.not_as_before());
+        let others = others.into_iter().map(|it: Vec<Said>| self.sentence(it));
+        let others = div()
+            .debug_selector(|| "agent-not-as-before".into())
+            .text_color(colors.notification_warning)
+            .children(others);
         let note = div().id("agent-begins-from");
         let note = note.debug_selector(|| "agent-begins-from".into());
         // What is under it stays in view. A line cut in half shows that there is more.
         let note = note.max_h(px(154.0)).min_h_0().overflow_y_scroll();
         let note = note.px_3().pt_2().text_color(colors.text_muted);
-        Some(note.child(said))
+        Some(note.child(others).child(said))
     }
 }
 

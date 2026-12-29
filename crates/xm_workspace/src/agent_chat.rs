@@ -280,6 +280,7 @@ impl Chat {
             SessionState::Failed | SessionState::Ended => ChatState::Over,
             _ if session.is_cancelling() => ChatState::Stopping,
             SessionState::Working | SessionState::WaitingForUser => ChatState::Working,
+            SessionState::Idle if self.is_choosing_again() => ChatState::Starting,
             SessionState::Idle => ChatState::Ready,
         }
     }
@@ -588,6 +589,7 @@ impl Chat {
         {
             self.failed_before = session.conversation().entries().len();
         }
+        self.choose_again();
     }
 }
 
