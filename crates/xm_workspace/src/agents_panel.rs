@@ -50,7 +50,9 @@ use crate::agent_waiting::Waiting;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
-use crate::{AgentKey, Agents, CloseActiveTab, DeclaredAgent, NoLaunch, SendPrompt, Workspace};
+use crate::{
+    AgentKey, Agents, CloseActiveTab, DeclaredAgent, NoLaunch, SendPrompt, SourceControl, Workspace,
+};
 
 mod account;
 mod children;
@@ -118,7 +120,7 @@ pub struct AgentsPanel {
     pub(crate) enter_last: Option<Instant>,
     /// The font of code, as of this draw.
     pub(crate) code_font: SharedString,
-    _changed: [Subscription; 6],
+    _changed: [Subscription; 7],
 }
 
 impl AgentsPanel {
@@ -203,6 +205,7 @@ impl AgentsPanel {
                     cx.notify();
                 }),
                 cx.observe(&agents, |_, _, cx| cx.notify()),
+                cx.observe_global::<SourceControl>(Self::look_beside),
                 // It may be higher now.
                 cx.observe(&prompt, |_, _, cx| cx.notify()),
                 cx.subscribe(&prompt, |this, _, event, cx| {

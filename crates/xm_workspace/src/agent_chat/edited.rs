@@ -36,6 +36,8 @@ pub(super) struct Edited {
     /// Those of what is seen: of the chat, or of the subagent that is read.
     files: Vec<EditedFile>,
     missing: Missing,
+    /// How many times they were counted: others may be edited since.
+    counts: u64,
     /// Of which sessions they are.
     of: HashSet<SessionKey>,
     /// As if the disk did not answer.
@@ -206,6 +208,7 @@ impl Edited {
         }
         let files: Vec<_> = files.into_values().collect();
         let is_other = files != self.files || missing != self.missing;
+        self.counts += 1;
         (self.files, self.missing, self.of) = (files, missing, sessions);
         is_other
     }
@@ -218,7 +221,21 @@ impl Chat {
         &self.edited.files
     }
 
-    /// How many there are. What is not sure is said so.
+    /// A number that is another once other files may be edited.
+    pub fn edits(&self) -> u64 {
+        self.edited.counts
+    }
+
+    /// Where all files are that the chat and its subagents are sure to have edited, whatever is read.
+    pub fn all_edited(&self) -> HashSet<&Path> {
+        let Edited { calls, places, .. } = &self.edited;
+        let sure = calls.values().filter(|it| it.is_sure);
+        let places = sure.flat_map(|it| &it.paths).map(|it| &places[it]);
+        places.flatten().map(|it| &*it.path).collect()
+    }
+
+    /// How many there are. What is not sure is said so, and that there are some of which nothing is
+    /// known.
     pub fn edited_in_words(&self) -> Option<String> {
         let files = self.edited();
         let sure = files.iter().filter(|it| it.unsure < it.edits).count();
@@ -230,7 +247,8 @@ impl Chat {
         let are_more = missing.is_cut || missing.is_late;
         let more = if are_more { " or more" } else { "" };
         Some(match (sure, files.len()) {
-            (_, 0) => return None,
+            (_, 0) if *missing == Missing::default() => return None,
+            (_, 0) => "Edited files not known".into(),
             (0, all) => format!("May have edited {}{more}", count(all)),
             _ if are_more => format!("Edited {}{more}", count(sure)),
             (sure, all) if sure < all => format!("Edited {}, maybe {all}", count(sure)),
@@ -395,7 +413,9 @@ impl AgentChat {
                     is_other |= known.as_ref() != Some(&place);
                     *known = Some(place);
                 }
-                if is_other && chat.count_edited() {
+                if is_other {
+                    // Also if it is of what is not read here: another chat can have it in its list.
+                    chat.count_edited();
                     cx.notify();
                 }
                 // What came meanwhile.

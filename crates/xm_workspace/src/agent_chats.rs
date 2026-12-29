@@ -48,7 +48,7 @@ use crate::{AgentsPanel, NotificationLevel, OwnerIcon, Workspace};
 const LINE_HEIGHT: Pixels = px(40.0);
 const WIDTH: Pixels = px(124.0);
 /// How many letters of a name are kept: more than fit there, for what is beside the pointer.
-const NAME_LENGTH: usize = 120;
+pub(crate) const NAME_LENGTH: usize = 120;
 /// How long a chat is shown before it can be left: its cross is where that of another was.
 const NOT_YET: Duration = Duration::from_millis(500);
 
@@ -67,6 +67,8 @@ struct One {
     chat: Entity<AgentChat>,
     panel: Entity<AgentsPanel>,
     said: Said,
+    /// See [`Chat::edits`].
+    edits: u64,
     _changed: Subscription,
 }
 
@@ -143,6 +145,7 @@ impl One {
         let panel = cx.new(|cx| AgentsPanel::new(workspace, its, window, cx));
         Self {
             said: Said::of(chat.read(cx), false),
+            edits: 0,
             _changed: cx.observe(&chat, |this, chat, cx| this.heard(&chat, cx)),
             chat,
             panel,
@@ -259,13 +262,26 @@ impl AgentChats {
         // Its folder was left, or is not to be worked in.
         if at != self.shown && one.is_unused(cx) {
             self.remove(at, cx);
+            self.tell_edits(cx);
             return cx.notify();
         }
         let said = Said::of(chat.read(cx), one.panel.read(cx).is_written(cx));
+        let edits = chat.read(cx).chat().map_or(0, Chat::edits);
+        let are_other = std::mem::replace(&mut one.edits, edits) != edits || one.said != said;
         if one.said != said {
             one.said = said;
             cx.notify();
         }
+        if are_other {
+            self.tell_edits(cx);
+        }
+    }
+
+    /// Others may be in the list of the chat that is shown, or another edited what is in it.
+    fn tell_edits(&self, cx: &mut Context<Self>) {
+        let panel = self.panel().clone();
+        // It looks at all of them, and this is being updated.
+        cx.defer(move |cx| panel.update(cx, |it, cx| it.look_beside(cx)));
     }
 
     /// Takes back the question whether to leave a chat: what it says is not so any more.

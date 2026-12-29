@@ -566,7 +566,8 @@ pub(crate) mod tests {
                 .map(|(path, state)| ChangedFile {
                     path: (*path).into(),
                     state: *state,
-                    original_path: (*state == FileState::Renamed).then(|| "was".into()),
+                    original_path: matches!(state, FileState::Renamed | FileState::Copied)
+                        .then(|| "was".into()),
                 })
                 .collect(),
             compare: Some(Comparison {

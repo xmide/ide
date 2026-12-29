@@ -6,6 +6,8 @@ use std::ops::Range;
 use super::*;
 use crate::agents_panel::tests::plans::plan;
 
+mod beside;
+
 const EDITED: &str = "agent-edited";
 const EDITS: &str = "agent-edited-list";
 const PLAN: &str = "agent-plan-line";
