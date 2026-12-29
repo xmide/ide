@@ -678,10 +678,10 @@ mod tests {
         ended(2, cx);
 
         // As with what was typed in its editor. Then that is saved first.
+        // Not with `wait_until`, which asks what changed on the disk: if the system tells of `a` by
+        // then, the page reads it again when it is shown, with what was typed.
         workspace.update_in(cx, |it, window, cx| it.open_file(&on_disk, window, cx));
-        wait_until(&workspace, "the file", cx, &|cx| {
-            workspace.read_with(cx, |it, cx| it.document_at(&on_disk, cx).is_some())
-        });
+        cx.run_until_parked();
         cx.simulate_input("typed ");
         let view = page.entity_id();
         workspace.update_in(cx, |it, window, cx| it.show_tab(view, window, cx));

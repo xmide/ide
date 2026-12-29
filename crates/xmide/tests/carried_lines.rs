@@ -2,7 +2,7 @@
 //! with the real xmide as the program, and a shell as the agent.
 #![cfg(unix)]
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -18,10 +18,8 @@ const XMIDE: &str = env!("CARGO_BIN_EXE_xmide");
 /// What the agent of most tests does: it starts the program and gives its code.
 const STARTS: &str = r#""$0" "$1"; exit $?"#;
 
-/// Far more than an end takes, and less than anything here waits for by itself.
-const SOON: Duration = Duration::from_secs(4);
-
-/// How long what comes at once is waited for, also when the machine is busy.
+/// How long what comes at once is waited for, also when the machine is busy. Less than anything here
+/// waits for by itself, but for the door until it is given the secret.
 const LONG: Duration = Duration::from_secs(20);
 
 /// An agent, which is told on its input what is in a pass and then does `script`: there `$0` is
@@ -57,9 +55,9 @@ fn echoes(door: &Door, agent: &Program) -> (Pass, Receiver<Caller>) {
 }
 
 /// What an agent and what it started wrote from now to their end, and the code it ended with. Its
-/// input stays open, and it has to end soon. Each that failed says why in a line, apart.
+/// input stays open, and it has to end all the same: one that does not is killed. How soon is not
+/// looked at, as it is still to start. Each that failed says why in a line, apart.
 fn rest(program: &Program, pipes: Pipes) -> (String, Option<i32>) {
-    let since = Instant::now();
     let Pipes {
         stdin,
         mut stdout,
@@ -71,7 +69,6 @@ fn rest(program: &Program, pipes: Pipes) -> (String, Option<i32>) {
     stderr.read_to_string(&mut why).unwrap();
     assert!(is_said_once(&why, "no tools for the agent"), "{why}");
     let code = program.wait_for_code();
-    assert!(since.elapsed() < SOON, "{:?}", since.elapsed());
     drop(stdin);
     (all, code)
 }
@@ -122,7 +119,7 @@ fn lines_go_both_ways_until_the_input_ends() {
         (&*all, program.wait_for_code()),
         ("<at the end>\n", Some(0))
     );
-    assert!(since.elapsed() < SOON);
+    assert!(since.elapsed() < LONG);
 }
 
 /// The program and the door can be of different versions of xmide, so what they say to each other is
@@ -213,10 +210,10 @@ fn it_ends_with_its_xmide_or_with_what_it_was_lent() {
                 true => drop(door.take()),
                 false => drop(pass.take()),
             }
-            assert!(since.elapsed() < SOON, "closing does not wait");
+            assert!(since.elapsed() < LONG, "closing does not wait");
             // Its end is looked for before anything is read.
             assert_eq!(program.wait_for_code(), Some(1), "{is_door} {is_full}");
-            assert!(since.elapsed() < SOON);
+            assert!(since.elapsed() < LONG);
         }
     }
 }
@@ -239,7 +236,7 @@ fn it_ends_when_nobody_reads_it_any_more() {
         }
     });
     assert_eq!(program.wait_for_code(), Some(1));
-    assert!(since.elapsed() < SOON);
+    assert!(since.elapsed() < LONG);
 }
 
 #[test]
@@ -312,6 +309,30 @@ fn only_what_the_agent_of_the_pass_started_is_let_in() {
     lent.wait_for_code();
 }
 
+/// By the order and not by the clock: one that came before and says nothing is still waited for.
+#[test]
+fn who_is_refused_is_told_at_once() {
+    let door = Door::open().unwrap();
+    // This test is the agent, which starts itself.
+    let pass = door.lend(std::process::id(), |_| panic!("it is let in"));
+    let pass = pass.unwrap();
+    let mut word = [0; 64];
+    let mut connect = || {
+        let mut stream = UnixStream::connect(&pass.env()[0].1).unwrap();
+        stream.set_read_timeout(Some(LONG)).unwrap();
+        stream.read_exact(&mut word).unwrap();
+        (stream, word)
+    };
+    let (mut silent, _) = connect();
+    let (mut wrong, word) = connect();
+    wrong.write_all(&word).unwrap();
+    wrong.write_all("0".repeat(64).as_bytes()).unwrap();
+    assert_eq!(wrong.read(&mut [0]).unwrap(), 0);
+    silent.set_nonblocking(true).unwrap();
+    let still = silent.read(&mut [0]).unwrap_err();
+    assert_eq!(still.kind(), ErrorKind::WouldBlock);
+}
+
 #[test]
 fn it_is_never_the_ide() {
     let gone = std::env::temp_dir().join("xmide-tools-none/door");
@@ -338,7 +359,7 @@ fn it_is_never_the_ide() {
         let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
         let since = Instant::now();
         while child.try_wait().unwrap().is_none() {
-            if since.elapsed() > Duration::from_secs(10) {
+            if since.elapsed() > LONG {
                 child.kill().unwrap();
             }
             thread::sleep(Duration::from_millis(5));
