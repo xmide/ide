@@ -14130,9 +14130,18 @@ fn the_signature_of_a_call_is_shown_while_it_is_written(cx: &mut TestAppContext)
     assert_eq!(answered(cx).as_deref(), Some("deal([cards], to) 1/2"));
     cx.simulate_keystrokes("escape");
     assert_eq!(answered(cx), None);
+    // Heard and not read from the editor: the refusal can be there as soon as the key is.
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let places = asked.clone();
+    let _heard = cx.update(|_, cx| {
+        cx.subscribe(&editor, move |_, event, _| {
+            if let xm_editor::EditorEvent::SignatureHelpRequested(place) = event {
+                places.borrow_mut().push(*place);
+            }
+        })
+    });
     cx.simulate_keystrokes("down cmd-shift-space");
-    let open = editor.read_with(cx, |editor, _| editor.signature_place());
-    assert_eq!(open, Some(11));
+    assert_eq!(asked.take(), [11]);
     assert_eq!(answered(cx), None);
     let open = editor.read_with(cx, |editor, _| editor.signature_place());
     assert_eq!(open, None);
