@@ -25,7 +25,9 @@ use serde_json::{Map, Value, json};
 use xm_agents::{Content, Session, Sessions, Tool, ToolRequestId, ToolSet, ToolsDoor};
 use xm_project::{AgentOptions, OwnFiles};
 
-use crate::agent_problems::{Looked, PROBLEMS, look, problems_tool};
+use crate::agent_problems::{
+    Looked, PROBLEMS, look, name_in, problems_tool, room_of, that_fit, written,
+};
 use crate::file_tab::OpenFile;
 use crate::{AgentKey, Agents, SessionStore, Workspace};
 
@@ -37,8 +39,8 @@ const OPEN_FILES: &str = "open_files";
 pub(crate) const OUTSIDE: &str = "You work outside the folder that the user opened this chat in, and \
     xmide tells nothing of the files there.";
 
-/// How many files are told at most: a model reads all of them.
-const MOST_FILES: usize = 200;
+/// How many letters the answer about the open files has at most: a model reads each.
+const MOST_LETTERS: usize = 6000;
 
 /// Where the programs arrive that some agents start for the tools. Without it those agents have
 /// none.
@@ -100,10 +102,12 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
         name: OPEN_FILES.into(),
         title: "Open files".into(),
         description: "Lists the files of the folder you work in that the user has open in the \
-            editor, as JSON: {\"files\": [{\"path\", \"active\", \"unsaved\"}], \"left_out\"}. \
-            `active` is the one the user is looking at, which is the first. Of a file that is \
-            `unsaved` the user sees changes that the file on disk does not have: do not write to \
-            it without asking them. `left_out` is how many more are open and were not listed."
+            editor, as JSON: {\"files\": [{\"path\", \"active\", \"unsaved\"}], \"left_out\": \
+            {\"files\", \"unsaved\"}}. Paths start at the folder you work in. `active` is the one \
+            the user is looking at, which is the first; the others that are `unsaved` come next. \
+            Of a file that is `unsaved`, also the first, the user sees changes that the file on \
+            disk does not have: do not write to it without asking them. `left_out` is how many \
+            more are open and were not listed, and how many of those are not saved."
             .into(),
         input: json!({"type": "object", "additionalProperties": false}),
         only_reads: true,
@@ -255,25 +259,24 @@ impl Workspace {
         let files = self.open_files.iter().filter(|_| self.machine().is_none());
         let files = files.filter_map(|file| {
             let is_active = active.is_some_and(|it| file.views.contains(&it));
-            Some((file, self.place_in(folder, file)?, is_active))
+            let is_unsaved = self.is_unsaved(file, cx);
+            Some((self.place_in(folder, file)?, is_active, is_unsaved))
         });
         let mut files: Vec<_> = files.collect();
-        // It is the one to know of, if not all are told.
-        files.sort_by_key(|(.., is_active)| !is_active);
-        let mut listed = Vec::new();
-        let mut left_out = 0;
-        for (file, path, is_active) in files {
-            // One whose name is no text cannot be named to the agent.
-            match path.to_str().filter(|_| listed.len() < MOST_FILES) {
-                Some(path) => listed.push(json!({
-                    "path": path,
-                    "active": is_active,
-                    "unsaved": self.is_unsaved(file, cx),
-                })),
-                None => left_out += 1,
-            }
-        }
-        json!({"files": listed, "left_out": left_out}).to_string()
+        // Those to know of, if not all are told.
+        files.sort_by_key(|(_, is_active, is_unsaved)| (!is_active, !is_unsaved));
+        let answer = |listed: Vec<Value>| {
+            let is_unsaved = |it: &&Value| it["unsaved"] == true;
+            let unsaved = files.iter().filter(|it| it.2).count();
+            json!({"left_out": {"files": files.len() - listed.len(),
+                "unsaved": unsaved - listed.iter().filter(is_unsaved).count()}, "files": listed})
+        };
+        let told = files.iter().filter_map(|(path, is_active, is_unsaved)| {
+            let path = name_in(folder, path)?;
+            Some(json!({"path": path, "active": is_active, "unsaved": is_unsaved}))
+        });
+        let room = MOST_LETTERS.saturating_sub(room_of(&answer(Vec::new())));
+        written(&answer(that_fit(told, room)))
     }
 
     /// Whether `file` has changes in the editor that the disk does not have.
@@ -392,8 +395,12 @@ mod tests {
         serde_json::from_str(&text).unwrap()
     }
 
-    fn file(path: &Path, active: bool, unsaved: bool) -> Value {
+    fn file(path: &str, active: bool, unsaved: bool) -> Value {
         json!({"path": path, "active": active, "unsaved": unsaved})
+    }
+
+    fn told(files: &[Value]) -> Value {
+        json!({"files": files, "left_out": {"files": 0, "unsaved": 0}})
     }
 
     #[gpui::test]
@@ -416,7 +423,7 @@ mod tests {
             it.add_folder(lib.clone(), window, cx).unwrap();
         });
         // An untitled tab is of no file.
-        let nothing = json!({"files": [], "left_out": 0});
+        let nothing = told(&[]);
         assert_eq!(listed(&workspace, &app, cx), nothing);
 
         open(&workspace, &app.join("closed.txt"), cx);
@@ -429,36 +436,85 @@ mod tests {
         open(&workspace, &lib.join("in.txt"), cx);
         cx.simulate_input("typed");
         open(&workspace, &app.join(".env"), cx);
-        let a = file(&app.join("a.txt"), false, true);
-        let env = |active| file(&app.join(".env"), active, false);
+        let a = file("a.txt", false, true);
+        let env = |active| file(".env", active, false);
         // The one that is looked at comes first.
-        let expected = json!({"files": [env(true), a], "left_out": 0});
+        let expected = told(&[env(true), a.clone()]);
         assert_eq!(listed(&workspace, &app, cx), expected);
         for path in [app.join("out.txt"), apple.join("b.txt")] {
             open(&workspace, &path, cx);
-            let expected = json!({"files": [a, env(false)], "left_out": 0});
+            let expected = told(&[a.clone(), env(false)]);
             assert_eq!(listed(&workspace, &app, cx), expected);
         }
-        let its = json!({"files": [file(&lib.join("c.txt"), false, false)], "left_out": 0});
+        let its = told(&[file("c.txt", false, false)]);
         assert_eq!(listed(&workspace, &lib, cx), its);
+    }
+
+    /// What is told, as it is written.
+    fn text(workspace: &Entity<Workspace>, folder: &Path, cx: &mut VisualTestContext) -> String {
+        workspace.update(cx, |it, cx| it.open_files_in(folder, cx))
     }
 
     #[gpui::test]
     fn a_great_many_files_are_not_all_told(cx: &mut TestAppContext) {
-        let names: Vec<_> = (0..MOST_FILES + 3).map(|it| format!("{it}.txt")).collect();
+        const COUNT: usize = 160;
+        let names: Vec<_> = (0..COUNT).map(|it| format!("in/{it:03}.txt")).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let folder = TestFolder::new("agent-tools-many", &names);
         let folder = folder.0.canonicalize().unwrap();
         let (workspace, cx) = open_workspace(cx);
         for name in names {
-            let path = folder.join(name);
-            workspace.update_in(cx, |it, window, cx| it.open_file(&path, window, cx));
+            open(&workspace, &folder.join(name), cx);
+            // Among those that have no room without it.
+            if name == "in/150.txt" {
+                cx.simulate_input("typed");
+            }
         }
+        let text = text(&workspace, &folder, cx);
+        assert!(text.len() <= MOST_LETTERS && text.len() > MOST_LETTERS - 100);
         let listed = listed(&workspace, &folder, cx);
-        assert_eq!(listed["files"].as_array().unwrap().len(), MOST_FILES);
-        assert_eq!(listed["left_out"], 3);
-        let last = folder.join(format!("{}.txt", MOST_FILES + 2));
-        assert_eq!(listed["files"][0], file(&last, true, false));
+        let first = [
+            file("in/159.txt", true, false),
+            file("in/150.txt", false, true),
+        ];
+        assert_eq!(listed["files"].as_array().unwrap()[..2], first);
+        let count = listed["files"].as_array().unwrap().len();
+        assert_eq!(
+            listed["left_out"],
+            json!({"files": COUNT - count, "unsaved": 0})
+        );
+    }
+
+    /// Each letter of these takes six when it is written.
+    #[gpui::test]
+    fn what_is_not_seen_in_a_name_is_a_number_and_a_long_one_is_counted(cx: &mut TestAppContext) {
+        let long = ["\u{202e}".repeat(60), "\u{202e}".repeat(60)].join("/");
+        let long = format!("{long}/{}.txt", "\u{202e}".repeat(60));
+        let turned = "a\u{202e}b\n\".txt";
+        let folder = TestFolder::new("agent-tools-hidden", &[turned, &long]);
+        let folder = folder.0.canonicalize().unwrap();
+        let (workspace, cx) = open_workspace(cx);
+        open(&workspace, &folder.join(turned), cx);
+        let written = text(&workspace, &folder, cx);
+        assert!(
+            written.contains(r#""path":"a\u202eb\n\".txt""#),
+            "{written}"
+        );
+        assert_eq!(
+            listed(&workspace, &folder, cx),
+            told(&[file(turned, true, false)])
+        );
+        open(&workspace, &folder.join(&long), cx);
+        cx.simulate_input("typed");
+        let expected = json!({"files": [file(turned, false, false)],
+            "left_out": {"files": 1, "unsaved": 1}});
+        assert_eq!(listed(&workspace, &folder, cx), expected);
+        // The other tool finds it by that name.
+        let arguments = json!({"path": turned});
+        let looking = workspace.read_with(cx, |it, cx| {
+            it.look_for_problems(&folder, &folder, arguments.as_object().unwrap(), cx)
+        });
+        assert!(cx.executor().block_test(looking.unwrap()).is_ok());
     }
 
     /// The paths of the other machine can be there on this one.
@@ -474,8 +530,7 @@ mod tests {
         cx.executor().block_test(opened).unwrap().unwrap();
         open(&workspace, &folder.join("a.txt"), cx);
         workspace.read_with(cx, |it, _| assert_eq!(it.open_files.len(), 1));
-        let nothing = json!({"files": [], "left_out": 0});
-        assert_eq!(listed(&workspace, &folder, cx), nothing);
+        assert_eq!(listed(&workspace, &folder, cx), told(&[]));
     }
 
     /// Answers what was asked, also what the disk is asked for first.
@@ -569,8 +624,7 @@ mod tests {
             let result = answer(&mut sessions, id);
             if tool == OPEN_FILES {
                 let text = result["content"][0]["text"].as_str().unwrap();
-                let expected = json!({"files": [file(&folder.join("a.txt"), true, false)],
-                    "left_out": 0});
+                let expected = told(&[file("a.txt", true, false)]);
                 assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
             } else if tool == PROBLEMS {
                 let text = result["content"][0]["text"].as_str().unwrap();
@@ -657,9 +711,10 @@ mod tests {
             sessions.agent().request("_ask", asked, |_| {});
             answer(&mut sessions, "made", cx);
         }
-        let a_and_b = json!([app.join("a.txt"), tree.join("b.txt")]);
+        // From the folder that it works in.
+        let a_and_b = json!(["a.txt", "trees/one/b.txt"]);
         let folders = [
-            (tree.clone(), json!([tree.join("b.txt")])),
+            (tree.clone(), json!(["b.txt"])),
             (app.clone(), a_and_b),
             (root.clone(), Value::Null),
             (root.join("secret"), Value::Null),
@@ -675,8 +730,7 @@ mod tests {
             (Err("broken".into()), no("cannot read whether")),
             (Ok(switched(true)), None),
         ];
-        let refused =
-            refused.map(|(options, why)| (tree.clone(), json!([tree.join("b.txt")]), options, why));
+        let refused = refused.map(|(options, why)| (tree.clone(), json!(["b.txt"]), options, why));
         let folders =
             folders.map(|(folder, expected)| (folder, expected, Ok(switched(true)), None));
         let folders = folders.into_iter().chain(refused);

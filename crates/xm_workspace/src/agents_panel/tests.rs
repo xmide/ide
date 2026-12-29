@@ -1295,7 +1295,7 @@ fn the_agent_of_a_chat_is_told_which_files_are_open(cx: &mut TestAppContext) {
     room.cx.run_until_parked();
     room.say("use open_files");
     let copied = room.copy_all();
-    assert!(copied.contains(&*file.to_string_lossy()), "{copied}");
+    assert!(copied.contains("\"path\":\"a.txt\""), "{copied}");
 }
 
 #[gpui::test]

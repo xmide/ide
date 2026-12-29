@@ -121,7 +121,7 @@ fn letters_of(it: char) -> usize {
 
 /// `value` as JSON in one line, where what is not seen or turns the text around is written as its
 /// number.
-fn written(value: &Value) -> String {
+pub(crate) fn written(value: &Value) -> String {
     let mut text = String::new();
     for it in value.to_string().chars() {
         if !is_hidden(it) {
@@ -136,7 +136,7 @@ fn written(value: &Value) -> String {
 }
 
 /// How many letters `value` has in a list.
-fn room_of(value: &Value) -> usize {
+pub(crate) fn room_of(value: &Value) -> usize {
     written(value).chars().count() + 1
 }
 
@@ -152,13 +152,20 @@ fn start_of(text: &str, most: usize) -> (&str, bool) {
 
 /// The first of `values`, as many as have room in so many `letters`. After one that has none there is
 /// no other: a worse one would be missing before it.
-fn that_fit(values: impl Iterator<Item = Value>, letters: usize) -> Vec<Value> {
+pub(crate) fn that_fit(values: impl Iterator<Item = Value>, letters: usize) -> Vec<Value> {
     let mut used = 0;
     let fit = values.take_while(|it| {
         used += room_of(it);
         used <= letters
     });
     fit.collect()
+}
+
+/// How the file at `real` is named to an agent that works in `folder`: from there, which is how it
+/// can ask for it. `None` if it cannot be.
+pub(crate) fn name_in<'a>(folder: &Path, real: &'a Path) -> Option<&'a str> {
+    let name = real.strip_prefix(folder).unwrap_or(real).to_str()?;
+    (!start_of(name, LONGEST_PATH).1).then_some(name)
 }
 
 /// A problem that can be told.
@@ -237,10 +244,8 @@ fn told_of(path: &str, it: &ListedProblem) -> Value {
 }
 
 impl Looked {
-    /// How a file is named to the agent. `None` if it cannot be.
     fn name<'a>(&self, real: &'a Path) -> Option<&'a str> {
-        let name = real.strip_prefix(&self.folder).unwrap_or(real).to_str()?;
-        (!start_of(name, LONGEST_PATH).1).then_some(name)
+        name_in(&self.folder, real)
     }
 }
 
