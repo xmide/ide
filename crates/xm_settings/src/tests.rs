@@ -613,3 +613,52 @@ fn a_file_that_is_a_link_is_read_and_written_where_it_is(cx: &mut TestAppContext
     assert_eq!(fs::read_to_string(&kept).unwrap(), "wrap = true\n");
     assert!(files.user().is_symlink());
 }
+
+/// Makes a named pipe at `path`. Who waits for somebody to write in it is let go after a while,
+/// with nothing read, so that a test fails and does not hang. To be kept until its end.
+#[cfg(unix)]
+fn pipe_at(path: &Path) -> std::sync::mpsc::Sender<()> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+    let (done, ended) = channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let wait = || ended.recv_timeout(Duration::from_secs(10));
+        while wait() == Err(RecvTimeoutError::Timeout) {
+            // To read too, which does not wait for a reader.
+            let writer = std::fs::File::options().read(true).write(true).open(&path);
+            std::thread::sleep(Duration::from_millis(200));
+            drop(writer);
+        }
+    });
+    done
+}
+
+/// The folder of a project may be of somebody else, who can have put anything there.
+#[cfg(unix)]
+#[gpui::test]
+fn a_projects_file_that_is_no_file_is_told_and_not_waited_for(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+
+    let files = Files::new("no-file");
+    let _pipe = pipe_at(&files.0.join("pipe"));
+    let (settings, _) = open(&files, cx);
+    for (name, leads, what) in [
+        ("one", files.0.join("pipe"), "a named pipe"),
+        ("two", "/dev/null".into(), "a device"),
+        ("three", files.0.clone(), "a folder"),
+    ] {
+        let file = files.0.join(name).join(PROJECT_FILE);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        symlink(leads, &file).unwrap();
+        let folder = files.0.join(name);
+        let _open = settings.update(cx, |settings, cx| settings.open_project(&folder, cx));
+        settings.read_with(cx, |settings, _| {
+            let told: Vec<_> = settings.problems().map(|it| &*it.reason).collect();
+            assert_eq!(told, [format!("it is {what}, not a file")]);
+        });
+    }
+}

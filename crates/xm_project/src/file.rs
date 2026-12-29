@@ -1,13 +1,19 @@
 //! Reading a file as text an editor can show, and writing it back.
 
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::SystemTime;
 
+use crate::platform;
+
 /// Files larger than this are not opened: the editor keeps the whole text in memory.
 pub const MAX_FILE_SIZE: u64 = 50 * 1024 * 1024;
+
+/// How large one of settings can be. The window waits while it is taken apart, some of them each
+/// time that files change: one of 50 MB can take seconds.
+pub(crate) const MAX_SMALL: u64 = 1024 * 1024;
 
 /// How the lines of a file end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,14 +146,57 @@ fn read_with_limit(path: &Path, limit: u64) -> Result<TextFile, OpenError> {
     TextFile::from_bytes(read_bytes(path, limit)?)
 }
 
+/// Fails, and says what it is, if something with this mode, in the numbers of POSIX, is no file.
+/// One that does not say what it is counts as a file.
+pub fn check_is_file(mode: u32) -> io::Result<()> {
+    let what = match mode & 0o170_000 {
+        0o040_000 => "a folder",
+        0o010_000 => "a named pipe",
+        0o140_000 => "a socket",
+        0o020_000 | 0o060_000 => "a device",
+        _ => return Ok(()),
+    };
+    let why = format!("it is {what}, not a file");
+    Err(io::Error::new(io::ErrorKind::InvalidInput, why))
+}
+
+/// Opens a file of this machine to read. What is no file, also by a link, is refused: opening a
+/// pipe waits for somebody who writes in it, and some devices never end.
+pub fn open_file(path: &Path) -> io::Result<File> {
+    // Before, as to open a device can do something, and what was opened: it may be another by then.
+    check_is_file(platform::mode_of(&fs::metadata(path)?))?;
+    let file = platform::open_at_once(path)?;
+    check_is_file(platform::mode_of(&file.metadata()?))?;
+    platform::let_wait(&file)?;
+    Ok(file)
+}
+
+/// The text of a small file of this machine, as one of settings. It can be of a project, and so of
+/// somebody else: what is no file, or has more than [`MAX_SMALL`], is refused.
+pub fn read_whole(path: &Path) -> io::Result<String> {
+    let bytes = read_bytes(path, MAX_SMALL).map_err(|error| match error {
+        OpenError::Io(error) => error,
+        _ => io::Error::other("it has more than 1 MB"),
+    })?;
+    let not_text = |_| io::Error::new(io::ErrorKind::InvalidData, "it is not text in UTF-8");
+    String::from_utf8(bytes).map_err(not_text)
+}
+
 /// The bytes of a file, unless it has more than `limit`.
 pub(crate) fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, OpenError> {
     // The size is checked first, so that a huge file is never read into memory.
-    let size = fs::metadata(path).map_err(OpenError::Io)?.len();
+    let file = open_file(path).map_err(OpenError::Io)?;
+    let size = file.metadata().map_err(OpenError::Io)?.len();
     if size > limit {
         return Err(OpenError::TooLarge { size, limit });
     }
-    fs::read(path).map_err(OpenError::Io)
+    let mut bytes = Vec::with_capacity(size as usize);
+    // It may grow while it is read, and some files of the system do not say how much they have.
+    let read = file.take(limit + 1).read_to_end(&mut bytes);
+    match read.map_err(OpenError::Io)? as u64 {
+        size if size > limit => Err(OpenError::TooLarge { size, limit }),
+        _ => Ok(bytes),
+    }
 }
 
 impl TextFile {
@@ -286,5 +335,157 @@ mod tests {
             message,
             "This file is too large to open (60 MB; the limit is 50 MB)."
         );
+    }
+
+    /// What `ask` answers. Fails if it waits for something.
+    #[cfg(unix)]
+    fn soon<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(ask()));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(10));
+        answer.expect("it waits")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_file_is_not_waited_for_and_says_what_it_is() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+
+        let root = std::env::temp_dir().join(format!("xm_pipe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("own-agents")).unwrap();
+        let pipe = root.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let _socket = UnixListener::bind(root.join("socket")).unwrap();
+        for (name, leads) in [
+            ("to-pipe", &*pipe),
+            ("to-device", Path::new("/dev/null")),
+            ("to-folder", &*root),
+            ("own-agents/1.toml", &*pipe),
+        ] {
+            symlink(leads, root.join(name)).unwrap();
+        }
+        for (name, what) in [
+            ("pipe", "a named pipe"),
+            ("to-pipe", "a named pipe"),
+            ("socket", "a socket"),
+            ("to-device", "a device"),
+            ("own-agents", "a folder"),
+            ("to-folder", "a folder"),
+        ] {
+            let path = root.join(name);
+            let read = soon(move || read_text_file(path));
+            let why = format!("This file could not be read: it is {what}, not a file.");
+            assert_eq!(read.unwrap_err().to_string(), why, "{name}");
+        }
+        // Nor what is one only when it is opened.
+        let at = pipe.clone();
+        assert!(soon(move || platform::open_at_once(&at)).is_ok());
+        // Nor an agent of the user's own, nor the changes to another.
+        let at = root.clone();
+        let mut own = soon(move || crate::KeptOwnAgents::new(&at).all());
+        let why = own.remove(0).1.unwrap_err();
+        assert!(why.ends_with("it is a named pipe, not a file"), "{why}");
+        let kept = crate::KeptAgentOptions::new(&root);
+        let options = crate::AgentOptions {
+            command: Some("/bin/one".into()),
+            ..Default::default()
+        };
+        kept.write("plugin", "one", &options).unwrap();
+        let mut files = fs::read_dir(root.join("agents")).unwrap();
+        let file = files.next().unwrap().unwrap().path();
+        fs::remove_file(&file).unwrap();
+        symlink(&pipe, &file).unwrap();
+        let why = soon(move || kept.read("plugin", "one")).unwrap_err();
+        assert!(why.ends_with("it is a named pipe, not a file"), "{why}");
+        // A search leaves them out without a word.
+        fs::write(root.join("file"), "pipe").unwrap();
+        let (at, query) = (
+            root.clone(),
+            crate::SearchQuery {
+                text: "pipe".into(),
+                ..Default::default()
+            },
+        );
+        let found = soon(move || {
+            let search =
+                crate::TextSearch::start(at, &query, &Default::default(), Default::default());
+            search.unwrap().map(|it| it.path).collect::<Vec<_>>()
+        });
+        assert_eq!(found, ["file"]);
+        // Nor is one taken to another disk, as nothing would come out of it.
+        let (from, to) = (pipe.clone(), root.join("copy"));
+        let copied = soon(move || crate::files::copy(&from, &to));
+        assert!(copied.unwrap_err().to_string().contains("a named pipe"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_becomes_a_pipe_while_it_is_looked_at_is_not_waited_for() {
+        use std::os::unix::fs::symlink;
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!("xm_pipe-turns-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("text"), "text").unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join("pipe"))
+            .status();
+        assert!(made.unwrap().success());
+        let turn = |at: &Path, leads: &str| {
+            symlink(leads, at.join("next")).unwrap();
+            fs::rename(at.join("next"), at.join("link")).unwrap();
+        };
+        turn(&root, "text");
+        let (at, start) = (root.clone(), Instant::now());
+        let turns = std::thread::spawn(move || {
+            while start.elapsed() < Duration::from_millis(500) {
+                turn(&at, "pipe");
+                turn(&at, "text");
+            }
+        });
+        let link = root.join("link");
+        let wrong = soon(move || {
+            let reads = std::iter::repeat_with(|| read_whole(&link).map_err(|it| it.to_string()));
+            let is_right = |it: &Result<String, String>| match it {
+                Ok(text) => text == "text",
+                Err(why) => why == "it is a named pipe, not a file",
+            };
+            let mut reads = reads.take_while(|_| start.elapsed() < Duration::from_millis(500));
+            reads.find(|it| !is_right(it))
+        });
+        assert_eq!(wrong, None);
+        turns.join().unwrap();
+        // The file waits for its disk as any other.
+        let flags = rustix::fs::fcntl_getfl(open_file(&root.join("text")).unwrap());
+        assert!(!flags.unwrap().contains(rustix::fs::OFlags::NONBLOCK));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_small_file_is_read_whole_unless_it_is_too_large_or_no_text() {
+        let read = with_file("whole", b"0123456789", |path| {
+            assert_eq!(read_whole(path).unwrap(), "0123456789");
+            (read_bytes(path, 10).unwrap(), read_bytes(path, 9))
+        });
+        assert_eq!(read.0, b"0123456789");
+        assert!(matches!(
+            read.1,
+            Err(OpenError::TooLarge { size: 10, limit: 9 })
+        ));
+        let not_text = with_file("whole-bytes", &[0xff], read_whole).unwrap_err();
+        assert_eq!(not_text.to_string(), "it is not text in UTF-8");
+        let of_size = |size: u64| {
+            with_file("whole-large", b"", |path| {
+                fs::write(path, vec![b'#'; size as usize]).unwrap();
+                read_whole(path).map(|it| it.len() as u64)
+            })
+        };
+        assert_eq!(of_size(MAX_SMALL).unwrap(), MAX_SMALL);
+        let why = of_size(MAX_SMALL + 1).unwrap_err();
+        assert_eq!(why.to_string(), "it has more than 1 MB");
     }
 }

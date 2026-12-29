@@ -300,8 +300,7 @@ impl Workspace {
     /// configurations in step again if it says something else than when last read.
     fn read_user_runs_there(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let (files, path) = (self.files(), folder.join(USER_RUN_FILE));
-        let read: xm_project::FileTask<Option<String>> =
-            Box::pin(async move { files.read_text(&path).await.ok().map(|file| file.text) });
+        let read = files.read_small(&path);
         let folder = folder.to_path_buf();
         self.when_files(read, cx, move |this, text, cx| {
             let project = this.project.as_ref();

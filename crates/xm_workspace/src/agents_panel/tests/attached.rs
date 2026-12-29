@@ -548,7 +548,7 @@ fn files_go_as_pasted_ones_and_one_line_says_what_was_not_added(cx: &mut TestApp
     assert_eq!(room.why_not_added().as_deref(), Some(why));
     let folder = room.folder.0.join("work");
     room.drop_files(vec![folder, text.clone(), first.clone(), text]);
-    let why = "3 were not added. The first is work: it is a folder.";
+    let why = "3 were not added. The first is work: it is a folder, not a file.";
     assert_eq!(room.why_not_added().as_deref(), Some(why));
     assert_eq!(room.widths()[0], [40, 30, 40]);
     // Said only of what was dropped last.

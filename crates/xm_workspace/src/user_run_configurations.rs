@@ -49,6 +49,7 @@
 //! it says as a root of the open folder, under an owner no plugin can have.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
@@ -344,12 +345,23 @@ pub(crate) fn user_file_problem(text: &str, folder: &Path) -> Option<(Range<usiz
     Some((range, message))
 }
 
-/// What the file of `folder` says, if there is one.
+/// What the file of `folder` says, if there is one, or why it is not read: the folder may be of
+/// somebody else, who can have put anything there.
 #[allow(
     clippy::disallowed_methods,
     reason = "only for a folder of this machine; the run file of another is read through its files"
 )]
 pub(crate) fn read_user_runs(folder: &Path) -> Option<Result<UserRuns, String>> {
-    let text = std::fs::read_to_string(folder.join(USER_RUN_FILE)).ok()?;
-    Some(parse_user_file(&text, folder))
+    match xm_project::read_whole(&folder.join(USER_RUN_FILE)) {
+        Ok(text) => Some(parse_user_file(&text, folder)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(error) => Some(Err(error.to_string())),
+    }
 }

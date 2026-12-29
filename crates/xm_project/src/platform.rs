@@ -1,6 +1,6 @@
 //! The parts of the project crate that depend on the operating system.
 
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 #[cfg(unix)]
@@ -83,6 +83,46 @@ pub(crate) fn write_private(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn write_private(path: &Path, text: &str) -> io::Result<()> {
     std::fs::write(path, text)
+}
+
+/// What something is and who may use it, in the numbers of POSIX.
+#[cfg(unix)]
+pub(crate) fn mode_of(about: &Metadata) -> u32 {
+    std::os::unix::fs::MetadataExt::mode(about)
+}
+
+/// What something is, in the numbers of POSIX: a folder or a file, as this system has nothing
+/// else in a folder.
+#[cfg(not(unix))]
+pub(crate) fn mode_of(about: &Metadata) -> u32 {
+    if about.is_dir() { 0o040_000 } else { 0o100_000 }
+}
+
+/// Opens a file to read. Something else, as a pipe, is opened without waiting for who writes in
+/// it, to be seen by who asked.
+#[cfg(unix)]
+pub(crate) fn open_at_once(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    Ok(open(path, flags, Mode::empty())?.into())
+}
+
+/// Opens a file to read.
+#[cfg(not(unix))]
+pub(crate) fn open_at_once(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Has what [`open_at_once`] opened wait for its disk, as any file does.
+#[cfg(unix)]
+pub(crate) fn let_wait(file: &File) -> io::Result<()> {
+    Ok(rustix::fs::fcntl_setfl(file, rustix::fs::OFlags::empty())?)
+}
+
+/// It waits already.
+#[cfg(not(unix))]
+pub(crate) fn let_wait(_: &File) -> io::Result<()> {
+    Ok(())
 }
 
 /// Whether a file was written, or put in its place, since then. The system keeps when it was last

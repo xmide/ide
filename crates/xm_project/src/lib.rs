@@ -48,7 +48,10 @@ pub use connectors::{
     Address, Connector, KeptConnectors, Server, TakenForSecret, agent_in_file, check_secret_address,
 };
 pub use excludes::Excludes;
-pub use file::{FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile};
+pub use file::{
+    FileFormat, FileStamp, LineEnding, MAX_FILE_SIZE, OpenError, TextFile, check_is_file,
+    open_file, read_whole,
+};
 pub use files::{
     Delete, FileTask, Files, Folder, FolderElsewhere, Listed, LocalFiles, holding_name,
     is_holding_name, not_private, relocate,

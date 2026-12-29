@@ -35,6 +35,7 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
+use crate::file::read_whole;
 use crate::history::{remove_leftovers, write_whole};
 use crate::platform::create_private_dir;
 use crate::session::path_hash;
@@ -109,7 +110,7 @@ impl KeptAgentOptions {
     /// Why its file cannot be used, for the user.
     pub fn read(&self, plugin: &str, agent: &str) -> Result<AgentOptions, String> {
         let file = self.file(plugin, agent);
-        let text = match fs::read_to_string(&file) {
+        let text = match read_whole(&file) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(AgentOptions::default());

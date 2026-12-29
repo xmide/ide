@@ -20362,6 +20362,51 @@ fn the_users_run_configurations_are_read_from_the_project_listed_and_run(cx: &mu
     assert_eq!(rows(cx), ["[root]", "Deal"]);
 }
 
+/// Makes a named pipe at `path`. Who waits for somebody to write in it is let go after a while,
+/// with nothing read, so that a test fails and does not hang. To be kept until its end.
+#[cfg(unix)]
+pub(crate) fn pipe_at(path: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+    let (done, ended) = channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let wait = || ended.recv_timeout(Duration::from_secs(10));
+        while wait() == Err(RecvTimeoutError::Timeout) {
+            // To read too, which does not wait for a reader.
+            let writer = std::fs::File::options().read(true).write(true).open(&path);
+            std::thread::sleep(Duration::from_millis(200));
+            drop(writer);
+        }
+    });
+    done
+}
+
+/// The folder may be of somebody else, who can have put anything there.
+#[cfg(unix)]
+#[gpui::test]
+fn a_run_file_that_is_no_file_is_told_and_the_window_does_not_wait(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("run-pipe", &["pipes/a", ".xmide/a"]);
+    let _pipe = pipe_at(&folder.0.join("pipes/run"));
+    let file = folder.0.join(USER_RUN_FILE);
+    std::os::unix::fs::symlink(folder.0.join("pipes/run"), &file).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+        workspace.refresh_run_configurations(cx);
+    });
+    let told = cx.update(|_, cx| {
+        let center = NotificationCenter::global(cx);
+        let texts = center.read(cx).shown().map(|(_, it)| it.text.to_string());
+        texts.collect::<Vec<_>>()
+    });
+    let why = ".xmide/run.toml cannot be read: it is a named pipe, not a file";
+    assert_eq!(told, [why]);
+}
+
 #[gpui::test]
 fn a_run_configuration_is_debugged_from_its_row_in_its_root(cx: &mut TestAppContext) {
     let folder = TestFolder::new("debug-run", &["app/cards.toml", "app/a.card"]);

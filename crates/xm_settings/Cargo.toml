@@ -8,6 +8,7 @@ publish = false
 gpui.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
+xm_project.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

@@ -34,4 +34,6 @@ disallowed-methods = [
     { path = "std::path::Path::symlink_metadata", reason = "it asks the disk of this machine, and the project a plugin works on may be on another: ask how that machine is reached (FolderElsewhere), or allow it where this machine is meant, saying why (decision-73)" },
     { path = "std::path::Path::read_dir", reason = "it asks the disk of this machine, and the project a plugin works on may be on another: ask how that machine is reached (FolderElsewhere), or allow it where this machine is meant, saying why (decision-73)" },
     { path = "std::path::Path::read_link", reason = "it asks the disk of this machine, and the project a plugin works on may be on another: ask how that machine is reached (FolderElsewhere), or allow it where this machine is meant, saying why (decision-73)" },
+    { path = "xm_project::open_file", reason = "it asks the disk of this machine, and the project a plugin works on may be on another: ask how that machine is reached (FolderElsewhere), or allow it where this machine is meant, saying why (decision-73)" },
+    { path = "xm_project::read_whole", reason = "it asks the disk of this machine, and the project a plugin works on may be on another: ask how that machine is reached (FolderElsewhere), or allow it where this machine is meant, saying why (decision-73)" },
 ]

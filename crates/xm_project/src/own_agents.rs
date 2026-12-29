@@ -18,12 +18,13 @@
 //! says. Without `made_from` all it is is in `options`. The name of the file is the id of the
 //! agent, which stays when it is called something else.
 
+use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
 use crate::AgentOptions;
+use crate::file::read_whole;
 use crate::kept_files::KeptFiles;
 
 /// An agent of the user's own.
@@ -77,7 +78,7 @@ impl KeptOwnAgents {
     /// Why its file cannot be used, for the user, as when it is not there any more.
     pub fn read(&self, id: &str) -> Result<OwnAgent, String> {
         let file = self.0.file(id);
-        let text = fs::read_to_string(&file)
+        let text = read_whole(&file)
             .map_err(|error| format!("{} cannot be read: {error}", file.display()))?;
         let wrong = |why: &str| format!("{} is not right: {}", file.display(), why.trim());
         let agent: OwnAgent = toml::from_str(&text).map_err(|error| wrong(error.message()))?;
@@ -118,6 +119,8 @@ fn text_of(agent: &OwnAgent) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

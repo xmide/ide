@@ -12,14 +12,13 @@
 //! may be a key, or words that are taken for those of xmide.
 
 use std::fmt;
-use std::fs::File;
 use std::io::Read;
 use std::marker::PhantomData;
 use std::path::Path;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
-use xm_project::{AgentOptions, OwnAgent, looks_like_secret};
+use xm_project::{AgentOptions, OwnAgent, looks_like_secret, open_file};
 
 use crate::agent_launch::{read_args, read_env, read_program};
 use crate::agent_messages::words;
@@ -161,12 +160,8 @@ pub(crate) fn read_file(file: &Path) -> Result<AgentsFile, String> {
         true => format!("it is a link, and what it leads to cannot be read: {error}"),
         false => format!("it cannot be read: {error}"),
     };
-    // Opening what is no file, as a pipe, can wait for ever.
-    if !file.metadata().map_err(cannot)?.is_file() {
-        return Err("it is not a file".into());
-    }
     let mut bytes = Vec::new();
-    let opened = File::open(file).map_err(cannot)?;
+    let opened = open_file(file).map_err(cannot)?;
     let read = opened.take(LARGEST + 1).read_to_end(&mut bytes);
     if read.map_err(cannot)? as u64 > LARGEST {
         return Err("it is too large to be a list of agents".into());

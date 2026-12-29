@@ -56,6 +56,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::file::open_file;
 use crate::kept_files::KeptFiles;
 use crate::own_agents::is_program_name;
 use crate::secret_names::{looks_like_secret, secret_in_argument};
@@ -491,9 +492,7 @@ impl KeptConnectors {
             return Err(self.wrong(id, "it is a link or a folder, and not a file"));
         }
         let mut text = String::new();
-        let mut file = fs::File::open(&file)
-            .map_err(not_read)?
-            .take(LARGEST as u64 + 1);
+        let mut file = open_file(&file).map_err(not_read)?.take(LARGEST as u64 + 1);
         file.read_to_string(&mut text).map_err(not_read)?;
         if text.len() > LARGEST {
             return Err(self.wrong(id, "it is too large"));

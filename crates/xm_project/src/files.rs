@@ -178,6 +178,13 @@ impl dyn Files {
         Box::pin(async move { TextFile::from_bytes(read.await?) })
     }
 
+    /// The text of a small file of a project, as one of settings: `None` if it is not there, is
+    /// no text, or has more than such a one can (`read_whole`).
+    pub fn read_small(&self, path: &Path) -> FileTask<Option<String>> {
+        let read = self.read(path, file::MAX_SMALL);
+        Box::pin(async move { Some(TextFile::from_bytes(read.await.ok()?).ok()?.text) })
+    }
+
     /// Writes `text` to a file as `format` says, replacing what it had. Every line break is
     /// written as its line ending, whichever way it is in `text`.
     pub fn write_text(
@@ -208,12 +215,15 @@ pub fn relocate(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    let kind = from.symlink_metadata()?.file_type();
+pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    let about = from.symlink_metadata()?;
+    let kind = about.file_type();
     if kind.is_symlink() {
         return Err(io::Error::other("a link cannot be taken to another disk"));
     }
     if !kind.is_dir() {
+        // The copy of a pipe would wait for somebody who writes in it.
+        file::check_is_file(crate::platform::mode_of(&about))?;
         return fs::copy(from, to).map(drop);
     }
     // With the permissions it had only once all is in it: they may be narrow.
@@ -376,6 +386,11 @@ pub(crate) mod tests {
             fs::read(&path).unwrap(),
             "\u{feff}one\r\ntwo\r\n".as_bytes()
         );
+        assert!(now(files.read_small(&path)).is_some());
+        let large = path.with_extension("large");
+        fs::write(&large, "#".repeat(file::MAX_SMALL as usize + 1)).unwrap();
+        assert_eq!(now(files.read_small(&large)), None);
+        fs::remove_file(&large).unwrap();
         let read = now(files.read_text(&path)).unwrap();
         assert_eq!(
             (read.text.as_str(), read.format),

@@ -83,6 +83,21 @@ fn the_files_of_a_folder_are_listed_read_and_stamped_links_included() {
         matches!(missing, Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
     );
 
+    // What is no file is not asked for: the server would wait for who writes in a pipe.
+    let mut make = std::process::Command::new("mkfifo");
+    assert!(make.arg(root.join("pipe")).status().unwrap().success());
+    symlink("pipe", root.join("to-pipe")).unwrap();
+    for (name, what) in [("to-pipe", "a named pipe"), ("dir", "a folder")] {
+        let read = block_on(files.read(&root.join(name), 4));
+        // Whoever waits for it is let go: opened to read too, this does not wait.
+        let _ = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.join("pipe"));
+        let why = format!("This file could not be read: it is {what}, not a file.");
+        assert_eq!(read.unwrap_err().to_string(), why);
+    }
+
     // The stamp is that of the file, to the second, and another once it is written.
     // What edits delete is held in a folder of that machine, under the user's own.
     let held = files.holding_folder();

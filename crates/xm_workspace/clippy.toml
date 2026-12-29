@@ -34,4 +34,6 @@ disallowed-methods = [
     { path = "std::path::Path::symlink_metadata", reason = "it asks the disk of this machine, and the folder of the window may be on another: ask the files of the window (Workspace::files), or allow it where this machine is meant, saying why (decision-54)" },
     { path = "std::path::Path::read_dir", reason = "it asks the disk of this machine, and the folder of the window may be on another: ask the files of the window (Workspace::files), or allow it where this machine is meant, saying why (decision-54)" },
     { path = "std::path::Path::read_link", reason = "it asks the disk of this machine, and the folder of the window may be on another: ask the files of the window (Workspace::files), or allow it where this machine is meant, saying why (decision-54)" },
+    { path = "xm_project::open_file", reason = "it asks the disk of this machine, and the folder of the window may be on another: ask the files of the window (Workspace::files), or allow it where this machine is meant, saying why (decision-54)" },
+    { path = "xm_project::read_whole", reason = "it asks the disk of this machine, and the folder of the window may be on another: ask the files of the window (Workspace::files), or allow it where this machine is meant, saying why (decision-54)" },
 ]

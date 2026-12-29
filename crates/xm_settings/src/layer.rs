@@ -21,7 +21,7 @@ pub struct Problem {
 pub(crate) type FileText = Result<Option<String>, String>;
 
 pub(crate) fn read_file(path: &Path) -> FileText {
-    match std::fs::read_to_string(path) {
+    match xm_project::read_whole(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             Ok(None)

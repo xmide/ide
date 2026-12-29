@@ -11,7 +11,6 @@
 //! - A file that is copied in the Finder is its name in the clipboard, as GPUI has it, and that is
 //!   pasted.
 
-use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +19,7 @@ use gpui::{
     PathPromptOptions, SharedString, Window, canvas, div, prelude::*,
 };
 use xm_icons::Icon;
+use xm_project::open_file;
 use xm_theme::ThemeColors;
 
 use crate::Workspace;
@@ -28,7 +28,6 @@ use crate::agents_panel::AgentsPanel;
 use crate::explorer::DraggedEntry;
 use crate::icon_button::row_button;
 use crate::picture;
-use crate::platform::open_at_once;
 
 /// How large a file may be, in bytes: the largest that is decoded has as many without being
 /// made smaller in any way.
@@ -71,21 +70,17 @@ impl Given {
 )]
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     let why = |error: std::io::Error| match error.kind() {
-        ErrorKind::NotFound => "it is not there",
-        ErrorKind::PermissionDenied => "xmide may not read it",
-        _ => "it cannot be read",
+        ErrorKind::NotFound => "it is not there".to_owned(),
+        ErrorKind::PermissionDenied => "xmide may not read it".into(),
+        // Said by us: it is no file.
+        _ if error.get_ref().is_some() => error.to_string(),
+        _ => "it cannot be read".into(),
     };
     let too_large = || format!("it has more than {} MB", MOST_READ / 1024 / 1024);
-    let look = |its: fs::Metadata| match its.is_file() {
-        _ if its.is_dir() => Err("it is a folder".to_owned()),
-        false => Err("it is not a file".into()),
-        true if its.len() > MOST_READ => Err(too_large()),
-        true => Ok(()),
-    };
-    // Before, as to open a device can do something, and what was opened: it may be another by then.
-    look(fs::metadata(path).map_err(why)?)?;
-    let file = open_at_once(path).map_err(why)?;
-    look(file.metadata().map_err(why)?)?;
+    let file = open_file(path).map_err(why)?;
+    if file.metadata().map_err(why)?.len() > MOST_READ {
+        return Err(too_large());
+    }
     let mut bytes = Vec::new();
     let mut file = file.take(START);
     file.read_to_end(&mut bytes).map_err(why)?;
@@ -262,6 +257,7 @@ impl Workspace {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "the files of a test")]
 mod tests {
+    use std::fs;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -286,7 +282,7 @@ mod tests {
         assert_eq!(read_soon(&at("a.txt")), Ok(1000));
         let why = |name: &str| read_soon(&at(name)).unwrap_err();
         assert_eq!(why("none.png"), "it is not there");
-        assert_eq!(why("."), "it is a folder");
+        assert_eq!(why("."), "it is a folder, not a file");
         fs::write(at("b.png"), "text").unwrap();
         fs::write(at("c.png"), "").unwrap();
         for name in ["b.png", "c.png"] {
@@ -319,15 +315,10 @@ mod tests {
             .arg(at("pipe"))
             .status();
         assert!(made.unwrap().success());
-        assert_eq!(read_soon(&at("pipe")).unwrap_err(), "it is not a file");
-        // Nor if it is one only when it is opened.
-        let (send, opened) = mpsc::channel();
-        let pipe = at("pipe");
-        std::thread::spawn(move || send.send(open_at_once(&pipe).map(|_| ())));
-        let opened = opened.recv_timeout(Duration::from_secs(5));
-        assert!(opened.expect("it waits").is_ok());
+        let pipe = read_soon(&at("pipe"));
+        assert_eq!(pipe.unwrap_err(), "it is a named pipe, not a file");
         let device = read_soon(Path::new("/dev/zero"));
-        assert_eq!(device.unwrap_err(), "it is not a file");
+        assert_eq!(device.unwrap_err(), "it is a device, not a file");
         fs::set_permissions(at("a.png"), fs::Permissions::from_mode(0o000)).unwrap();
         let hidden = read_soon(&at("a.png")).unwrap_err();
         assert_eq!(hidden, "xmide may not read it");

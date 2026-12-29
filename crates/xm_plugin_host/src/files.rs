@@ -1,7 +1,7 @@
 //! The files of a project, as a plugin sees them: the `files` interface (decision-49).
 
 use std::{
-    fs::{self, File},
+    fs,
     io::Read,
     path::{Component, Path, PathBuf},
     time::{Instant, UNIX_EPOCH},
@@ -189,13 +189,9 @@ pub(crate) fn read(root: &Path, path: &str, max: u64) -> Result<Vec<u8>, String>
     let error = |error: std::io::Error| format!("cannot read {path}: {error}");
     let file = inside(root, path).map_err(error)?;
     let file = file.ok_or_else(|| format!("{path} is not inside the project"))?;
-    // Asked before it is opened: opening a pipe would wait for someone to write to it.
-    if !fs::metadata(&file).map_err(error)?.is_file() {
-        return Err(format!("{path} is not a file"));
-    }
     let mut bytes = Vec::new();
     // It may have grown since its size was asked.
-    let mut start = File::open(file).map_err(error)?.take(max + 1);
+    let mut start = xm_project::open_file(&file).map_err(error)?.take(max + 1);
     start.read_to_end(&mut bytes).map_err(error)?;
     match bytes.len() as u64 > max {
         true => Err(format!("{path} is larger than {max} bytes")),
@@ -266,6 +262,7 @@ pub(crate) fn move_to_bin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::time::Duration;
 
     /// An empty folder for the test `name`.
@@ -410,7 +407,7 @@ mod tests {
         }
         assert_eq!(
             read(&root, "src", MAX_FILE_SIZE).unwrap_err(),
-            "src is not a file"
+            "cannot read src: it is a folder, not a file"
         );
         assert!(
             read(&root, "gone.rs", MAX_FILE_SIZE)

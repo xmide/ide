@@ -27,7 +27,9 @@ use russh_sftp::client::{Config, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::runtime::Runtime;
-use xm_project::{Delete, FileStamp, FileTask, Files, Listed, OpenError, not_private};
+use xm_project::{
+    Delete, FileStamp, FileTask, Files, Listed, OpenError, check_is_file, not_private,
+};
 
 use crate::Connection;
 
@@ -373,11 +375,10 @@ impl Files for SftpFiles {
         let path = sent(path);
         let read = self.ask(async move |session| {
             // The size is asked first, so that a huge file is never brought.
-            let size = session
-                .metadata(path.as_str())
-                .await
-                .map_err(io_error)?
-                .len();
+            let about = session.metadata(path.as_str()).await.map_err(io_error)?;
+            // The server would wait for who writes in a pipe, and all that is asked with it.
+            about.permissions.map_or(Ok(()), check_is_file)?;
+            let size = about.len();
             if size > limit {
                 return Ok(Err(size));
             }
