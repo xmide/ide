@@ -683,6 +683,9 @@ impl AgentChat {
 
     /// The same agent again, in a new conversation. One of before is in its list, which is of the
     /// agent that runs: that is asked for again. If the agent is gone the chat stays and says so.
+    ///
+    /// What it is paid by is what is chosen for the agent now. After the user signed in to its own
+    /// account in a chat that was to use that, it is so again.
     pub fn start_again(&mut self, cx: &mut Context<Self>) {
         let agents = Agents::global(cx);
         if let Some(chat) = &self.chat {
@@ -693,7 +696,11 @@ impl AgentChat {
                 true => Aim::Past,
                 false => Aim::New,
             };
+            let is_own = matches!(chat.paid_by, PaidBy::AccountHere) && chat.login == Login::Done;
             self.start(chat.agent.clone(), aim, cx);
+            if let Some(chat) = self.chat.as_mut().filter(|_| is_own) {
+                chat.paid_by = PaidBy::AccountHere;
+            }
         }
     }
 

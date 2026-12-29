@@ -2,9 +2,10 @@
 //! the user chose for it, with a key that is paid by use (decision-150).
 //!
 //! The key is read from the keychain before the agent is started, and the agent has it before it
-//! counts as ready (`xm_agents::Provider`). If that cannot be, there is no session, and the chat says
-//! why. Nothing here goes from one to the other by itself. Whatever starts an agent for a chat comes
-//! through [`AgentChat::run`], which starts none without the key that it is to have.
+//! counts as ready (`xm_agents::Provider`). If that cannot be, there is no session: the chat says why,
+//! and the user tries again or takes the agent's own sign-in, for that chat alone. Nothing here goes
+//! from one to the other by itself. Whatever starts an agent for a chat comes through
+//! [`AgentChat::run`], which starts none without the key that it is to have.
 //!
 //! The file and the keychain are read on other threads, as for connectors (`connectors.rs`).
 
@@ -12,11 +13,13 @@ use std::fmt;
 
 use futures::FutureExt;
 use gpui::{AppContext, AsyncApp, Context, WeakEntity};
-use xm_agents::{AUTH_REQUIRED, Failure, KeyHeader, Provider, ProviderKind, ResponseError};
+use xm_agents::{
+    AUTH_REQUIRED, Failure, KeyHeader, Provider, ProviderKind, ResponseError, Session,
+};
 use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
 
 use super::connectors::{PATIENCE, check_secret, read_secret};
-use super::{AgentChat, Chat, Problem};
+use super::{AgentChat, Chat, ChatState, Problem};
 use crate::agents::shown_name;
 use crate::secrets::{SecretError, SecretOwner};
 use crate::shown_folder::folder_name;
@@ -38,6 +41,8 @@ pub(super) enum PaidBy {
     /// The agent's own account, as no provider is chosen for it.
     #[default]
     Account,
+    /// The same though one is chosen: the user said so, for this chat.
+    AccountHere,
     Key(Key),
 }
 
@@ -49,6 +54,8 @@ pub(super) struct Key {
     name: Option<String>,
     /// Whether the keychain takes long to give it.
     is_waited_for: bool,
+    /// Whether it could not be given, so that no agent was started.
+    is_missing: bool,
 }
 
 /// Why an agent does not get a key. Nothing here is secret.
@@ -152,7 +159,7 @@ impl Chat {
     fn key(&self) -> Option<&Key> {
         match &self.paid_by {
             PaidBy::Key(key) => Some(key),
-            PaidBy::Account => None,
+            PaidBy::Account | PaidBy::AccountHere => None,
         }
     }
 
@@ -170,6 +177,7 @@ impl Chat {
     pub fn paid_by(&self) -> Option<String> {
         match &self.paid_by {
             PaidBy::Account => None,
+            PaidBy::AccountHere => Some("Its own sign-in, for this chat".into()),
             PaidBy::Key(_) => Some(match (self.key_name(), &self.problem) {
                 (Some(name), _) => format!("Key: {name}"),
                 (None, Some(_)) => "Key: not known".into(),
@@ -218,6 +226,20 @@ impl Chat {
             Failure::Refused(error) => self.refused_with_key(error),
             _ => None,
         }
+    }
+
+    /// Whether the chat came to nothing in a way that may be for its key: the user can try again, or
+    /// have the agent's own sign-in for it. Not once something was said that would be lost.
+    pub fn is_stopped_by_key(&self) -> bool {
+        let Some(key) = self.key() else {
+            return false;
+        };
+        if self.problem.is_some() {
+            return key.is_missing;
+        }
+        let was_made = self.session().is_some_and(Session::was_made);
+        let is_refused = self.is_list_refused() || self.refused_prompt(AUTH_REQUIRED).is_some();
+        self.state() == ChatState::Over && !was_made || is_refused && self.is_fresh()
     }
 }
 
@@ -268,6 +290,24 @@ impl AgentChat {
         }));
         cx.notify();
     }
+
+    /// Starts the chat again without the key that is chosen for its agent. Only by a click of the
+    /// user on what says so.
+    pub fn use_own_sign_in(&mut self, cx: &mut Context<Self>) {
+        let before = self.last_number;
+        self.try_again(cx);
+        // Its agent is started later, once the folder was looked at.
+        let is_new = |it: &&mut Chat| it.number > before;
+        if let Some(chat) = self.chat.as_mut().filter(is_new) {
+            chat.paid_by = PaidBy::AccountHere;
+        }
+    }
+
+    /// Starts the chat again, with what the agent refused in the box.
+    pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.unsent = (self.chat.as_ref()).and_then(|it| it.refused_prompt(AUTH_REQUIRED));
+        self.start_again(cx);
+    }
 }
 
 impl Chat {
@@ -277,6 +317,9 @@ impl Chat {
             "{} was not started, as it cannot be given its key{which}. {why}",
             self.name
         ));
+        if let PaidBy::Key(key) = &mut self.paid_by {
+            key.is_missing = true;
+        }
     }
 }
 
@@ -288,6 +331,7 @@ impl PaidBy {
                 id: id.to_owned(),
                 name: None,
                 is_waited_for: false,
+                is_missing: false,
             })
         })
     }

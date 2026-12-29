@@ -30,7 +30,7 @@ fn work() -> ModelProvider {
 }
 
 /// A room whose agent is to be paid by the key `hush` of Work, and the id of that.
-fn open_paid<'a>(
+pub(super) fn open_paid<'a>(
     name: &str,
     args: &[&str],
     cx: &'a mut TestAppContext,
@@ -49,7 +49,7 @@ impl Room<'_> {
         KeptProviders::new(&self.sessions.0)
     }
 
-    fn keep_key(&mut self, id: &str, key: &str) {
+    pub(super) fn keep_key(&mut self, id: &str, key: &str) {
         let (owner, key) = (key_owner(id), Secret::new(key.into()));
         let kept = self
             .cx
@@ -57,11 +57,11 @@ impl Room<'_> {
         assert_eq!(self.cx.executor().block_test(kept), Ok(()));
     }
 
-    fn choose_provider(&mut self, id: Option<&str>) {
+    pub(super) fn choose_provider(&mut self, id: Option<&str>) {
         change_options("fake", self, |it| it.provider = id.map(Into::into));
     }
 
-    fn ask_agent(&mut self, method: &'static str) -> Value {
+    pub(super) fn ask_agent(&mut self, method: &'static str) -> Value {
         let (sender, answer) = channel();
         self.chat(|it| {
             let agent = it.sessions().unwrap().agent();
@@ -72,11 +72,11 @@ impl Room<'_> {
     }
 
     /// What the agent was asked about its providers, each with how many sessions there were.
-    fn asked_of_providers(&mut self) -> Value {
+    pub(super) fn asked_of_providers(&mut self) -> Value {
         self.ask_agent("_providers")
     }
 
-    fn paid_by(&mut self) -> Option<String> {
+    pub(super) fn paid_by(&mut self) -> Option<String> {
         self.cx.run_until_parked();
         let said = self.chat(Chat::paid_by).unwrap();
         assert_eq!(said.is_some(), self.is_drawn_now("agent-paid-by"));
@@ -84,7 +84,7 @@ impl Room<'_> {
     }
 
     /// There is no session, whatever time goes by, and nothing to sign in to. Gives back why.
-    fn is_stopped(&mut self) -> String {
+    pub(super) fn is_stopped(&mut self) -> String {
         self.until(ChatState::Over);
         self.let_pass(PATIENCE * 2);
         assert_eq!(self.state(), Some(ChatState::Over));
@@ -94,7 +94,7 @@ impl Room<'_> {
     }
 
     /// The same, when no agent was started at all.
-    fn is_not_started(&mut self) -> String {
+    pub(super) fn is_not_started(&mut self) -> String {
         let why = self.is_stopped();
         assert_eq!(self.chat(|it| it.process_id()).unwrap(), None);
         assert!(!why.contains("hush"), "{why}");
@@ -103,7 +103,7 @@ impl Room<'_> {
 }
 
 /// What the agent is asked when it is given the key of Work, before any session.
-fn given(key: &str) -> Value {
+pub(super) fn given(key: &str) -> Value {
     let set = json!({"providerId": "main", "apiType": "anthropic", "baseUrl": ADDRESS,
         "headers": {"x-api-key": key}});
     json!([

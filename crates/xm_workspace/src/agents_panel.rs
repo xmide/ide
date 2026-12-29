@@ -101,6 +101,7 @@ pub struct AgentsPanel {
     children: children::Children,
     edited: Option<edited::List>,
     past: past::Past,
+    paid_by: paid_by::Choice,
     role: role::ChosenRole,
     pub(crate) focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
@@ -232,6 +233,7 @@ impl AgentsPanel {
             children: children::Children::default(),
             edited: None,
             past: past::Past::new(cx),
+            paid_by: paid_by::Choice::default(),
             role: role::ChosenRole::default(),
         }
     }
@@ -610,6 +612,7 @@ impl AgentsPanel {
             return root
                 .children(self.render_past(colors, cx))
                 .children(self.render_problem(colors, cx))
+                .children(self.render_key_choice(colors, cx))
                 .children(self.render_gone(colors, cx))
                 .children(self.render_account(colors, cx))
                 .children(self.render_question(&name, colors, window, cx));
@@ -651,6 +654,7 @@ impl AgentsPanel {
         });
         let root = root
             .children(self.render_problem(colors, cx))
+            .children(self.render_key_choice(colors, cx))
             .children(self.render_gone(colors, cx))
             .children(self.render_account(colors, cx))
             .children(self.render_question(&name, colors, window, cx))
@@ -900,6 +904,8 @@ impl AgentsPanel {
         };
         // Beside Send, which is where Stop was until the prompt was answered.
         let stop_subagents = self.can_stop_subagents(cx).then(|| stop(true));
+        // To start again is over the box then.
+        let is_chosen_above = state == ChatState::Over && chat.is_some_and(Chat::is_stopped_by_key);
         let button = match state {
             ChatState::Working | ChatState::Stopping => stop(state == ChatState::Working),
             ChatState::Over => {
@@ -956,7 +962,7 @@ impl AgentsPanel {
             // It has what those leave it: Stop says that the agent works too.
             .child(state)
             .children(stop_subagents)
-            .child(button);
+            .children((!is_chosen_above).then_some(button));
         // As wide as the panel and no more: else a note of two lines over this has the sentence of
         // the role laid out for another width than it has, and over what is under it.
         let root = div().flex_none().w_full().min_w_0();

@@ -38,6 +38,7 @@ mod offered;
 mod options;
 mod over_window;
 mod paid_by;
+mod paid_choice;
 mod past;
 mod pictures;
 mod plans;

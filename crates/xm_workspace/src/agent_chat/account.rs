@@ -80,6 +80,12 @@ impl Chat {
         matches!(failure, Some(Failure::Refused(it)) if is_for_it(it))
     }
 
+    /// The same of the list of its past chats.
+    pub(super) fn is_list_refused(&self) -> bool {
+        let list = self.past().and_then(|it| it.failure());
+        matches!(list, Some(Failure::Refused(it)) if is_for_it(it))
+    }
+
     fn refusals(&self) -> usize {
         self.auth().map_or(0, Auth::refusals)
     }
@@ -88,9 +94,7 @@ impl Chat {
     /// since, and that is all that is missing. Not if the agent has ended: to start it could take a
     /// question about the folder, which nobody waits for.
     fn waits_for_sign_in(&self) -> bool {
-        let list = self.past().and_then(|it| it.failure());
-        let is_list_refused = matches!(list, Some(Failure::Refused(it)) if is_for_it(it));
-        let is_refused = is_list_refused || self.is_refused();
+        let is_refused = self.is_list_refused() || self.is_refused();
         let is_there = self.running.as_ref().is_some_and(|it| !it.has_exited);
         self.problem.is_none()
             && is_there
@@ -156,7 +160,7 @@ impl Chat {
     /// Whether nothing is lost if the agent is started again: nothing was said, but for a prompt
     /// that was refused and is written again. Of one of before that is not known: the agent does
     /// not always say it.
-    fn is_fresh(&self) -> bool {
+    pub(super) fn is_fresh(&self) -> bool {
         let entries = self.session().map(|it| it.conversation().entries().len());
         let is_at_work = matches!(self.state(), ChatState::Working | ChatState::Stopping);
         !is_at_work

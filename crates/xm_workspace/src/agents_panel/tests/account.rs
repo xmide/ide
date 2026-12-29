@@ -86,14 +86,18 @@ impl Room<'_> {
     }
 
     /// Runs the login program, and writes `keys` in its terminal.
-    fn log_in(&mut self, keys: &str) {
-        self.choose(PROGRAM);
-        self.answer("ssh-yes");
-        self.until_printed("the fake agent signs in");
+    pub(super) fn log_in(&mut self, keys: &str) {
+        self.open_login();
         self.type_in_terminal(keys);
     }
 
-    fn type_in_terminal(&mut self, keys: &str) {
+    pub(super) fn open_login(&mut self) {
+        self.choose(PROGRAM);
+        self.answer("ssh-yes");
+        self.until_printed("the fake agent signs in");
+    }
+
+    pub(super) fn type_in_terminal(&mut self, keys: &str) {
         let panel = self.terminals();
         self.cx.update(|window, cx| {
             TerminalPanel::focus()(&panel.into(), window, cx);
@@ -106,7 +110,7 @@ impl Room<'_> {
         self.workspace.read_with(self.cx, panel)
     }
 
-    fn number(&mut self) -> u64 {
+    pub(super) fn number(&mut self) -> u64 {
         self.chat(|it| it.number).unwrap()
     }
 }
