@@ -27,7 +27,8 @@
 //! What an agent asks of the tools it was lent ([`Sessions::create_with_tools`]) is answered here
 //! too, but for using one: whoever owns the model does that. It takes what is asked after each
 //! [`Sessions::receive`], or after several ([`Sessions::take_tool_requests`]), and answers now or
-//! later ([`Sessions::answer_tool`]).
+//! later ([`Sessions::answer_tool`]). It is the same whether the agent asks over its connection or
+//! through a program that it starts ([`Sessions::reach_tools_by`]).
 //!
 //! The agent can make sessions under those that were asked for, for its subagents. They have a key
 //! and are followed, answered and stopped as the others ([`Sessions::children`]).
@@ -39,7 +40,7 @@
 //! it allows is used ([`Sessions::quota`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -49,6 +50,7 @@ use xm_process::{Exit, LocalPrograms, Programs, StartError};
 
 use crate::agent::{Agent, AgentEvent, AgentSpec, Call, ELICIT, REQUEST_PERMISSION};
 use crate::auth::{Attempt, Auth, AuthWork, SignedIn};
+use crate::carried::{ToolsDoor, Used};
 use crate::content::{Content, take, take_list, take_text};
 use crate::conversation::EntryKind;
 use crate::early::EarlyUpdates;
@@ -60,7 +62,7 @@ use crate::mcp_over_acp::{self, Envelope};
 use crate::options::OptionId;
 use crate::past::{Page, PastSessions};
 use crate::quota::{self, Quota, Refusal};
-use crate::served::Served;
+use crate::served::{Owed, Served};
 use crate::session::{
     Failure, Loading, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
     SessionState, StopReason, Turn,
@@ -90,6 +92,11 @@ const MAX_OUTSIDE_SIZE: usize = 1024 * 1024;
 /// answered as cancelled: with some of them left out, the one the user wants may be missing.
 const MAX_OPTIONS: usize = 50;
 const MAX_OPTIONS_SIZE: usize = 64 * 1024;
+
+/// What an agent is told that asks for a session which is not the one of the tools, nor under it. Its
+/// model can read this.
+const NOT_OF_IT: &str = "the tools are not for the session that asks: xmide does not know it as the \
+    one of the chat, nor as a subagent of it. Go on without them there";
 
 /// Something that arrived from the agent, for [`Sessions::receive`].
 #[derive(Debug)]
@@ -123,6 +130,8 @@ enum Kind {
     QuotaStatus(u64, Option<Quota>),
     /// A prompt of this session is refused because of it: the answer comes next.
     QuotaExceeded(SessionKey, Refusal),
+    /// A program that this session was given is to use a tool.
+    Used(SessionKey, Used),
 }
 
 /// Names a session here, from before the agent has made it. Never given twice by one
@@ -164,6 +173,12 @@ pub struct Sessions {
     ids: HashMap<String, SessionKey>,
     /// Whether the agent was told that its subagents are followed.
     follows_children: bool,
+    /// Whether the agent runs on this machine, and where the programs that it starts for the tools
+    /// arrive then.
+    is_here: bool,
+    door: Option<ToolsDoor>,
+    /// Why a session has no tools that it was to have.
+    tools_problem: Option<String>,
     /// How much the children hold, as each was last counted, and how much they may.
     children_size: usize,
     children_room: usize,
@@ -198,7 +213,9 @@ impl Sessions {
         spec: &AgentSpec,
         send: impl Fn(News) + Send + Sync + 'static,
     ) -> Result<Self, StartError> {
-        Self::start_through(&LocalPrograms, spec, send)
+        let mut sessions = Self::start_through(&LocalPrograms, spec, send)?;
+        sessions.is_here = true;
+        Ok(sessions)
     }
 
     /// The same, the agent being one of `programs`: of this machine, or of another one.
@@ -231,6 +248,9 @@ impl Sessions {
             sessions: BTreeMap::new(),
             ids: HashMap::new(),
             follows_children: spec.subagents,
+            is_here: false,
+            door: None,
+            tools_problem: None,
             children_size: 0,
             children_room: children::MAX_SIZE,
             let_go: LetGo::default(),
@@ -288,9 +308,10 @@ impl Sessions {
         self.create_with_tools(folder, Vec::new())
     }
 
-    /// The same, for a session that is given the tools of xmide, if the agent says that it takes
-    /// them on this connection (one that does not is not told of them: TASK-294), and the user's
-    /// own servers but those that it would not take ([`Session::left_out`]).
+    /// The same, for a session that is given the tools of xmide, and the user's own servers but
+    /// those that the agent would not take ([`Session::left_out`]). The tools are on this connection
+    /// if the agent says that it takes them so. If not they are programs, once these have a way here
+    /// ([`Self::reach_tools_by`]); without it they are left out.
     pub fn create_with_tools(&mut self, folder: &Path, given: impl Into<Given>) -> SessionKey {
         self.last_number += 1;
         let key = SessionKey(self.last_number);
@@ -313,6 +334,29 @@ impl Sessions {
         key
     }
 
+    /// Where the programs arrive that an agent starts for the tools, if it does not take them on this
+    /// connection. To be said before a session is asked for. Not for an agent of another machine,
+    /// whose programs cannot come here: it goes on without the tools.
+    pub fn reach_tools_by(&mut self, door: ToolsDoor) {
+        self.door = self.is_here.then_some(door);
+    }
+
+    /// Why the last session that was asked for has no tools though it was to have them. Said once.
+    pub fn take_tools_problem(&mut self) -> Option<String> {
+        self.tools_problem.take()
+    }
+
+    /// Takes back all that the sessions were lent, as when nobody is there any more to do what is
+    /// asked: what waits is cancelled, and what comes later is refused or not heard.
+    pub fn take_tools_back(&mut self) {
+        let sessions = self.sessions.values_mut();
+        let owed: Vec<_> = sessions.flat_map(|it| it.served.stop()).collect();
+        for message in owed {
+            let cancelled = mcp_over_acp::cancelled();
+            self.agent.respond(&message, Err(cancelled));
+        }
+    }
+
     /// Whether the agent says that it takes tools on this connection. Not before it is ready.
     pub fn takes_tools(&self) -> bool {
         let details = self.agent.details();
@@ -326,7 +370,16 @@ impl Sessions {
             return;
         };
         if !takes_tools {
-            session.served.stop();
+            let send = self.send.clone();
+            let uses: Arc<dyn Fn(Used) + Send + Sync> =
+                Arc::new(move |used| send(News(Kind::Used(key, used))));
+            let agent = self.agent.process_id();
+            let door = self.door.as_ref();
+            let lent = door.map(|it| session.served.carry(it, agent, &uses));
+            if !matches!(lent, Some(Ok(()))) {
+                session.served.stop();
+            }
+            self.tools_problem = lent.and_then(Result::err).map(|it| it.to_string());
         }
         let details = self.agent.details();
         let takes = |kind: AddressKind| details.is_some_and(|it| kind.is_taken_by(it));
@@ -802,8 +855,10 @@ impl Sessions {
     /// if the agent cancelled it, or if the session is over.
     pub fn answer_tool(&mut self, id: ToolRequestId, answer: Result<Vec<Content>, String>) -> bool {
         let mut sessions = self.sessions.values_mut();
-        let Some(message) = sessions.find_map(|it| it.served.take(id)) else {
-            return false;
+        let message = match sessions.find_map(|it| it.served.take(id)) {
+            None => return false,
+            Some(Owed::Line(line)) => return line.give(answer),
+            Some(Owed::Message { message, .. }) => message,
         };
         let answer = mcp_over_acp::carry(Ok(mcp::used(mcp::Version::July2026, answer)));
         self.agent.respond(&message, Ok(answer));
@@ -855,6 +910,7 @@ impl Sessions {
                 }
             }
             Kind::QuotaExceeded(key, refusal) => self.quota.refuse(key, refusal),
+            Kind::Used(key, used) => self.used(key, used),
             Kind::Agent(AgentEvent::Notification { method, params })
                 if method == "session/update" =>
             {
@@ -1248,37 +1304,68 @@ impl Sessions {
         // An agent that names another session is not to be answered for this one. What a session
         // is lent, those under it may use. Without a name it can be any of them.
         let of = match &envelope.session {
-            Some(of) => {
-                let of = self.known(of);
-                let of = of.filter(|of| self.with_parents(*of).any(|it| it == key));
-                if of.is_none() {
-                    let error = mcp_over_acp::wrong("the server is not of that session");
-                    return Some(Err(error));
-                }
-                of
-            }
-            None => {
-                let has_others = self.get(key).is_some_and(Session::leaves_out_children)
-                    || self.children(key).next().is_some();
-                (!has_others).then_some(key)
-            }
+            Some(of) => match self.known_under(key, of) {
+                None => return Some(Err(mcp_over_acp::wrong(NOT_OF_IT))),
+                of => of,
+            },
+            None => None,
         };
-        let asker = match of {
-            _ if self.is_replaying(key) => Err("the session is not open yet"),
-            // The user is told that what it asks is refused.
-            Some(of) if self.is_stopped(of) => Err("the user stopped what this session does"),
-            Some(of) => {
-                let folder = self.get(of)?.folder().to_owned();
-                Ok((of, folder))
-            }
-            None => Err(
-                "sessionId is missing: the session has others under it, and any of them can ask",
-            ),
-        };
+        let asker = self.asker(key, of);
         self.last_number += 1;
         let request = ToolRequestId(self.last_number);
         let session = self.sessions.get_mut(&key)?;
         session.served.ask((key, asker), request, id, envelope)
+    }
+
+    /// A program that the session `key` was given is to use a tool. Nobody is answered if it is not
+    /// lent any more: the program was cut off.
+    fn used(&mut self, key: SessionKey, used: Used) {
+        let is_lent = |it: &Session| it.over.is_none() && it.served.carries(&used.set);
+        if !self.get(key).is_some_and(is_lent) {
+            return;
+        }
+        let of = match &used.session {
+            Value::Null => Ok(None),
+            Value::String(of) => self.known_under(key, of).map(Some).ok_or(NOT_OF_IT),
+            _ => Err(NOT_OF_IT),
+        };
+        let asker = of.and_then(|of| self.asker(key, of));
+        self.last_number += 1;
+        let request = ToolRequestId(self.last_number);
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.served.use_carried((key, asker), request, used);
+        }
+    }
+
+    /// The session that the agent calls `id`, if it is `key` or under it.
+    fn known_under(&mut self, key: SessionKey, id: &str) -> Option<SessionKey> {
+        let of = self.known(id)?;
+        self.with_parents(of).any(|it| it == key).then_some(of)
+    }
+
+    /// Who uses a tool that the session `key` was lent, and in which folder: `of`, if the agent
+    /// says it, or `key` if it can be no other. Or why it may not, in words for the agent.
+    fn asker(
+        &self,
+        key: SessionKey,
+        of: Option<SessionKey>,
+    ) -> Result<(SessionKey, PathBuf), &'static str> {
+        if self.is_replaying(key) {
+            return Err("the session is not open yet");
+        }
+        let has_others = self.get(key).is_some_and(Session::leaves_out_children)
+            || self.children(key).next().is_some();
+        let Some(of) = of.or((!has_others).then_some(key)) else {
+            return Err(
+                "sessionId is missing: the session has others under it, and any of them can ask",
+            );
+        };
+        // The user is told that what it asks is refused.
+        if self.is_stopped(of) {
+            return Err("the user stopped what this session does");
+        }
+        let folder = self.get(of).map(|it| it.folder().to_owned());
+        Ok((of, folder.ok_or(NOT_OF_IT)?))
     }
 
     /// Answers what waits for a tool as cancelled, and nothing is served from then on.
@@ -1292,9 +1379,9 @@ impl Sessions {
     /// The agent no longer wants the answer to what it asked, and is still owed one.
     fn withdrawn(&mut self, request: &RequestId) {
         let mut sessions = self.sessions.values_mut();
-        if let Some(message) = sessions.find_map(|it| it.served.take_message(request)) {
+        if sessions.any(|it| it.served.withdraw(request)) {
             let cancelled = mcp_over_acp::cancelled();
-            return self.agent.respond(&message, Err(cancelled));
+            return self.agent.respond(request, Err(cancelled));
         }
         let asked = self.sessions.iter().find_map(|(key, session)| {
             let mut asked = session.permissions.iter();

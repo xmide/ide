@@ -29,6 +29,8 @@
 //! - `served`: the sets of a session, and what the agent asked of them.
 //! - `mcp`: what a server of the Model Context Protocol answers for a set.
 //! - `mcp_over_acp`: how that travels on the connection with the agent, which is a draft.
+//! - `mcp_lines`, `carried`: how it does as the lines of a program, for an agent that knows no other
+//!   way.
 //! - `installed`: which agents this machine has, and in what version.
 //! - `role`: a file of an agent that describes one of its subagents (decision-128), and the
 //!   list of those there are.
@@ -38,6 +40,7 @@
 
 mod agent;
 mod auth;
+mod carried;
 mod child;
 mod commands;
 mod content;
@@ -49,13 +52,6 @@ mod greeting;
 mod installed;
 mod instructions;
 mod mcp;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no agent is given its tools this way yet: TASK-294.3"
-    )
-)]
 mod mcp_lines;
 mod mcp_over_acp;
 mod options;
@@ -75,6 +71,7 @@ mod user_servers;
 
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
 pub use auth::{AUTH_REQUIRED, Auth, AuthWork, SignedIn};
+pub use carried::ToolsDoor;
 pub use child::{Activity, ActivityKind, Child, Work};
 pub use commands::{AgentCommand, AgentCommands};
 pub use content::{Content, Picture};

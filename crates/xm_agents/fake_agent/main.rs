@@ -16,6 +16,9 @@
 //! - `--tools`: says that it takes tools over this connection, and as Claude's adapter asks each
 //!   server of a new session for its tools before it answers that the session is made.
 //! - `--eager`: with `--tools`, also uses the tool that has the name of the server before that.
+//! - `--programs`: starts the programs that it is given as servers with a session, and greets each
+//!   before it says that the session is made.
+//! - `--ended=<file>`: writes this file when one of those programs ends.
 //! - `--no-http`, `--sse`: says that it does not take servers with an address, or also the older
 //!   kind of them.
 //! - `--quote`: refuses `session/new`, `session/load` and `session/resume` with an error that has
@@ -77,12 +80,17 @@
 //!   in a notification `_answer`.
 //! - `_tell`: sends the client the notification `method` with `params` of the parameters.
 //! - `_go_on`: once each `authenticate` that waits has signed the user in.
+//! - `_carry`: with what the first program of `session`, or of the last one, answers to the messages
+//!   `lines`, when it has answered `count` times. Fewer if the program ended.
 //! - `_sessions`: with what each session that is open was asked for with.
 //! - `_told`: with the sessions it was told to cancel, to close, to load, to resume or not to open
 //!   any more (`give up`), each after the word, in order.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
 //! Any other it answers as a method that is not known.
+//!
+//! As a program that such an agent starts for the tools of xmide it takes the place of xmide, and
+//! does what that does.
 
 mod script;
 
@@ -360,6 +368,12 @@ impl Agent {
             Some("session/cancel") => self.sessions.cancel(params),
             Some("session/close") if !self.told("--no-close") => self.sessions.close(id, params),
             Some("_sessions") => respond(id, self.sessions.open()),
+            Some("_carry") => {
+                let lines = params["lines"].as_array().expect("lines");
+                let count = params["count"].as_u64().expect("a count");
+                let answers = self.sessions.carry(&params["session"], lines, count);
+                respond(id, answers.into());
+            }
             Some("_told") => respond(id, json!(self.told)),
             Some("_outcomes") => respond(id, self.sessions.outcomes()),
             Some("_echo") => respond(id, params.clone()),
@@ -498,6 +512,9 @@ fn stay() -> ! {
 }
 
 fn main() {
+    if let Some(code) = xm_process::carry::run() {
+        process::exit(code);
+    }
     let mut agent = Agent {
         arguments: env::args().skip(1).collect(),
         greeting: Value::Null,
@@ -516,6 +533,8 @@ fn main() {
     let (offered, then) = (json("--options="), json("--then="));
     let kept = json("--kept=");
     (agent.sessions.offered, agent.sessions.then) = (offered, then);
+    agent.sessions.starts_programs = agent.told("--programs");
+    agent.sessions.ended = agent.value("--ended=").map(String::from);
     agent.sessions.kept = kept.as_array().cloned().unwrap_or_default();
     if let Some(address) = agent.value("--hold=") {
         let mut held = TcpStream::connect(address).expect("the test listens");

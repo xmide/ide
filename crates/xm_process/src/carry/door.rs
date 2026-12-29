@@ -178,6 +178,12 @@ mod unix {
             Ok(door)
         }
 
+        /// Whether a program can still arrive. The system clears its folder of temporary files,
+        /// also while this runs: those that came before go on, and new ones need another door.
+        pub fn is_there(&self) -> bool {
+            Path::new(&self.socket).exists()
+        }
+
         /// A pass for what the agent starts whose process is `agent`. `calls` is told of each that
         /// comes in, on a thread of its own, and gives who hears its lines.
         ///
@@ -662,6 +668,10 @@ mod no_door {
         /// Always.
         pub fn open() -> io::Result<Self> {
             Err(unsupported())
+        }
+
+        pub fn is_there(&self) -> bool {
+            match *self {}
         }
 
         /// # Errors

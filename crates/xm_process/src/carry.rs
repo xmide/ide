@@ -26,12 +26,22 @@
 //! What one says to the other first: the door a word that it never used before, and the program the
 //! same one with the secret. It shows that the program was there after it was asked, which
 //! `caller` needs.
+//!
+//! **The two can be of different versions**: the program is what stands at the path of xmide when
+//! the agent starts it, which a build or an update can change while the other one runs. So this
+//! stays as it is, for all versions: [`WORD`], alone; the two variables, and nothing else that is
+//! needed; the word of the door and the secret, of 64 letters each and with no end of a line; then
+//! lines, both ways. A test of xmide has each side speak with one that knows only this
+//! (`tests/carried_lines.rs`).
 
 mod door;
 mod program;
 
 pub use door::{Caller, Door, Hears, Pass};
 pub use program::run;
+
+/// Whether this system can have a [`Door`].
+pub const IS_SUPPORTED: bool = cfg!(unix);
 
 /// The argument with which xmide is started to carry lines.
 pub const WORD: &str = "--carry-tools";

@@ -16,7 +16,9 @@
 //! - `also-elicit <json>`: the same, and goes on with what follows without the answer.
 //! - `complete <id>`: says that what it asked the user with this name is finished.
 //! - `withdraw`: does not want to know any more what it asked last.
-//! - `use <name>`: uses this tool of the first server the session was lent, and says the answer.
+//! - `use <name>`: uses this tool of the first server the session was lent, and says the answer. If
+//!   that is a program, it says which session it is, as OpenCode does.
+//! - `use-as <session> <name>`: the same of a program, as this session, or `-` to say none.
 //! - `folder`: says the folder of the session.
 //! - `links`: says the links that came with the prompt.
 //! - `answer`: answers the prompt, and goes on with the lines that follow.
@@ -41,10 +43,13 @@
 //! it is opened again, and what is answered then is the request for that.
 
 use std::collections::VecDeque;
+use std::io::{BufReader, Write};
 use std::path::Path;
-use std::{fs, process};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::{fs, process, thread};
 
 use serde_json::{Value, json};
+use xm_process::{read_line, write_line};
 
 use crate::{notify, refuse, respond, send};
 
@@ -61,6 +66,10 @@ pub struct Sessions {
     /// Those of before, and what was asked of them and is held.
     pub kept: Vec<Value>,
     held_list: Option<(Value, Value)>,
+    /// Whether it starts the programs that it is given as servers.
+    pub starts_programs: bool,
+    /// The file that is written when one of them ends.
+    pub ended: Option<String>,
 }
 
 struct Session {
@@ -85,6 +94,52 @@ struct Session {
     holds: bool,
     stubborn: bool,
     cancelled: bool,
+    /// Its servers that are programs, once they were started and greeted.
+    programs: Vec<Server>,
+}
+
+/// A program that serves it tools, until this is dropped.
+struct Server(ChildStdin, BufReader<ChildStdout>);
+
+impl Server {
+    fn start(said: &Value, ended: Option<String>) -> Self {
+        let text = |it: &Value| it.as_str().expect("a text").to_owned();
+        let env = said["env"].as_array().into_iter().flatten();
+        let mut program = Command::new(text(&said["command"]))
+            .args(said["args"].as_array().into_iter().flatten().map(text))
+            .envs(env.map(|it| (text(&it["name"]), text(&it["value"]))))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the program starts");
+        let input = program.stdin.take().expect("it is piped");
+        let output = program.stdout.take().expect("it is piped");
+        let mut server = Self(input, BufReader::new(output));
+        thread::spawn(move || {
+            let _ = program.wait();
+            ended.map(|it| fs::write(it, ""))
+        });
+        let client = json!({"name": "fake", "version": "0.1"});
+        let greeting = json!({"jsonrpc": "2.0", "id": "hello", "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": client}});
+        let greeted = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        server.carry(&[greeting, greeted], 1);
+        server
+    }
+
+    /// Writes the lines, and reads until it has so many or the program ends.
+    fn carry(&mut self, lines: &[Value], count: u64) -> Vec<Value> {
+        for line in lines {
+            // It may have ended, which is seen when it is read.
+            let _ = write_line(&mut self.0, line.to_string().as_bytes());
+        }
+        let _ = self.0.flush();
+        let read = |_| read_line(&mut self.1).ok().flatten();
+        let answers = (0..count).map_while(read);
+        answers
+            .map(|it| serde_json::from_slice(&it).expect("it answers in JSON"))
+            .collect()
+    }
 }
 
 impl Sessions {
@@ -92,7 +147,7 @@ impl Sessions {
     /// that nobody asked for.
     pub fn create(&mut self, id: &Value, params: Value, early: bool, same_id: bool) {
         let number = if same_id { 1 } else { self.made.len() + 1 };
-        let session = Session::new(format!("fake-{number}"), params, self.offered.clone());
+        let mut session = Session::new(format!("fake-{number}"), params, self.offered.clone());
         if early {
             session.say("agent_message_chunk", "early");
             let update = json!({"sessionUpdate": "agent_message_chunk",
@@ -101,6 +156,9 @@ impl Sessions {
                 "session/update",
                 json!({"sessionId": "other", "update": update}),
             );
+        }
+        if self.starts_programs {
+            session.start_programs(&self.ended);
         }
         let mut answer = json!({"sessionId": session.id});
         for (name, value) in session.options.as_object().into_iter().flatten() {
@@ -155,8 +213,18 @@ impl Sessions {
         let script = kept["script"].as_str().unwrap_or_default();
         session.lines = script.lines().map(str::to_string).collect();
         (session.prompt, session.is_opening) = (Some(id.clone()), true);
+        if self.starts_programs {
+            session.start_programs(&self.ended);
+        }
         self.made.push(session);
         self.run(self.made.len() - 1);
+    }
+
+    /// See `_carry`.
+    pub fn carry(&mut self, session: &Value, lines: &[Value], count: u64) -> Vec<Value> {
+        let mut made = self.made.iter_mut().rev();
+        let its = made.find(|it| session.is_null() || *session == it.id);
+        its.expect("a session").programs[0].carry(lines, count)
     }
 
     /// Nobody waits any more for one to be opened with this request. Which one, if it is one.
@@ -353,6 +421,15 @@ impl Sessions {
                     notify("$/cancel_request", json!({"requestId": last}));
                 }
                 "use" => session.use_tool(rest),
+                "use-as" => {
+                    let (named, name) = rest.split_once(' ').expect("two words");
+                    let named = if named == "-" {
+                        Value::Null
+                    } else {
+                        named.into()
+                    };
+                    session.use_program(&named, name);
+                }
                 "folder" => session.say("agent_message_chunk", &session.folder.to_string()),
                 "links" => session.say("agent_message_chunk", &json!(session.links).to_string()),
                 "settle" => {
@@ -419,7 +496,16 @@ impl Session {
             holds: false,
             stubborn: false,
             cancelled: false,
+            programs: Vec::new(),
         }
+    }
+
+    fn start_programs(&mut self, ended: &Option<String>) {
+        let servers = self.params["mcpServers"].as_array().into_iter().flatten();
+        let programs = servers.filter(|it| it["type"].is_null());
+        self.programs = programs
+            .map(|it| Server::start(it, ended.clone()))
+            .collect();
     }
 
     fn update(&self, update: &Value) {
@@ -467,7 +553,19 @@ impl Session {
         self.asked.push(id);
     }
 
+    /// Uses a tool of a program as the session `named`, and waits for the answer.
+    fn use_program(&mut self, named: &Value, name: &str) {
+        let meta = json!({"ai.opencode/sessionID": named, "progressToken": 1});
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": {}, "_meta": meta}});
+        let answers = self.programs[0].carry(&[call], 1);
+        self.say("agent_message_chunk", &json!(answers).to_string());
+    }
+
     fn use_tool(&mut self, name: &str) {
+        if !self.programs.is_empty() {
+            return self.use_program(&self.id.clone().into(), name);
+        }
         let id = format!("{}-{}", self.id, self.lines.len());
         let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientCapabilities": {}});

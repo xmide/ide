@@ -14,8 +14,12 @@ use xm_process::rpc::mended;
 use crate::content::{Content, take};
 use crate::mcp::{self, INVALID_PARAMS, Reply, Version, refusal};
 use crate::mcp_over_acp::{MAX_SIZE, room_left};
-use crate::served::MAX_WAITING;
+use crate::served::{MAX_WAITING, TOO_MANY};
 use crate::tools::{ToolRequestId, ToolSet};
+
+/// Where a client can say in `_meta` which of its sessions a request is for. The protocol has no
+/// word for it: this one is what OpenCode writes. Of another client nothing is known.
+const SESSION: &str = "ai.opencode/sessionID";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -46,6 +50,8 @@ pub(crate) enum Heard {
     Use {
         tool: String,
         arguments: Map<String, Value>,
+        /// The agent's name for its session that asks, whatever it is. Null if it says none.
+        session: Value,
     },
 }
 
@@ -87,7 +93,8 @@ impl Lines {
             let problem = "The id is not a text or a whole number";
             return self.refuse_unnamed(INVALID_REQUEST, problem);
         }
-        let params = take(&mut said, "params").unwrap_or_default();
+        let mut params = take(&mut said, "params").unwrap_or_default();
+        let session = params.get_mut("_meta").and_then(|it| take(it, SESSION));
         let refused = |code, problem: &str| Reply::Now(Err(refusal(code, problem)));
         let mut version = self.agreed.unwrap_or(Version::July2026);
         let reply = match method {
@@ -108,8 +115,7 @@ impl Lines {
         match reply {
             Reply::Now(outcome) => Heard::Say(write(Some(&message), outcome)),
             Reply::Use { .. } if self.waiting.len() >= MAX_WAITING => {
-                let problem = "Too many requests wait for an answer. Try again later.";
-                let result = mcp::used(version, Err(problem.into()));
+                let result = mcp::used(version, Err(TOO_MANY.into()));
                 Heard::Say(write(Some(&message), Ok(result)))
             }
             Reply::Use { tool, arguments } => {
@@ -118,7 +124,11 @@ impl Lines {
                     message,
                     version,
                 });
-                Heard::Use { tool, arguments }
+                Heard::Use {
+                    tool,
+                    arguments,
+                    session: session.unwrap_or_default(),
+                }
             }
         }
     }
@@ -321,7 +331,13 @@ mod tests {
             );
             let arguments = json!({"task": "a"}).as_object().unwrap().clone();
             let tool = "run".to_string();
-            assert_eq!(heard, Heard::Use { tool, arguments });
+            let session = Value::Null;
+            let expected = Heard::Use {
+                tool,
+                arguments,
+                session,
+            };
+            assert_eq!(heard, expected);
             let answer = lines.answer(ToolRequestId(1), text()).unwrap();
             assert!(!answer.contains('\n'));
             let content = json!([{"type": "text", "text": "seen\nit"}]);

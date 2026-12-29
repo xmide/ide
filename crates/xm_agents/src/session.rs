@@ -295,7 +295,8 @@ impl Session {
         let (servers, left_out) = user_servers::choose(servers, self.served.names(), takes);
         self.told_servers = servers.iter().map(|it| it.name.clone()).collect();
         self.left_out = left_out;
-        self.secrets = Arc::new(Secrets::new(servers.iter().flat_map(UserServer::values)));
+        let values = servers.iter().flat_map(UserServer::values);
+        self.secrets = Arc::new(Secrets::new(values.chain(self.served.secrets())));
         let all = self.served.declarations();
         all.chain(servers.iter().map(UserServer::declare)).collect()
     }
