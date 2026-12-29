@@ -205,7 +205,10 @@ impl Owner {
                     assert_eq!(answer["result"], expected);
                     return Ok(asked);
                 }
-                Next::Answers(answers) => break answers[0].clone(),
+                Next::Answers(answers) => {
+                    assert_ne!(answers, json!([]), "the program ended before it answered");
+                    break answers[0].clone();
+                }
                 Next::Nothing => {}
             }
         };
@@ -500,23 +503,35 @@ fn a_door_whose_folder_was_cleared_has_another_after_it() {
 
 #[test]
 fn a_program_that_is_not_there_any_more_is_not_given_to_the_agent() {
-    let program = folder().join("moved");
-    std::fs::copy(FAKE, &program).unwrap();
-    let door = ToolsDoor::new(&program).unwrap();
+    /// Taken away with the test, however it ends.
+    struct Moved(PathBuf);
+    impl Drop for Moved {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    // Each run has one of its own, and always a new file: macOS can kill a program that was written
+    // over one it ran before, and goes on to until the file is another.
+    let moved = Moved(folder().join(format!("moved-{}", std::process::id())));
+    let program = &moved.0;
+    let _ = std::fs::remove_file(program);
+    std::fs::copy(FAKE, program).unwrap();
+    let door = ToolsDoor::new(program).unwrap();
     let (mut owner, _) = connect(&door);
     assert_eq!(owner.sessions.take_tools_problem(), None);
     assert!(owner.look(Value::Null).is_ok());
     assert!(ToolsDoor::new(Path::new("moved")).is_none());
-    std::fs::remove_file(&program).unwrap();
+    std::fs::remove_file(program).unwrap();
     // It works as one without tools, and why is said once.
     let key = owner.session();
     assert_eq!(owner.sessions.get(key).unwrap().state(), SessionState::Idle);
     assert_eq!(owner.servers()[1], json!([]));
     let why = owner.sessions.take_tools_problem().unwrap();
-    assert!(why.contains("moved is not there any more"), "{why}");
+    let gone = format!("{} is not there any more", program.display());
+    assert!(why.contains(&gone), "{why}");
     assert_eq!(owner.sessions.take_tools_problem(), None);
     // Another is at its place, as after a build: that one is started.
-    std::fs::copy(FAKE, &program).unwrap();
+    std::fs::copy(FAKE, program).unwrap();
     owner.session();
     assert!(owner.look(Value::Null).is_ok());
 }
