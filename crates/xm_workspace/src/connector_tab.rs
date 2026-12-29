@@ -5,18 +5,16 @@
 //! beside the button. What is known now of why it would not be given is said too. Nothing is started
 //! or asked to try it, so nothing says that it works.
 //!
-//! What another window made of it meanwhile is taken, unless something was typed here: then the
-//! user says when to load it. Which agents have it is taken in any case, as from the switches on their
-//! pages.
+//! How it is saved and gone through is in `kept_form.rs`. What another window made of it meanwhile is
+//! taken there; which agents have it in any case, as from the switches on their pages.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use futures::channel::oneshot;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, PathPromptOptions, ScrollHandle,
-    Subscription, Task, WeakEntity, Window,
+    App, AppContext, Context, Div, Entity, FocusHandle, Focusable, PathPromptOptions, Subscription,
+    Task, WeakEntity, Window,
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_process::find_program;
@@ -27,9 +25,10 @@ use crate::agent_launch::read_program;
 use crate::agent_messages::words;
 use crate::agents::{Standing, shown_name};
 use crate::agents_tab::connectors::ConnectorsChanged;
-use crate::kept_secrets::MOMENT;
+use crate::kept_form::{KeptForm, Sheet};
+use crate::kept_secrets;
 use crate::secrets::Secret;
-use crate::{Agents, CustomEditorData, CustomEditorView, EditorRequest, SessionStore, Workspace};
+use crate::{Agents, Workspace};
 
 mod draw;
 mod form;
@@ -38,17 +37,10 @@ mod secrets;
 use form::{Form, Kind, Part};
 
 pub(crate) use draw::and;
-pub(crate) use secrets::keep;
-
-/// What became of the file since the form was opened, while something was typed.
-#[derive(Debug, PartialEq)]
-enum News {
-    Changed(Box<Connector>),
-    Wrong(String),
-}
+pub(crate) use secrets::held;
 
 /// A connector as it is kept, by its id.
-type Kept = (String, Connector);
+type Kept = kept_secrets::Kept<KeptConnectors>;
 
 /// What a new one is to start with, for the user to go on in the form.
 pub(crate) struct Draft {
@@ -62,10 +54,8 @@ pub(crate) struct Draft {
 }
 
 pub(crate) struct ConnectorTab {
-    workspace: WeakEntity<Workspace>,
+    sheet: Sheet<KeptConnectors>,
     agents: Entity<Agents>,
-    /// `None` until it is saved once.
-    kept: Option<Kept>,
     /// What the form had when it was opened, saved or loaded.
     given: Form,
     form: Form,
@@ -78,30 +68,17 @@ pub(crate) struct ConnectorTab {
     program: Option<bool>,
     /// All that are kept, to count those that an agent has.
     all: Vec<Kept>,
-    news: Option<News>,
-    problem: Option<String>,
     /// See [`Draft`]. The reason is said until the first save.
     to_fill: Vec<String>,
     why_draft: Option<String>,
     secrets: Vec<secrets::Row>,
-    is_busy: bool,
-    /// It takes so long that the system can be asking the user something.
-    is_asking: bool,
-    /// Those who asked to save.
-    waiting: Vec<oneshot::Sender<bool>>,
-    data: Entity<CustomEditorData>,
-    focus: FocusHandle,
-    draws: draw::Draws,
-    scroll: ScrollHandle,
-    _reading: Task<()>,
     _looking: Task<()>,
-    _moment: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for ConnectorTab {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.sheet.focus.clone()
     }
 }
 
@@ -116,7 +93,7 @@ impl ConnectorTab {
         let agents = Agents::global(cx);
         let mut subscriptions = vec![
             cx.observe(&agents, |this, _, cx| this.offer(cx)),
-            cx.observe_global::<ConnectorsChanged>(Self::read),
+            cx.observe_global::<ConnectorsChanged>(<Self as KeptForm>::read),
         ];
         let fields = Part::ALL.map(|part| {
             let editor = cx.new(|cx| {
@@ -138,37 +115,10 @@ impl ConnectorTab {
             }));
             (part, editor)
         });
-        let tab = cx.weak_entity();
-        let data = cx.new(|_| {
-            CustomEditorData::new(move |request, cx| {
-                let saving = |this: &mut Self, cx: &mut Context<Self>| match request {
-                    EditorRequest::Save => this.save(cx),
-                    // Each field has its own, and the file is read again by itself.
-                    EditorRequest::Undo | EditorRequest::Redo | EditorRequest::Reload => {
-                        Task::ready(Ok(()))
-                    }
-                };
-                let gone = |_| Task::ready(Err(String::new()));
-                tab.update(cx, saving).unwrap_or_else(gone)
-            })
-        });
-        // The workspace takes all for saved once a save is done. What was typed meanwhile is not.
-        subscriptions.push(cx.observe(&data, |this, data, cx| {
-            let is_modified = this.is_modified(cx);
-            data.update(cx, |data, cx| data.set_modified(is_modified, cx));
-        }));
-        let focus = cx.focus_handle();
-        subscriptions.push(cx.on_focus(&focus, window, |_, window, cx| {
-            // Not while the window is drawn: it would not be drawn again for it.
-            cx.defer_in(window, Self::focus_last);
-        }));
-        // Another xmide may have changed it, or the user by hand.
-        subscriptions.push(cx.on_focus_in(&focus, window, |this, _, cx| this.read(cx)));
         let form = kept.as_ref().map_or_else(Form::new, |it| Form::of(&it.1));
         let mut this = Self {
-            workspace,
+            sheet: Sheet::new(workspace, kept, window, cx),
             agents,
-            kept,
             given: form.clone(),
             form,
             fields: fields.into(),
@@ -176,24 +126,13 @@ impl ConnectorTab {
             here: None,
             program: None,
             all: Vec::new(),
-            news: None,
-            problem: None,
             to_fill: Vec::new(),
             why_draft: None,
             secrets: Vec::new(),
-            is_busy: false,
-            is_asking: false,
-            waiting: Vec::new(),
-            data,
-            focus,
-            draws: draw::Draws::default(),
-            scroll: ScrollHandle::new(),
-            _reading: Task::ready(()),
             _looking: Task::ready(()),
-            _moment: Task::ready(()),
             _subscriptions: subscriptions,
         };
-        this.show_secrets();
+        this.show_secrets(cx);
         this.show_form(cx);
         this.offer(cx);
         this.read(cx);
@@ -251,18 +190,6 @@ impl ConnectorTab {
         self.look_for_program(cx);
     }
 
-    fn is_modified(&self, cx: &App) -> bool {
-        self.form != self.given || self.are_secrets_changed(cx)
-    }
-
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        self.problem = None;
-        let is_modified = self.is_modified(cx);
-        self.data
-            .update(cx, |data, cx| data.set_modified(is_modified, cx));
-        cx.notify();
-    }
-
     /// The agents of this machine, and whether each is one: those that are gone are in the file and
     /// not here. One that was ticked stays in view, so that it can be ticked again.
     fn agents(&self, cx: &App) -> Vec<(String, String)> {
@@ -278,7 +205,7 @@ impl ConnectorTab {
 
     /// Ticks a new connector for the agents that are found. It is not a change of the user.
     fn offer(&mut self, cx: &mut Context<Self>) {
-        if self.kept.is_none() {
+        if self.sheet.kept.is_none() {
             for (id, _) in agents_here(self.agents.read(cx)) {
                 if self.offered.insert(id.clone()) {
                     self.given.agents.insert(id.clone());
@@ -323,7 +250,7 @@ impl ConnectorTab {
             );
         }
         // The oldest come first.
-        let id = self.kept.as_ref().map(|it| &it.0);
+        let id = self.sheet.kept.as_ref().map(|it| &it.0);
         let before = self.all.iter().take_while(|it| Some(&it.0) != id);
         let counts = |it: &&Kept| {
             let (one, other) = (&it.1.folder, &self.form.folder);
@@ -335,197 +262,6 @@ impl ConnectorTab {
                 "It has {before} before this one, and a chat is given {MOST_CONNECTORS} at most."
             )
         })
-    }
-
-    /// Reads what is kept: another window may have changed it.
-    fn read(&mut self, cx: &mut Context<Self>) {
-        let Some(sessions) = cx.try_global::<SessionStore>() else {
-            return;
-        };
-        let kept = KeptConnectors::new(&sessions.0);
-        let read = cx.background_spawn(async move { kept.all() });
-        self._reading = cx.spawn(async move |this, cx| {
-            let read = read.await;
-            let _ = this.update(cx, |this, cx| this.learn(read, cx));
-        });
-    }
-
-    fn learn(&mut self, read: Vec<(String, Result<Connector, String>)>, cx: &mut Context<Self>) {
-        cx.notify();
-        let all = read
-            .iter()
-            .filter_map(|(id, it)| Some((id.clone(), it.clone().ok()?)));
-        self.all = all.collect();
-        let Some((id, was)) = &self.kept.clone().filter(|_| !self.is_busy) else {
-            return;
-        };
-        let its = read.into_iter().find(|it| it.0 == *id);
-        self.news = match its.map(|it| it.1) {
-            None => Some(News::Wrong(
-                "It was removed, so nothing can be saved".into(),
-            )),
-            Some(Err(why)) => Some(News::Wrong(why)),
-            Some(Ok(now)) if *was == now => None,
-            Some(Ok(now)) if self.is_modified(cx) => match self.take_agents(&now) {
-                true => None,
-                false => Some(News::Changed(Box::new(now))),
-            },
-            Some(Ok(now)) => return self.load(now, cx),
-        };
-    }
-
-    /// Takes over which agents have it `now`, if nothing else of it is another: what was typed stays,
-    /// and what was ticked here. Whether that is all there was.
-    fn take_agents(&mut self, now: &Connector) -> bool {
-        let Some((_, was)) = &mut self.kept else {
-            return false;
-        };
-        let agents = was.agents.clone();
-        if *was
-            != (Connector {
-                agents,
-                ..now.clone()
-            })
-        {
-            return false;
-        }
-        was.agents.clone_from(&now.agents);
-        let ticked = &self.form.agents - &self.given.agents;
-        let left = &self.given.agents - &self.form.agents;
-        self.form.agents = &(&now.agents | &ticked) - &left;
-        self.given.agents.clone_from(&now.agents);
-        true
-    }
-
-    /// The form has `now`, and what was typed is lost.
-    fn load(&mut self, now: Connector, cx: &mut Context<Self>) {
-        let Some(kept) = &mut self.kept else { return };
-        (self.form, self.news) = (Form::of(&now), None);
-        self.given = self.form.clone();
-        kept.1 = now;
-        self.show_secrets();
-        self.show_form(cx);
-        self.name_tab(cx);
-    }
-
-    pub(crate) fn title(&self) -> String {
-        match words(self.form.text(Part::Name), 40) {
-            name if name.is_empty() => "New Connector".into(),
-            name => format!("Connector: {name}"),
-        }
-    }
-
-    fn name_tab(&self, cx: &mut Context<Self>) {
-        let (title, view) = (self.title(), cx.entity_id());
-        let workspace = self.workspace.clone();
-        // Later: the workspace may be the one that asks.
-        cx.defer(move |cx| {
-            let _ = workspace.update(cx, |it, cx| it.set_tab_title(view, title, cx));
-        });
-    }
-
-    /// Save, and Save when the tab is closed. The page says why it is not done, so the answer does
-    /// not.
-    fn save(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        let (done, is_done) = oneshot::channel();
-        self.waiting.push(done);
-        self.write(cx);
-        cx.background_spawn(async move {
-            match is_done.await {
-                Ok(true) => Ok(()),
-                _ => Err(String::new()),
-            }
-        })
-    }
-
-    fn answer(&mut self, is_done: bool) {
-        for waiting in self.waiting.drain(..) {
-            let _ = waiting.send(is_done);
-        }
-    }
-
-    /// It is kept with what `form` had, or why it is not, with what the file has now if that is
-    /// another.
-    fn saved(
-        &mut self,
-        done: Result<Kept, (String, Option<Box<Kept>>)>,
-        form: Form,
-        cx: &mut Context<Self>,
-    ) {
-        (self.is_busy, self.is_asking) = (false, false);
-        self.lock_secrets(false, cx);
-        self.problem = match done {
-            Ok(kept) => {
-                // Not what the form has now: something may have been typed meanwhile.
-                (self.kept, self.given, self.news) = (Some(kept), form, None);
-                self.show_secrets();
-                None
-            }
-            Err((why, now)) => {
-                if let Some(now) = now {
-                    (self.given, self.kept) = (Form::of(&now.1), Some(*now));
-                }
-                Some(format!("Not saved: {}.", why.trim_end_matches('.')))
-            }
-        };
-        self.answer(self.problem.is_none() && !self.is_modified(cx));
-        let is_modified = self.is_modified(cx);
-        self.data
-            .update(cx, |data, cx| data.set_modified(is_modified, cx));
-        cx.notify();
-    }
-
-    fn write(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy {
-            return;
-        }
-        self.why_draft = None;
-        if self.news.is_some() {
-            // It is said over the form.
-            return self.answer(false);
-        }
-        let form = self.form.clone();
-        let was = self.kept.clone();
-        let sessions = cx.try_global::<SessionStore>().map(|it| it.0.clone());
-        let made = self.typed_secrets(cx).and_then(|typed| {
-            if let Some(it) = self.left_to_fill(cx) {
-                return Err(format!("write what belongs in place of {it}"));
-            }
-            let names = self.secret_names(cx);
-            let connector = form.connector(names).map_err(|why| {
-                let taken = form.taken_for_secrets().into_iter();
-                let mut boxes = taken.filter(|(it, is_none)| it.can_be_overruled && !is_none);
-                match boxes.next() {
-                    Some(_) if why.contains("looks like a secret") => {
-                        format!("{why}. If it is no secret, tick the box that says so")
-                    }
-                    _ => why,
-                }
-            })?;
-            let sessions = sessions.ok_or("nothing is kept now")?;
-            Ok((KeptConnectors::new(&sessions), connector, typed))
-        });
-        let (files, connector, typed) = match made {
-            Ok(made) => made,
-            Err(why) => return self.saved(Err((why, None)), form, cx),
-        };
-        self.is_busy = true;
-        self.lock_secrets(true, cx);
-        let is_long = cx.background_executor().timer(MOMENT);
-        self._moment = cx.spawn(async move |this, cx| {
-            is_long.await;
-            let _ = this.update(cx, |this, cx| {
-                this.is_asking = this.is_busy;
-                cx.notify();
-            });
-        });
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let done = secrets::keep(files, was, connector, typed, cx).await;
-            let _ = this.update(cx, |this, cx| this.saved(done, form, cx));
-            let _ = cx.update(|cx| cx.set_global(ConnectorsChanged));
-        })
-        .detach();
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
@@ -559,13 +295,129 @@ impl ConnectorTab {
                         this.changed(cx);
                     }
                     Err(why) => {
-                        this.problem = Some(format!("That folder cannot be used: {why}."));
+                        this.sheet.problem = Some(format!("That folder cannot be used: {why}."));
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+impl KeptForm for ConnectorTab {
+    type Files = KeptConnectors;
+    type Typed = Form;
+    const DRAWN: &'static str = "connector";
+
+    fn sheet(&self) -> &Sheet<KeptConnectors> {
+        &self.sheet
+    }
+
+    fn sheet_mut(&mut self) -> &mut Sheet<KeptConnectors> {
+        &mut self.sheet
+    }
+
+    fn title(&self) -> String {
+        match words(self.form.text(Part::Name), 40) {
+            name if name.is_empty() => "New Connector".into(),
+            name => format!("Connector: {name}"),
+        }
+    }
+
+    fn typed(&self) -> Form {
+        self.form.clone()
+    }
+
+    fn typed_of(one: &Connector) -> Form {
+        Form::of(one)
+    }
+
+    fn set_given(&mut self, given: Form) {
+        self.given = given;
+    }
+
+    fn show(&mut self, typed: Form, cx: &mut Context<Self>) {
+        (self.form, self.given) = (typed.clone(), typed);
+        self.show_form(cx);
+    }
+
+    fn show_secrets(&mut self, _: &mut Context<Self>) {
+        self.list_secrets();
+    }
+
+    fn lock_secrets(&self, is_locked: bool, cx: &mut Context<Self>) {
+        self.set_secrets_locked(is_locked, cx);
+    }
+
+    fn is_modified(&self, cx: &App) -> bool {
+        self.form != self.given || self.are_secrets_changed(cx)
+    }
+
+    fn made(&mut self, cx: &App) -> Result<(Connector, Vec<(String, Secret)>), String> {
+        self.why_draft = None;
+        let typed = self.typed_secrets(cx)?;
+        if let Some(it) = self.left_to_fill(cx) {
+            return Err(format!("write what belongs in place of {it}"));
+        }
+        let connector = self.form.connector(self.secret_names(cx));
+        let connector = connector.map_err(|why| {
+            let taken = self.form.taken_for_secrets().into_iter();
+            let mut boxes = taken.filter(|(it, is_none)| it.can_be_overruled && !is_none);
+            match boxes.next() {
+                Some(_) if why.contains("looks like a secret") => {
+                    format!("{why}. If it is no secret, tick the box that says so")
+                }
+                _ => why,
+            }
+        })?;
+        Ok((connector, typed))
+    }
+
+    fn learnt(&mut self, read: &[(String, Result<Connector, String>)]) {
+        let all = read
+            .iter()
+            .filter_map(|(id, it)| Some((id.clone(), it.clone().ok()?)));
+        self.all = all.collect();
+    }
+
+    /// Which agents have it `now`, if nothing else of it is another: what was typed stays, and
+    /// what was ticked here.
+    fn take(&mut self, now: &Connector) -> bool {
+        let Some((_, was)) = &mut self.sheet.kept else {
+            return false;
+        };
+        let agents = was.agents.clone();
+        if *was
+            != (Connector {
+                agents,
+                ..now.clone()
+            })
+        {
+            return false;
+        }
+        was.agents.clone_from(&now.agents);
+        let ticked = &self.form.agents - &self.given.agents;
+        let left = &self.given.agents - &self.form.agents;
+        self.form.agents = &(&now.agents | &ticked) - &left;
+        self.given.agents.clone_from(&now.agents);
+        true
+    }
+
+    fn half_saved(&self) -> Option<String> {
+        self.half_saved_in_words()
+    }
+
+    fn warning_over_it(&self) -> Option<(&'static str, String)> {
+        Some(("connector-draft", self.why_draft.clone()?))
+    }
+
+    fn said(&self, cx: &App) -> Vec<String> {
+        self.comes_to(cx)
+    }
+
+    fn sections(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+        self.render_sections(window, cx)
     }
 }
 
@@ -606,27 +458,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.connector_tabs.retain(|it| it.upgrade().is_some());
-        if let Some((id, _)) = &kept {
-            let mut open = self.connector_tabs.iter().filter_map(WeakEntity::upgrade);
-            let is_its = |it: &Entity<ConnectorTab>| {
-                let kept = it.read(cx).kept.as_ref();
-                kept.is_some_and(|it| it.0 == *id)
-            };
-            if let Some(tab) = open.find(is_its)
-                && self.pane_of(tab.entity_id(), cx).is_some()
-            {
-                return self.show_tab(tab.entity_id(), window, cx);
-            }
-        }
         let folder = self.project().filter(|_| self.machine().is_none());
         let folder = folder.map(|it| it.entry(it.root()).path().to_path_buf());
         let workspace = cx.weak_entity();
-        let tab = cx.new(|cx| ConnectorTab::new(workspace, kept, folder, window, cx));
-        self.connector_tabs.push(tab.downgrade());
-        let (title, data) = (tab.read(cx).title(), tab.read(cx).data.clone());
-        let built = CustomEditorView::new(tab, cx).with_data(data);
-        self.open_view_tab(title, built, window, cx);
+        let id = kept.as_ref().map(|it| it.0.clone());
+        let make = |window: &mut Window, cx: &mut Context<_>| {
+            ConnectorTab::new(workspace, kept, folder, window, cx)
+        };
+        self.open_kept_form(id.as_deref(), Self::connector_tabs, make, window, cx);
+    }
+
+    fn connector_tabs(&mut self) -> &mut Vec<WeakEntity<ConnectorTab>> {
+        &mut self.connector_tabs
     }
 }
 

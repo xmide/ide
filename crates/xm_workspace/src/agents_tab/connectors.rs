@@ -20,7 +20,7 @@ use super::kept_list::{Kept, KeptList, Listed};
 use super::{AgentsTab, button, column, small};
 use crate::agent_chat::{secret_names, secret_owner};
 use crate::agents::shown_name;
-use crate::connector_tab::has_form;
+use crate::connector_tab::{has_form, held};
 use crate::kept_secrets::{Store, in_words};
 use crate::secrets::{SecretError, SecretOwner};
 use crate::shown_folder::{folder_name, seen};
@@ -125,6 +125,7 @@ fn not_deleted(left: Vec<(String, SecretError)>) -> String {
 
 impl Store for KeptConnectors {
     type One = Connector;
+    const CALLED: &'static str = "connector";
 
     fn of(sessions: &Path) -> Self {
         Self::new(sessions)
@@ -136,6 +137,18 @@ impl Store for KeptConnectors {
 
     fn all(&self) -> Vec<Kept<Self>> {
         self.all()
+    }
+
+    fn add(&self, one: &Connector) -> Result<String, String> {
+        self.add(one)
+    }
+
+    fn write(&self, id: &str, was: &Connector, one: &Connector) -> Result<(), String> {
+        self.write(id, was, one)
+    }
+
+    fn held(one: Connector, was: Option<&Connector>, changed: Vec<String>) -> Connector {
+        held(one, was, changed)
     }
 
     fn remove(&self, id: &str, was: &Result<Connector, String>) -> Result<(), String> {

@@ -37,6 +37,10 @@ pub struct ModelProvider {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<KeySent>,
+    /// The key in the keychain may not be for the address here: they are being saved, or a save of
+    /// them did not end. No agent is given it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub half_saved: bool,
     /// The address of each kind that it has.
     pub ways: BTreeMap<ApiKind, String>,
 }

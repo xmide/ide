@@ -13,6 +13,12 @@ use xm_editor::{LastWritten, Paste};
 use crate::agent_chat::LARGEST_SECRET;
 use crate::secrets::Secret;
 
+/// What stands for a secret that is kept. As many for each: how long it is is not said.
+pub(crate) const KEPT: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+/// Said while another is typed in its place.
+pub(crate) const REPLACED: &str =
+    "Type or paste the new value. The one of before is lost when you save.";
+
 /// More dots say nothing more.
 const DOTS: usize = 40;
 

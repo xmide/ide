@@ -7,6 +7,7 @@ use xm_project::{Address, agent_in_file};
 use super::super::tests::{click, open};
 use super::*;
 use crate::agents::tests::{agent, machine, remove_machine, wait_for_the_look, write_program};
+use crate::kept_form::KeptForm;
 use crate::kept_secrets::MOMENT;
 use crate::secrets::tests::Memory;
 use crate::secrets::{Secret, Secrets};

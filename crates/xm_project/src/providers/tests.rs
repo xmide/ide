@@ -28,6 +28,7 @@ fn provider(name: &str, key: Option<KeySent>, ways: &[(ApiKind, &str)]) -> Model
     ModelProvider {
         name: name.into(),
         key,
+        half_saved: false,
         ways: ways.collect(),
     }
 }
@@ -239,4 +240,19 @@ fn a_link_is_not_followed() {
     std::os::unix::fs::symlink(&elsewhere, kept.file(&id)).unwrap();
     assert!(kept.read(&id).unwrap_err().contains("it is a link"));
     assert!(kept.write(&id, &work(), &work()).is_err());
+}
+
+#[test]
+fn one_that_is_half_saved_says_so_in_its_file() {
+    let (_temp, kept) = Temp::new("half");
+    let half = ModelProvider {
+        half_saved: true,
+        ..work()
+    };
+    let id = kept.add(&half).unwrap();
+    let text = || fs::read_to_string(kept.file(&id)).unwrap();
+    assert!(text().contains("half_saved = true\n"), "{}", text());
+    assert_eq!(kept.read(&id), Ok(half.clone()));
+    kept.write(&id, &half, &work()).unwrap();
+    assert!(!text().contains("half_saved"));
 }

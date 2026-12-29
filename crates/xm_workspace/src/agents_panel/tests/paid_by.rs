@@ -25,6 +25,7 @@ pub(super) fn work() -> ModelProvider {
     ModelProvider {
         name: "Work".into(),
         key: Some(KeySent::XApiKey),
+        half_saved: false,
         ways: [(ApiKind::Anthropic, ADDRESS.into())].into(),
     }
 }
@@ -236,7 +237,10 @@ fn without_the_key_no_agent_is_started(cx: &mut TestAppContext) {
     chat.ways = [(ApiKind::OpenaiChat, ADDRESS.into())].into();
     let mut both = named("Seven");
     both.ways.insert(ApiKind::OpenaiResponses, ADDRESS.into());
+    let mut half = named("Half");
+    half.half_saved = true;
     for (provider, expected) in [
+        (half, "It is being saved, or a save of it did not end"),
         (none, "It has no key, and"),
         (chat, "It has no address of a kind"),
         (both, "It has several addresses"),

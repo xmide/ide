@@ -1,35 +1,16 @@
-//! How the form of a connector is drawn, and gone through with the keyboard: Tab and Shift-Tab go
-//! from one field, choice or button to the next, as in the form of a role.
+//! The sections of the form of a connector, which `kept_form.rs` draws.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{
-    ClickEvent, Context, Div, FocusHandle, Focusable, KeyDownEvent, SharedString, Stateful, Window,
-    div, prelude::*, px, relative,
-};
-use xm_editor::{InsertTab, Outdent};
-use xm_project::Connector;
+use gpui::{Context, Div, Focusable, Window, div, prelude::*, px};
 
+use super::ConnectorTab;
 use super::form::{Kind, Part};
 use super::secrets::is_open_address;
-use super::{ConnectorTab, News};
 use crate::agents_tab::{column, section, small};
-use crate::go_to_file::check_box;
-use crate::kept_secrets::{ASKING, in_words};
+use crate::kept_form::KeptForm;
+use crate::kept_secrets::in_words;
 use crate::shown_folder::{folder_name, seen};
-
-/// What the keyboard goes through.
-#[derive(Default)]
-pub(super) struct Draws {
-    handles: HashMap<SharedString, FocusHandle>,
-    /// Those there are now, in their order, each with the section that it is in.
-    pub stops: Vec<(FocusHandle, Option<usize>)>,
-    /// The one that had the keyboard last.
-    last: Option<FocusHandle>,
-    /// The one that has it, if the form has it.
-    focused: Option<FocusHandle>,
-}
 
 pub(super) fn placeholder(part: Part) -> &'static str {
     match part {
@@ -53,7 +34,7 @@ pub(crate) fn and(names: &[String]) -> String {
 
 impl ConnectorTab {
     /// What it comes to once it is saved.
-    pub(super) fn said(&self, cx: &gpui::App) -> Vec<String> {
+    pub(super) fn comes_to(&self, cx: &gpui::App) -> Vec<String> {
         let form = &self.form;
         let agents = self.agents(cx).into_iter();
         let agents = agents.filter(|(id, _)| form.agents.contains(id));
@@ -97,75 +78,6 @@ impl ConnectorTab {
         [does].into_iter().chain(secrets).collect()
     }
 
-    /// The handle of what the keyboard comes to next, in this section.
-    fn stop(
-        &mut self,
-        id: &SharedString,
-        at: Option<usize>,
-        cx: &mut Context<Self>,
-    ) -> FocusHandle {
-        let handle = self.draws.handles.entry(id.clone());
-        let handle = handle.or_insert_with(|| cx.focus_handle()).clone();
-        self.draws.stops.push((handle.clone(), at));
-        handle
-    }
-
-    /// A button that `does` something, in the section `at`.
-    pub(super) fn press(
-        &mut self,
-        id: &str,
-        label: impl Into<SharedString>,
-        (is_main, at): (bool, Option<usize>),
-        cx: &mut Context<Self>,
-        does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        let id = SharedString::from(id.to_owned());
-        let (handle, selector) = (self.stop(&id, at, cx), id.to_string());
-        let has_keyboard = self.draws.focused.as_ref() == Some(&handle);
-        xm_theme::button(is_main, cx)
-            .id(id)
-            .debug_selector(move || selector)
-            .border_2()
-            .border_color(match has_keyboard {
-                true => xm_theme::colors(cx).text,
-                false => gpui::transparent_black(),
-            })
-            .track_focus(&handle)
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                if click.click_count() < 2 {
-                    does(this, window, cx);
-                    cx.notify();
-                }
-            }))
-            .child(label.into())
-    }
-
-    /// Gives the keyboard to what had it last, or to the name.
-    pub(super) fn focus_last(&mut self, window: &mut Window, _: &mut Context<Self>) {
-        let last = self.draws.last.as_ref();
-        let mut stops = self.draws.stops.iter();
-        let last = stops.find(|(it, _)| Some(it) == last);
-        if let Some((handle, _)) = last.or(self.draws.stops.first()) {
-            handle.focus(window);
-        }
-    }
-
-    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let stops = &self.draws.stops;
-        let at = stops.iter().position(|(it, _)| it.is_focused(window));
-        let next = match (at, forward) {
-            (None, _) => 0,
-            (Some(at), true) => (at + 1) % stops.len(),
-            (Some(at), false) => (at + stops.len() - 1) % stops.len(),
-        };
-        if let Some((handle, place)) = stops.get(next) {
-            handle.focus(window);
-            place.iter().for_each(|it| self.scroll.scroll_to_item(*it));
-        }
-        cx.stop_propagation();
-        cx.notify();
-    }
-
     fn render_field(
         &mut self,
         part: Part,
@@ -178,7 +90,10 @@ impl ConnectorTab {
             .find(|it| it.0 == part)
             .expect("each has one")
             .clone();
-        self.draws.stops.push((editor.focus_handle(cx), Some(at)));
+        self.sheet
+            .draws
+            .stops
+            .push((editor.focus_handle(cx), Some(at)));
         let field = xm_theme::field(cx)
             .debug_selector(move || format!("connector-field-{part:?}"))
             .w_full();
@@ -195,19 +110,10 @@ impl ConnectorTab {
         field.child(editor)
     }
 
-    /// What there is to know of a part, in the colour of a warning.
-    fn warning(id: &'static str, text: String, cx: &Context<Self>) -> Div {
-        let color = xm_theme::colors(cx).notification_warning;
-        div()
-            .debug_selector(|| id.into())
-            .text_color(color)
-            .child(text)
-    }
-
     /// What it is: a program or an address. Of one that is kept it stays, with its secrets.
     fn render_kind(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
         // The older kind is never offered, but a file can bring it.
-        let is_set = self.kept.is_some() || self.form.kind == Kind::Sse;
+        let is_set = self.sheet.kept.is_some() || self.form.kind == Kind::Sse;
         let what = match is_set {
             false => "Who made it says which of the two, where they say how to set it up.",
             true => "It stays what it is. For the other, make a new connector.",
@@ -231,7 +137,7 @@ impl ConnectorTab {
             let how = (self.form.kind == kind, Some(at));
             self.press(&id, label, how, cx, move |this, _, cx| {
                 // Once it is kept it stays what it is.
-                if !this.is_busy {
+                if !this.sheet.is_busy {
                     this.form.kind = kind;
                 }
                 this.changed(cx);
@@ -302,32 +208,6 @@ impl ConnectorTab {
         boxes
     }
 
-    /// A line with a box to tick.
-    pub(super) fn render_box(
-        &mut self,
-        id: &str,
-        label: impl Into<SharedString>,
-        is_ticked: bool,
-        at: usize,
-        cx: &mut Context<Self>,
-        does: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> Div {
-        let id = SharedString::from(id.to_owned());
-        let (handle, selector) = (self.stop(&id, Some(at), cx), id.to_string());
-        let has_keyboard = self.draws.focused.as_ref() == Some(&handle);
-        let row = xm_theme::popup_row(has_keyboard, cx)
-            .id(id)
-            .debug_selector(move || selector)
-            .track_focus(&handle)
-            .min_h(px(28.0))
-            .gap_2()
-            .whitespace_normal()
-            .child(check_box(if is_ticked { "\u{2713}" } else { "" }, cx))
-            .child(div().min_w_0().child(label.into()))
-            .on_click(cx.listener(move |this, _, _, cx| does(this, cx)));
-        div().w_full().child(row)
-    }
-
     pub(super) fn warn_of_http(cx: &Context<Self>) -> Div {
         let text = "With http:// all that is sent can be read on the way, also secrets. That is \
                     right only for a service on this computer.";
@@ -335,24 +215,20 @@ impl ConnectorTab {
     }
 
     /// That the last save did not end, and which secrets may not be what the user thinks.
-    fn render_half_saved(&self, cx: &Context<Self>) -> Option<Div> {
-        // The save that is under way is said by its button, and one that just failed by itself.
-        if self.is_busy || self.problem.is_some() {
-            return None;
-        }
+    pub(super) fn half_saved_in_words(&self) -> Option<String> {
         let (_, kept) = self
+            .sheet
             .kept
             .as_ref()
             .filter(|it| !it.1.half_saved.is_empty())?;
         let names: Vec<_> = kept.half_saved.iter().cloned().collect();
-        let text = format!(
+        Some(format!(
             "A save of it did not end, or another xmide is saving it now, so no chat is given it. In \
              the keychain each of these can be the new one or the one of before: {}. Replace those \
              that you are not sure of. Once you save, the others count as right, and chats are given \
              them.",
             in_words(&names)
-        );
-        Some(Self::warning("connector-half-saved", text, cx))
+        ))
     }
 
     fn render_address(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -438,65 +314,11 @@ impl ConnectorTab {
             .children(gone)
     }
 
-    fn render_header(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let colors = xm_theme::colors(cx);
-        let news = self.news.as_ref().map(|it| match it {
-            News::Changed(_) => {
-                "It was changed in another window or by hand. Load it again to go on: \
-                                 what you typed here is lost then."
-                    .to_owned()
-            }
-            News::Wrong(why) => format!("{why}. Copy what you want to keep."),
-        });
-        let news = news.map(|it| Self::warning("connector-news", it, cx));
-        let problem = self.problem.clone().map(|it| {
-            let problem = div().debug_selector(|| "connector-problem".into());
-            problem.text_color(colors.notification_error).child(it)
-        });
-        let how = (true, None);
-        let button = match &self.news {
-            Some(News::Changed(now)) => {
-                let now = Connector::clone(now);
-                let load = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                    this.load(now.clone(), cx);
-                };
-                Some(self.press("connector-load", "Load It Again", how, cx, load))
-            }
-            Some(News::Wrong(_)) => None,
-            None => {
-                let label = if self.is_busy { "Saving..." } else { "Save" };
-                Some(self.press("connector-save", label, how, cx, |this, _, cx| {
-                    this.write(cx)
-                }))
-            }
-        };
-        let said = self.said(cx).into_iter();
-        column(8.0)
-            .id("connector-header")
-            .flex_none()
-            // In a low window something of the form stays in view.
-            .max_h(relative(0.6))
-            .overflow_y_scroll()
-            .px(px(24.0))
-            .pt(px(14.0))
-            .pb(px(12.0))
-            .children(news)
-            .children(problem)
-            .children(self.render_half_saved(cx))
-            .children(
-                self.why_draft
-                    .clone()
-                    .map(|it| Self::warning("connector-draft", it, cx)),
-            )
-            .child(div().flex().children(button))
-            .children(
-                self.is_asking
-                    .then(|| Self::warning("connector-asking", ASKING.into(), cx)),
-            )
-            .children(said.map(|it| div().child(it)))
-    }
-
-    fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn render_sections(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let what =
             "Agents show its tools under this name. Letters without accents, digits, - and _.";
         let name = section("Name", what, cx).child(self.render_field(Part::Name, 0, window, cx));
@@ -508,70 +330,12 @@ impl ConnectorTab {
         all.push(self.render_secrets(all.len(), cx));
         all.push(self.render_agents(all.len(), cx));
         all.push(self.render_folder(all.len(), cx));
-        div()
-            .id("connector-form")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .px(px(24.0))
-            .pb(px(24.0))
-            // They keep their height, so that the page scrolls.
-            .children(all.into_iter().map(|it| it.flex_none()))
+        all
     }
 }
 
 impl Render for ConnectorTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_first = self.draws.stops.is_empty();
-        let stops = std::mem::take(&mut self.draws.stops);
-        let focused = stops.into_iter().find(|(it, _)| it.is_focused(window));
-        self.draws.focused = focused.map(|it| it.0);
-        let form = self.render_form(window, cx);
-        let header = self.render_header(cx);
-        let mut stops = self.draws.stops.iter().filter(|it| it.1.is_some());
-        if let Some((last, _)) = stops.find(|it| Some(&it.0) == self.draws.focused.as_ref()) {
-            self.draws.last = Some(last.clone());
-        }
-        // The tab had the keyboard before there was anything to give it to, or what had it is gone,
-        // as Save when there is something to load.
-        let is_gone = |it: &FocusHandle| !self.draws.stops.iter().any(|stop| stop.0 == *it);
-        let is_gone = self.draws.focused.as_ref().is_some_and(is_gone);
-        if is_gone || (is_first && self.focus.contains_focused(window, cx)) {
-            cx.defer_in(window, Self::focus_last);
-        }
-        let colors = xm_theme::colors(cx);
-        let next = |this: &mut Self, _: &InsertTab, window: &mut Window, cx: &mut Context<Self>| {
-            this.step(true, window, cx);
-        };
-        let previous =
-            |this: &mut Self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>| {
-                this.step(false, window, cx);
-            };
-        let keys =
-            |this: &mut Self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<_>| {
-                let modifiers = event.keystroke.modifiers;
-                // In a field it is an action of its editor.
-                if event.keystroke.key == "tab" && !modifiers.control && !modifiers.alt {
-                    this.step(!modifiers.shift, window, cx);
-                }
-            };
-        div()
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(colors.editor_background)
-            .text_color(colors.text)
-            .text_size(px(13.0))
-            // Before the field that has the keyboard, which would write it.
-            .capture_action(cx.listener(next))
-            .capture_action(cx.listener(previous))
-            .on_key_down(cx.listener(keys))
-            .child(header)
-            .child(form)
+        self.render_all(window, cx)
     }
 }

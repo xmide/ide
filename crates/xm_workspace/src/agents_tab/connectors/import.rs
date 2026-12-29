@@ -20,9 +20,9 @@ use super::super::import::{
 use super::super::{AgentsTab, button, column, small};
 use super::ConnectorsChanged;
 use crate::connector_import::{ConnectorsFile, Importable, read_file};
-use crate::connector_tab::{Draft, agents_here, and, fits_form, keep};
+use crate::connector_tab::{Draft, agents_here, and, fits_form};
 use crate::go_to_file::check_box;
-use crate::kept_secrets::{ASKING, MOMENT};
+use crate::kept_secrets::{ASKING, MOMENT, keep};
 use crate::secrets::Secret;
 use crate::shown_folder::folder_name;
 use crate::{SessionStore, Workspace};

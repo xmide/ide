@@ -10,6 +10,8 @@ use crate::agent_chat::{ADDRESS_SECRET, secret_names, secret_owner};
 use crate::agents::tests::{agent, wait_for_the_look, write_program};
 use crate::agents_tab::connectors::tests::{Page, address, program};
 use crate::agents_tab::tests::{click, write};
+use crate::kept_form::News;
+use crate::kept_secrets::MOMENT;
 use crate::secrets::Secrets;
 
 const NAME: &str = "connector-field-Name";
@@ -63,12 +65,12 @@ impl Page<'_> {
 
 /// What it says is wrong, or was not done.
 pub(crate) fn wrong(form: &Entity<ConnectorTab>, cx: &mut gpui::VisualTestContext) -> String {
-    form.read_with(cx, |it, _| it.problem.clone())
+    form.read_with(cx, |it, _| it.sheet.problem.clone())
         .unwrap_or_default()
 }
 
 fn is_modified(form: &Entity<ConnectorTab>, cx: &mut gpui::VisualTestContext) -> bool {
-    form.read_with(cx, |it, cx| it.data.read(cx).is_modified())
+    form.read_with(cx, |it, cx| it.sheet.data.read(cx).is_modified())
 }
 
 #[gpui::test]
@@ -222,7 +224,9 @@ fn what_another_window_changed_is_taken_or_told(cx: &mut TestAppContext) {
     fs::remove_file(page.kept.file(&id)).unwrap();
     page.cx.update(|_, cx| cx.set_global(ConnectorsChanged));
     page.cx.run_until_parked();
-    let news = form.read_with(page.cx, |it, _| matches!(it.news, Some(News::Wrong(_))));
+    let news = form.read_with(page.cx, |it, _| {
+        matches!(it.sheet.news, Some(News::Wrong(_)))
+    });
     assert!(news);
     page.cx.dispatch_action(crate::Save);
     page.cx.run_until_parked();
@@ -239,7 +243,7 @@ fn what_was_changed_by_hand_is_seen_on_coming_back(cx: &mut TestAppContext) {
     let text = fs::read_to_string(&file).unwrap();
     let name =
         |page: &mut Page| form.read_with(page.cx, |it, _| it.form.text(Part::Name).to_owned());
-    let news = |page: &mut Page| form.read_with(page.cx, |it, _| it.news.is_some());
+    let news = |page: &mut Page| form.read_with(page.cx, |it, _| it.sheet.news.is_some());
     // Nobody tells that the file is another.
     let come_back = |page: &mut Page, text: &str| {
         fs::write(&file, text).unwrap();
@@ -323,7 +327,7 @@ fn the_form_is_gone_through_with_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(ticked(&mut page), 1);
     page.cx.simulate_keystrokes("shift-tab tab tab tab tab");
     // What has the keyboard is in view.
-    let scrolled = form.read_with(page.cx, |it, _| it.scroll.offset().y);
+    let scrolled = form.read_with(page.cx, |it, _| it.sheet.scroll.offset().y);
     assert!(scrolled < gpui::px(0.0), "{scrolled:?}");
     page.press("enter");
     let now = page.first();
@@ -445,7 +449,7 @@ fn a_new_one_can_be_an_address(cx: &mut TestAppContext) {
     assert_eq!(url.as_deref(), Some("https://example.com/mcp"));
     // What it is stays from then on.
     page.cx.run_until_parked();
-    let is_there = form.read_with(page.cx, |it, _| it.kept.is_some());
+    let is_there = form.read_with(page.cx, |it, _| it.sheet.kept.is_some());
     assert!(is_there);
     crate::agents::tests::remove_machine(&page.folder);
 }
@@ -740,7 +744,7 @@ fn one_whose_save_did_not_end_says_so_until_it_is_saved(cx: &mut TestAppContext)
     assert_eq!(wrong(&form, page.cx), "");
     assert!(page.first().half_saved.is_empty());
     let says = form.read_with(page.cx, |it, _| {
-        it.kept.as_ref().map(|it| it.1.half_saved.len())
+        it.sheet.kept.as_ref().map(|it| it.1.half_saved.len())
     });
     assert_eq!(says, Some(0));
     assert_eq!(secret_names(&page.first()), ["A", "C"]);
@@ -907,7 +911,7 @@ fn one_that_becomes_no_secret_can_wait_for_the_keychain(cx: &mut TestAppContext)
     click(SAVE, page.cx);
     assert!(wrong(&form, page.cx).contains("SORT_KEY was not taken away"));
     // It is not taken for the change of somebody else, which would have to be loaded.
-    assert!(form.read_with(page.cx, |it, _| it.news.is_none()));
+    assert!(form.read_with(page.cx, |it, _| it.sheet.news.is_none()));
     page.memory.refuse("/none", "");
     click(SAVE, page.cx);
     assert_eq!(wrong(&form, page.cx), "");

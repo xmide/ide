@@ -2,8 +2,9 @@
 //! system's keychain: connectors (`agents_tab/connectors.rs`), for one. Here is what they have in
 //! common, so that a secret goes the same way whatever it is of.
 //!
-//! One is removed with its secrets, and those go first. If the system does not take one away the file
-//! stays, to try again.
+//! Its file is all that knows the names of its secrets, so it has each before the keychain has it, and
+//! until it is gone from there. One is removed with its secrets, and those go first. If the system does
+//! not take one away the file stays, to try again.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, AsyncApp};
 
-use crate::secrets::{SecretError, SecretOwner, Secrets};
+use crate::secrets::{Secret, SecretError, SecretOwner, Secrets};
 use crate::shown_folder::{seen, shortened};
 
 /// How wide the reason is at most why one cannot be used, and the names of its secrets: they are as
@@ -25,9 +26,20 @@ pub(crate) const MOMENT: Duration = Duration::from_secs(1);
 pub(crate) const ASKING: &str = "Waiting for the system's keychain. It may be asking you, in a window of its \
                       own.";
 
+/// One as it is kept, by its id.
+pub(crate) type Kept<S> = (String, <S as Store>::One);
+
+/// Why one is not kept, and what is in its file now if that is another.
+pub(crate) type NotKept<S> = (String, Option<Box<Kept<S>>>);
+
+/// What is to be kept, with those of its secrets that were typed, each with its name.
+pub(crate) type Made<S> = (<S as Store>::One, Vec<(String, Secret)>);
+
 /// Where all of a kind are kept.
 pub(crate) trait Store: Clone + Send + 'static {
     type One: Clone + PartialEq + Send + Sync + 'static;
+    /// What the user reads for one.
+    const CALLED: &'static str;
 
     /// Those in the folder `sessions`.
     fn of(sessions: &Path) -> Self;
@@ -37,6 +49,12 @@ pub(crate) trait Store: Clone + Send + 'static {
     /// Each with its id, and what it is or why its file cannot be used.
     fn all(&self) -> Vec<(String, Result<Self::One, String>)>;
 
+    /// Keeps one more, and gives its id.
+    fn add(&self, one: &Self::One) -> Result<String, String>;
+
+    /// Writes what the user made of one, unless it is not what it `was` any more.
+    fn write(&self, id: &str, was: &Self::One, one: &Self::One) -> Result<(), String>;
+
     /// Takes the file of one away, unless it is not what it `was`.
     fn remove(&self, id: &str, was: &Result<Self::One, String>) -> Result<(), String>;
 
@@ -45,6 +63,17 @@ pub(crate) trait Store: Clone + Send + 'static {
 
     /// The names of all that it can have in the keychain, as far as they are known.
     fn secrets(one: &Result<Self::One, String>) -> Vec<String>;
+
+    /// What the user reads for the secret with this name.
+    fn call(name: &str) -> String {
+        name.to_owned()
+    }
+
+    /// What `one` is while these secrets are `changed`: no agent is given it, or one that starts then
+    /// would send a secret of now where the one of before went. It has the names of all that can be
+    /// in the keychain, also of those that it `was` to have, so that it can be saved again or removed
+    /// whatever happens.
+    fn held(one: Self::One, was: Option<&Self::One>, changed: Vec<String>) -> Self::One;
 
     /// Which secrets are still there, and why, for the user.
     fn not_deleted(left: Vec<(String, SecretError)>) -> String;
@@ -83,6 +112,108 @@ impl Drop for Changing {
 
 pub(crate) fn in_words(names: &[String]) -> String {
     shortened(&seen(&names.join(", ")), LONGEST_REASON)
+}
+
+async fn write<S: Store>(
+    files: &S,
+    was: Option<Kept<S>>,
+    now: S::One,
+    cx: &AsyncApp,
+) -> Result<Kept<S>, String> {
+    let files = files.clone();
+    let written = cx.background_spawn(async move {
+        let id = match was {
+            None => files.add(&now)?,
+            Some((id, was)) => files.write(&id, &was, &now).map(|()| id)?,
+        };
+        Ok((id, now))
+    });
+    written.await
+}
+
+/// Keeps `one` with the secrets that were `typed`, and takes those out of the keychain that it
+/// had and has not now.
+///
+/// # Errors
+/// Why it is not done, and what is in the file now if that is not what `was`.
+pub(crate) async fn keep<S: Store>(
+    files: S,
+    was: Option<Kept<S>>,
+    one: S::One,
+    typed: Vec<(String, Secret)>,
+    cx: &AsyncApp,
+) -> Result<Kept<S>, NotKept<S>> {
+    let names = S::secrets(&Ok(one.clone()));
+    let before = was.as_ref().map(|it| S::secrets(&Ok(it.1.clone())));
+    let mut gone = before.unwrap_or_default();
+    gone.retain(|it| !names.contains(it));
+    let not_written = |why| (why, None);
+    let alone = was.as_ref().map(|it| Changing::of(&it.0)).transpose();
+    let alone = alone.map_err(not_written)?;
+    if typed.is_empty() && gone.is_empty() {
+        return write(&files, was, one, cx).await.map_err(not_written);
+    }
+    let changed = typed.iter().map(|it| &it.0).chain(&gone).cloned().collect();
+    let between = S::held(one.clone(), was.as_ref().map(|it| &it.1), changed);
+    let between = write(&files, was.clone(), between, cx)
+        .await
+        .map_err(not_written)?;
+    // A new one has its id only now.
+    let _alone = alone.or_else(|| Changing::of(&between.0).ok());
+    let owner = S::owner(&between.0);
+    let is_quitting = |_| {
+        (
+            "xmide is quitting".to_owned(),
+            Some(Box::new(between.clone())),
+        )
+    };
+    let (mut is_changed, mut not_done) = (false, None);
+    for (name, secret) in typed {
+        let written = cx.update(|cx| Secrets::write(&owner, &name, secret, cx));
+        if let Err(why) = written.map_err(is_quitting)?.await {
+            not_done = Some(format!("{} was not kept. {why}", S::call(&name)));
+            break;
+        }
+        is_changed = true;
+    }
+    if not_done.is_none() && !gone.is_empty() {
+        let count = gone.len();
+        let deleted = cx.update(|cx| Secrets::delete(&owner, gone, cx));
+        let deleted = deleted.map_err(is_quitting)?.await;
+        is_changed |= deleted.as_ref().err().is_none_or(|left| left.len() < count);
+        if let Err(left) = deleted {
+            let left = left
+                .iter()
+                .map(|(name, why)| format!("{} was not taken away. {why}", S::call(name)));
+            not_done = Some(left.collect::<Vec<_>>().join(" "));
+        }
+    }
+    let why = match not_done {
+        Some(why) => why,
+        None => match write(&files, Some(between.clone()), one, cx).await {
+            Ok(kept) => return Ok(kept),
+            Err(why) => format!("{why}."),
+        },
+    };
+    // Nothing is another in the keychain, so the file can be what it was.
+    if !is_changed {
+        let (between, files) = (between.clone(), files.clone());
+        let back = match was {
+            Some((_, was)) => write(&files, Some(between), was, cx).await.map(|_| ()),
+            None => {
+                let remove = async move { files.remove(&between.0, &Ok(between.1)) };
+                cx.background_spawn(remove).await
+            }
+        };
+        if back.is_ok() {
+            return Err((why, None));
+        }
+    }
+    let why = format!(
+        "{why} No agent is given this {} until you save it again",
+        S::CALLED
+    );
+    Err((why, Some(Box::new(between))))
 }
 
 /// Takes away the secrets of one, and then its file. Neither if it is not what it `was`: there

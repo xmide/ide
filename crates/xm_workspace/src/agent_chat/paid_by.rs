@@ -63,6 +63,8 @@ pub(super) struct Key {
 #[derive(Debug, PartialEq, Eq)]
 enum NoKey {
     Removed,
+    /// Its key is being changed, or a save of it did not end.
+    HalfSaved,
     /// Its file, for the reason that is there with its path.
     File(String),
     /// No agent can be given one like this: what is wrong with it.
@@ -77,6 +79,10 @@ impl fmt::Display for NoKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Removed => write!(f, "It was removed: see Model Providers in the Agents tab."),
+            Self::HalfSaved => f.write_str(
+                "It is being saved, or a save of it did not end: see Model Providers in the Agents \
+                 tab.",
+            ),
             Self::File(why) | Self::Provider(why) => write!(f, "{why}."),
             Self::Secret(why) => write!(f, "{why}"),
             Self::NoAnswer => write!(f, "The system's keychain did not answer."),
@@ -136,6 +142,9 @@ async fn read(
         (Err(why), _) => return Err(NoKey::File(why.clone())),
     };
     tell(cx, &|it| it.name = Some(provider.name.clone()));
+    if provider.half_saved {
+        return Err(NoKey::HalfSaved);
+    }
     let (kind, address) = way(provider)?;
     tell(cx, &|it| it.address = address.to_owned());
     let header = match provider.key {

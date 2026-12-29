@@ -76,6 +76,7 @@ const WITHOUT_IT: &str = "each says why, and offers the agent's own sign-in for 
 
 impl Store for KeptProviders {
     type One = ModelProvider;
+    const CALLED: &'static str = "provider";
 
     fn of(sessions: &Path) -> Self {
         Self::new(sessions)
@@ -87,6 +88,26 @@ impl Store for KeptProviders {
 
     fn all(&self) -> Vec<Kept<Self>> {
         self.all()
+    }
+
+    fn add(&self, one: &ModelProvider) -> Result<String, String> {
+        self.add(one)
+    }
+
+    fn write(&self, id: &str, was: &ModelProvider, one: &ModelProvider) -> Result<(), String> {
+        self.write(id, was, one)
+    }
+
+    fn call(_: &str) -> String {
+        "the key".into()
+    }
+
+    /// A key and an address that change together never go one without the other.
+    fn held(one: ModelProvider, _: Option<&ModelProvider>, changed: Vec<String>) -> ModelProvider {
+        ModelProvider {
+            half_saved: !changed.is_empty(),
+            ..one
+        }
     }
 
     fn remove(&self, id: &str, was: &Result<ModelProvider, String>) -> Result<(), String> {
@@ -185,9 +206,19 @@ impl AgentsTab {
             let no_key = it.key.is_none().then(|| {
                 "It has no key, and xmide cannot give an agent one like that yet".to_owned()
             });
+            let half_saved = it.half_saved.then(|| {
+                let half_saved = div().w_full();
+                half_saved
+                    .debug_selector(move || format!("agents-provider-{at}-half-saved"))
+                    .text_color(xm_theme::colors(cx).notification_warning)
+                    .child(
+                        "It is being saved, or a save of it did not end. No agent is given it \
+                         until it is saved again.",
+                    )
+            });
             let all = it.ways.iter().map(what_it_is).chain(no_key).chain([agents]);
-            let words = all.map(|text| small(cx).w_full().child(text)).collect();
-            (seen(&it.name), words)
+            let words = all.map(|text| small(cx).w_full().child(text));
+            (seen(&it.name), words.chain(half_saved).collect())
         });
         self.render_kept::<KeptProviders>(at, said.unwrap_or_default(), false, window, cx)
     }

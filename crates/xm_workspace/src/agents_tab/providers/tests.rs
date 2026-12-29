@@ -17,6 +17,7 @@ pub(crate) fn provider(name: &str) -> ModelProvider {
     ModelProvider {
         name: name.into(),
         key: Some(KeySent::XApiKey),
+        half_saved: false,
         ways: [(ApiKind::Anthropic, "https://api.anthropic.com".into())].into(),
     }
 }
