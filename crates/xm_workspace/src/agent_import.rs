@@ -22,7 +22,6 @@ use xm_project::{AgentOptions, OwnAgent, looks_like_secret, open_file};
 
 use crate::agent_launch::{read_args, read_env, read_program};
 use crate::agent_messages::words;
-use crate::agent_request::is_turned;
 use crate::agents::read_name;
 use crate::shown_folder::seen;
 
@@ -71,37 +70,33 @@ impl Importable {
         env.map(|(name, _)| seen(name)).collect()
     }
 
-    fn texts(&self) -> String {
+    /// All that is shown of it.
+    pub fn texts(&self) -> String {
         let shown = [self.command(), self.variables()].concat();
         format!("{} {}", self.agent.name, shown.join(" "))
     }
+}
 
-    /// The letters that can be taken for others, as a Cyrillic С for a C, each with its number.
-    /// It is told, and not refused: many languages are written with them.
-    pub fn other_letters(&self) -> Vec<String> {
-        let mut letters: Vec<char> = self.texts().chars().collect();
-        letters.retain(|it| !it.is_ascii() && !matches!(it, '\u{fffd}' | '\u{2423}'));
-        letters.sort_unstable();
-        letters.dedup();
-        let more = (letters.len() > 12).then(|| "and more".to_owned());
-        let named = letters.iter().take(12);
-        let named = named.map(|&it| format!("{it} (U+{:04X})", u32::from(it)));
-        named.chain(more).collect()
-    }
+/// The letters that can be taken for others, as a Cyrillic С for a C, each with its number.
+/// It is told, and not refused: many languages are written with them.
+pub(crate) fn other_letters(texts: &str) -> Vec<String> {
+    let mut letters: Vec<char> = texts.chars().collect();
+    letters.retain(|it| !it.is_ascii() && !matches!(it, '\u{fffd}' | '\u{2423}'));
+    letters.sort_unstable();
+    letters.dedup();
+    let more = (letters.len() > 12).then(|| "and more".to_owned());
+    let named = letters.iter().take(12);
+    let named = named.map(|&it| format!("{it} (U+{:04X})", u32::from(it)));
+    named.chain(more).collect()
+}
 
-    /// Whether what is shown has a sign for something that is not seen.
-    pub fn has_signs(&self) -> bool {
-        self.texts().contains(['\u{fffd}', '\u{2423}'])
-    }
-
-    /// See [`is_turned`].
-    pub fn is_turned(&self) -> bool {
-        is_turned(&self.texts())
-    }
+/// Whether what is shown has a sign for something that is not seen.
+pub(crate) fn has_signs(texts: &str) -> bool {
+    texts.contains(['\u{fffd}', '\u{2423}'])
 }
 
 /// A table of a JSON file, with what is there twice: another program may read the other one.
-struct Table<T>(Vec<(String, T)>);
+pub(crate) struct Table<T>(pub Vec<(String, T)>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Table<T> {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
@@ -126,7 +121,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Table<T> {
 
 impl<'a> Table<&'a RawValue> {
     /// What it has as `key`, which has to be `what`. `None` if it is not there, or null.
-    fn get<T: Deserialize<'a>>(&self, key: &str, what: &str) -> Result<Option<T>, String> {
+    pub fn get<T: Deserialize<'a>>(&self, key: &str, what: &str) -> Result<Option<T>, String> {
         let mut its = self.0.iter().filter(|(name, _)| name == key);
         match (its.next(), its.next()) {
             (None, _) => Ok(None),
@@ -138,7 +133,7 @@ impl<'a> Table<&'a RawValue> {
     }
 
     /// The names of what it has beside `known`, as they are shown.
-    fn others(&self, known: &[&str]) -> Vec<String> {
+    pub fn others(&self, known: &[&str]) -> Vec<String> {
         let all = self.0.iter().filter(|(name, _)| !known.contains(&&**name));
         // A name with spaces could be read as a sentence.
         let shown = |name: &str| words(name, 60).replace(' ', "\u{2423}");
@@ -146,15 +141,15 @@ impl<'a> Table<&'a RawValue> {
     }
 }
 
-/// The agents in `file`.
+/// The text of a `file` that the user chose, which is to be `what`.
 ///
 /// # Errors
-/// Why there are none to be had, for the user.
+/// Why there is none, for the user.
 #[allow(
     clippy::disallowed_methods,
     reason = "a file the user chose on this machine, whatever the window works on"
 )]
-pub(crate) fn read_file(file: &Path) -> Result<AgentsFile, String> {
+pub(crate) fn read_text(file: &Path, what: &str) -> Result<String, String> {
     let is_link = file.symlink_metadata().is_ok_and(|it| it.is_symlink());
     let cannot = |error: std::io::Error| match is_link {
         true => format!("it is a link, and what it leads to cannot be read: {error}"),
@@ -164,9 +159,17 @@ pub(crate) fn read_file(file: &Path) -> Result<AgentsFile, String> {
     let opened = open_file(file).map_err(cannot)?;
     let read = opened.take(LARGEST + 1).read_to_end(&mut bytes);
     if read.map_err(cannot)? as u64 > LARGEST {
-        return Err("it is too large to be a list of agents".into());
+        return Err(format!("it is too large to be {what}"));
     }
-    let text = String::from_utf8(bytes).map_err(|_| "it is not text in UTF-8")?;
+    String::from_utf8(bytes).map_err(|_| "it is not text in UTF-8".into())
+}
+
+/// The agents in `file`.
+///
+/// # Errors
+/// Why there are none to be had, for the user.
+pub(crate) fn read_file(file: &Path) -> Result<AgentsFile, String> {
+    let text = read_text(file, "a list of agents")?;
     read_agents(text.trim_start_matches('\u{feff}'))
 }
 
@@ -284,6 +287,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::agent_request::is_turned;
 
     /// The only agent of a file that has `its` for it, called Mine.
     fn one(its: &str) -> Result<Importable, String> {
@@ -364,8 +368,8 @@ mod tests {
         let hidden = hidden.ok().unwrap();
         let shown = ["sh", "-c", "ls\u{fffd}\u{2423}\u{2423}x"];
         assert_eq!(hidden.command(), shown);
-        assert_eq!(hidden.other_letters(), [""; 0]);
-        assert!(hidden.has_signs());
+        assert_eq!(other_letters(&hidden.texts()), [""; 0]);
+        assert!(has_signs(&hidden.texts()));
         assert_eq!(hidden.agent.options.args.unwrap()[1], "ls\u{202e}  x");
 
         let long = format!(r#"{{"command": "a", "args": ["{}"]}}"#, "x".repeat(LONGEST));
@@ -452,16 +456,16 @@ mod tests {
         let text = r#"{"agent_servers": {"Сlaude": {"command": "claude", "args": ["é"]}}}"#;
         let found = read_agents(text).ok().unwrap().agents.remove(0).agent;
         let found = found.ok().unwrap();
-        assert_eq!(found.other_letters(), ["é (U+00E9)", "С (U+0421)"]);
-        assert!(!found.is_turned());
+        assert_eq!(other_letters(&found.texts()), ["é (U+00E9)", "С (U+0421)"]);
+        assert!(!is_turned(&found.texts()));
         let plain = one(r#"{"command": "a", "args": ["b"]}"#).ok().unwrap();
-        assert_eq!(plain.other_letters(), [""; 0]);
-        assert!(!plain.has_signs());
+        assert_eq!(other_letters(&plain.texts()), [""; 0]);
+        assert!(!has_signs(&plain.texts()));
         let turned = one(r#"{"command": "a", "args": ["אב"]}"#).ok().unwrap();
-        assert!(turned.is_turned());
+        assert!(is_turned(&turned.texts()));
         let many: String = ('а'..='я').collect();
         let many = one(&format!(r#"{{"command": "a", "args": ["{many}"]}}"#));
-        assert_eq!(many.ok().unwrap().other_letters().len(), 13);
+        assert_eq!(other_letters(&many.ok().unwrap().texts()).len(), 13);
     }
 
     #[test]

@@ -298,7 +298,7 @@ fn what_was_typed_while_the_dialog_was_open_is_not_lost(cx: &mut TestAppContext)
 }
 
 fn marked(tab: &Entity<AgentsTab>, cx: &mut VisualTestContext) -> Option<usize> {
-    tab.read_with(cx, |tab, _| tab.import.as_ref().unwrap().marked)
+    tab.read_with(cx, |tab, _| tab.import.as_ref().unwrap().place.marked)
 }
 
 /// Why what was asked for was not done.
@@ -465,7 +465,7 @@ fn enter_takes_an_agent_once_its_end_is_in_the_page(cx: &mut TestAppContext) {
     // The user scrolled past the marked one: it comes back before anything is done with it.
     let to_the_end = |cx: &mut VisualTestContext| {
         tab.update(cx, |tab, cx| {
-            let scroll = &tab.import.as_ref().unwrap().scroll;
+            let scroll = &tab.import.as_ref().unwrap().place.scroll;
             let most = scroll.max_offset().height;
             scroll.set_offset(point(px(0.0), -most));
             cx.notify();
@@ -483,7 +483,7 @@ fn enter_takes_an_agent_once_its_end_is_in_the_page(cx: &mut TestAppContext) {
     let button = cx.debug_bounds("agents-import-2").unwrap().center();
     tab.update(cx, |tab, cx| {
         let now = cx.background_executor().now();
-        tab.import.as_mut().unwrap().moved = Some(now);
+        tab.import.as_mut().unwrap().place.moved = Some(now);
     });
     cx.simulate_click(button, Modifiers::default());
     cx.run_until_parked();
@@ -495,7 +495,9 @@ fn enter_takes_an_agent_once_its_end_is_in_the_page(cx: &mut TestAppContext) {
     wait_for_the_look(&agents, cx);
     // Up from the first one are the words over all of them.
     press("up up up", cx);
-    let offset = tab.read_with(cx, |tab, _| tab.import.as_ref().unwrap().scroll.offset());
+    let offset = tab.read_with(cx, |tab, _| {
+        tab.import.as_ref().unwrap().place.scroll.offset()
+    });
     assert_eq!(offset.y, px(0.0));
     remove_machine(&folder);
 }

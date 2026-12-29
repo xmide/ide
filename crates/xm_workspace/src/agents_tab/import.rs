@@ -24,13 +24,14 @@ use xm_editor::EditorOptions;
 use xm_project::OwnAgent;
 
 use super::{AgentsTab, button, column, small};
-use crate::agent_import::{AgentsFile, Importable, read_file};
+use crate::agent_import::{AgentsFile, Importable, has_signs, other_letters, read_file};
+use crate::agent_request::is_turned;
 use crate::folder_window::workspaces;
 use crate::shown_folder::folder_name;
 use crate::{AgentKey, Agents, Workspace};
 
 /// How long a click takes no agent after they came: it was for what was there before.
-const NOT_YET: Duration = Duration::from_millis(500);
+pub(super) const NOT_YET: Duration = Duration::from_millis(500);
 
 /// What is between an agent and the next one.
 const BETWEEN: Pixels = px(12.0);
@@ -44,15 +45,24 @@ pub(crate) struct Import {
     /// Those the user took, by where they are in the file, each as it was kept.
     taken: HashMap<usize, (AgentKey, OwnAgent)>,
     not_done: Option<NotDone>,
-    /// The one that Enter takes.
-    marked: Option<usize>,
-    /// When its agents came.
+    /// Enter takes the marked one.
+    place: Place,
+    _reading: Task<()>,
+}
+
+/// Where the user is in the page of a file that has a number of things under some words over all of
+/// them. Nothing is done with one by a key before all of it was in the page for a moment, as
+/// somebody else may have written the file.
+#[derive(Default)]
+pub(super) struct Place {
+    /// The one that the keys are for.
+    pub marked: Option<usize>,
+    /// When they came.
     since: Option<Instant>,
     /// When a key last went to another place of the page.
     moved: Option<Instant>,
     /// Of this file: another one is seen from its start.
-    scroll: ScrollHandle,
-    _reading: Task<()>,
+    pub scroll: ScrollHandle,
 }
 
 /// Why an agent of the file was not imported, or not taken back.
@@ -63,11 +73,11 @@ struct NotDone {
 }
 
 /// Something to know of what is imported. The names are the file's.
-struct Note {
-    id: &'static str,
-    says: String,
-    names: String,
-    is_warning: bool,
+pub(super) struct Note {
+    pub id: &'static str,
+    pub says: String,
+    pub names: String,
+    pub is_warning: bool,
 }
 
 impl AgentsTab {
@@ -134,7 +144,7 @@ impl AgentsTab {
             let _ = this.update(cx, |this, cx| {
                 if let Some(import) = &mut this.import {
                     import.found = Some(found);
-                    import.since = Some(cx.background_executor().now());
+                    import.place.came(cx);
                 }
                 cx.notify();
             });
@@ -148,10 +158,7 @@ impl AgentsTab {
             found: None,
             taken: HashMap::new(),
             not_done: None,
-            marked: None,
-            since: None,
-            moved: None,
-            scroll: ScrollHandle::new(),
+            place: Place::default(),
             _reading: reading,
         });
         cx.notify();
@@ -241,36 +248,16 @@ impl AgentsTab {
         let Some(Ok(file)) = &import.found else {
             return;
         };
-        if import.is_new(cx) {
+        let last = file.agents.len() - 1;
+        // One that is held was for something else, or for the one before. macOS says it of
+        // Enter; of Backspace it does not, and a second one finds nothing to undo.
+        if import.place.goes(key, last, cx) || event.is_held {
             return;
         }
-        let last = file.agents.len() - 1;
-        let (before, is_still) = (import.scroll.offset(), import.is_still(cx));
-        match (key, import.marked) {
-            ("down", at) => import.mark(at.map_or(0, |at| last.min(at + 1))),
-            ("up", Some(at)) if at > 0 => import.mark(at - 1),
-            // The words over them.
-            ("up", _) => import.scroll.set_offset(point(px(0.0), px(0.0))),
-            (_, None) => {}
-            // One that is held was for something else, or for the one before. macOS says it of
-            // Enter; of Backspace it does not, and a second one finds nothing to undo.
-            _ if event.is_held => {}
-            (_, Some(at)) => {
-                let is_seen = import.goes_to_end(at) && is_still;
-                match key {
-                    _ if !is_seen => {}
-                    "enter" => self.take_one(at, cx),
-                    _ => self.undo_one(at, cx),
-                }
-            }
-        }
-        let now = cx.background_executor().now();
-        if let Some(import) = self
-            .import
-            .as_mut()
-            .filter(|it| it.scroll.offset() != before)
-        {
-            import.moved = Some(now);
+        match (key, import.place.goes_to_end(cx)) {
+            ("enter", Some(at)) => self.take_one(at, cx),
+            ("backspace", Some(at)) => self.undo_one(at, cx),
+            _ => {}
         }
     }
 
@@ -338,7 +325,7 @@ impl AgentsTab {
                     .p(px(12.0))
                     .rounded(px(8.0))
                     .border_1()
-                    .border_color(match import.marked == Some(index) {
+                    .border_color(match import.place.marked == Some(index) {
                         true => colors.accent,
                         false => colors.surface_border,
                     })
@@ -365,7 +352,7 @@ impl AgentsTab {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&import.scroll)
+            .track_scroll(&import.place.scroll)
             .when(self.is_narrow, |page| {
                 page.border_t_1().border_color(colors.surface_border)
             })
@@ -431,7 +418,7 @@ impl AgentsTab {
                     .debug_selector(move || format!("agents-import-{index}"))
                     .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                         let import = this.import.as_ref();
-                        if is_meant(click) && import.is_some_and(|it| it.is_still(cx)) {
+                        if is_meant(click) && import.is_some_and(|it| it.place.is_still(cx)) {
                             this.take_one(index, cx);
                         }
                     })),
@@ -448,7 +435,12 @@ impl AgentsTab {
         notes.extend(import.there_already(index, agents));
         let notes = notes.iter().map(|it| render_note(&prefix, it, font, cx));
         block
-            .child(render_command(index, agent, font, cx))
+            .child(render_command(
+                &format!("agents-import-{index}"),
+                agent.command(),
+                font,
+                cx,
+            ))
             .children(notes)
             .children(not_done)
             .child(does)
@@ -476,30 +468,49 @@ impl Import {
         last.map(|it| &*it.why)
     }
 
-    /// Whether what is in the page was there for a moment, for the user to have seen it.
-    fn is_still(&self, cx: &App) -> bool {
-        let now = cx.background_executor().now();
-        let has_moved = self
-            .moved
-            .is_some_and(|it| now.duration_since(it) < NOT_YET);
-        !self.is_new(cx) && !has_moved
-    }
-
     /// What there is already of the agent at `index`, if it was not imported.
     fn there_already(&self, index: usize, agents: &Agents) -> Vec<Note> {
         let agent = self.agent(index).map(|it| &it.agent);
         let agent = agent.filter(|_| self.kept(index, agents).is_none());
         agent.map_or_else(Vec::new, |it| there_already(it, agents))
     }
+}
 
-    /// Whether its agents came just now, or did not yet.
-    fn is_new(&self, cx: &App) -> bool {
-        let now = cx.background_executor().now();
-        let since = self.since;
-        since.is_none_or(|it| now.duration_since(it) < NOT_YET)
+impl Place {
+    /// What is in the file is there now.
+    pub fn came(&mut self, cx: &App) {
+        self.since = Some(cx.background_executor().now());
     }
 
-    /// Marks the agent at `index`, and goes to where it starts.
+    /// Whether what is in the page was there for a moment, for the user to have seen it.
+    pub fn is_still(&self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let is_past = |it: Instant| now.duration_since(it) >= NOT_YET;
+        self.since.is_some_and(is_past) && self.moved.is_none_or(is_past)
+    }
+
+    /// Up and down, in a page whose last one is at `last`. Whether `key` is one of them, or nothing
+    /// is for a key yet.
+    pub fn goes(&mut self, key: &str, last: usize, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        if self.since.is_none_or(|it| now.duration_since(it) < NOT_YET) {
+            return true;
+        }
+        let before = self.scroll.offset();
+        match (key, self.marked) {
+            ("down", at) => self.mark(at.map_or(0, |at| last.min(at + 1))),
+            ("up", Some(at)) if at > 0 => self.mark(at - 1),
+            // The words over them.
+            ("up", _) => self.scroll.set_offset(point(px(0.0), px(0.0))),
+            _ => return false,
+        }
+        if self.scroll.offset() != before {
+            self.moved = Some(now);
+        }
+        true
+    }
+
+    /// Marks the one at `index`, and goes to where it starts.
     fn mark(&mut self, index: usize) {
         self.marked = Some(index);
         // After the words over all of them.
@@ -509,25 +520,27 @@ impl Import {
         }
     }
 
-    /// Whether the end of the marked agent, at `index`, is in the page. If not, goes on down to
+    /// The marked one, if its end is in the page and was for a moment. If it is not, goes on down to
     /// it, or back to its start if the user scrolled past it.
-    fn goes_to_end(&mut self, index: usize) -> bool {
-        let Some(its) = self.scroll.bounds_for_item(index + 1) else {
-            return false;
-        };
+    pub fn goes_to_end(&mut self, cx: &App) -> Option<usize> {
+        let index = self.marked?;
+        let its = self.scroll.bounds_for_item(index + 1)?;
         let (page, offset) = (self.scroll.bounds(), self.scroll.offset());
         // Without what is between it and the next one.
         let end = its.bottom() - BETWEEN + offset.y;
         let below = end - page.bottom();
         if end <= page.top() {
             self.mark(index);
-            return false;
-        }
-        if below > px(1.0) {
+        } else if below > px(1.0) {
             let step = below.min(page.size.height * 0.8);
             self.scroll.set_offset(point(offset.x, offset.y - step));
+        } else {
+            return self.is_still(cx).then_some(index);
         }
-        below <= px(1.0)
+        if self.scroll.offset() != offset {
+            self.moved = Some(cx.background_executor().now());
+        }
+        None
     }
 }
 
@@ -541,16 +554,16 @@ fn has_chat(key: &AgentKey, cx: &App) -> bool {
 
 /// Whether a click is for what is there: not the rest of a double click, nor the one that
 /// brings the window to the front.
-fn is_meant(click: &ClickEvent) -> bool {
+pub(super) fn is_meant(click: &ClickEvent) -> bool {
     click.click_count() == 1 && !click.first_focus()
 }
 
 /// For what is the file's.
-fn in_code(font: &SharedString) -> Div {
+pub(super) fn in_code(font: &SharedString) -> Div {
     div().font_family(font.clone()).text_size(px(12.0))
 }
 
-fn render_note(of: &str, note: &Note, font: &SharedString, cx: &App) -> Div {
+pub(super) fn render_note(of: &str, note: &Note, font: &SharedString, cx: &App) -> Div {
     let selector = format!("agents-import-{of}-{}", note.id);
     let names = format!("{selector}-names");
     let names = (!note.names.is_empty()).then(|| {
@@ -568,9 +581,15 @@ fn render_note(of: &str, note: &Note, font: &SharedString, cx: &App) -> Div {
 
 /// The whole of what is run: the program, and each argument under it with its number, so that a
 /// space in one, or a line that goes on under itself, is not taken for the start of another.
-fn render_command(index: usize, agent: &Importable, font: &SharedString, cx: &App) -> Div {
+pub(super) fn render_command(
+    prefix: &str,
+    lines: Vec<String>,
+    font: &SharedString,
+    cx: &App,
+) -> Div {
     let colors = xm_theme::colors(cx);
-    let lines = agent.command().into_iter().enumerate().map(|(at, text)| {
+    let lines = lines.into_iter().enumerate().map(|(at, text)| {
+        let selector = format!("{prefix}-line-{at}");
         let number = (at > 0).then(|| {
             div()
                 .flex_none()
@@ -581,7 +600,7 @@ fn render_command(index: usize, agent: &Importable, font: &SharedString, cx: &Ap
         let text = div()
             .flex_1()
             .min_w_0()
-            .debug_selector(move || format!("agents-import-{index}-line-{at}"))
+            .debug_selector(move || selector)
             .child(text);
         div().flex().gap_2().children(number).child(text)
     });
@@ -601,7 +620,7 @@ fn notes(agent: &Importable) -> Vec<Note> {
         names: names.join(", "),
         is_warning,
     };
-    let (variables, letters) = (agent.variables(), agent.other_letters());
+    let variables = agent.variables();
     let variables = (!variables.is_empty()).then(|| {
         let says = "Variables it is given. They can change which programs run and where what they \
                     send goes. Their values are in the file, and on its page once it is imported:";
@@ -612,23 +631,35 @@ fn notes(agent: &Importable) -> Vec<Note> {
                     without them. They go to the system's keychain, which xmide cannot use yet:";
         note("secrets", false, says, &agent.secrets)
     });
-    let signs = agent.has_signs().then(|| {
+    let unknown = not_taken(&agent.unknown);
+    let all = [variables, secrets, unknown].into_iter().flatten();
+    all.chain(letter_notes(&agent.texts())).collect()
+}
+
+/// What there is to know of the letters in the `texts` that are shown.
+pub(super) fn letter_notes(texts: &str) -> impl Iterator<Item = Note> {
+    let note = |id, says: &str, names: &[String]| Note {
+        id,
+        says: says.into(),
+        names: names.join(", "),
+        is_warning: true,
+    };
+    let letters = other_letters(texts);
+    let signs = has_signs(texts).then(|| {
         let says = "Has characters that are not seen, or spaces in a row. Each has a sign here:";
         let signs = ["\u{fffd}", "\u{2423}"].map(str::to_owned);
-        note("signs", true, says, &signs)
+        note("signs", says, &signs)
     });
     let letters = (!letters.is_empty()).then(|| {
         let says = "Has letters that can look like others:";
-        note("letters", true, says, &letters)
+        note("letters", says, &letters)
     });
-    let turned = agent.is_turned().then(|| {
+    let turned = is_turned(texts).then(|| {
         let says = "Has letters that are written from right to left, which can change the order \
                     in which it is seen.";
-        note("turned", true, says, &[])
+        note("turned", says, &[])
     });
-    let unknown = not_taken(&agent.unknown);
-    let all = [variables, secrets, unknown, signs, letters, turned];
-    all.into_iter().flatten().collect()
+    [signs, letters, turned].into_iter().flatten()
 }
 
 /// What there is already of `agent`, which was not imported.
