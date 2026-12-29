@@ -106,6 +106,13 @@ impl Room<'_> {
         told[0]["mcpServers"].take()
     }
 
+    /// What the chat says of those given.
+    fn said_given(&mut self) -> String {
+        let said = self.chat(Chat::given_in_words).unwrap();
+        assert_eq!(said.is_some(), self.is_drawn_now("agent-given-connectors"));
+        said.unwrap_or_default()
+    }
+
     fn said_left_out(&mut self) -> Vec<String> {
         self.chat(Chat::left_out).unwrap()
     }
@@ -125,6 +132,7 @@ fn a_chat_without_connectors_is_asked_for_as_before(cx: &mut TestAppContext) {
     let work = room.work();
     assert_eq!(room.all_told(), json!([{"cwd": work, "mcpServers": []}]));
     assert!(room.said_left_out().is_empty() && !room.is_drawn("agent-left-out"));
+    assert_eq!(room.said_given(), "");
     remove_machine(&room.folder.0);
 }
 
@@ -192,6 +200,10 @@ fn a_chat_is_given_those_of_its_agent_and_folder_with_their_secrets(cx: &mut Tes
     ]);
     assert_eq!(room.servers(), all);
     assert!(room.said_left_out().is_empty());
+    assert_eq!(
+        room.said_given(),
+        "The agent was given the connectors here, web, hidden, own and secret-path."
+    );
     // Of no other was the keychain asked.
     assert_eq!(memory.take_asked().len(), 4);
 
@@ -267,10 +279,20 @@ fn one_that_cannot_be_given_is_left_out_and_the_chat_says_why(cx: &mut TestAppCo
     );
     assert!(!format!("{said:?}{not_given:?}").contains("hush"));
     assert!(room.is_drawn_now("agent-left-out"));
+    assert_eq!(room.said_given(), "The agent was given the connector good.");
+    let prompt = |room: &mut Room| room.cx.debug_bounds("agent-prompt").unwrap().top();
+    let before = prompt(&mut room);
+    // From the first message on they are where the conversation starts, each with its reason.
     room.say("say One.");
-    assert!(room.said_left_out().is_empty() && !room.is_drawn_now("agent-left-out"));
-    // The panel of TASK-182.6 has them still.
-    assert_eq!(room.chat(|it| it.not_given().count()), Some(6));
+    assert_eq!(room.said_given(), "The agent was given the connector good.");
+    let said = room.said_left_out();
+    assert_eq!(said.len(), 6);
+    assert!(!said.concat().contains("more"), "{said:?}");
+    let [given, left_out, messages] =
+        ["agent-given-connectors", "agent-left-out", "agent-messages"]
+            .map(|it| room.cx.debug_bounds(it).unwrap());
+    assert!(given.top() >= messages.top() && given.bottom() <= left_out.top());
+    assert!(left_out.bottom() < messages.bottom() && before <= prompt(&mut room));
     remove_machine(&room.folder.0);
 }
 
@@ -317,6 +339,16 @@ fn no_more_than_a_model_can_use_are_given(cx: &mut TestAppContext) {
     assert_eq!(
         said[1],
         "The connector n21 was left out. A chat is given 20 at most."
+    );
+    assert_eq!(
+        room.said_given(),
+        "The agent was given the connectors n0, n1, n2, n3, n4 and 15 more."
+    );
+    room.say("say One.");
+    let said = room.said_given();
+    assert!(
+        said.contains("n4, n5,") && said.ends_with("n18 and n19."),
+        "{said}"
     );
     remove_machine(&room.folder.0);
 }
@@ -467,7 +499,7 @@ fn a_chat_of_before_is_given_them_too_and_the_list_of_those_asks_nothing(cx: &mu
     let folder = format!("xmide-agents-{name}-{}/work", std::process::id());
     let folder = std::env::temp_dir().canonicalize().unwrap().join(folder);
     let kept = json!([{"sessionId": "a", "title": "One", "cwd": folder,
-        "updatedAt": "2020-01-02T03:04:05Z"}]);
+        "script": "say Before.", "updatedAt": "2020-01-02T03:04:05Z"}]);
     let (mut room, memory) = open_with(name, &[&format!("--kept={kept}")], cx);
     let id = room.add(&program("one", &["TOKEN"]));
     room.keep_secret(&id, "TOKEN", "hush");
@@ -481,6 +513,23 @@ fn a_chat_of_before_is_given_them_too_and_the_list_of_those_asks_nothing(cx: &mu
         room.servers(),
         json!([declared("one", &[("TOKEN", "hush")])])
     );
+    let given = "The agent was given the connector one.";
+    assert_eq!(room.said_given(), given);
+    let places = |room: &mut Room| {
+        let names = [
+            "agent-given-connectors",
+            "agent-message-0-0",
+            "agent-prompt",
+        ];
+        names.map(|it| room.cx.debug_bounds(it).unwrap())
+    };
+    let [note, first, prompt] = places(&mut room);
+    assert!(first.bottom() < note.top() && note.bottom() <= prompt.top());
+    // Once the user writes in it, it is over what was said before.
+    room.say("say One.");
+    assert_eq!(room.said_given(), given);
+    let [note, first, _] = places(&mut room);
+    assert!(note.bottom() <= first.top());
     remove_machine(&room.folder.0);
 }
 
@@ -527,6 +576,8 @@ fn nor_when_the_session_that_it_was_for_is_gone(cx: &mut TestAppContext) {
     room.until(ChatState::Over);
     memory.take_asked();
     let _silent = memory.ignore("/TOKEN");
+    // It refused the session with them.
+    assert_eq!(room.said_given(), "");
     // Once the user signed in it is asked for another, which waits for the keychain.
     room.choose("agent-way-0");
     room.until_keychain(&memory, "/TOKEN");
@@ -574,5 +625,72 @@ fn the_time_of_the_keychain_is_not_that_of_the_agent(cx: &mut TestAppContext) {
         "{}",
         room.problem()
     );
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_long_note_leaves_the_prompt_in_view_and_what_was_given_is_said_after_the_end(
+    cx: &mut TestAppContext,
+) {
+    let (mut room, _memory) = open_with("connectors-long", &[], cx);
+    for at in 0..6 {
+        room.add(&program(&format!("{at}{}", "n".repeat(39)), &[]));
+    }
+    for at in 0..4 {
+        let name = format!("connectors/{at}{}.toml", "x".repeat(200));
+        std::fs::write(room.sessions.0.join(name), "name = 1").unwrap();
+    }
+    let mut gone = program("gone", &[]);
+    if let Server::Program { command, .. } = &mut gone.server {
+        *command = "/no".repeat(1000).into();
+    }
+    room.add(&gone);
+    room.start();
+    for (width, height) in [(220.0, 900.0), (220.0, 400.0), (380.0, 900.0)] {
+        room.cx.simulate_resize(gpui::size(px(1200.0), px(height)));
+        room.workspace.update(room.cx, |it, cx| {
+            it.secondary_dock.resize(px(width));
+            cx.notify();
+        });
+        room.cx.run_until_parked();
+        let send = room.cx.debug_bounds("agent-send").unwrap();
+        assert!(send.bottom() < px(height), "{width}, {height}: {send:?}");
+    }
+    // Nor does it hide the conversation, as one of before.
+    let messages = room.cx.debug_bounds("agent-messages").unwrap();
+    assert!(messages.size.height > px(300.0), "{messages:?}");
+    room.say("say One.");
+    let given = room.said_given();
+    assert_eq!(given.matches(&"n".repeat(39)).count(), 6);
+    // There is room for all of each reason: this one has 3000 letters.
+    let left_out = room.cx.debug_bounds("agent-left-out").unwrap();
+    assert!(left_out.size.height > px(1200.0), "{left_out:?}");
+    // They are of the chat, and not of a subagent of its.
+    let sub = |id: &str, more: Value| {
+        let mut said = json!({"sessionUpdate": "subagent_update", "sessionId": id});
+        let its = said.as_object_mut().unwrap();
+        its.extend(more.as_object().unwrap().clone());
+        format!("in fake-1 {said}\n")
+    };
+    let text = json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "its own"}});
+    let script = sub("a", json!({"title": "One", "state": {"state": "running"}}));
+    room.run(&format!("{script}in a {text}"));
+    let read = |room: &mut Room, is_read: bool| {
+        let key = room.chat(|it| it.subagents()[0].key);
+        let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+        chat.update(room.cx, |it, cx| {
+            it.open_subagent(key.filter(|_| is_read), cx);
+        });
+        assert_eq!(room.is_drawn_now("agent-left-out"), !is_read);
+    };
+    read(&mut room, true);
+    assert!(room.is_drawn_now("agent-message-0-0"));
+    read(&mut room, false);
+    // The agent had them, however it ended.
+    room.click("agent-prompt");
+    room.send("exit");
+    room.until(ChatState::Over);
+    assert_eq!(room.said_given(), given);
     remove_machine(&room.folder.0);
 }

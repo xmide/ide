@@ -507,6 +507,10 @@ impl AgentsPanel {
             if let Some((chat, session)) = chat.chat().and_then(|it| Some((it, it.seen()?))) {
                 let of = (chat.number, chat.open_subagent().map(|it| it.key));
                 self.messages.follow(of, session.conversation(), cx);
+                let is_noted = chat.are_connectors_said()
+                    && chat.open_subagent().is_none()
+                    && chat.has_connectors_to_say();
+                self.messages.set_noted(is_noted);
             }
         });
     }
@@ -622,6 +626,22 @@ impl AgentsPanel {
             let account = self.render_account(colors, cx);
             return root.children(account).child(reading);
         }
+        // After that they are where the conversation starts.
+        let is_said = self
+            .chat
+            .read(cx)
+            .chat()
+            .is_none_or(Chat::are_connectors_said);
+        let connectors = (!is_said)
+            .then(|| self.render_connectors(colors, cx))
+            .flatten();
+        // No higher than it may be, as a problem: what is under it stays in view.
+        let connectors = connectors.map(|it| {
+            it.id("agent-connectors")
+                .max_h(PROBLEM_HEIGHT)
+                .min_h_0()
+                .overflow_y_scroll()
+        });
         let root = root
             .children(self.render_problem(colors, cx))
             .children(self.render_gone(colors, cx))
@@ -629,7 +649,7 @@ impl AgentsPanel {
             .children(self.render_question(&name, colors, window, cx))
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
-            .children(self.render_left_out(colors, cx))
+            .children(connectors)
             .children(self.render_beside(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx));
         self.take_files(root, &name, colors, cx)
@@ -681,17 +701,30 @@ impl AgentsPanel {
         Some(problem)
     }
 
-    /// The connectors that the chat was not given, and why.
-    fn render_left_out(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
-        let said = self.chat.read(cx).chat()?.left_out();
-        let note = div().debug_selector(|| "agent-left-out".into());
-        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
-        // The path of a file can be in it.
-        let said = said
-            .iter()
-            .map(|it| shortened(&harmless(it), PROBLEM_LENGTH));
-        let said: Vec<_> = said.map(|it| div().child(it)).collect();
-        (!said.is_empty()).then(|| note.children(said))
+    /// The connectors that the agent was given, and those that it was not and why: over the prompt, or
+    /// where the conversation starts.
+    pub(crate) fn render_connectors(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
+        let chat = self.chat.read(cx).chat()?;
+        let given = chat.given_in_words().map(|it| {
+            div()
+                .debug_selector(|| "agent-given-connectors".into())
+                .child(it)
+        });
+        let left_out = chat.left_out();
+        let left_out = (!left_out.is_empty()).then(|| {
+            // The path of a file can be in it. Where the conversation starts there is room for all.
+            let most = match chat.are_connectors_said() {
+                true => usize::MAX,
+                false => PROBLEM_LENGTH,
+            };
+            let said = left_out.iter();
+            let said = said.map(|it| div().child(shortened(&harmless(it), most)));
+            div()
+                .debug_selector(|| "agent-left-out".into())
+                .children(said)
+        });
+        let note = div().px_3().pt_2().text_color(colors.text_muted);
+        (given.is_some() || left_out.is_some()).then(|| note.children(given).children(left_out))
     }
 
     /// That its agent is not in the list any more.
@@ -893,7 +926,10 @@ impl AgentsPanel {
             .child(state)
             .children(stop_subagents)
             .child(button);
-        let root = div().flex_none().p_3().pt_2().flex().flex_col().gap_2();
+        // As wide as the panel and no more: else a note of two lines over this has the sentence of
+        // the role laid out for another width than it has, and over what is under it.
+        let root = div().flex_none().w_full().min_w_0();
+        let root = root.p_3().pt_2().flex().flex_col().gap_2();
         root.children(self.render_attached(name, colors, window, cx))
             .child(field)
             .children(self.render_files(height, colors, window, cx))

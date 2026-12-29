@@ -12,8 +12,10 @@
 //! - The files and the keychain are read on other threads. The keychain can ask the user something
 //!   and wait for minutes, so the chat says that it waits, and can be left. Those that it did not
 //!   give in [`PATIENCE`] are left out, and the chat starts.
-//! - One that lacks a secret is never given without it. The chat says which are left out and why,
-//!   until the first message is sent. The rest is of TASK-182.6.
+//! - One that lacks a secret is never given without it. The chat says which were given, and which are
+//!   left out and why: over the prompt until the first message is sent, and from then on where the
+//!   conversation starts. Never that one works: of that xmide knows nothing, as the agent reaches
+//!   them by itself.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -39,8 +41,10 @@ const LARGEST: usize = 16 * 1024;
 const PATIENCE: Duration = Duration::from_mins(2);
 /// How long it may take before the chat says that it is waited for.
 const MOMENT: Duration = Duration::from_secs(1);
-/// How many of those left out are told one by one.
-const MOST_SAID: usize = 3;
+/// How many of those given are named, and how many of those left out are told one by one: over the
+/// prompt, and where the conversation starts.
+const MOST_NAMED: [usize; 2] = [5, usize::MAX];
+const MOST_SAID: [usize; 2] = [3, 20];
 
 /// The name of the secret that is an address itself. No header can have it, for the space.
 pub(crate) const ADDRESS_SECRET: &str = "the address";
@@ -371,8 +375,8 @@ impl Chat {
         waited
     }
 
-    /// The user goes on without those that are left out.
-    pub(super) fn has_said_left_out(&mut self) {
+    /// The user knows what was given and left out, and goes on.
+    pub(super) fn has_said_connectors(&mut self) {
         self.connectors.is_said = true;
     }
 
@@ -401,16 +405,48 @@ impl Chat {
         self.connectors.not_given.iter().cloned().chain(by_agent)
     }
 
-    /// The same in words, until the first message is sent.
+    /// The names of those that the agent was told of, once it made the session, also when that is
+    /// over.
+    pub(crate) fn given_connectors(&self) -> &[String] {
+        let made = self.session().filter(|it| it.was_made());
+        made.map_or(&[], Session::told_servers)
+    }
+
+    /// Whether the user wrote to the agent since it was told of them, so that they are said where the
+    /// conversation starts and not over the prompt.
+    pub(crate) fn are_connectors_said(&self) -> bool {
+        self.connectors.is_said
+    }
+
+    pub(crate) fn has_connectors_to_say(&self) -> bool {
+        !self.given_connectors().is_empty() || self.not_given().next().is_some()
+    }
+
+    /// Those given in words.
+    pub(crate) fn given_in_words(&self) -> Option<String> {
+        let names = self.given_connectors();
+        let most = MOST_NAMED[usize::from(self.connectors.is_said)];
+        let named: Vec<_> = names.iter().take(most).map(String::as_str).collect();
+        let more = names.len() - named.len();
+        let names = match named.split_last()? {
+            (one, []) => format!(" {one}"),
+            _ if more > 0 => format!("s {} and {more} more", named.join(", ")),
+            (last, others) => format!("s {} and {last}", others.join(", ")),
+        };
+        Some(format!("The agent was given the connector{names}."))
+    }
+
+    /// Those left out in words.
     pub(crate) fn left_out(&self) -> Vec<String> {
-        let all = self.not_given().filter(|_| !self.connectors.is_said);
-        let mut said: Vec<_> = all
+        let mut said: Vec<_> = self
+            .not_given()
             .map(|NotGiven { name, why }| match name {
                 Some(name) => format!("The connector {name} was left out. {why}"),
                 None => format!("A connector was left out. {why}"),
             })
             .collect();
-        let more = said.split_off(said.len().min(MOST_SAID)).len();
+        let most = MOST_SAID[usize::from(self.connectors.is_said)];
+        let more = said.split_off(said.len().min(most)).len();
         said.extend((more > 0).then(|| format!("{more} more were left out.")));
         said
     }

@@ -391,6 +391,11 @@ impl Session {
         }
     }
 
+    /// Whether the agent made it, or opened it again, also if it is over by now.
+    pub fn was_made(&self) -> bool {
+        self.id.is_some()
+    }
+
     /// Why it failed, if it did.
     pub fn failure(&self) -> Option<&Failure> {
         match &self.over {

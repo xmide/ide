@@ -122,6 +122,8 @@ pub(crate) struct Messages {
     pub(crate) things: Things,
     /// Whether the list was just put where it is, also if that is its end.
     is_placed: bool,
+    /// Whether the first row has over it what the agent was given (`agent_chat/connectors.rs`).
+    is_noted: bool,
     /// How many parts were read so far.
     #[cfg(test)]
     pub(crate) read: usize,
@@ -251,6 +253,7 @@ impl Messages {
             open: HashSet::new(),
             things: Things::default(),
             is_placed: false,
+            is_noted: false,
             #[cfg(test)]
             read: 0,
             #[cfg(test)]
@@ -350,6 +353,13 @@ impl Messages {
             if now > before {
                 self.move_selection(index, before, reached, conversation, cx);
             }
+        }
+    }
+
+    /// Whether the first row has that over it from now on.
+    pub(crate) fn set_noted(&mut self, is_noted: bool) {
+        if std::mem::replace(&mut self.is_noted, is_noted) != is_noted && !self.rows.is_empty() {
+            self.measure_again(0..1, 1);
         }
     }
 
@@ -709,8 +719,24 @@ impl AgentsPanel {
         }
     }
 
-    /// The row at this place of the list, as wide as that.
+    /// The row at this place of the list, the first with what the agent was given over it.
     pub(crate) fn render_message(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = self.render_message_row(index, window, cx);
+        if index > 0 || !self.messages.is_noted {
+            return row;
+        }
+        let colors = xm_theme::colors(cx);
+        let note = self.render_connectors(&colors, cx);
+        div().w_full().children(note).child(row).into_any_element()
+    }
+
+    /// As wide as the list.
+    fn render_message_row(
         &mut self,
         index: usize,
         window: &mut Window,

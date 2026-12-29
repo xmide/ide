@@ -922,7 +922,7 @@ impl AgentChat {
                 let key = running.key;
                 let sent = key.is_some_and(|key| running.sessions.prompt(key, content));
                 if sent {
-                    chat.has_said_left_out();
+                    chat.has_said_connectors();
                     this.look_beside(cx);
                 }
                 // What the subagents ask is not refused any more.
