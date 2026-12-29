@@ -1010,6 +1010,13 @@ impl Sessions {
         Some(request)
     }
 
+    /// Whether what the user let a tool do is still to be done: not once its session was stopped or is
+    /// over, or what came out was said.
+    pub fn is_tool_allowed(&self, id: ToolRequestId) -> bool {
+        let mut sessions = self.sessions.values();
+        sessions.any(|it| it.tool_questions.is_allowed(id))
+    }
+
     /// The user does not let it. The agent is told now, or when it asks for the same again, and is not
     /// asked about again until the user writes.
     pub fn refuse_tool(&mut self, id: ToolRequestId) {

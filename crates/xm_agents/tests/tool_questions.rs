@@ -410,7 +410,9 @@ fn what_takes_long_after_a_yes_is_told_too() {
     let mut owner = connect(Way::Connection);
     owner.call(1, "a");
     let id = owner.first();
+    assert!(!owner.sessions.is_tool_allowed(id));
     let request = owner.sessions.allow_tool(id).unwrap();
+    assert!(owner.sessions.is_tool_allowed(id));
     // Neither once more, and it is too late for a no.
     assert_eq!(owner.sessions.allow_tool(id), None);
     owner.sessions.refuse_tool(id);
@@ -424,6 +426,7 @@ fn what_takes_long_after_a_yes_is_told_too() {
     let done = Ok(vec![Content::Text("done".into())]);
     assert!(owner.sessions.answer_tool(request.id, done.clone()));
     assert!(!owner.sessions.answer_tool(request.id, done));
+    assert!(!owner.sessions.is_tool_allowed(id));
     owner.call(3, "a");
     assert!(owner.answer().unwrap().ends_with("|done"));
 }

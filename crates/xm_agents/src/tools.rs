@@ -60,6 +60,14 @@ pub struct ToolRequest {
     pub arguments: Map<String, Value>,
 }
 
+impl ToolRequest {
+    /// Whether the same session asks for the same with `other`.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (self.session, &self.set, &self.tool) == (other.session, &other.set, &other.tool)
+            && (&self.folder, &self.arguments) == (&other.folder, &other.arguments)
+    }
+}
+
 /// Unique among the sessions of an agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ToolRequestId(pub(crate) u64);

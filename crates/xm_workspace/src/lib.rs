@@ -35,6 +35,7 @@ mod agent_chat;
 mod agent_chats;
 mod agent_chosen_role;
 mod agent_commands;
+mod agent_deed;
 mod agent_files;
 mod agent_form;
 mod agent_import;

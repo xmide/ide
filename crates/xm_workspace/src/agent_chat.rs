@@ -855,7 +855,9 @@ impl AgentChat {
                     let later = self
                         .workspace
                         .update(cx, |it, cx| it.answer_agent_tools(agent, sessions, cx));
-                    for asked in later.into_iter().flatten() {
+                    // No set asks the user first yet: that is the next part of TASK-295.4.
+                    let (later, _) = later.unwrap_or_default();
+                    for asked in later {
                         cx.spawn(async move |this, cx| {
                             let looked = asked.looked.await;
                             let _ = this.update(cx, |this, cx| {

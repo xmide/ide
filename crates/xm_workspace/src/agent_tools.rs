@@ -9,6 +9,9 @@
 //! that is off counts at once, also for a chat at work and its subagents. When it cannot be read
 //! what the user said, nothing is lent.
 //!
+//! A set can have tools that do something ([`Acts`]). Of each use of one the user is asked first, in
+//! the chat (`agent_chat/deeds.rs`). None has yet.
+//!
 //! There are two tools: which files are open, and what is wrong in the files (`agent_problems.rs`),
 //! which has to ask the disk first and is answered a moment later. An agent is told of those of its session's folder, by
 //! where they really are, which is what the user trusted (decision-123). Of others it is told
@@ -22,9 +25,10 @@ use std::path::{Component, Path, PathBuf};
 
 use gpui::{App, AppContext, EntityId, Global, Task};
 use serde_json::{Map, Value, json};
-use xm_agents::{Content, Session, Sessions, Tool, ToolRequestId, ToolSet, ToolsDoor};
+use xm_agents::{Content, Session, Sessions, Tool, ToolRequest, ToolRequestId, ToolSet, ToolsDoor};
 use xm_project::{AgentOptions, OwnFiles};
 
+use crate::agent_deed::{Acts, Deed};
 use crate::agent_problems::{
     Looked, PROBLEMS, look, name_in, problems_tool, room_of, that_fit, written,
 };
@@ -80,6 +84,8 @@ pub(crate) struct LentSet {
     pub what: &'static str,
     /// Whether an agent has it until the user says something else.
     pub starts_on: bool,
+    /// How its tools do something, if they do.
+    pub acts: Option<Acts>,
 }
 
 impl LentSet {
@@ -112,7 +118,7 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
         input: json!({"type": "object", "additionalProperties": false}),
         only_reads: true,
     };
-    vec![LentSet {
+    let sets = vec![LentSet {
         set: ToolSet {
             name: EDITOR.into(),
             tools: vec![open_files, problems_tool()],
@@ -122,7 +128,18 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
             which have changes that are not saved, and the errors and warnings in that folder, whose \
             words can have parts of the code, also of what is not saved.",
         starts_on: true,
-    }]
+        acts: None,
+    }];
+    #[cfg(test)]
+    let sets = crate::agent_deed::tests::with_those_of_a_test(sets);
+    sets
+}
+
+const GONE: &str = "xmide does not have this tool any more.";
+
+fn acts_of(set: &str) -> Option<Acts> {
+    let mut sets = lent_sets().into_iter();
+    sets.find(|it| it.set.name == set)?.acts
 }
 
 /// Whether an agent is lent the set `name` now, or why not, in words for the agent: it is not to try
@@ -150,7 +167,7 @@ fn is_lent(name: &str, key: &AgentKey, cx: &mut App) -> Result<(), &'static str>
 
 /// What an agent asked for the problems is answered once this is known: see
 /// [`Workspace::answer_agent_problems`].
-pub struct AskedProblems {
+pub(crate) struct AskedProblems {
     pub id: ToolRequestId,
     pub(crate) looked: Task<Result<Looked, String>>,
 }
@@ -165,16 +182,23 @@ impl Workspace {
     }
 
     /// Answers what the agent `key` asked of those tools in `sessions`, from what is in memory. Gives
-    /// back what the disk is asked for first.
+    /// back what the disk is asked for first, and what the user is.
     #[must_use]
-    pub fn answer_agent_tools(
+    pub(crate) fn answer_agent_tools(
         &mut self,
         key: &AgentKey,
         sessions: &mut Sessions,
         cx: &mut App,
-    ) -> Vec<AskedProblems> {
-        let mut later = Vec::new();
+    ) -> (Vec<AskedProblems>, Vec<(ToolRequest, Deed)>) {
+        let (mut later, mut deeds) = (Vec::new(), Vec::new());
         for asked in sessions.take_tool_requests() {
+            if acts_of(&asked.set).is_some() {
+                match self.plan_deed(key, sessions, &asked, cx) {
+                    Ok(deed) => deeds.push((asked, deed)),
+                    Err(why) => drop(sessions.answer_tool(asked.id, Err(why))),
+                }
+                continue;
+            }
             let trusted = sessions.get(asked.lent_to).map(Session::folder);
             let is_lent = is_lent(&asked.set, key, cx);
             let answer = match (&*asked.set, &*asked.tool, trusted) {
@@ -200,7 +224,27 @@ impl Workspace {
             let answer = answer.map(|text| vec![Content::Text(text)]);
             sessions.answer_tool(asked.id, answer);
         }
-        later
+        (later, deeds)
+    }
+
+    /// What a tool would do now for the agent `key` if the user says yes. Nothing is done here.
+    ///
+    /// # Errors
+    /// Why it may not or cannot be done, in words for the agent.
+    pub(crate) fn plan_deed(
+        &mut self,
+        key: &AgentKey,
+        sessions: &Sessions,
+        asked: &ToolRequest,
+        cx: &mut App,
+    ) -> Result<Deed, String> {
+        is_lent(&asked.set, key, cx)?;
+        let trusted = sessions.get(asked.lent_to).map(Session::folder);
+        if !trusted.is_some_and(|it| is_in(it, &asked.folder)) {
+            return Err(OUTSIDE.into());
+        }
+        let acts = acts_of(&asked.set).ok_or(GONE)?;
+        Deed::new(asked, (acts.plan)(self, asked, cx)?)
     }
 
     pub(crate) fn look_for_problems(
@@ -314,6 +358,7 @@ mod tests {
     use xm_project::LocalFiles;
 
     use super::*;
+    use crate::agent_deed::tests::{of_test, step};
     use crate::agents::tests::{agent as declared, key};
     use crate::tests::{TestFolder, fake_agent, open_workspace};
     use xm_agents::{Installed, InstalledAgent};
@@ -540,7 +585,7 @@ mod tests {
         sessions: &mut Sessions,
         cx: &mut VisualTestContext,
     ) {
-        let later = workspace.update(cx, |it, cx| it.answer_agent_tools(key, sessions, cx));
+        let (later, _) = workspace.update(cx, |it, cx| it.answer_agent_tools(key, sessions, cx));
         for asked in later {
             let looked = cx.executor().block_test(asked.looked);
             workspace.update(cx, |it, cx| {
@@ -745,6 +790,26 @@ mod tests {
                 is_outside,
                 "{folder:?}"
             );
+            // What would be done there, or why not.
+            let asked = ToolRequest {
+                id: ToolRequestId::default(),
+                session: key,
+                folder: folder.clone(),
+                lent_to: key,
+                set: "test".into(),
+                tool: "act".into(),
+                arguments: Map::new(),
+            };
+            of_test(|it| it.plan = Some(Ok(vec![step("Server", "serve")])));
+            let plan = workspace.update(cx, |it, cx| it.plan_deed(&its, &sessions, &asked, cx));
+            of_test(|it| it.plan = None);
+            let why = plan.err().unwrap_or_default();
+            match &refused {
+                Some(it) if it.contains("cannot read") => assert!(why.contains(it), "{why}"),
+                // A link is followed later: `agent_chat/deeds.rs`.
+                _ if folder.ends_with("link") => assert_eq!(why, ""),
+                _ => assert_eq!(why, if is_outside { OUTSIDE } else { "" }, "{folder:?}"),
+            }
             let expected = if refused.is_some() {
                 Value::Null
             } else {
@@ -795,7 +860,7 @@ mod tests {
         let later = loop {
             sessions.receive(news.recv_timeout(Duration::from_secs(20)).unwrap());
             let ask = |it: &mut Workspace, cx: &mut Context<Workspace>| {
-                it.answer_agent_tools(&its, &mut sessions, cx).pop()
+                it.answer_agent_tools(&its, &mut sessions, cx).0.pop()
             };
             if let Some(asked) = workspace.update(cx, ask) {
                 break asked;

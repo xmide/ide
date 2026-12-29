@@ -82,11 +82,9 @@ impl ToolQuestion {
         matches!(self.state, State::Asked)
     }
 
-    /// Whether `other`, of the same session, asks for the same.
-    fn is_about(&self, other: &ToolRequest) -> bool {
-        let its = &self.request;
-        (&its.set, &its.tool) == (&other.set, &other.tool)
-            && (&its.folder, &its.arguments) == (&other.folder, &other.arguments)
+    /// Whether a call waits for the answer now. One that was told to come again does not.
+    pub fn is_waited_for(&self) -> bool {
+        !self.calls.is_empty()
     }
 
     /// Whether what came out is not for a call that comes `now`: the agent did not come back at once.
@@ -121,7 +119,7 @@ impl ToolQuestions {
     pub fn ask(&mut self, request: ToolRequest, now: Instant, count: usize) -> Option<Answer> {
         self.0.retain(|it| !it.is_past(now));
         let call = (request.id, now);
-        let Some(at) = self.0.iter().position(|it| it.is_about(&request)) else {
+        let Some(at) = self.0.iter().position(|it| it.request.is_same(&request)) else {
             if count >= MAX_QUESTIONS {
                 return Some(Err(TOO_MANY.into()));
             }
@@ -161,6 +159,13 @@ impl ToolQuestions {
         let question = self.asked_as(id)?;
         question.state = State::Allowed { is_joined: false };
         Some(question.request.clone())
+    }
+
+    /// Whether `id` has its yes, and what comes out is not known yet.
+    pub fn is_allowed(&self, id: ToolRequestId) -> bool {
+        let is_it = |it: &ToolQuestion| it.request.id == id;
+        let mut all = self.0.iter().filter(|it| is_it(it));
+        all.any(|it| matches!(it.state, State::Allowed { .. }))
     }
 
     /// The user says no to `id`, which has no yes yet. The calls that wait for it, and what they are
