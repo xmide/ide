@@ -301,7 +301,13 @@ mod tests {
             program.read_stderr(pipes.stderr, |_| ());
             assert_eq!(program.wait_for_exit().code, Some(0));
             drop(listener);
-            assert_eq!(container.run(&["ls", folder.trim_end()]), "", "{image}");
+            // What takes it away is in the container, and has to hear of it first.
+            let waited = Instant::now();
+            let left = || container.run(&["ls", folder.trim_end()]);
+            while !left().is_empty() && waited.elapsed().as_secs() < 10 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(left(), "", "{image}");
         }
     }
 

@@ -87,7 +87,8 @@ exec 4<&0
 nap() { sleep 0.2 2>/dev/null || sleep 1; }
 (
     cat <&4
-    rm -rf "$d"
+    # What is made in it just then keeps it there: who asks may go on after the process.
+    for n in 1 2 3 4 5; do rm -rf "$d" && break; nap; done
     kill $$
 ) >/dev/null 2>&1 &
 n=0
@@ -335,5 +336,101 @@ impl Reply {
     /// Whether who asked ended, or nobody hears it any more.
     pub(super) fn is_over(&self) -> bool {
         self.is_over.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::LocalPrograms;
+
+    /// This machine as another one, whose tools are first looked for here.
+    struct There(String);
+
+    impl Programs for There {
+        fn start(
+            &self,
+            program: &str,
+            args: &[String],
+            env: &[(String, String)],
+            folder: &Path,
+        ) -> Result<(Program, Pipes), StartError> {
+            let path = format!("{}:{}", self.0, std::env::var("PATH").unwrap());
+            let env = [env, &[("PATH".to_owned(), path)]].concat();
+            LocalPrograms.start(program, args, &env, folder)
+        }
+    }
+
+    fn until(what: &str, is_so: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !is_so() {
+            assert!(started.elapsed().as_secs() < 30, "timed out: {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// What the process started asks at the very moment the folder goes, after the process: its
+    /// pipe is made once what was in the folder is gone and the folder is not.
+    #[test]
+    fn the_folder_goes_also_if_something_is_made_in_it_as_it_goes() {
+        let home = std::env::temp_dir().join(format!("xmide-asks-{}", token()));
+        let tools = home.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let at = tools.display();
+        let tool = |name: &str, script: String| {
+            let path = tools.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        tool(
+            "mkfifo",
+            format!(
+                "PATH=${{PATH#*:}}
+                case $1 in */a.*)
+                    : > '{at}/asks'
+                    until [ -e '{at}/goes' ]; do sleep 0.05; done;;
+                esac
+                mkfifo \"$1\" || exit
+                [ ! -e '{at}/goes' ] || : > '{at}/made'"
+            ),
+        );
+        // The first time it does what it does anyway, in that order, and fails as it does.
+        tool(
+            "rm",
+            format!(
+                "PATH=${{PATH#*:}}
+                if [ \"$1\" = -rf ] && mkdir '{at}/first' 2>/dev/null; then
+                    rm -f \"$2\"/*
+                    : > '{at}/goes'
+                    until [ -e '{at}/made' ]; do sleep 0.05; done
+                    rmdir \"$2\" 2>/dev/null; exit
+                fi
+                exec rm \"$@\""
+            ),
+        );
+        let programs: Arc<dyn Programs> = Arc::new(There(at.to_string()));
+        let script = format!(
+            "\"$ASK\" late >/dev/null 2>&1 &
+            until [ -e '{at}/asks' ]; do sleep 0.05; done"
+        );
+        let env = [("HOME".to_owned(), home.display().to_string())];
+        let args = ["-c".to_owned(), script];
+        let names = ["ASK".to_owned()];
+        let started = start_asking_there(&programs, ("sh", &args), &env, &home, &names);
+        let (program, _pipes, listener) = started.unwrap();
+        assert_eq!(program.wait_for_exit().code, Some(0));
+        let is_there = || {
+            let mut all = fs::read_dir(&home).unwrap().flatten();
+            all.any(|it| it.file_name().to_string_lossy().starts_with(".xmide-ask-"))
+        };
+        assert!(is_there());
+        drop(listener);
+        until("what is made as it goes", || tools.join("made").exists());
+        until("the folder goes", || !is_there());
+        fs::remove_dir_all(&home).unwrap();
     }
 }
