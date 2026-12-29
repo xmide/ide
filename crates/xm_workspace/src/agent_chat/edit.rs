@@ -6,6 +6,8 @@
 //!   connectors of now. Nothing is done to the other chat, which goes on.
 //! - An agent can begin it in another mode than the other had, as it is another process. So it is
 //!   asked for all that was chosen there before the chat takes a prompt, and what it is not is said.
+//! - What was said goes with the copy to whoever is paid in the new chat. If that is another than in
+//!   the first one the user is asked before it is made (`paid_before.rs`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -17,6 +19,7 @@ use xm_agents::{
     SessionOption,
 };
 use xm_markdown::harmless;
+use xm_project::Payer;
 
 use super::children::NAME_LENGTH;
 use super::{AgentChat, Aim, Chat, ChatState, Name};
@@ -35,6 +38,8 @@ pub(crate) struct Edit {
     name: Name,
     /// What was chosen there.
     options: Vec<SessionOption>,
+    /// What it is paid by.
+    payer: Option<Payer>,
 }
 
 /// One is the same only as itself.
@@ -53,6 +58,8 @@ impl fmt::Debug for Edit {
 /// How far such a chat is.
 #[derive(Default)]
 pub(super) struct Begun {
+    /// Whether the user said that the copy may go to another account than the other chat.
+    pub may_go_elsewhere: bool,
     tries: HashMap<OptionId, usize>,
     /// Those that are not as they were in the other chat, once all were asked for.
     others: Option<Vec<OptionId>>,
@@ -174,6 +181,7 @@ impl Chat {
                 point,
                 name: self.own_name(NAME_LENGTH),
                 options: options.iter().map(chosen).collect(),
+                payer: self.payer(),
             },
             written: (text, pictures),
         })
@@ -207,6 +215,13 @@ impl Chat {
             is_for_good: false,
             text: text.into(),
         })
+    }
+
+    /// What the other chat is paid by, if this is to be a copy of it that goes to somebody else.
+    pub(super) fn goes_elsewhere_than(&self) -> Option<Option<Payer>> {
+        let edit = self.edit().filter(|it| it.is_copy())?;
+        let is_other = !self.begun.may_go_elsewhere && edit.payer != self.payer();
+        is_other.then(|| edit.payer.clone())
     }
 
     /// Whether the agent is still to be asked for what was chosen in the other chat.

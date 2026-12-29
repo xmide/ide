@@ -2,6 +2,8 @@
 //! now, so if that is another than before the user is asked first (decision-150). That a chat is paid
 //! by a key is written as soon as its agent has made it (`xm_project::PaidChats`), for its subagents
 //! too, which an agent may list as chats of their own.
+//!
+//! The same is asked before a chat is copied to go on from an earlier message (`edit.rs`).
 
 use gpui::{App, Context};
 use xm_agents::PastSession;
@@ -42,12 +44,19 @@ fn open_in_words(chat: &Chat, was: Result<Option<Payer>, String>, cx: &App) -> W
         ),
     };
     let now = in_words(chat.payer().as_ref(), &agent, cx);
-    let text = format!(
-        "{was}\n\nIf you open it here, {agent} sends all of it, with what it read of your files, to \
-         {now}."
-    );
+    let (title, sent) = match chat.begins_from() {
+        Some(_) => (
+            "Copy this chat to another account?",
+            format!("If it is copied, {agent} sends what was said before your message"),
+        ),
+        None => (
+            "Open this past chat with another account?",
+            format!("If you open it here, {agent} sends all of it"),
+        ),
+    };
+    let text = format!("{was}\n\n{sent}, with what it read of your files, to {now}.");
     Words {
-        title: "Open this past chat with another account?".into(),
+        title: title.into(),
         folder: None,
         is_for_good: true,
         text: text.into(),
@@ -103,6 +112,33 @@ impl AgentChat {
         self.ask_of_past(words, ["Do Not Open", "Open It"], cx, move |this, cx| {
             this.open_paid_so(number, &past, cx);
         });
+    }
+
+    /// Asks the user before the chat with this number is made as a copy, if what was said goes to
+    /// somebody else then. Whether it does: until they say yes there is no copy, and the chat says so.
+    pub(super) fn asks_to_copy(&mut self, number: u64, cx: &mut Context<Self>) -> bool {
+        let chat = self.chat_mut(number).filter(|it| it.problem.is_none());
+        let Some((chat, was)) = chat.and_then(|it| it.goes_elsewhere_than().map(|was| (it, was)))
+        else {
+            return false;
+        };
+        chat.problem = Some(format!(
+            "The chat was not copied, as {} is paid by another account here and you have not said \
+             yes. Start it again to be asked again. Your text is in the box, and the other chat is \
+             as it was.",
+            chat.name
+        ));
+        let words = open_in_words(chat, Ok(was), cx);
+        cx.notify();
+        self.ask_of_past(words, ["Do Not Copy", "Copy It"], cx, move |this, cx| {
+            if let Some(chat) = this.chat_mut(number) {
+                (chat.problem, chat.begun.may_go_elsewhere) = (None, true);
+                this.expect_answer(number, cx);
+                this.make_session(number, cx);
+                cx.notify();
+            }
+        });
+        true
     }
 
     /// The user said yes, maybe long after they were asked. What it is paid by is written before it is

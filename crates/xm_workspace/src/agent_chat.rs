@@ -946,6 +946,9 @@ impl AgentChat {
         let Some(folder) = self.chat_mut(number).map(|it| it.folder.clone()) else {
             return;
         };
+        if self.asks_to_copy(number, cx) {
+            return;
+        }
         let workspace = self.workspace.clone();
         let connectors = self.look_for_connectors(number, cx);
         let making = cx.spawn(async move |this, cx| {

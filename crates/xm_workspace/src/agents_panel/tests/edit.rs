@@ -4,6 +4,8 @@
 use serde_json::{Value, json};
 use xm_agents::{Content, EntryKind, MessageKind};
 
+use super::paid_by::open_paid;
+use super::past::{LINK, keeping};
 use super::*;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -489,6 +491,60 @@ fn a_mode_that_is_not_as_before_is_said_above_all_one_that_does_not_ask(cx: &mut
     assert_eq!(others, said);
     // Once, and not as news too.
     assert!(room.is_drawn_now(OTHERS) && !room.is_drawn_now("agent-option-news"));
+}
+
+/// What was said goes with the copy, so it is asked as before a chat of before is opened.
+#[gpui::test]
+fn a_copy_that_another_account_pays_is_made_only_if_the_user_says_so(cx: &mut TestAppContext) {
+    let kept = keeping("paid-edit", &[("a", json!("Fix it"), &script(""))]);
+    let (mut room, _, id) = open_paid("edit", &[&kept, "--fork=cut"], cx);
+    room.choose_provider(None);
+    room.click(LINK);
+    room.until_past(1);
+    room.click("agent-past-0");
+    room.until(ChatState::Ready);
+    room.choose_provider(Some(&id));
+
+    // The first message is of the user, and all that goes.
+    let first = room.edit_in_new(FIRST);
+    room.until(ChatState::Ready);
+    assert_eq!(room.asked_over(), None);
+    room.panel = first;
+    let show_first = |room: &mut Room| {
+        room.workspace
+            .update_in(room.cx, |it, window, cx| it.show_agent_chat(0, window, cx));
+        room.cx.run_until_parked();
+    };
+    show_first(&mut room);
+
+    let first = room.edit_in_new(EDIT);
+    room.until(ChatState::Over);
+    let (_, asked) = room.asked_over().unwrap();
+    let was = "went to your own account with The fake.";
+    let now = "to https://a.example/v1, paid by the key Work.";
+    assert!(asked.contains(was) && asked.ends_with(now), "{asked}");
+    room.answer("ssh-no");
+    room.lasts(Duration::from_millis(300));
+    let problem = room.problem();
+    assert!(problem.starts_with("The chat was not copied"), "{problem}");
+    assert!(room.chat(|it| it.session().is_none()).unwrap());
+    assert_eq!(room.written(), "second\u{fffd} @a.txt");
+    // Asked again, and only then it is made.
+    room.click("agent-start-again");
+    room.until(ChatState::Over);
+    room.answer("ssh-yes");
+    room.until(ChatState::Ready);
+    assert_eq!(room.said_lines(), ["> first", "one"]);
+    assert_eq!(room.written(), "second\u{fffd} @a.txt");
+
+    // With the same nothing is asked.
+    room.panel = first;
+    room.choose_provider(None);
+    show_first(&mut room);
+    room.edit_in_new(EDIT);
+    room.until(ChatState::Ready);
+    assert_eq!(room.asked_over(), None);
+    remove_machine(&room.folder.0);
 }
 
 /// The agent does it so, and the copy fails for that.
