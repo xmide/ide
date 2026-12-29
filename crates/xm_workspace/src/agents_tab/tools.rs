@@ -64,7 +64,7 @@ impl AgentsTab {
         cx.notify();
     }
 
-    fn tools_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn tools_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self.tools.chosen;
         let forward = match event.keystroke.key.as_str() {
             "down" => true,
@@ -75,6 +75,18 @@ impl AgentsTab {
         };
         if let Some(next) = next_row(self.tools.sets.len(), chosen, forward, |_| true) {
             self.tools.chosen = next;
+            cx.notify();
+        } else if forward {
+            self.go_to_given(window, cx);
+        }
+    }
+
+    /// The keyboard comes back from what is under them, if they have switches.
+    pub(super) fn focus_tools(&mut self, cx: &mut Context<Self>) {
+        let agents = self.agents.read(cx);
+        let takes = self.chosen.as_ref().and_then(|it| agents.takes_tools(it));
+        if takes != Some(false) || cx.has_global::<ProgramsDoor>() {
+            self.tools.to_focus = true;
             cx.notify();
         }
     }
@@ -171,7 +183,7 @@ impl AgentsTab {
         let rows: Vec<_> = rows.collect();
         let rows = column(0.0)
             .track_focus(&self.tools.focus)
-            .on_key_down(cx.listener(|this, event, _, cx| this.tools_key(event, cx)))
+            .on_key_down(cx.listener(Self::tools_key))
             .children(rows);
         let how = match takes {
             Some(true) => None,

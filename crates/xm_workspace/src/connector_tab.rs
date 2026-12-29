@@ -6,7 +6,8 @@
 //! or asked to try it, so nothing says that it works.
 //!
 //! What another window made of it meanwhile is taken, unless something was typed here: then the
-//! user says when to load it.
+//! user says when to load it. Which agents have it is taken in any case, as from the switches on their
+//! pages.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -305,7 +306,7 @@ impl ConnectorTab {
             .iter()
             .filter_map(|(id, it)| Some((id.clone(), it.clone().ok()?)));
         self.all = all.collect();
-        let Some((id, was)) = self.kept.as_ref().filter(|_| !self.is_busy) else {
+        let Some((id, was)) = &self.kept.clone().filter(|_| !self.is_busy) else {
             return;
         };
         let its = read.into_iter().find(|it| it.0 == *id);
@@ -315,9 +316,35 @@ impl ConnectorTab {
             )),
             Some(Err(why)) => Some(News::Wrong(why)),
             Some(Ok(now)) if *was == now => None,
-            Some(Ok(now)) if self.is_modified(cx) => Some(News::Changed(Box::new(now))),
+            Some(Ok(now)) if self.is_modified(cx) => match self.take_agents(&now) {
+                true => None,
+                false => Some(News::Changed(Box::new(now))),
+            },
             Some(Ok(now)) => return self.load(now, cx),
         };
+    }
+
+    /// Takes over which agents have it `now`, if nothing else of it is another: what was typed stays,
+    /// and what was ticked here. Whether that is all there was.
+    fn take_agents(&mut self, now: &Connector) -> bool {
+        let Some((_, was)) = &mut self.kept else {
+            return false;
+        };
+        let agents = was.agents.clone();
+        if *was
+            != (Connector {
+                agents,
+                ..now.clone()
+            })
+        {
+            return false;
+        }
+        was.agents.clone_from(&now.agents);
+        let ticked = &self.form.agents - &self.given.agents;
+        let left = &self.given.agents - &self.form.agents;
+        self.form.agents = &(&now.agents | &ticked) - &left;
+        self.given.agents.clone_from(&now.agents);
+        true
     }
 
     /// The form has `now`, and what was typed is lost.

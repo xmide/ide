@@ -47,7 +47,7 @@ pub(crate) struct ConnectorsChanged;
 
 impl Global for ConnectorsChanged {}
 
-type Kept = (String, Result<Connector, String>);
+pub(super) type Kept = (String, Result<Connector, String>);
 
 static CHANGING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -80,7 +80,7 @@ pub(super) struct ConnectorsPart {
     new: FocusHandle,
     pub is_open: bool,
     /// `None` until they were read.
-    kept: Option<Vec<Kept>>,
+    pub(super) kept: Option<Vec<Kept>>,
     chosen: usize,
     /// The one that is being removed, and whether that takes long.
     removing: Option<(String, bool)>,
@@ -118,7 +118,7 @@ impl ConnectorsPart {
 }
 
 /// What runs it, or whom it asks: without its arguments, which can be long.
-fn what_it_is(server: &Server) -> String {
+pub(super) fn what_it_is(server: &Server) -> String {
     match server {
         Server::Program { command, .. } => format!("Program: {}", folder_name(command)),
         Server::Http(address) | Server::Sse(address) => {
@@ -159,7 +159,7 @@ fn given_to(connector: &Connector, agents: &Agents) -> String {
     }
 }
 
-fn counts_in(folder: Option<&Path>) -> String {
+pub(super) fn counts_in(folder: Option<&Path>) -> String {
     match folder {
         None => "In every folder".into(),
         Some(folder) => format!(

@@ -35,6 +35,7 @@ use crate::recent_folders::recent_folder_label;
 use crate::{AgentFiles, AgentKey, Agents, DeclaredAgent, Workspace};
 
 pub(crate) mod connectors;
+mod given;
 mod import;
 pub(crate) mod instructions;
 mod own;
@@ -88,6 +89,8 @@ pub(crate) struct AgentsTab {
     pub(crate) instructions: instructions::InstructionsPart,
     /// What xmide lends it. See `agents_tab/tools.rs`.
     tools: tools::ToolsPart,
+    /// Which connectors it is given. See `agents_tab/given.rs`.
+    given: given::GivenPart,
     /// The file whose agents are shown in place of the chosen agent.
     import: Option<import::Import>,
     /// Of its page.
@@ -196,6 +199,7 @@ impl AgentsTab {
             roles: roles::RolesPart::new(window, cx),
             instructions: instructions::InstructionsPart::new(cx),
             tools: tools::ToolsPart::new(cx),
+            given: given::GivenPart::new(window, cx),
             import: None,
             import_focus: cx.focus_handle(),
             connectors: connectors::ConnectorsPart::new(&search, window, cx),
@@ -234,7 +238,7 @@ impl AgentsTab {
     fn drop_fields(&mut self) {
         self.fields.clear();
         self.refused.clear();
-        self.tools.problem = None;
+        (self.tools.problem, self.given.problem) = (None, None);
         self.is_held = false;
     }
 
@@ -716,6 +720,7 @@ impl AgentsTab {
             .children(self.render_instructions(&agent, window, cx))
             .children(self.render_roles(&agent, window, cx))
             .child(self.render_tools(&agent, &options, window, cx))
+            .child(self.render_given(&agent, window, cx))
             .child(self.render_program(Part::Command, &agent, &options, window, cx))
             .children(adapter)
             .child(
