@@ -714,3 +714,87 @@ fn a_long_note_leaves_the_prompt_in_view_and_what_was_given_is_said_after_the_en
     assert_eq!(room.said_given(), given);
     remove_machine(&room.folder.0);
 }
+
+/// The page that the fake agent asks to open.
+const PAGE: &str = "https://mail.example/sign-in";
+
+impl Room<'_> {
+    /// Waits until the chat goes on after the user answered so, which the agent then says.
+    fn until_page_answered(&mut self, answer: &str) {
+        self.until_chat("the answer", |it| {
+            let entries = it.session().unwrap().conversation().entries();
+            let last = entries.last().map(|it| format!("{:?}", it.kind()));
+            last.is_some_and(|it| it.contains(answer)) && it.state() == ChatState::Ready
+        });
+    }
+}
+
+#[gpui::test]
+fn a_page_to_sign_in_that_is_asked_for_when_the_chat_starts_is_answered(cx: &mut TestAppContext) {
+    let name = "connectors-page";
+    let folder = format!("xmide-agents-{name}-{}/work", std::process::id());
+    let folder = std::env::temp_dir().canonicalize().unwrap().join(folder);
+    let kept = json!([{"sessionId": "a", "title": "One", "cwd": folder,
+        "script": "say Before.", "updatedAt": "2020-01-02T03:04:05Z"}]);
+    let args = ["--sign-in-page=session", &format!("--kept={kept}")];
+    let (mut room, _memory) = open_with(name, &args, cx);
+    room.add(&address("mail", Some("https://mail.example/mcp"), &[]));
+    // Nobody wrote anything yet.
+    room.click("agent-acme-fake");
+    room.until_one_waits();
+    assert_eq!(room.state(), Some(ChatState::Working));
+    assert_eq!(room.said_given(), "The agent was given the connector mail.");
+    assert!(room.is_drawn_now("agent-question"));
+    let asks = room.panel.read_with(room.cx, |it, _| {
+        let request = it.question.as_ref().unwrap().request();
+        let quotes = request.parts.iter().map(|it| it.quotes[0].text.to_string());
+        quotes.collect::<Vec<_>>()
+    });
+    assert_eq!(asks, ["mail.example", PAGE, "Sign in to the server mail"]);
+    assert_eq!(room.cx.opened_url(), None);
+    room.choose("agent-answer-2");
+    assert_eq!(room.cx.opened_url().as_deref(), Some(PAGE));
+    room.until_page_answered("accept");
+    room.say("say One.");
+    assert!(room.copy_all().ends_with("One."));
+
+    // With no, and stopped before anything was sent: the chat can be used without it.
+    for (answer, said) in [("agent-answer-0", "decline"), ("agent-stop", "cancel")] {
+        room.leave_anyway();
+        room.click("agent-acme-fake");
+        room.until_one_waits();
+        room.choose(answer);
+        room.until_page_answered(said);
+    }
+
+    // And in one of before.
+    room.leave_anyway();
+    room.click("agent-past-acme-fake");
+    room.until_chat("the list", |it| it.past_rows().len() == 1);
+    room.click("agent-past-0");
+    room.until_one_waits();
+    room.choose("agent-answer-2");
+    room.until_page_answered("accept");
+    assert!(room.copy_all().starts_with("Before."));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn and_one_that_is_asked_for_before_the_session_is_there(cx: &mut TestAppContext) {
+    let args = &["--sign-in-page=request"];
+    let (mut room, _memory) = open_with("connectors-page-first", args, cx);
+    room.add(&address("mail", Some("https://mail.example/mcp"), &[]));
+    room.click("agent-acme-fake");
+    room.until_one_waits();
+    assert_eq!(room.state(), Some(ChatState::Starting));
+    // It waits for the user, and not the user for it.
+    room.let_pass(Duration::from_mins(5));
+    assert_eq!((room.problem(), room.waiting()), (String::new(), 1));
+    assert!(room.is_drawn_now("agent-question"));
+    assert_eq!(room.said_given(), "");
+    room.choose("agent-answer-2");
+    assert_eq!(room.cx.opened_url().as_deref(), Some(PAGE));
+    room.until(ChatState::Ready);
+    assert_eq!(room.said_given(), "The agent was given the connector mail.");
+    remove_machine(&room.folder.0);
+}

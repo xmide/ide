@@ -33,6 +33,10 @@
 //!   `ask`: it asks the user to open a page, and is refused if they do not. `form`: it asks for
 //!   a `team`, and is refused if that is not `red`. `wait`: it does
 //!   nothing, until it is cancelled. `deaf`: nor then, until `_go_on`.
+//! - `--sign-in-page=<how>`: asks the user to open a page, as adapters do for a server that they were
+//!   given and that the user has to sign in to. `session`: of each session, once it is made or opened
+//!   again, and says there what the user answered. `request`: of the request for a new one, which it
+//!   makes when the user answered.
 //! - `--auth-status`: with `--account`, knows `auth/status` too.
 //! - `--quota=<json>`: knows `quota/status`, and answers it with this. `refuse`: with an error.
 //!   `never`: not at all.
@@ -117,6 +121,8 @@ struct Agent {
     /// The ids of the requests `authenticate` that wait, and that of the question of one.
     signing_in: Vec<Value>,
     asked: Option<String>,
+    /// The session that waits for the answer to a question, with the id of that and of its request.
+    asked_first: Option<(String, Value, Value)>,
     /// The ids of the requests that it refuses late.
     late: Vec<Value>,
     sessions: script::Sessions,
@@ -258,6 +264,10 @@ impl Agent {
                     || result["content"] == json!({"team": "red"});
                 self.go_on(result["action"] == "accept" && is_right);
             }
+            None if self.asked_first.as_ref().is_some_and(|it| *id == it.0) => {
+                let (_, id, params) = self.asked_first.take().expect("it is there");
+                self.sessions.create(&id, params, false, false);
+            }
             None if self.sessions.answered(&message) => {}
             None => notify("_answer", message),
             Some("initialize") => self.greet(id, params.clone()),
@@ -298,6 +308,13 @@ impl Agent {
                         eprintln!("{}", params["mcpServers"]);
                     }
                     return refuse(id, -32000, "Authentication required");
+                }
+                if self.value("--sign-in-page=") == Some("request") {
+                    let mut page = script::page_to_sign_in();
+                    page["requestId"] = id.clone();
+                    let asked = self.ask(&"elicitation/create".into(), &page);
+                    self.asked_first = Some((asked, id.clone(), params));
+                    return;
                 }
                 let (early, same_id) = (self.told("--early"), self.told("--same-id"));
                 self.sessions.create(id, params, early, same_id);
@@ -548,6 +565,7 @@ fn main() {
         waiting: Vec::new(),
         signing_in: Vec::new(),
         asked: None,
+        asked_first: None,
         late: Vec::new(),
         sessions: script::Sessions::default(),
         told: Vec::new(),
@@ -563,6 +581,7 @@ fn main() {
     let kept = json("--kept=");
     (agent.sessions.offered, agent.sessions.then) = (offered, then);
     agent.sessions.starts_programs = agent.told("--programs");
+    agent.sessions.asks_to_sign_in = agent.value("--sign-in-page=") == Some("session");
     agent.sessions.ended = agent.value("--ended=").map(String::from);
     agent.sessions.kept = kept.as_array().cloned().unwrap_or_default();
     if let Some(address) = agent.value("--hold=") {

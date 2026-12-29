@@ -74,7 +74,7 @@ impl Room<'_> {
         self.until_chat("the login", |it| it.login() == login);
     }
 
-    fn until_one_waits(&mut self) {
+    pub(super) fn until_one_waits(&mut self) {
         self.until_chat("a question", |it| it.waiting() == 1);
     }
 

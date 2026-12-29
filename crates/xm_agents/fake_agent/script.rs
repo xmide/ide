@@ -68,6 +68,8 @@ pub struct Sessions {
     held_list: Option<(Value, Value)>,
     /// Whether it starts the programs that it is given as servers.
     pub starts_programs: bool,
+    /// Whether each asks for a page to sign in once it is there.
+    pub asks_to_sign_in: bool,
     /// The file that is written when one of them ends.
     pub ended: Option<String>,
 }
@@ -142,6 +144,12 @@ impl Server {
     }
 }
 
+/// What it asks for a server that the user has to sign in to.
+pub fn page_to_sign_in() -> Value {
+    json!({"mode": "url", "message": "Sign in to the server mail", "elicitationId": "server",
+        "url": "https://mail.example/sign-in"})
+}
+
 impl Sessions {
     /// Makes a session. With `early`, says something in it before that is answered, and in one
     /// that nobody asked for.
@@ -165,6 +173,9 @@ impl Sessions {
             answer[name] = value.clone();
         }
         respond(id, answer);
+        if self.asks_to_sign_in {
+            session.elicit(page_to_sign_in());
+        }
         self.made.push(session);
     }
 
@@ -217,7 +228,11 @@ impl Sessions {
             session.start_programs(&self.ended);
         }
         self.made.push(session);
-        self.run(self.made.len() - 1);
+        let at = self.made.len() - 1;
+        self.run(at);
+        if self.asks_to_sign_in {
+            self.made[at].elicit(page_to_sign_in());
+        }
     }
 
     /// See `_carry`.
