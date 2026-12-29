@@ -1,29 +1,48 @@
-//! The page that shows the servers of a file the user chose (`connector_import.rs`). Nothing is made
-//! or started, and the file stays as it is.
+//! The page that shows the servers of a file the user chose (`connector_import.rs`), and makes
+//! connectors of those they tick. Nothing is ticked at first, nothing is made before the user says
+//! so, and nothing is started or asked: the agents do that, with the chats that start later.
+//!
+//! What is made is a copy: a later change of the file changes nothing, and the file stays as it is.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Div, FontWeight, KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString, Task,
-    Window, div, prelude::*, px,
+    ClickEvent, Context, Div, FontWeight, KeyDownEvent, PathPromptOptions, ScrollHandle,
+    SharedString, Task, Window, div, prelude::*, px,
 };
 use xm_editor::EditorOptions;
-use xm_project::{Server, is_same_name};
+use xm_project::{Connector, KeptConnectors, Server, is_same_name};
 
-use super::super::import::{Note, Place, in_code, letter_notes, render_command, render_note};
+use super::super::import::{
+    Note, Place, in_code, is_meant, letter_notes, render_command, render_note,
+};
 use super::super::{AgentsTab, button, column, small};
+use super::{ASKING, ConnectorsChanged, MOMENT};
+use crate::SessionStore;
 use crate::connector_import::{ConnectorsFile, Importable, read_file};
-use crate::connector_tab::{agents_here, and};
+use crate::connector_tab::{agents_here, and, keep};
+use crate::go_to_file::check_box;
+use crate::secrets::Secret;
 use crate::shown_folder::folder_name;
 
 /// A file that connectors are imported from.
 pub(super) struct FromFile {
+    /// Which one of those that were shown in this tab.
+    number: usize,
     /// As it is shown.
     file: String,
     /// Or why there are none. `None` until it was read.
     found: Option<Result<ConnectorsFile, String>>,
+    /// Those that the user wants, by where they are in the file.
+    ticked: BTreeSet<usize>,
+    /// What became of those that were taken.
+    done: HashMap<usize, Result<(), String>>,
     /// The folder they are for, or all.
     folder: Option<PathBuf>,
+    is_busy: bool,
+    /// It takes so long that the system can be asking the user something.
+    is_asking: bool,
     place: Place,
     _reading: Task<()>,
 }
@@ -116,16 +135,116 @@ impl AgentsTab {
                 cx.notify();
             });
         });
+        self.connectors.files += 1;
         self.problem = None;
         self.connectors.from_file = Some(FromFile {
+            number: self.connectors.files,
             file: name,
             found: None,
+            ticked: BTreeSet::new(),
+            done: HashMap::new(),
             folder: None,
+            is_busy: false,
+            is_asking: false,
             place: Place::default(),
             _reading: reading,
         });
         self.connectors.focus.focus(window);
         cx.notify();
+    }
+
+    fn tick_server(&mut self, index: usize, cx: &mut Context<Self>) {
+        let kept = self.connectors.kept.as_deref().unwrap_or_default();
+        let Some(from) = &mut self.connectors.from_file else {
+            return;
+        };
+        let is_taken = matches!(from.done.get(&index), Some(Ok(())));
+        if from.is_busy || is_taken || from.server(index).is_none() {
+            return;
+        }
+        if !from.ticked.remove(&index) && from.why_not(index, kept).is_none() {
+            from.ticked.insert(index);
+        }
+        cx.notify();
+    }
+
+    /// Makes connectors of those that are ticked, one after the other: the system can ask the user
+    /// about each secret. They are made also if the page is closed meanwhile, and which were not is
+    /// said in the tab then.
+    fn take_servers(&mut self, cx: &mut Context<Self>) {
+        let agents = agents_here(self.agents.read(cx)).into_iter();
+        let agents: BTreeSet<_> = agents.map(|it| it.0).collect();
+        let sessions = cx.try_global::<SessionStore>().map(|it| it.0.clone());
+        let (Some(from), Some(sessions)) = (&mut self.connectors.from_file, sessions) else {
+            return;
+        };
+        if from.is_busy || from.ticked.is_empty() {
+            return;
+        }
+        let ticked = std::mem::take(&mut from.ticked);
+        let its = ticked.into_iter().filter_map(|index| {
+            let its = from.server(index)?;
+            let connector = Connector {
+                agents: agents.clone(),
+                folder: from.folder.clone(),
+                ..its.connector.clone()
+            };
+            // A copy, to try again with if it is not done.
+            let secrets = its.secrets.iter().filter_map(|(name, value)| {
+                let value = Secret::new(value.as_ref()?.expose().to_owned());
+                Some((name.clone(), value))
+            });
+            Some((index, connector, secrets.collect::<Vec<_>>()))
+        });
+        let its: Vec<_> = its.collect();
+        let number = from.number;
+        (from.is_busy, from.is_asking) = (true, false);
+        let files = KeptConnectors::new(&sessions);
+        let is_long = cx.background_executor().timer(MOMENT);
+        cx.spawn(async move |this, cx| {
+            is_long.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(from) = this.shown_file(number) {
+                    from.is_asking = from.is_busy;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let mut untold = Vec::new();
+            for (index, connector, secrets) in its {
+                let name = connector.name.clone();
+                let done = keep(files.clone(), None, connector, secrets, cx).await;
+                let done = done.map(|_| ()).map_err(|(why, _)| why);
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(from) = this.shown_file(number) {
+                        from.done.insert(index, done);
+                        cx.notify();
+                    } else if let Err(why) = done {
+                        untold.push(format!("{name} was not imported: {why}"));
+                    }
+                });
+            }
+            let _ = this.update(cx, |this, cx| {
+                if !untold.is_empty() {
+                    this.problem = Some(untold.join("\n"));
+                    cx.notify();
+                }
+                if let Some(from) = this.shown_file(number) {
+                    (from.is_busy, from.is_asking) = (false, false);
+                    cx.notify();
+                }
+            });
+            let _ = cx.update(|cx| cx.set_global(ConnectorsChanged));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn shown_file(&mut self, number: usize) -> Option<&mut FromFile> {
+        let from = self.connectors.from_file.as_mut();
+        from.filter(|it| it.number == number)
     }
 
     /// A key for the page of the file.
@@ -140,8 +259,22 @@ impl AgentsTab {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             self.connectors.from_file = None;
-        } else if let Some(last) = from.count().checked_sub(1) {
-            from.place.goes(key, last, cx);
+            return;
+        }
+        let Some(last) = from.count().checked_sub(1) else {
+            return;
+        };
+        if from.place.goes(key, last, cx) || event.is_held {
+            return;
+        }
+        match key {
+            "space" => {
+                if let Some(at) = from.place.goes_to_end(cx) {
+                    self.tick_server(at, cx);
+                }
+            }
+            "enter" => self.take_servers(cx),
+            _ => {}
         }
     }
 
@@ -196,16 +329,36 @@ impl AgentsTab {
         let unknown = not_taken(&file.unknown);
         let head = head
             .child(
-                "What is in this font is as the file has it: a program can \
+                "Tick those that you want. What is in this font is as the file has it: a program can \
                  do all that you can on this computer. Importing starts nothing. It makes a copy, so \
                  a later change of the file changes nothing here.",
             )
             .children(stays)
             .child(self.render_whom(from, file.folder.as_ref(), cx))
             .child(small(cx).child(
-                "Up and down go through them, and Escape closes.",
+                "Up and down go through them, Space ticks one, Enter imports those that are ticked, \
+                 and Escape closes.",
             ))
             .children(unknown.map(|it| render_note("connectors-head", &it, &font, cx)));
+        let count = from.ticked.len();
+        let label = match (from.is_busy, count) {
+            (true, _) => "Importing...".into(),
+            (_, 0) => "Import".into(),
+            _ => format!("Import {count}"),
+        };
+        let take = xm_theme::button(count > 0, cx)
+            .id("connectors-import-take")
+            .debug_selector(|| "connectors-import-take".into())
+            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                if is_meant(click) {
+                    this.take_servers(cx);
+                }
+            }))
+            .child(label);
+        let asking = from.is_asking.then(|| {
+            let asking = div().text_color(colors.notification_warning);
+            asking.child(ASKING)
+        });
         let mut all = vec![head.pb(px(16.0))];
         for (index, it) in file.servers.iter().enumerate() {
             let name = in_code(&font)
@@ -233,7 +386,8 @@ impl AgentsTab {
             };
             all.push(div().pb(px(12.0)).child(block));
         }
-        all.push(done);
+        let buttons = div().flex().flex_wrap().gap_2().child(take).child(done);
+        all.push(column(8.0).children(asking).child(buttons));
         all
     }
 
@@ -267,7 +421,7 @@ impl AgentsTab {
                 .debug_selector(move || format!("connectors-import-folder-{nth}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let from = this.connectors.from_file.as_mut();
-                    if let Some(from) = from {
+                    if let Some(from) = from.filter(|it| !it.is_busy) {
                         from.folder.clone_from(&its);
                     }
                     cx.notify();
@@ -314,6 +468,18 @@ impl AgentsTab {
             let says = div().debug_selector(move || format!("connectors-import-{index}-{id}"));
             says.text_color(color).child(text)
         };
+        let failed = match from.done.get(&index) {
+            Some(Ok(())) => {
+                return block.child(says("done", colors.text, "Imported.".into()));
+            }
+            Some(Err(why)) => Some(says(
+                "not-done",
+                colors.notification_error,
+                format!("Not imported: {}.", why.trim_end_matches('.')),
+            )),
+            None => None,
+        };
+        let block = block.children(failed);
         if let Some(why) = from.why_not(index, kept) {
             let why = format!(
                 "It cannot be imported as it is: {}.",
@@ -321,7 +487,20 @@ impl AgentsTab {
             );
             return block.child(says("why-not", colors.notification_warning, why));
         }
-        block
+        let is_ticked = from.ticked.contains(&index);
+        let tick = xm_theme::popup_row(false, cx)
+            .id(("connectors-import", index))
+            .debug_selector(move || format!("connectors-import-{index}"))
+            .gap_2()
+            .child(check_box(if is_ticked { "\u{2713}" } else { "" }, cx))
+            .child("Import this one")
+            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                let from = this.connectors.from_file.as_ref();
+                if is_meant(click) && from.is_some_and(|it| it.place.is_still(cx)) {
+                    this.tick_server(index, cx);
+                }
+            }));
+        block.child(tick)
     }
 }
 

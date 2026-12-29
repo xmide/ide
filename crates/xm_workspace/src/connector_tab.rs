@@ -36,6 +36,7 @@ mod secrets;
 use form::{Form, Kind, Part};
 
 pub(crate) use draw::and;
+pub(crate) use secrets::keep;
 
 /// What became of the file since the form was opened, while something was typed.
 #[derive(Debug, PartialEq)]

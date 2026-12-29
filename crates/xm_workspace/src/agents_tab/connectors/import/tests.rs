@@ -1,12 +1,17 @@
 use std::fs;
 
 use gpui::TestAppContext;
+use xm_project::agent_in_file;
 
 use super::super::tests::{Page, program};
 use super::*;
+use crate::agent_chat::{secret_names, secret_owner};
 use crate::agents::tests::remove_machine;
 use crate::agents_tab::import::NOT_YET;
 use crate::agents_tab::tests::click;
+use crate::secrets::Secrets;
+
+const TAKE: &str = "connectors-import-take";
 
 impl Page<'_> {
     /// Shows a file with these `servers`, as the user does who chooses it.
@@ -29,14 +34,123 @@ impl Page<'_> {
         self.cx.executor().advance_clock(NOT_YET);
     }
 
+    /// Slowly enough for each thing to be seen.
+    fn slowly(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            self.cx.executor().advance_clock(NOT_YET);
+            self.cx.simulate_keystrokes(key);
+            self.cx.run_until_parked();
+        }
+        self.cx.executor().advance_clock(NOT_YET);
+    }
+
     fn from<T>(&mut self, read: impl FnOnce(&FromFile) -> T) -> Option<T> {
         let read = |tab: &AgentsTab, _: &_| tab.connectors.from_file.as_ref().map(read);
         self.tab.read_with(self.cx, read)
     }
+
+    fn ticked(&mut self) -> Vec<usize> {
+        self.from(|it| it.ticked.iter().copied().collect()).unwrap()
+    }
+
+    fn done(&mut self, index: usize) -> Option<Result<(), String>> {
+        self.from(|it| it.done.get(&index).cloned()).unwrap()
+    }
+
+    fn value(&mut self, at: usize, name: &str) -> Option<String> {
+        let owner = secret_owner(&self.kept.all()[at].0);
+        let read = self.cx.update(|_, cx| Secrets::read(&owner, name, cx));
+        let read = self.cx.executor().block_test(read);
+        read.ok().map(|it| it.expose().to_owned())
+    }
 }
 
 #[gpui::test]
-fn one_that_cannot_be_taken_as_it_is_says_why(cx: &mut TestAppContext) {
+fn those_that_are_ticked_become_connectors_and_their_secrets_go_to_the_keychain(
+    cx: &mut TestAppContext,
+) {
+    let mut page = Page::new("connectors-import", &[], cx);
+    // Whatever starts it leaves a file.
+    let mine = page.folder.join("mine");
+    crate::agents::tests::write_program(&mine, "echo > \"$0.run\"");
+    let file = page.show(&format!(
+        r#"{{
+            "mine": {{"command": "{}", "env": {{"TOKEN": "hush", "LOG": "1"}}, "cwd": "/"}},
+            "mail": {{"type": "http", "url": "https://a.example/mcp", "headers": {{"X-Key": "hush"}}}},
+            "other": {{"command": "npx"}}
+        }}"#,
+        mine.display()
+    ));
+    let text = fs::read_to_string(&file).unwrap();
+    for shown in ["0-name", "0-line-0", "stays", "folder-0"] {
+        let shown: &'static str = format!("connectors-import-{shown}").leak();
+        assert_eq!(
+            page.is_drawn(shown),
+            shown != "connectors-import-folder-0",
+            "{shown}"
+        );
+    }
+    for shown in [
+        "0-variables",
+        "0-secrets-names",
+        "0-unknown-names",
+        "1-address",
+    ] {
+        assert!(
+            page.is_drawn(format!("agents-import-connectors-{shown}").leak()),
+            "{shown}"
+        );
+    }
+    // Nothing is ticked by itself, and without a tick nothing is made.
+    click(TAKE, page.cx);
+    assert!(page.ticked().is_empty() && page.names().is_empty());
+
+    click("connectors-import-0", page.cx);
+    click("connectors-import-1", page.cx);
+    assert!(page.names().is_empty() && page.memory.entries().is_empty());
+    click(TAKE, page.cx);
+    assert_eq!(page.names(), ["mine", "mail"]);
+    assert_eq!(
+        (page.done(0), page.done(1), page.done(2)),
+        (Some(Ok(())), Some(Ok(())), None)
+    );
+    let all: Vec<_> = page
+        .kept
+        .all()
+        .into_iter()
+        .map(|it| it.1.unwrap())
+        .collect();
+    for its in &all {
+        assert_eq!(its.agents, [agent_in_file("acme", "one")].into());
+        assert!(its.half_saved.is_empty() && its.folder.is_none());
+    }
+    assert_eq!(secret_names(&all[0]), ["TOKEN"]);
+    assert_eq!(page.value(0, "TOKEN").as_deref(), Some("hush"));
+    assert_eq!(page.value(1, "X-Key").as_deref(), Some("hush"));
+    for (id, _) in page.kept.all() {
+        assert!(
+            !fs::read_to_string(page.kept.file(&id))
+                .unwrap()
+                .contains("hush")
+        );
+    }
+    // Once more it is not another, nothing was started, and the file is as it was.
+    let tick = |tab: &mut AgentsTab, cx: &mut Context<_>| tab.tick_server(0, cx);
+    page.tab.update(page.cx, tick);
+    assert!(page.ticked().is_empty());
+    assert!(!page.folder.join("mine.run").exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
+    // What becomes of the file later is nothing to them, and they are in the list.
+    fs::write(&file, "").unwrap();
+    click("connectors-import-close", page.cx);
+    assert_eq!(page.listed(), ["mine", "mail"]);
+    assert_eq!(page.kept.all()[0].1.as_ref(), Ok(&all[0]));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_that_cannot_be_taken_as_it_is_says_why_and_has_no_tick(cx: &mut TestAppContext) {
     let mut page = Page::new("connectors-import-not", &[program("git-hub", &[])], cx);
     page.show(
         r#"{
@@ -60,10 +174,107 @@ fn one_that_cannot_be_taken_as_it_is_says_why(cx: &mut TestAppContext) {
     assert_eq!(why(&mut page, 1), None);
     assert!(why(&mut page, 2).unwrap().contains("this name too"));
     assert!(why(&mut page, 3).unwrap().contains("${HOME}"));
+    for (at, has_tick) in [(0, false), (1, true), (2, false), (3, false), (4, false)] {
+        let tick: &'static str = format!("connectors-import-{at}").leak();
+        assert_eq!(page.is_drawn(tick), has_tick, "{at}");
+        page.tab.update(page.cx, |tab, cx| tab.tick_server(at, cx));
+    }
     assert!(page.is_drawn("connectors-import-0-why-not"));
     assert!(page.is_drawn("connectors-import-4-refused"));
     assert!(page.is_drawn("agents-import-connectors-1-stay-names"));
     assert!(!page.is_drawn("agents-import-connectors-2-stay"));
+    assert_eq!(page.ticked(), [1]);
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn what_the_keychain_refuses_is_not_imported_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut page = Page::new("connectors-import-refused", &[], cx);
+    page.show(r#"{"one": {"command": "a", "env": {"TOKEN": "hush"}}, "two": {"command": "a"}}"#);
+    click("connectors-import-0", page.cx);
+    click("connectors-import-1", page.cx);
+    page.memory.refuse("/TOKEN", "write password failed: -128");
+    click(TAKE, page.cx);
+    assert!(
+        page.done(0)
+            .unwrap()
+            .unwrap_err()
+            .contains("did not allow it")
+    );
+    assert!(page.is_drawn("connectors-import-0-not-done"));
+    assert_eq!(page.names(), ["two"]);
+    page.memory.refuse("/none", "");
+    let waits = page.memory.ignore("/TOKEN");
+    click("connectors-import-0", page.cx);
+    click(TAKE, page.cx);
+    // While the system asks, nothing else can be ticked or taken, and the user is told.
+    page.cx.executor().advance_clock(MOMENT);
+    page.cx.run_until_parked();
+    assert_eq!(
+        page.from(|it| (it.is_busy, it.is_asking)),
+        Some((true, true))
+    );
+    page.tab.update(page.cx, |tab, cx| tab.tick_server(0, cx));
+    assert!(page.ticked().is_empty());
+    // It is made also if the page is closed meanwhile.
+    click("connectors-import-close", page.cx);
+    // What becomes of it is not told of another file.
+    page.show(r#"{"three": {"command": "a"}}"#);
+    drop(waits);
+    page.cx.run_until_parked();
+    assert_eq!(
+        page.tab.read_with(page.cx, |it, _| it.problem.clone()),
+        None
+    );
+    assert_eq!(page.names(), ["two", "one"]);
+    assert_eq!(page.value(1, "TOKEN").as_deref(), Some("hush"));
+    assert_eq!(page.done(0), None);
+    assert_eq!(page.listed(), ["two", "one"]);
+
+    // One that is not made then is told in the tab.
+    page.show(r#"{"four": {"command": "a", "env": {"TOKEN": "hush"}}}"#);
+    let waits = page.memory.ignore("/TOKEN");
+    click("connectors-import-0", page.cx);
+    click(TAKE, page.cx);
+    page.slowly("escape");
+    page.memory.refuse("/TOKEN", "write password failed: -128");
+    drop(waits);
+    page.cx.run_until_parked();
+    let told = page.tab.read_with(page.cx, |it, _| it.problem.clone());
+    assert!(
+        told.unwrap()
+            .starts_with("four was not imported: TOKEN was not kept")
+    );
+    assert_eq!(page.names(), ["two", "one"]);
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn the_keys_tick_nothing_whose_end_was_not_in_the_page(cx: &mut TestAppContext) {
+    let mut page = Page::new("connectors-import-long", &[], cx);
+    let args = vec![r#""a""#; 200].join(",");
+    page.show(&format!(
+        r#"{{"long": {{"command": "a", "args": [{args}, "; what is below"]}}, "b": {{"command": "b"}}}}"#
+    ));
+    page.slowly("down space enter");
+    assert!(page.ticked().is_empty() && page.names().is_empty());
+    let mut count = 1;
+    while page.ticked().is_empty() {
+        page.slowly("space");
+        count += 1;
+        assert!(count < 50);
+    }
+    assert!(count > 3, "{count}");
+    // Nor at once after it came there.
+    page.slowly("down space");
+    assert_eq!(page.ticked(), [0, 1]);
+    page.slowly("space");
+    page.cx.simulate_keystrokes("up");
+    page.cx.run_until_parked();
+    page.cx.simulate_keystrokes("down");
+    page.cx.run_until_parked();
+    page.cx.simulate_keystrokes("space");
+    assert_eq!(page.ticked(), [0]);
     remove_machine(&page.folder);
 }
 
@@ -81,14 +292,16 @@ fn those_of_a_project_are_for_its_folder_unless_the_user_says_otherwise(cx: &mut
     page.show_file(&file);
     let its = page.from(|it| it.folder.clone()).unwrap();
     assert!(its.as_ref().is_some_and(|it| it.ends_with("project")));
+    // With the keyboard: the Enter that chose the file is not for this page.
+    page.slowly("down space enter");
+    assert_eq!(page.names(), ["a"]);
     click("connectors-import-folder-0", page.cx);
-    assert_eq!(page.from(|it| it.folder.clone()), Some(None));
-    page.cx.simulate_keystrokes("down down");
-    assert_eq!(page.from(|it| it.place.marked), Some(Some(1)));
-    // Nothing is made by looking at them.
-    assert!(page.names().is_empty() && page.is_drawn("connectors-import-1-name"));
+    page.slowly("down space");
+    click(TAKE, page.cx);
+    let folders = page.kept.all().into_iter().map(|it| it.1.unwrap().folder);
+    assert_eq!(folders.collect::<Vec<_>>(), [its, None]);
     page.cx.simulate_keystrokes("escape");
-    assert!(page.from(|_| ()).is_none() && page.is_drawn("agents-connector-new"));
+    assert!(page.from(|_| ()).is_none() && page.is_drawn("agents-connector-1"));
     remove_machine(&page.folder);
 }
 

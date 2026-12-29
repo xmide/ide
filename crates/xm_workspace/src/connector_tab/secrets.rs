@@ -425,7 +425,7 @@ async fn write(
 ///
 /// # Errors
 /// Why it is not done, and what is in the file now if that is not what `was`.
-pub(super) async fn keep(
+pub(crate) async fn keep(
     files: KeptConnectors,
     was: Option<Kept>,
     connector: Connector,

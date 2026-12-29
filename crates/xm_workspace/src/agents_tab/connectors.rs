@@ -84,6 +84,8 @@ pub(super) struct ConnectorsPart {
     buttons: [FocusHandle; 2],
     /// The file whose servers are shown in place of the list.
     from_file: Option<FromFile>,
+    /// How many files were shown.
+    files: usize,
     pub is_open: bool,
     /// `None` until they were read.
     pub(super) kept: Option<Vec<Kept>>,
@@ -112,6 +114,7 @@ impl ConnectorsPart {
             focus,
             buttons: [cx.focus_handle(), cx.focus_handle()],
             from_file: None,
+            files: 0,
             is_open: false,
             kept: None,
             chosen: 0,
