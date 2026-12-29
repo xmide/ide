@@ -16,6 +16,10 @@
 //! and with it off as a pattern of its own letters in both cases, if they are all ASCII
 //! ([`either_case`]). Anything else is said to be not available.
 //!
+//! With the files git ignores, `find` lists them for grep, with git or without, and rg goes by no
+//! ignore file. What a build made can be very large: files that the IDE would not read
+//! ([`MAX_FILE_SIZE`]) are not read there either.
+//!
 //! It runs as a program of that machine, in the folder: what is searched for is an
 //! argument of its own, never part of a command, and stopping it ends it there.
 
@@ -27,7 +31,7 @@ use std::thread;
 use std::time::Duration;
 
 use xm_process::Programs;
-use xm_project::{Candidates, Files, SearchQuery};
+use xm_project::{Candidates, Files, MAX_FILE_SIZE, SearchQuery};
 
 use crate::Workspace;
 use crate::remote::Remote;
@@ -38,14 +42,15 @@ const NEEDS_RG: i32 = 3;
 
 /// What `sh` runs there, in the folder: `$1` is how grep can do it (`grep` as text,
 /// `egrep` as a pattern, anything else not at all), `$2` what is searched for, `$3`
-/// what grep is given for it, `$4` the options of rg that are of the query, and the rest
-/// all its options. It prints the files, one on each line: a name with a line break in
+/// what grep is given for it, `$4` the options of rg that are of the query, `$5` how many bytes a
+/// file has to be under if those that git ignores are searched too, and nothing if not, and the
+/// rest all the options of rg. It prints the files, one on each line: a name with a line break in
 /// it is not found.
-const SCRIPT: &str = r#"can=$1 text=$2 pattern=$3 flags=$4
-shift 4
+const SCRIPT: &str = r#"can=$1 text=$2 pattern=$3 flags=$4 under=$5
+shift 5
 list() {
-  git ls-files -z --cached --others --exclude-standard 2>/dev/null ||
-    find . -name .git -prune -o '(' -type f -o -type l ')' -print0
+  [ -z "$under" ] && git ls-files -z --cached --others --exclude-standard 2>/dev/null ||
+    find . -name .git -prune -o '(' -type f ${under:+-size "-${under}c"} -o -type l ')' -print0
 }
 if command -v rg >/dev/null 2>&1; then
   rg "$@" -e "$text" -- .
@@ -110,11 +115,13 @@ const RG: [&str; 10] = [
 ];
 
 /// What finds, on the machine of `programs`, the files under `root` that may match
-/// `query`. `machine` is how the user names it, for what they are told.
+/// `query`, also among those git ignores if `include_ignored`. `machine` is how the user names it,
+/// for what they are told.
 pub(crate) fn candidates_there(
     programs: Arc<dyn Programs>,
     root: PathBuf,
     query: &SearchQuery,
+    include_ignored: bool,
     machine: String,
 ) -> Candidates {
     let text = query.text.clone();
@@ -131,8 +138,14 @@ pub(crate) fn candidates_there(
     let as_typed = (!query.regex).then_some("-F");
     let flags: Vec<_> = ignore_case.into_iter().chain(as_typed).collect();
     let mut args = vec!["-c".to_owned(), SCRIPT.to_owned(), "sh".to_owned()];
+    let under = include_ignored.then(|| (MAX_FILE_SIZE + 1).to_string());
     args.extend([can.to_owned(), text, pattern, flags.join(" ")]);
+    args.push(under.unwrap_or_default());
     args.extend(RG.map(str::to_owned));
+    if include_ignored {
+        let most = MAX_FILE_SIZE.to_string();
+        args.extend(["--no-ignore".to_owned(), "--max-filesize".to_owned(), most]);
+    }
     args.extend(flags.into_iter().map(str::to_owned));
     let literal = !query.regex;
     Box::new(move |cancelled, look| {
@@ -213,10 +226,14 @@ pub(crate) fn candidates_there(
 pub(crate) type SearchThere = (Arc<dyn Files>, Candidates);
 
 impl Workspace {
-    /// How Find in Files looks for `query` in this window: `None` in the files of this
-    /// machine, by walking them; on another machine through its files and what finds
-    /// the candidates there; or why it cannot.
-    pub(crate) fn search_there(&self, query: &SearchQuery) -> Result<Option<SearchThere>, String> {
+    /// How Find in Files looks for `query` in this window, in the files git ignores too if
+    /// `include_ignored`: `None` in the files of this machine, by walking them; on another machine
+    /// through its files and what finds the candidates there; or why it cannot.
+    pub(crate) fn search_there(
+        &self,
+        query: &SearchQuery,
+        include_ignored: bool,
+    ) -> Result<Option<SearchThere>, String> {
         let (Some(machine), Some(project)) = (self.machine(), &self.project) else {
             return Ok(None);
         };
@@ -231,7 +248,8 @@ impl Workspace {
             ));
         };
         let root = project.entry(project.root()).path().to_path_buf();
-        let candidates = candidates_there(programs, root, query, machine.to_owned());
+        let candidates =
+            candidates_there(programs, root, query, include_ignored, machine.to_owned());
         Ok(Some((self.files(), candidates)))
     }
 }
@@ -284,17 +302,23 @@ mod tests {
         root: &std::path::Path,
         query: &SearchQuery,
     ) -> (Result<Vec<FileMatches>, String>, Vec<FileMatches>) {
-        both_with(Arc::new(LocalPrograms), root, query)
+        both_with(Arc::new(LocalPrograms), root, query, false)
     }
 
     fn both_with(
         programs: Arc<dyn Programs>,
         root: &std::path::Path,
         query: &SearchQuery,
+        include_ignored: bool,
     ) -> (Result<Vec<FileMatches>, String>, Vec<FileMatches>) {
-        let scope = SearchScope::default();
+        let scope = SearchScope {
+            include_ignored,
+            ..SearchScope::default()
+        };
         let walked = TextSearch::start(root, query, &scope, HashMap::new()).unwrap();
-        let candidates = candidates_there(programs, root.to_path_buf(), query, "there".into());
+        let root_there = root.to_path_buf();
+        let candidates =
+            candidates_there(programs, root_there, query, include_ignored, "there".into());
         let files = Arc::new(LocalFiles);
         let mut search =
             TextSearch::start_in(root, query, &scope, HashMap::new(), files, candidates).unwrap();
@@ -372,7 +396,8 @@ mod tests {
         assert!(!root.join("made").exists());
         let (found, walked) = both(&root, &query("foo", false, true));
         let paths: Vec<_> = walked.iter().map(|it| it.path.as_str()).collect();
-        assert_eq!(paths, ["a.rs", "linked/e.rs", "src/-n", "src/link.rs"]);
+        let not_ignored = ["a.rs", "linked/e.rs", "src/-n", "src/link.rs"];
+        assert_eq!(paths, not_ignored);
         assert_eq!(found, Ok(walked));
 
         // The same where there is no rg, and there also ignoring case: each letter in
@@ -388,16 +413,59 @@ mod tests {
             .iter()
             .chain(&[("f.o", false), ("(touch", false), ("none", false)]);
         for (text, match_case) in asked {
-            let (found, walked) =
-                both_with(without.clone(), &root, &query(text, false, *match_case));
+            let (found, walked) = both_with(
+                without.clone(),
+                &root,
+                &query(text, false, *match_case),
+                false,
+            );
             assert_eq!(found, Ok(walked), "{text}");
         }
         let (_, units) = both(&root, &query("k", false, false));
         assert!(units.iter().any(|it| it.path == "src/units.txt"));
         for query in [query("fo\u{f3}", false, false), query("f[o]+", true, true)] {
-            let (found, _) = both_with(without.clone(), &root, &query);
+            let (found, _) = both_with(without.clone(), &root, &query, false);
             let why = found.unwrap_err();
             assert!(why.starts_with("Without rg (ripgrep) on there"), "{why}");
+        }
+
+        // With what git ignores, by a rule or by a file of rg's own: the same as a walk, with rg
+        // and without. Never in a `.git`, and not in what is too large to be read here.
+        for name in ["target/deep/.git/config", "target/deep/.g.rs", "made.txt"] {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "foo\n").unwrap();
+        }
+        std::fs::write(root.join(".ignore"), "made.txt\n").unwrap();
+        let large = std::fs::File::create(root.join("target/large")).unwrap();
+        std::io::Write::write_all(&mut &large, b"foo\n").unwrap();
+        large.set_len(MAX_FILE_SIZE + 1).unwrap();
+        let mut programs: Vec<Arc<dyn Programs>> = vec![without.clone()];
+        if has("rg") {
+            programs.push(Arc::new(LocalPrograms));
+        }
+        for programs in programs {
+            let query = query("foo", false, true);
+            let (found, walked) = both_with(programs.clone(), &root, &query, true);
+            let ignored = walked.iter().map(|it| it.path.as_str());
+            let ignored: Vec<_> = ignored.filter(|it| !not_ignored.contains(it)).collect();
+            let expected = [
+                "made.txt",
+                "target/deep/.g.rs",
+                "target/f.rs",
+                "target/link.rs",
+                "target/out.rs",
+            ];
+            assert_eq!(ignored, expected);
+            assert_eq!(found, Ok(walked));
+            let find = candidates_there(programs, root.clone(), &query, true, "x".into());
+            let mut named = Vec::new();
+            find(&AtomicBool::new(false), &mut |name| named.push(name)).unwrap();
+            assert!(
+                !named
+                    .iter()
+                    .any(|it| it.contains("large") || it.contains(".git/"))
+            );
         }
         let _ = std::fs::remove_dir_all(&without.0);
 
@@ -421,6 +489,7 @@ mod tests {
             programs,
             root.clone(),
             &query("foo", false, true),
+            false,
             "x".into(),
         );
         let mut named = 0;
@@ -451,7 +520,8 @@ mod tests {
             match_case: true,
             ..SearchQuery::default()
         };
-        let candidates = candidates_there(programs.clone(), root.clone(), &query, "x".into());
+        let candidates =
+            candidates_there(programs.clone(), root.clone(), &query, false, "x".into());
         let (scope, files) = (SearchScope::default(), Arc::new(LocalFiles));
         let search = TextSearch::start_in(&root, &query, &scope, HashMap::new(), files, candidates);
         let (sender, found) = mpsc::channel();

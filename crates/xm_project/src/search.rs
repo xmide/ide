@@ -7,9 +7,10 @@
 //! what cancels it.
 //!
 //! The files are those the [`FileIndex`](crate::FileIndex) lists: what git ignores is left
-//! out. Files the editor would refuse to open, over [`MAX_FILE_SIZE`](crate::MAX_FILE_SIZE) or not UTF-8 (which
-//! is how binary files look), are skipped. Files open with unsaved edits are given by the
-//! caller and searched as they are in the editor, not as they are on disk.
+//! out, unless the scope takes it in. Files the editor would refuse to open, over
+//! [`MAX_FILE_SIZE`](crate::MAX_FILE_SIZE) or not UTF-8 (which is how binary files look), are
+//! skipped. Files open with unsaved edits are given by the caller and searched as they are in the
+//! editor, not as they are on disk.
 //!
 //! Matches are found within a line: a regular expression never matches across lines.
 
@@ -59,6 +60,8 @@ pub struct SearchScope {
     /// What the user leaves out by settings: patterns written as in a `.gitignore`, from the
     /// root of each folder of the project whatever `folder` is.
     pub exclude: Vec<String>,
+    /// Also in what git ignores. Never in a `.git`.
+    pub include_ignored: bool,
 }
 
 /// The matches in one file.
@@ -226,7 +229,7 @@ impl TextSearch {
         };
         let walks = folders.into_iter().map(|folder| {
             let excludes = Excludes::in_folders(project(), &scope.exclude);
-            walk(folder, &scope.file_mask, excludes)
+            walk(folder, scope, excludes)
         });
         let walks = walks.collect::<Result<Vec<_>, _>>()?;
         let (sender, results) = mpsc::sync_channel(WAITING_RESULTS);
@@ -385,11 +388,15 @@ fn mask(folder: &Path, file_mask: &str) -> Result<Override, SearchError> {
         .map_err(|error| SearchError::FileMask(error.to_string()))
 }
 
-/// The files of `folder` to read: as the index lists them, filtered by the mask, in the
+/// The files of `folder` to read: as the index lists them, filtered by the mask of `scope`, in the
 /// order of their names so results come in a stable order.
-fn walk(folder: &Path, file_mask: &str, excludes: Excludes) -> Result<WalkBuilder, SearchError> {
-    let mask = mask(folder, file_mask)?;
-    let mut walk = walk_folder(folder, true, move |entry| {
+fn walk(
+    folder: &Path,
+    scope: &SearchScope,
+    excludes: Excludes,
+) -> Result<WalkBuilder, SearchError> {
+    let mask = mask(folder, &scope.file_mask)?;
+    let mut walk = walk_folder(folder, !scope.include_ignored, move |entry| {
         let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
         entry.file_name() != ".git" && !excludes.excludes(entry.path(), is_dir)
     });
@@ -784,6 +791,42 @@ mod tests {
             ..SearchScope::default()
         };
         assert_eq!(search(&folder, &query("x"), &scope), ["a.rs:1:1"]);
+    }
+
+    #[test]
+    fn what_git_ignores_is_searched_if_it_is_asked_for() {
+        let files = [
+            (".gitignore", "target/"),
+            (".ignore", "notes.md"),
+            (".git/info/exclude", "own.rs"),
+            (".git/config", "x"),
+            ("target/.git/config", "x"),
+            ("target/made.rs", "x"),
+            ("target/deep/.gitignore", "*"),
+            ("target/deep/.hidden.rs", "x"),
+            ("notes.md", "x"),
+            ("own.rs", "x"),
+            ("a.rs", "x"),
+        ];
+        let folder = TestFolder::new("take-ignored", &files);
+        let found = |file_mask: &str, exclude: &[&str], include_ignored| {
+            let scope = SearchScope {
+                file_mask: file_mask.into(),
+                exclude: exclude.iter().map(ToString::to_string).collect(),
+                include_ignored,
+                ..SearchScope::default()
+            };
+            search(&folder, &query("x"), &scope).join(" ")
+        };
+        assert_eq!(found("", &[], false), "a.rs:1:1");
+        let all = "a.rs:1:1 notes.md:1:1 own.rs:1:1 target/deep/.hidden.rs:1:1 target/made.rs:1:1";
+        assert_eq!(found("", &[], true), all);
+        // The fields and the settings go on counting.
+        assert_eq!(
+            found("*.rs, !deep", &[], true),
+            "a.rs:1:1 own.rs:1:1 target/made.rs:1:1"
+        );
+        assert_eq!(found("", &["target", "*.md"], true), "a.rs:1:1 own.rs:1:1");
     }
 
     #[test]

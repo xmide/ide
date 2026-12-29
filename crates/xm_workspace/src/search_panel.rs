@@ -3,7 +3,8 @@
 //! A query field with three toggles (match case, whole word, regular expression), the files
 //! to include and to exclude, and the results as a tree. As in VS Code, only the query shows
 //! at first: the arrow beside it opens the replace field, and `···` under it the include and
-//! exclude fields, which apply whether shown or not. Then the results, as a tree: each file with the lines that
+//! exclude fields and the tick for the files git ignores, which apply whether shown or not. Then
+//! the results, as a tree: each file with the lines that
 //! match, the matches highlighted. Every change starts a new search, a moment after the
 //! user stops typing; the search runs on a thread of its own ([`TextSearch`]) and the files
 //! are added as they are found. A new search drops the one before, which stops it.
@@ -43,6 +44,7 @@ use xm_project::{
 use xm_text::{Point, Selection};
 
 use crate::excludes::{FILES_EXCLUDE_KEY, SEARCH_EXCLUDE_KEY, changes, excludes};
+use crate::go_to_file::include_ignored_box;
 use crate::replace::FileReplacement;
 use crate::{PanelButton, Workspace};
 
@@ -55,6 +57,10 @@ const MAX_PREVIEW: usize = 300;
 /// How many results are listed: the search stops there. A common word has millions in a large
 /// project, which nobody reads and all have to be kept.
 const MAX_RESULTS: usize = 20_000;
+
+/// How many bytes the lines that are listed have, and the search stops there too. What a build
+/// made can be one line of many MB, and lines are kept whole for what replaces in them.
+const MAX_KEPT: usize = 64 * 1024 * 1024;
 
 /// A file with matches, as the panel shows it.
 struct FileResult {
@@ -107,10 +113,14 @@ pub struct SearchPanel {
     match_case: bool,
     whole_word: bool,
     regex: bool,
+    /// What git ignores is searched too.
+    include_ignored: bool,
     results: Vec<FileResult>,
     /// How many matches the search has given.
     found: usize,
-    /// It stopped at [`MAX_RESULTS`]: there are more.
+    /// How many bytes the lines have that it was given.
+    kept: usize,
+    /// It stopped at [`MAX_RESULTS`] or [`MAX_KEPT`]: there are more.
     is_cut: bool,
     /// Why the last search could not start (an invalid regular expression or glob).
     error: Option<SharedString>,
@@ -188,8 +198,10 @@ impl SearchPanel {
             match_case: false,
             whole_word: false,
             regex: false,
+            include_ignored: false,
             results: Vec::new(),
             found: 0,
+            kept: 0,
             is_cut: false,
             error: None,
             searching: false,
@@ -241,6 +253,13 @@ impl SearchPanel {
         cx.notify();
     }
 
+    /// Ticks or unticks "Include ignored files".
+    pub(crate) fn toggle_include_ignored(&mut self, cx: &mut Context<Self>) {
+        self.include_ignored = !self.include_ignored;
+        self.start_search(Duration::ZERO, cx);
+        cx.notify();
+    }
+
     /// The query as the field and the toggles say.
     fn query(&self, cx: &App) -> SearchQuery {
         SearchQuery {
@@ -269,7 +288,9 @@ impl SearchPanel {
         let query = self.query(cx);
         // In a folder of another machine, that machine finds the files to look in.
         let workspace = self.workspace.upgrade();
-        let there = match workspace.map(|it| it.read(cx).search_there(&query)) {
+        let include_ignored = self.include_ignored;
+        let there = workspace.map(|it| it.read(cx).search_there(&query, include_ignored));
+        let there = match there {
             Some(Err(why)) => {
                 self.search = None;
                 self.results.clear();
@@ -286,6 +307,7 @@ impl SearchPanel {
             folder: None,
             file_mask: file_mask(&text(&self.include_editor), &text(&self.exclude_editor)),
             exclude: Vec::new(),
+            include_ignored,
         };
         let project = self.workspace.upgrade().and_then(|workspace| {
             let workspace = workspace.read(cx);
@@ -308,7 +330,7 @@ impl SearchPanel {
             });
             let started = panel.update(cx, |panel, cx| {
                 panel.results.clear();
-                (panel.found, panel.is_cut) = (0, false);
+                (panel.found, panel.kept, panel.is_cut) = (0, 0, false);
                 panel.selected = None;
                 panel.notice = None;
                 panel.error = None;
@@ -375,8 +397,11 @@ impl SearchPanel {
         let all = file.lines.len();
         // A line is whole or not there: the last can go over it.
         file.lines.retain(|line| {
-            let fits = self.found < MAX_RESULTS;
-            self.found += if fits { line.ranges.len() } else { 0 };
+            let fits = self.found < MAX_RESULTS && self.kept < MAX_KEPT;
+            if fits {
+                self.found += line.ranges.len();
+                self.kept += line.text.len();
+            }
             fits
         });
         self.is_cut = file.lines.len() < all;
@@ -812,6 +837,10 @@ impl SearchPanel {
         let mut detail = "Files that are not open are changed on disk. \
                           Undo in any of the changed files takes all of it back."
             .to_owned();
+        if self.include_ignored {
+            detail += " Files that git ignores can be among them, as those of installed packages, \
+                       which other projects may share.";
+        }
         if self.is_cut {
             detail += " There are more occurrences, which are not listed and stay as they are.";
         }
@@ -892,7 +921,15 @@ impl SearchPanel {
         } else if self.query_editor.read(cx).buffer().is_empty() {
             None
         } else {
-            Some("No results found".into())
+            // Without a folder, or its machine, nothing was searched at all.
+            let workspace = self.workspace.upgrade();
+            let has_folder = workspace.is_some_and(|it| it.read(cx).project().is_some());
+            let is_partly = !self.include_ignored && has_folder && self.search.is_some();
+            // Nothing else says so while the tick is not shown.
+            Some(match is_partly {
+                true => "No results found. Ignored files were not searched.".into(),
+                false => "No results found".into(),
+            })
         }
     }
 
@@ -1212,6 +1249,18 @@ impl Render for SearchPanel {
                     div()
                         .flex()
                         .child(field(cx).child(around(&self.exclude_editor))),
+                )
+                .child(
+                    include_ignored_box(self.include_ignored, cx)
+                        .mt_1()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.toggle_include_ignored(cx);
+                                // The field keeps the keyboard.
+                                window.prevent_default();
+                            }),
+                        ),
                 )
         });
         let status = match &self.error {

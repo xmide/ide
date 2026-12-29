@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, Focusable, FontWeight, HighlightStyle, KeyDownEvent,
-    MouseButton, MouseDownEvent, SharedString, StyledText, Subscription, Task, Window, div,
-    prelude::*, px,
+    MouseButton, MouseDownEvent, SharedString, Stateful, StyledText, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{FileNames, HiddenBy, is_of_added};
@@ -351,30 +351,19 @@ pub(crate) fn check_box(mark: &'static str, cx: &App) -> Div {
         .child(mark)
 }
 
-impl FileFinder {
-    /// The "Include ignored files" checkbox, ticked and unticked with a click.
-    fn render_include_ignored(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = xm_theme::colors(cx);
-        let check = check_box(if self.include_ignored { "✓" } else { "" }, cx);
-        div()
-            .id("include-ignored")
-            .mx(px(10.0))
-            .mb_1()
-            .flex()
-            .items_center()
-            .gap_2()
-            .cursor_pointer()
-            .text_sm()
-            .text_color(colors.text_muted)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.toggle_include_ignored(cx)
-                }),
-            )
-            .child(check)
-            .child("Include ignored files")
-    }
+/// The "Include ignored files" checkbox, here and in Find in Files.
+pub(crate) fn include_ignored_box(is_ticked: bool, cx: &App) -> Stateful<Div> {
+    div()
+        .id("include-ignored")
+        .debug_selector(|| "include-ignored".into())
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .text_sm()
+        .text_color(xm_theme::colors(cx).text_muted)
+        .child(check_box(if is_ticked { "✓" } else { "" }, cx).flex_none())
+        .child(div().min_w_0().child("Include ignored files"))
 }
 
 impl Render for FileFinder {
@@ -412,6 +401,15 @@ impl Render for FileFinder {
                 }))
         });
         let rows: Vec<_> = rows.collect();
+        let include_ignored = include_ignored_box(self.include_ignored, cx)
+            .mx(px(10.0))
+            .mb_1()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.toggle_include_ignored(cx)
+                }),
+            );
 
         xm_theme::popup(cx)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -420,7 +418,7 @@ impl Render for FileFinder {
             .flex_col()
             .p(xm_theme::POPUP_PADDING)
             .child(input)
-            .child(self.render_include_ignored(cx))
+            .child(include_ignored)
             .children(self.note.clone().map(|note| {
                 div()
                     .debug_selector(|| "go-to-file-note".into())

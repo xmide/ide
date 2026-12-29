@@ -6034,6 +6034,9 @@ fn search_panel(
     })
 }
 
+/// What it says where nothing is found and ignored files are not searched.
+const NONE_FOUND: &str = "No results found. Ignored files were not searched.";
+
 /// Waits for the Search panel to show these rows and this line under the fields. The
 /// search starts after a pause in the test's clock and runs on a thread of its own.
 fn expect_search(
@@ -6199,6 +6202,82 @@ fn find_in_files_searches_the_project_as_the_user_types(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn find_in_files_searches_ignored_files_if_that_is_ticked(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("find-in-ignored", &["a.rs", "target/b.rs", "target/c.md"]);
+    std::fs::write(folder.0.join(".gitignore"), "target/\n").unwrap();
+    for (file, text) in [
+        ("a.rs", "one\n"),
+        ("target/b.rs", "two\n"),
+        ("target/c.md", "two\n"),
+    ] {
+        std::fs::write(folder.0.join(file), text).unwrap();
+    }
+    let (workspace, cx) = open_workspace(cx);
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("two");
+    // There is no folder yet, and so no files that were left out.
+    expect_search(&[], Some("No results found"), &workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap();
+    });
+    let panel = search_panel(&workspace, cx);
+    panel.update(cx, |panel, cx| panel.refresh(cx));
+    expect_search(&[], Some(NONE_FOUND), &workspace, cx);
+
+    // The tick is with the fields that say where to look, and searches again at once. The query
+    // keeps the keyboard.
+    assert!(cx.debug_bounds("include-ignored").is_none());
+    panel.update(cx, |panel, cx| panel.toggle_details(cx));
+    let click = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let tick = cx.debug_bounds("include-ignored").expect("the tick");
+        cx.simulate_click(tick.center(), gpui::Modifiers::default());
+    };
+    click(cx);
+    let both = ["target/b.rs", "  1: [two]", "target/c.md", "  1: [two]"];
+    expect_search(&both, Some("2 results in 2 files"), &workspace, cx);
+    let [_, include, _, replace] = panel.read_with(cx, |panel, _| panel.fields());
+    let set = |editor: &Entity<Editor>, text: &str, cx: &mut gpui::VisualTestContext| {
+        let document = editor.read_with(cx, |editor, _| editor.document().clone());
+        document.update(cx, |document, cx| document.reload(text, cx));
+    };
+    set(&include, "*.md", cx);
+    expect_search(&both[2..], Some("1 result in 1 file"), &workspace, cx);
+
+    // Go to File has a tick of its own. This one stays also while the fields are hidden.
+    let index_has_them = |workspace: &Workspace, _: &App| {
+        let index = workspace.file_index.as_ref();
+        index.is_some_and(|it| it.includes_ignored())
+    };
+    assert!(!workspace.read_with(cx, index_has_them));
+    panel.update(cx, |panel, cx| panel.toggle_details(cx));
+    cx.simulate_input("x");
+    expect_search(&[], Some("No results found"), &workspace, cx);
+    cx.simulate_keystrokes("backspace");
+    expect_search(&both[2..], Some("1 result in 1 file"), &workspace, cx);
+
+    // What is listed is replaced, and the question says that ignored files are among it.
+    panel.update(cx, |panel, cx| panel.toggle_replace(cx));
+    set(&replace, "three", cx);
+    panel.update_in(cx, |panel, window, cx| panel.replace_all(window, cx));
+    let (_, detail) = cx.pending_prompt().expect("it asks");
+    assert!(
+        detail.contains("Files that git ignores can be among them,"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    let written = std::fs::read_to_string(folder.0.join("target/c.md")).unwrap();
+    assert_eq!(written, "three\n");
+
+    // Unticked, as at first.
+    set(&include, "", cx);
+    panel.update(cx, |panel, cx| panel.toggle_details(cx));
+    click(cx);
+    expect_search(&[], Some(NONE_FOUND), &workspace, cx);
+}
+
+#[gpui::test]
 fn the_search_panel_keeps_its_results_and_reads_unsaved_edits(cx: &mut TestAppContext) {
     let folder = TestFolder::new("find-in-files-unsaved", &["a.rs", "b.rs", "target/c.rs"]);
     std::fs::write(folder.0.join(".gitignore"), "target/\n").unwrap();
@@ -6240,7 +6319,7 @@ fn the_search_panel_keeps_its_results_and_reads_unsaved_edits(cx: &mut TestAppCo
         (true, true)
     );
 
-    // What git ignores is never searched.
+    // What git ignores is not searched.
     let [query, _, exclude, _] = panel.read_with(cx, |panel, _| panel.fields());
     let set = |editor: &Entity<Editor>, text: &str, cx: &mut gpui::VisualTestContext| {
         let document = editor.read_with(cx, |editor, _| editor.document().clone());
@@ -6434,14 +6513,14 @@ fn replace_in_files_changes_open_buffers_and_files_on_disk(cx: &mut TestAppConte
     assert_eq!(written, "\u{feff}2_g 3_h\r\nend\r\n");
     let said = "Replaced 3 occurrences in 2 files; 1 file not open saved on disk.";
     assert_eq!(notice(cx).as_deref(), Some(said));
-    expect_search(&[], Some("No results found"), &workspace, cx);
+    expect_search(&[], Some(NONE_FOUND), &workspace, cx);
 
     // Undone as one: the matches of the file on disk are back too.
     cx.simulate_keystrokes("cmd-z");
     expect_search(&previews, Some("3 results in 2 files"), &workspace, cx);
     assert_eq!(notice(cx), None);
     cx.simulate_keystrokes("cmd-shift-z");
-    expect_search(&[], Some("No results found"), &workspace, cx);
+    expect_search(&[], Some(NONE_FOUND), &workspace, cx);
     cx.simulate_keystrokes("cmd-z");
 
     // A replacement in a single open file is that tab's to undo: once the file is closed
@@ -6487,6 +6566,29 @@ fn the_command_palette_gives_the_keyboard_back_inside_the_tab(cx: &mut TestAppCo
     let other = workspace.read_with(cx, |it, cx| it.active_editor(cx).unwrap());
     assert_eq!(other.read_with(cx, |it, _| it.buffer().text()), "three");
     assert_eq!(text(cx), "one two");
+}
+
+#[gpui::test]
+fn a_search_stops_where_the_lines_found_are_too_large_together(cx: &mut TestAppContext) {
+    let folder = TestFolder::new("search-large", &["a.js", "b.js", "c.js"]);
+    for name in ["a.js", "b.js"] {
+        let line = format!("needle{}", " ".repeat(33 << 20));
+        std::fs::write(folder.0.join(name), line).unwrap();
+    }
+    std::fs::write(folder.0.join("c.js"), "needle").unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&folder.0, window, cx).unwrap()
+    });
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("needle");
+    let panel = search_panel(&workspace, cx);
+    let more = "2 results in 2 files, and there are more: make the search narrower to see them";
+    wait_until(&workspace, "the end", cx, &|cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        panel.read_with(cx, |it, cx| it.status_text(cx)).as_deref() == Some(more)
+    });
 }
 
 #[gpui::test]
@@ -26565,7 +26667,7 @@ fn open_ftp_folder_asks_for_the_password_and_opens_a_folder_with_files_only(
             workspace.not_here("Running a program").as_deref(),
             Some(why)
         );
-        let found = workspace.search_there(&xm_project::SearchQuery::default());
+        let found = workspace.search_there(&xm_project::SearchQuery::default(), false);
         let why = found.err().expect("nothing searches there");
         assert!(why.starts_with("Find in Files is not available"), "{why}");
     });
@@ -28341,22 +28443,27 @@ fn a_folder_in_a_container_is_opened_edited_saved_and_run_in(cx: &mut TestAppCon
 
     // A search there, where there is grep and no rg: text as it is typed is looked
     // for by grep, and anything else is said to need rg.
-    let candidates = |text: &str, match_case: bool| {
+    let find = |text: &str, match_case: bool, include_ignored: bool| {
         let query = xm_project::SearchQuery {
             text: text.into(),
             match_case,
             ..Default::default()
         };
         let programs = remote.programs().unwrap();
-        let find =
-            crate::remote_search::candidates_there(programs, work.clone(), &query, "box".into());
+        let (work, name) = (work.clone(), "box".to_owned());
+        let find = crate::remote_search::candidates_there;
+        let find = find(programs, work, &query, include_ignored, name);
         let mut named = Vec::new();
         find(&std::sync::atomic::AtomicBool::new(false), &mut |name| {
             named.push(name)
         })
         .map(|()| named)
     };
+    let candidates = |text: &str, match_case: bool| find(text, match_case, false);
     assert_eq!(candidates("there", true), Ok(vec!["notes.txt".to_owned()]));
+    // Also with those git ignores, by the `find` it has.
+    let all = find("there", true, true);
+    assert_eq!(all, Ok(vec!["notes.txt".to_owned()]));
     assert_eq!(candidates("-e $(touch /work/made)", true), Ok(Vec::new()));
     assert_eq!(container.run(&["ls", "/work"]), "notes.txt\nsrc\n");
     // Ignoring case too, if it is all ASCII; and a link to a file is looked in.
@@ -30001,9 +30108,24 @@ fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is
     ];
     expect_search(&found, Some("3 results in 3 files"), &workspace, cx);
 
+    // What git ignores there is searched there too, once that is ticked.
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(&work)
+        .status();
+    assert!(git.unwrap().success());
+    std::fs::write(work.join(".gitignore"), "made.txt\n").unwrap();
+    std::fs::write(work.join("made.txt"), "needle\n").unwrap();
+    let panel = search_panel(&workspace, cx);
+    let mut all = found.to_vec();
+    all.splice(2..2, ["made.txt", "  1: [needle]"]);
+    panel.update(cx, |panel, cx| panel.toggle_include_ignored(cx));
+    expect_search(&all, Some("4 results in 4 files"), &workspace, cx);
+    panel.update(cx, |panel, cx| panel.toggle_include_ignored(cx));
+    expect_search(&found, Some("3 results in 3 files"), &workspace, cx);
+
     // Replace, in a file that is not open: read, changed and written there.
     cx.dispatch_action(crate::ReplaceInFiles);
-    let panel = search_panel(&workspace, cx);
     let [_, _, _, replace] = panel.read_with(cx, |panel, _| panel.fields());
     let document = replace.read_with(cx, |editor, _| editor.document().clone());
     document.update(cx, |document, cx| document.reload("thread", cx));
@@ -30068,7 +30190,7 @@ fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is
     let (root, there) = workspace.read_with(cx, |workspace, _| {
         let project = workspace.project().unwrap();
         let root = project.entry(project.root()).path().to_path_buf();
-        (root, workspace.search_there(&query))
+        (root, workspace.search_there(&query, false))
     });
     let (files, candidates) = there.unwrap().unwrap();
     let (scope, unsaved) = (xm_project::SearchScope::default(), HashMap::new());
