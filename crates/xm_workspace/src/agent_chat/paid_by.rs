@@ -62,6 +62,7 @@ pub(super) struct Key {
 /// Why an agent does not get a key. Nothing here is secret.
 #[derive(Debug, PartialEq, Eq)]
 enum NoKey {
+    Removed,
     /// Its file, for the reason that is there with its path.
     File(String),
     /// No agent can be given one like this: what is wrong with it.
@@ -75,6 +76,7 @@ enum NoKey {
 impl fmt::Display for NoKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Removed => write!(f, "It was removed: see Model Providers in the Agents tab."),
             Self::File(why) | Self::Provider(why) => write!(f, "{why}."),
             Self::Secret(why) => write!(f, "{why}"),
             Self::NoAnswer => write!(f, "The system's keychain did not answer."),
@@ -128,8 +130,11 @@ async fn read(
     };
     let first = look.clone();
     let looked = cx.background_spawn(async move { first() }).await;
-    let provider = looked.0.as_ref();
-    let provider = provider.map_err(|why| NoKey::File(why.clone()))?;
+    let provider = match &looked {
+        (Ok(provider), _) => provider,
+        (Err(_), None) => return Err(NoKey::Removed),
+        (Err(why), _) => return Err(NoKey::File(why.clone())),
+    };
     tell(cx, &|it| it.name = Some(provider.name.clone()));
     let (kind, address) = way(provider)?;
     tell(cx, &|it| it.address = address.to_owned());

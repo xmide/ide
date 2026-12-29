@@ -8,7 +8,7 @@
 //!
 //! What is only of the user's own agents is in `agents_tab/own.rs`, and the page that imports
 //! some from a file in `agents_tab/import.rs`. The page of the connectors is in
-//! `agents_tab/connectors.rs`.
+//! `agents_tab/connectors.rs`, and that of the providers of models in `agents_tab/providers.rs`.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -20,7 +20,7 @@ use gpui::{
 };
 use xm_agents::{Installed, Version};
 use xm_editor::{Editor, EditorEvent};
-use xm_project::{AgentOptions, KeptConnectors};
+use xm_project::{AgentOptions, KeptConnectors, KeptProviders};
 use xm_text::Selection;
 use xm_theme::OneLine;
 
@@ -40,6 +40,7 @@ mod import;
 pub(crate) mod instructions;
 mod kept_list;
 mod own;
+pub(crate) mod providers;
 pub(crate) mod roles;
 mod tools;
 
@@ -98,6 +99,8 @@ pub(crate) struct AgentsTab {
     import_focus: FocusHandle,
     /// The servers of tools that the agents share. See `agents_tab/connectors.rs`.
     connectors: connectors::ConnectorsPart,
+    /// The keys that agents can use. See `agents_tab/providers.rs`.
+    providers: providers::ProvidersPart,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,6 +207,7 @@ impl AgentsTab {
             import: None,
             import_focus: cx.focus_handle(),
             connectors: connectors::ConnectorsPart::new(&search, window, cx),
+            providers: providers::ProvidersPart::new(&search, window, cx),
             _subscriptions: vec![edited, learnt],
         };
         this.learn(cx);
@@ -304,6 +308,7 @@ impl AgentsTab {
     /// Closes the pages that are in the place of an agent's.
     fn close_lists(&mut self) {
         self.connectors.list.is_open = false;
+        self.providers.list.is_open = false;
     }
 
     /// Takes what was typed. Whether the chosen agent may be left: see [`Self::choose`].
@@ -807,6 +812,10 @@ impl AgentsTab {
                         this.connectors.list.focus.focus(window);
                         this.connectors_key(event, window, cx);
                     }
+                    "down" | "up" | "escape" if this.providers.list.is_open => {
+                        this.providers.list.focus.focus(window);
+                        this.providers_key(event, window, cx);
+                    }
                     "down" => this.step(true, cx),
                     "up" => this.step(false, cx),
                     _ => {}
@@ -818,6 +827,7 @@ impl AgentsTab {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.agents.update(cx, Agents::look_again);
                 this.read_kept::<KeptConnectors>(cx);
+                this.read_kept::<KeptProviders>(cx);
             }))
             .child(if is_looking {
                 "Looking..."
@@ -831,8 +841,10 @@ impl AgentsTab {
                 .child(format!("Not done: {why}."))
         }));
         let search = xm_theme::field(cx)
+            .debug_selector(|| "agents-search".into())
             .flex_1()
-            .min_w(px(100.0))
+            // Its words can be read, and what has no room beside it goes under it.
+            .min_w(px(125.0))
             .on_key_down(cx.listener(keys))
             .child(self.query.clone());
         column(10.0)
@@ -849,6 +861,7 @@ impl AgentsTab {
                     .child(self.render_add(cx))
                     .child(self.render_import_button(cx))
                     .child(self.render_connectors_button(cx))
+                    .child(self.render_providers_button(cx))
                     .child(look),
             )
             .children(problem)
@@ -875,7 +888,8 @@ impl AgentsTab {
         };
         let agents = self.agents.read(cx);
         // Not while another page is in the place of its own.
-        let is_shown = self.import.is_none() && !self.connectors.list.is_open;
+        let has_list = self.connectors.list.is_open || self.providers.list.is_open;
+        let is_shown = self.import.is_none() && !has_list;
         let line = line(is_shown && self.chosen.as_ref() == Some(&key), cx);
         let Some(agent) = agents.agent(&key) else {
             let its = agents.unusable().find(|(it, ..)| **it == key);
@@ -952,7 +966,8 @@ impl Render for AgentsTab {
         // The page that had the keyboard was closed. First: who else asks for it gets it.
         let is_closed = |this: &Self| {
             (this.import.is_none() && this.import_focus.is_focused(window))
-                || (!this.connectors.list.is_open && this.connectors.list.focus.is_focused(window))
+                || this.connectors.list.is_left(window)
+                || this.providers.list.is_left(window)
         };
         if is_closed(self) {
             let search = self.query.focus_handle(cx);
@@ -1007,6 +1022,7 @@ impl Render for AgentsTab {
                 page
             }
             None if self.connectors.list.is_open => self.render_connectors(window, cx),
+            None if self.providers.list.is_open => self.render_providers(window, cx),
             None => self.render_page(window, cx),
         };
         div()

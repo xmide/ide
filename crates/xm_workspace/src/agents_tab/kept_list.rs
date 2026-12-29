@@ -73,6 +73,11 @@ impl<S: Listed> KeptList<S> {
             _back: back,
         }
     }
+
+    /// Whether it was closed while it had the keyboard.
+    pub fn is_left(&self, window: &Window) -> bool {
+        !self.is_open && self.focus.is_focused(window)
+    }
 }
 
 impl AgentsTab {
@@ -143,6 +148,8 @@ impl AgentsTab {
             "down" => true,
             "up" => false,
             "escape" => {
+                // From a button too, which is gone then: the search has the keyboard after it.
+                list.focus.focus(window);
                 list.is_open = false;
                 return cx.notify();
             }

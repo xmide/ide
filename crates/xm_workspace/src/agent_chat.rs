@@ -71,7 +71,6 @@ pub(crate) use connectors::{
 pub(crate) use edit::Edit;
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
-#[cfg(test)]
 pub(crate) use paid_by::{KEY_SECRET, key_owner};
 pub(crate) use past::{Aim, PastRow, title_of};
 

@@ -210,7 +210,8 @@ fn without_the_key_no_agent_is_started(cx: &mut TestAppContext) {
 
     let (said, key, asked) = why(None, None);
     assert!(
-        said.starts_with(was) && said.contains("gone.toml cannot be used"),
+        said.starts_with(was)
+            && said.ends_with(". It was removed: see Model Providers in the Agents tab."),
         "{said}"
     );
     assert_eq!((&*key, asked), ("Key: not known", 0));

@@ -58,6 +58,8 @@ impl Workspace {
         let root = on::<ImportAgents>(root, true, import, cx);
         let connectors: Act = |it, w, cx| it.open_connectors(w, cx);
         let root = on::<OpenConnectors>(root, true, connectors, cx);
+        let providers: Act = |it, w, cx| it.open_providers(w, cx);
+        let root = on::<OpenModelProviders>(root, true, providers, cx);
         let search: Act = |it, w, cx| it.search_agent_roles(w, cx);
         let root = on::<SearchAgentRoles>(root, true, search, cx);
         let files: Act = |it, w, cx| it.go_to_agent_instructions(w, cx);

@@ -514,6 +514,8 @@ actions!(
         ImportAgents,
         /// The servers of tools that the agents share.
         OpenConnectors,
+        /// The providers of models that the user has a key of.
+        OpenModelProviders,
         SearchAgentRoles,
         /// The files with instructions of the agent that is chosen in its tab.
         GoToAgentInstructions,
@@ -772,6 +774,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_connectors",
         "Agents: Open Connectors",
         OpenConnectors,
+    )?;
+    registry.register(
+        "workspace.open_model_providers",
+        "Agents: Open Model Providers",
+        OpenModelProviders,
     )?;
     registry.register(
         "workspace.search_agent_roles",
