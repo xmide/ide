@@ -276,7 +276,7 @@ impl AgentsTab {
         cx: &mut Context<Self>,
     ) {
         if self.connectors.from_file.is_some() {
-            return self.key_in_file(event, cx);
+            return self.key_in_file(event, window, cx);
         }
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let part = &mut self.connectors;

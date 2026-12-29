@@ -185,24 +185,50 @@ impl ConnectorTab {
     }
 
     fn add_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_secret("", None, window, cx);
+        if let Some(Name::New(name)) = self.secrets.last().map(|it| &it.name) {
+            name.focus_handle(cx).focus(window);
+        }
+        self.changed(cx);
+    }
+
+    /// One more that is not kept yet.
+    pub(super) fn push_secret(
+        &mut self,
+        its_name: &str,
+        value: Option<&Secret>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = Self::secret_field(cx);
+        if let Some(value) = value {
+            typed.update(cx, |it, _| it.set(value));
+        }
+        if its_name == ADDRESS_SECRET {
+            return self.secrets.push(Row {
+                name: Name::Address,
+                typed: Some(typed),
+                is_removed: false,
+            });
+        }
         let name = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder("Its name");
             editor
         });
-        let typed = |this: &mut Self, _, event: &EditorEvent, cx: &mut Context<Self>| {
+        let document = name.read(cx).document().clone();
+        document.update(cx, |document, cx| document.reload(its_name, cx));
+        let edited = |this: &mut Self, _, event: &EditorEvent, cx: &mut Context<Self>| {
             if matches!(event, EditorEvent::Edited) {
                 this.changed(cx);
             }
         };
-        cx.subscribe(&name, typed).detach();
-        name.focus_handle(cx).focus(window);
+        cx.subscribe(&name, edited).detach();
         self.secrets.push(Row {
             name: Name::New(name),
-            typed: Some(Self::secret_field(cx)),
+            typed: Some(typed),
             is_removed: false,
         });
-        self.changed(cx);
     }
 
     fn secret_field(cx: &mut Context<Self>) -> Entity<SecretField> {

@@ -27,6 +27,7 @@ use crate::agent_launch::read_program;
 use crate::agent_messages::words;
 use crate::agents::{Standing, shown_name};
 use crate::agents_tab::connectors::{ConnectorsChanged, MOMENT};
+use crate::secrets::Secret;
 use crate::{Agents, CustomEditorData, CustomEditorView, EditorRequest, SessionStore, Workspace};
 
 mod draw;
@@ -48,6 +49,17 @@ enum News {
 /// A connector as it is kept, by its id.
 type Kept = (String, Connector);
 
+/// What a new one is to start with, for the user to go on in the form.
+pub(crate) struct Draft {
+    pub connector: Connector,
+    /// Its secrets, with those that are for the user to type.
+    pub secrets: Vec<(String, Option<Secret>)>,
+    /// What the user has to write something for, as `${NAME}`.
+    pub to_fill: Vec<String>,
+    /// Why it cannot be kept as it is.
+    pub why: Option<String>,
+}
+
 pub(crate) struct ConnectorTab {
     workspace: WeakEntity<Workspace>,
     agents: Entity<Agents>,
@@ -67,6 +79,9 @@ pub(crate) struct ConnectorTab {
     all: Vec<Kept>,
     news: Option<News>,
     problem: Option<String>,
+    /// See [`Draft`]. The reason is said until the first save.
+    to_fill: Vec<String>,
+    why_draft: Option<String>,
     secrets: Vec<secrets::Row>,
     is_busy: bool,
     /// It takes so long that the system can be asking the user something.
@@ -162,6 +177,8 @@ impl ConnectorTab {
             all: Vec::new(),
             news: None,
             problem: None,
+            to_fill: Vec::new(),
+            why_draft: None,
             secrets: Vec::new(),
             is_busy: false,
             is_asking: false,
@@ -191,6 +208,35 @@ impl ConnectorTab {
             .detach();
         }
         this
+    }
+
+    /// What was typed is lost, but for the agents.
+    fn start_with(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let agents = std::mem::take(&mut self.form.agents);
+        self.form = Form {
+            agents,
+            ..Form::of(&draft.connector)
+        };
+        self.secrets.clear();
+        for (name, value) in &draft.secrets {
+            self.push_secret(name, value.as_ref(), window, cx);
+        }
+        self.to_fill = draft.to_fill;
+        self.show_form(cx);
+        self.name_tab(cx);
+        self.why_draft = draft.why;
+    }
+
+    /// The first `${NAME}` that the user wrote nothing for. Not in an argument of a program that is
+    /// given that variable: some fill it in by themselves.
+    fn left_to_fill(&self, cx: &App) -> Option<&String> {
+        let mut own: Vec<_> = self.form.variables().into_keys().collect();
+        own.extend(self.secret_names(cx));
+        self.to_fill.iter().find(|it| {
+            let is_own = own.iter().any(|own| ***it == format!("${{{own}}}"));
+            let mut texts = self.form.texts.iter();
+            texts.any(|(part, text)| text.contains(&***it) && !(is_own && *part == Part::Args))
+        })
     }
 
     /// The fields have what the form has.
@@ -432,6 +478,7 @@ impl ConnectorTab {
         if self.is_busy {
             return;
         }
+        self.why_draft = None;
         if self.news.is_some() {
             // It is said over the form.
             return self.answer(false);
@@ -440,6 +487,9 @@ impl ConnectorTab {
         let was = self.kept.clone();
         let sessions = cx.try_global::<SessionStore>().map(|it| it.0.clone());
         let made = self.typed_secrets(cx).and_then(|typed| {
+            if let Some(it) = self.left_to_fill(cx) {
+                return Err(format!("write what belongs in place of {it}"));
+            }
             let names = self.secret_names(cx);
             let connector = form.connector(names).map_err(|why| {
                 let taken = form.taken_for_secrets().into_iter();
@@ -534,7 +584,20 @@ pub(crate) fn has_form(connector: &Connector) -> bool {
     Form::can_have(connector)
 }
 
+/// Whether nothing of `connector` is lost in the form, which has a line for each argument.
+pub(crate) fn fits_form(connector: &Connector) -> bool {
+    Form::fits(connector)
+}
+
 impl Workspace {
+    /// Opens the form of a new connector that has what is in `draft`.
+    pub(crate) fn open_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_connector(None, window, cx);
+        if let Some(tab) = self.connector_tabs.last().and_then(WeakEntity::upgrade) {
+            tab.update(cx, |it, cx| it.start_with(draft, window, cx));
+        }
+    }
+
     /// Opens the form of a connector, or goes to it if it is open; of a new one without `kept`.
     pub(crate) fn open_connector(
         &mut self,
@@ -567,4 +630,4 @@ impl Workspace {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

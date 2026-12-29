@@ -19,12 +19,12 @@ use super::super::import::{
 };
 use super::super::{AgentsTab, button, column, small};
 use super::{ASKING, ConnectorsChanged, MOMENT};
-use crate::SessionStore;
 use crate::connector_import::{ConnectorsFile, Importable, read_file};
-use crate::connector_tab::{agents_here, and, keep};
+use crate::connector_tab::{Draft, agents_here, and, fits_form, keep};
 use crate::go_to_file::check_box;
 use crate::secrets::Secret;
 use crate::shown_folder::folder_name;
+use crate::{SessionStore, Workspace};
 
 /// A file that connectors are imported from.
 pub(super) struct FromFile {
@@ -242,13 +242,49 @@ impl AgentsTab {
         cx.notify();
     }
 
+    /// Opens the form of a new connector with what the one at `index` has, for the user to go on.
+    fn open_in_form(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.connectors.kept.as_deref().unwrap_or_default();
+        let Some(from) = &mut self.connectors.from_file else {
+            return;
+        };
+        let why = from.why_not(index, kept);
+        let is_done = matches!(from.done.get(&index), Some(Ok(())));
+        let its = from.server(index).filter(|it| fits_form(&it.connector));
+        let Some(its) = its.filter(|_| !is_done && !from.is_busy) else {
+            return;
+        };
+        let secrets = its.secrets.iter().map(|(name, value)| {
+            let value = value.as_ref().map(|it| Secret::new(it.expose().to_owned()));
+            (name.clone(), value)
+        });
+        let draft = Draft {
+            connector: Connector {
+                folder: from.folder.clone(),
+                ..its.connector.clone()
+            },
+            secrets: secrets.collect(),
+            to_fill: its.to_fill.clone(),
+            why: why.map(|it| format!("Not saved yet: {}.", it.trim_end_matches('.'))),
+        };
+        // It is made there, or not at all.
+        from.ticked.remove(&index);
+        let open = |it: &mut Workspace, cx: &mut Context<_>| it.open_draft(draft, window, cx);
+        let _ = self.workspace.update(cx, open);
+    }
+
     fn shown_file(&mut self, number: usize) -> Option<&mut FromFile> {
         let from = self.connectors.from_file.as_mut();
         from.filter(|it| it.number == number)
     }
 
     /// A key for the page of the file.
-    pub(super) fn key_in_file(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub(super) fn key_in_file(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(from) = &mut self.connectors.from_file else {
             return;
         };
@@ -268,11 +304,11 @@ impl AgentsTab {
             return;
         }
         match key {
-            "space" => {
-                if let Some(at) = from.place.goes_to_end(cx) {
-                    self.tick_server(at, cx);
-                }
-            }
+            "space" | "o" => match from.place.goes_to_end(cx) {
+                Some(at) if key == "o" => self.open_in_form(at, window, cx),
+                Some(at) => self.tick_server(at, cx),
+                None => {}
+            },
             "enter" => self.take_servers(cx),
             _ => {}
         }
@@ -336,8 +372,9 @@ impl AgentsTab {
             .children(stays)
             .child(self.render_whom(from, file.folder.as_ref(), cx))
             .child(small(cx).child(
-                "Up and down go through them, Space ticks one, Enter imports those that are ticked, \
-                 and Escape closes.",
+                "Up and down go through them. Space goes on to the end of one and then ticks it, O does \
+                 so and opens it in the form of a new connector, to change it first. Enter imports \
+                 those that are ticked, and Escape closes.",
             ))
             .children(unknown.map(|it| render_note("connectors-head", &it, &font, cx)));
         let count = from.ticked.len();
@@ -480,12 +517,24 @@ impl AgentsTab {
             None => None,
         };
         let block = block.children(failed);
+        let open = fits_form(&its.connector).then(|| {
+            let open = button("connectors-import-open", "Open in the Form...", cx)
+                .id(("connectors-import-open", index))
+                .debug_selector(move || format!("connectors-import-{index}-open"))
+                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    if is_meant(click) {
+                        this.open_in_form(index, window, cx);
+                    }
+                }));
+            div().flex().child(open)
+        });
         if let Some(why) = from.why_not(index, kept) {
             let why = format!(
                 "It cannot be imported as it is: {}.",
                 why.trim_end_matches('.')
             );
-            return block.child(says("why-not", colors.notification_warning, why));
+            let why = says("why-not", colors.notification_warning, why);
+            return block.child(why).children(open);
         }
         let is_ticked = from.ticked.contains(&index);
         let tick = xm_theme::popup_row(false, cx)
@@ -500,7 +549,7 @@ impl AgentsTab {
                     this.tick_server(index, cx);
                 }
             }));
-        block.child(tick)
+        block.child(tick).children(open)
     }
 }
 
@@ -562,7 +611,8 @@ fn notes(its: &Importable) -> Vec<Note> {
             "address",
             true,
             address.is_some(),
-            "The address is kept in a file as plain text. If it has a key in it, do not import it.",
+            "The address is kept in a file as plain text. If it has a key in it, open it in the form \
+             and say so there.",
         ),
         says(
             "open",

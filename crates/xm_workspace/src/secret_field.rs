@@ -61,6 +61,12 @@ impl SecretField {
         Secret::new(self.typed.clone())
     }
 
+    /// Has `value` as if it was typed, unless it is too large.
+    pub fn set(&mut self, value: &Secret) {
+        self.clear();
+        self.add(value.expose());
+    }
+
     fn clear(&mut self) {
         drop(Secret::new(std::mem::take(&mut self.typed)));
     }

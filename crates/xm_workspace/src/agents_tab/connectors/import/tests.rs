@@ -5,10 +5,11 @@ use xm_project::agent_in_file;
 
 use super::super::tests::{Page, program};
 use super::*;
-use crate::agent_chat::{secret_names, secret_owner};
+use crate::agent_chat::{ADDRESS_SECRET, secret_names, secret_owner};
 use crate::agents::tests::remove_machine;
 use crate::agents_tab::import::NOT_YET;
-use crate::agents_tab::tests::click;
+use crate::agents_tab::tests::{click, write};
+use crate::connector_tab::tests::wrong;
 use crate::secrets::Secrets;
 
 const TAKE: &str = "connectors-import-take";
@@ -331,5 +332,83 @@ fn a_file_that_is_no_list_says_so_and_the_dialog_is_asked_for_first(cx: &mut Tes
     };
     page.tab.update_in(page.cx, show);
     assert!(page.from(|_| ()).is_none());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_that_needs_the_user_is_opened_in_the_form_with_what_there_is(cx: &mut TestAppContext) {
+    let mut page = Page::new("connectors-import-form", &[program("taken", &[])], cx);
+    page.show(
+        r#"{
+            "taken": {
+                "command": "npx", "args": ["${HOST}/a", "Authorization:${AUTH}"],
+                "env": {"AUTH": "${AUTH}", "TOKEN": "${TOKEN}", "API_KEY": "hush", "LOG": "1"}
+            },
+            "lines": {"command": "a", "args": ["b\nc"]},
+            "address": {"type": "sse", "url": "https://a.example/?api_key=hush"},
+            "unseen": {"command": "a", "env": {"NODE_OPTIONS": "-r ./x --token=hush"}}
+        }"#,
+    );
+    let open: &str = "connectors-import-0-open";
+    assert!(page.is_drawn(open) && page.is_drawn("connectors-import-2-open"));
+    // A line break in an argument would be another argument there.
+    assert!(!page.is_drawn("connectors-import-1-open") && page.is_drawn("connectors-import-1"));
+    page.slowly("down o");
+    let form = page.form();
+    assert!(page.is_drawn("connector-draft") && page.names() == ["taken"]);
+    assert_eq!(page.names(), ["taken"]);
+    let save = |page: &mut Page| {
+        click("connector-save", page.cx);
+        wrong(&form, page.cx)
+    };
+    // Each thing is asked for, and none is guessed.
+    write("connector-field-Name", "mine", page.cx);
+    assert!(save(&mut page).contains("TOKEN has no value"));
+    // In their order in the file: API_KEY, TOKEN.
+    click("connector-secret-1-value", page.cx);
+    page.cx.simulate_input("typed");
+    assert!(save(&mut page).contains("in place of ${HOST}"));
+    write(
+        "connector-field-Args",
+        "here/a\nAuthorization:${AUTH}",
+        page.cx,
+    );
+    assert!(save(&mut page).contains("in place of ${AUTH}"));
+    write("connector-field-Env", "AUTH=me\nLOG=1", page.cx);
+    assert_eq!(save(&mut page), "");
+    assert_eq!(page.names(), ["taken", "mine"]);
+    let its = page.kept.all().remove(1).1.unwrap();
+    let Server::Program { args, .. } = &its.server else {
+        panic!("it is a program")
+    };
+    assert_eq!(args, &["here/a", "Authorization:${AUTH}"]);
+    assert_eq!(its.agents, [agent_in_file("acme", "one")].into());
+    assert_eq!(page.value(1, "API_KEY").as_deref(), Some("hush"));
+    assert_eq!(page.value(1, "TOKEN").as_deref(), Some("typed"));
+
+    // The older kind stays what it is, and an address that is a secret is one there.
+    let open = |tab: &mut AgentsTab, window: &mut Window, cx: &mut Context<_>| {
+        tab.open_in_form(2, window, cx);
+    };
+    page.tab.update_in(page.cx, open);
+    let form = page.form();
+    assert_eq!(wrong(&form, page.cx), "");
+    click("connector-save", page.cx);
+    let its = page.kept.all().remove(2).1.unwrap();
+    assert!(matches!(&its.server, Server::Sse(it) if it.url.is_none()));
+    let whole = "https://a.example/?api_key=hush";
+    assert_eq!(page.value(2, ADDRESS_SECRET).as_deref(), Some(whole));
+
+    // One with something that was not shown says so in the form too, and can be kept there.
+    assert!(!page.is_drawn("connectors-import-3"));
+    let open = |tab: &mut AgentsTab, window: &mut Window, cx: &mut Context<_>| {
+        tab.open_in_form(3, window, cx);
+    };
+    page.tab.update_in(page.cx, open);
+    assert!(page.is_drawn("connector-draft"));
+    page.form();
+    click("connector-save", page.cx);
+    let whole = "-r ./x --token=hush";
+    assert_eq!(page.value(3, "NODE_OPTIONS").as_deref(), Some(whole));
     remove_machine(&page.folder);
 }

@@ -118,6 +118,18 @@ impl Form {
         made == Ok(whole.tidied())
     }
 
+    /// Whether its arguments and variables are the same once they were lines.
+    pub fn fits(connector: &Connector) -> bool {
+        let form = Self::of(connector);
+        match &connector.server {
+            Server::Program { args, env, .. } => {
+                lines(form.text(Part::Args)).eq(args.iter().map(String::as_str))
+                    && variables(form.text(Part::Env)).as_ref() == Ok(env)
+            }
+            _ => true,
+        }
+    }
+
     pub fn text(&self, part: Part) -> &str {
         self.texts.get(&part).map_or("", |it| it.trim())
     }

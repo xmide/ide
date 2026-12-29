@@ -206,12 +206,14 @@ impl ConnectorTab {
 
     /// What it is: a program or an address. Of one that is kept it stays, with its secrets.
     fn render_kind(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
-        let what = match self.kept {
-            None => "Who made it says which of the two, where they say how to set it up.",
-            Some(_) => "It stays what it is. For the other, make a new connector.",
+        // The older kind is never offered, but a file can bring it.
+        let is_set = self.kept.is_some() || self.form.kind == Kind::Sse;
+        let what = match is_set {
+            false => "Who made it says which of the two, where they say how to set it up.",
+            true => "It stays what it is. For the other, make a new connector.",
         };
         let all = section("What it is", what, cx);
-        if self.kept.is_some() {
+        if is_set {
             return all.child(match self.form.kind {
                 Kind::Program => "A program on this computer",
                 Kind::Http => "A service at an address",
@@ -481,6 +483,11 @@ impl ConnectorTab {
             .children(news)
             .children(problem)
             .children(self.render_half_saved(cx))
+            .children(
+                self.why_draft
+                    .clone()
+                    .map(|it| Self::warning("connector-draft", it, cx)),
+            )
             .child(div().flex().children(button))
             .children(
                 self.is_asking
