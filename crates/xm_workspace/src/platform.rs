@@ -16,6 +16,10 @@ pub(crate) const WINDOW_BUTTONS_WIDTH: Pixels = px(0.0);
 /// has no menu bar of its own and draws no buttons on a window whose title bar is ours.
 pub(crate) const OWN_TITLE_CONTROLS: bool = !cfg!(target_os = "macos");
 
+/// The most bytes of a secret that the keychain is given (see `secrets.rs`): on Windows what the
+/// system allows, elsewhere more than any secret has.
+pub(crate) const LARGEST_SECRET: usize = if cfg!(windows) { 2560 } else { 64 * 1024 };
+
 /// Whether the processes that run on this machine are listed by `ps`, through a shell (see
 /// `debug_attach.rs`).
 pub(crate) const LISTS_PROCESSES: bool = cfg!(unix);

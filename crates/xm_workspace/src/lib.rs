@@ -230,6 +230,7 @@ mod save;
 mod search_everywhere;
 mod search_panel;
 mod secondary_dock;
+mod secrets;
 mod seen;
 mod session;
 mod settings;
@@ -387,6 +388,7 @@ pub use run_configurations::{
 pub use run_controls::{ChooseRun, RunChoice};
 pub use running::{RunState, RunStatus};
 pub use search_panel::SearchPanel;
+pub use secrets::{Secret, SecretError, SecretOwner, Secrets};
 pub use session::{RestoreView, SavedView, SessionStore, ViewTabRestorers};
 pub use settings::{SETTINGS_FILE_VARIABLE, init_settings, user_settings_file};
 pub use settings_tab::Scope as SettingsScope;

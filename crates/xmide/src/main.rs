@@ -472,6 +472,8 @@ fn main() {
         if let Some(history) = xm_workspace::LocalHistory::of_user(cx) {
             cx.set_global(history);
         }
+        // Secrets, as the token of a connector, are in the keychain of the system and nowhere else.
+        xm_workspace::Secrets::use_system(cx);
         // The certificates of FTP servers that the user accepted are remembered here.
         if let Some(certificates) = xm_workspace::FtpCertificates::of_user() {
             cx.set_global(certificates);
