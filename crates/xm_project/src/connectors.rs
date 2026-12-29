@@ -354,18 +354,19 @@ fn secret_in(text: &str) -> Option<&str> {
 /// program reads, `Authorization:${AUTH}`.
 fn named_secrets<'a>(text: &'a str, marks: &'a [char]) -> impl Iterator<Item = &'a str> {
     let is_letter = |it: char| it.is_alphanumeric() || "-_.".contains(it);
-    let names = text.match_indices(marks).filter_map(move |(at, mark)| {
+    text.match_indices(marks).filter_map(move |(at, mark)| {
         let before = text[..at].trim_end_matches([' ', '"', '\'', '\\']);
         let rest = before.trim_end_matches(is_letter);
+        // First, as somebody else can have written a long text with many marks.
+        let name = Some(&before[rest.len()..]).filter(|it| looks_like_secret(it))?;
         let value = text[at + 1..].trim_start_matches([' ', '"', '\'', '\\']);
         let value = value.split(['"', '&', ';', ',', '}']).next()?;
         // A file or an image of docker, and what it is there: /run/token:/token, me/token:latest.
         // Or a part of the name that AWS has for a secret: arn:aws:secretsmanager:...:secret:name.
         let is_path = mark == ":" && rest.ends_with(['/', '\\', ':']);
         let has_value = !value.is_empty() && !value.contains("${");
-        (has_value && !is_path).then_some(&before[rest.len()..])
-    });
-    names.filter(|it| looks_like_secret(it))
+        (has_value && !is_path).then_some(name)
+    })
 }
 
 /// The user or password of an address that is in a text.

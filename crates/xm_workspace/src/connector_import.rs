@@ -1,0 +1,428 @@
+//! The connectors that a file has under `mcpServers`, as the `.mcp.json` of a project does:
+//!
+//! ```json
+//! {"mcpServers": {
+//!     "github": {"command": "npx", "args": ["-y", "server-github"], "env": {"LOG": "1"}},
+//!     "mail": {"type": "http", "url": "https://example.com/mcp", "headers": {"X-Key": "..."}}
+//! }}
+//! ```
+//!
+//! Read as <https://code.claude.com/docs/en/mcp> has it on 2026-12-29. The user chooses the file, and
+//! somebody else may have written it: it is only read here, once, and each server is shown whole
+//! before anything is made of it. A refusal has nothing of the file in it.
+//!
+//! - What looks like a secret in a variable is one, with the rules of the form, and so is every
+//!   header. An address that cannot be in a file for what it has after its `?` is one as a whole.
+//!   No value of one is shown. So a variable whose name does not say that it is one, as
+//!   `NODE_OPTIONS`, is not taken before the user opened the server in the form: with a word that
+//!   looks like a secret in it the file could hide what else is there.
+//! - `${NAME}` is what the program that reads the file has as a variable. xmide never fills it in: a
+//!   file could send any variable of the user to its own address. So it is for the user to write what
+//!   belongs there. Of `${NAME:-other}` the other is taken, and that is told. In an argument
+//!   `${NAME}` stays if the server is given that variable, as some fill it in by themselves, and
+//!   that is told. `${env:NAME}` and `${input:name}` of other programs are the same.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde_json::value::RawValue;
+use url::Url;
+use xm_project::{Address, Connector, RealFolder, Server, check_secret_address, looks_like_secret};
+
+use crate::agent_chat::{ADDRESS_SECRET, check_secret};
+use crate::agent_import::{Table, read_text};
+use crate::agent_messages::words;
+use crate::secrets::Secret;
+use crate::shown_folder::seen;
+
+/// How many servers a file may have, and how many letters what is shown of one.
+const MOST: usize = 50;
+const LONGEST: usize = 4000;
+/// How long all of a server may be in the file, in bytes, before it is looked at.
+const LARGEST_SERVER: usize = 64 * 1024;
+const TOO_LONG: &str = "it is too long to be shown whole";
+
+pub(crate) struct ConnectorsFile {
+    pub servers: Vec<FoundServer>,
+    /// The names of what else it has, which is not taken.
+    pub unknown: Vec<String>,
+    /// The project that it is of, if it is of one.
+    pub folder: Option<PathBuf>,
+}
+
+/// A server of a file.
+pub(crate) struct FoundServer {
+    /// As it is shown.
+    pub name: String,
+    /// Or why it cannot be imported.
+    pub server: Result<Importable, String>,
+}
+
+pub(crate) struct Importable {
+    /// Given to no agent, and for every folder.
+    pub connector: Connector,
+    /// Without a value where the file has none, or one that is for the user to write.
+    pub secrets: Vec<(String, Option<Secret>)>,
+    /// Those of them that are only by their value, which the user has not seen.
+    pub unseen: Vec<String>,
+    /// Each `${NAME}` that the user has to write something for.
+    pub to_fill: Vec<String>,
+    /// Those that stay in an argument, as the server has a variable with that name.
+    pub stay: Vec<String>,
+    /// The names of those that have what the file says to take if there is none.
+    pub filled: Vec<String>,
+    /// The address as it is shown.
+    pub address: Option<String>,
+    /// The names of what else it has, which is not taken.
+    pub unknown: Vec<String>,
+}
+
+impl Importable {
+    /// Why it cannot be a connector as it is, though the user can make one of it.
+    pub fn why_not(&self) -> Option<String> {
+        // Before all else, as nothing in the form says it.
+        if let Some(name) = self.unseen.first() {
+            return Some(format!(
+                "the value of {} is not shown, as it has what looks like a secret in it, and it \
+                 can change what the program does. Look at it in the file first",
+                seen(name)
+            ));
+        }
+        if let Some(it) = self.to_fill.first() {
+            return Some(format!(
+                "it has {it}, a variable of the computer that uses the file. xmide does not fill \
+                 it in: what belongs there is for you to write"
+            ));
+        }
+        let is_program = matches!(self.connector.server, Server::Program { .. });
+        for (name, value) in &self.secrets {
+            let checked = match value {
+                Some(value) => check_secret(name, value, is_program),
+                None => Err(format!("the file has no value for the secret {name}")),
+            };
+            if let Err(why) = checked {
+                return Some(seen(&why));
+            }
+        }
+        self.connector.check().err().map(|it| seen(&it))
+    }
+
+    /// The program and each of its arguments, as they are shown.
+    pub fn command(&self) -> Vec<String> {
+        let Server::Program { command, args, .. } = &self.connector.server else {
+            return Vec::new();
+        };
+        let taken = self.connector.taken_for_secrets();
+        let line = |(at, arg): (usize, &String)| {
+            let its = |at| taken.iter().find(|it| it.argument == Some(at));
+            // Its value can be the next one.
+            let is_value = || {
+                let before = args.get(at.checked_sub(1)?)?;
+                (before.starts_with('-') && !before.contains('=')).then_some(())?;
+                its(at - 1)
+            };
+            match its(at).or_else(is_value) {
+                Some(_) if arg.starts_with('-') && !arg.contains(['=', ' ', ':']) => seen(arg),
+                Some(it) => format!("(not shown: {} looks like a secret)", seen(&it.name)),
+                None => seen(arg),
+            }
+        };
+        let args = args.iter().enumerate().map(line);
+        [seen(&command.display().to_string())]
+            .into_iter()
+            .chain(args)
+            .collect()
+    }
+
+    /// The variables that are kept in a file, as they are shown.
+    pub fn variables(&self) -> Vec<String> {
+        match &self.connector.server {
+            Server::Program { env, .. } => {
+                let shown = env.iter().map(|(name, value)| format!("{name}={value}"));
+                shown.map(|it| seen(&it)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The names of its secrets, as they are shown.
+    pub fn secret_names(&self) -> Vec<String> {
+        self.secrets.iter().map(|it| seen(&it.0)).collect()
+    }
+
+    /// All that is shown of it.
+    pub fn texts(&self) -> String {
+        let all = [
+            self.command(),
+            self.variables(),
+            self.address.iter().cloned().collect(),
+            self.secret_names(),
+            self.to_fill.clone(),
+            self.filled.clone(),
+            self.unknown.clone(),
+        ];
+        format!("{} {}", seen(&self.connector.name), all.concat().join(" "))
+    }
+}
+
+/// The servers in `file`, which the user chose in a window with the folder `here`.
+///
+/// # Errors
+/// Why there are none to be had, for the user.
+pub(crate) fn read_file(file: &Path, here: Option<&Path>) -> Result<ConnectorsFile, String> {
+    let text = Secret::new(read_text(file, "a list of servers")?);
+    let mut found = read_servers(text.expose().trim_start_matches('\u{feff}'))?;
+    found.folder = folder_of(file, here);
+    Ok(found)
+}
+
+/// The one that is open, for a file in it, or else the one that has it as the file of its project.
+fn folder_of(file: &Path, here: Option<&Path>) -> Option<PathBuf> {
+    let real = |it: &Path| Some(RealFolder::of(it).ok()?.path().to_path_buf());
+    let its = real(file.parent()?)?;
+    let here = here.and_then(real).filter(|it| its.starts_with(it));
+    here.or_else(|| match file.file_name()?.to_str()? {
+        ".mcp.json" => Some(its),
+        // As Cursor has it.
+        "mcp.json" if its.ends_with(".cursor") => Some(its.parent()?.to_path_buf()),
+        _ => None,
+    })
+}
+
+fn read_servers(text: &str) -> Result<ConnectorsFile, String> {
+    let none = "it has no mcpServers, where the servers are";
+    let file: Table<&RawValue> = serde_json::from_str(text).map_err(|error| {
+        let line = error.line();
+        match error.is_data() {
+            true => none.to_owned(),
+            false => format!("it is not JSON: line {line} is not right. Comments are not read"),
+        }
+    })?;
+    let servers: Option<Table<&RawValue>> = file.get("mcpServers", "a table of servers")?;
+    let servers = servers.ok_or(none)?.0;
+    if servers.is_empty() {
+        return Err("its mcpServers has no servers".into());
+    }
+    if servers.len() > MOST {
+        return Err(format!("it has more than {MOST} servers"));
+    }
+    let found = servers.iter().map(|(name, its)| FoundServer {
+        name: words(name, 60),
+        server: read_server(name, its),
+    });
+    let mut unknown = file.others(&["mcpServers"]);
+    unknown.truncate(MOST);
+    Ok(ConnectorsFile {
+        servers: found.collect(),
+        unknown,
+        folder: None,
+    })
+}
+
+fn read_server(name: &str, its: &RawValue) -> Result<Importable, String> {
+    if its.get().len() > LARGEST_SERVER {
+        return Err(TOO_LONG.into());
+    }
+    let its: Table<&RawValue> =
+        serde_json::from_str(its.get()).map_err(|_| "it is not written as a server is")?;
+    let kind: Option<String> = its.get("type", "a text")?;
+    let command: Option<String> = its.get("command", "a text")?;
+    let url: Option<String> = its.get("url", "a text")?;
+    let mut found = Importable {
+        connector: Connector {
+            name: name.to_owned(),
+            folder: None,
+            agents: BTreeSet::new(),
+            half_saved: BTreeSet::new(),
+            server: Server::Http(Address {
+                url: None,
+                url_in_keychain: None,
+                headers_in_keychain: BTreeSet::new(),
+            }),
+        },
+        secrets: Vec::new(),
+        unseen: Vec::new(),
+        to_fill: Vec::new(),
+        stay: Vec::new(),
+        filled: Vec::new(),
+        address: None,
+        unknown: Vec::new(),
+    };
+    let known: &[&str] = match (kind.as_deref(), command, url) {
+        (_, Some(_), Some(_)) => return Err("it has a command and an address".into()),
+        (None | Some("stdio"), Some(command), None) => {
+            found.read_program(&command, &its)?;
+            &["type", "command", "args", "env"]
+        }
+        (None | Some("http" | "streamable-http" | "sse"), None, Some(url)) => {
+            found.read_address(&url, &its)?;
+            if kind.as_deref() == Some("sse")
+                && let Server::Http(it) = &found.connector.server
+            {
+                found.connector.server = Server::Sse(it.clone());
+            }
+            &["type", "url", "headers"]
+        }
+        (None | Some("stdio"), ..) => return Err("it does not say what it starts".into()),
+        (Some("http" | "streamable-http" | "sse"), ..) => {
+            return Err("it does not say its address".into());
+        }
+        _ => {
+            return Err(
+                "it is of a kind that xmide does not have: only stdio, http and sse".into(),
+            );
+        }
+    };
+    found.unknown = its.others(known);
+    if found.texts().chars().count() > LONGEST {
+        return Err(TOO_LONG.into());
+    }
+    Ok(found)
+}
+
+impl Importable {
+    fn read_program(&mut self, command: &str, its: &Table<&RawValue>) -> Result<(), String> {
+        let args: Option<Vec<String>> = its.get("args", "a list of texts")?;
+        let variables: Option<Table<String>> = its.get("env", "a table of texts")?;
+        let variables = variables.map(|it| it.0).unwrap_or_default();
+        let own: Vec<_> = variables.iter().map(|it| it.0.clone()).collect();
+        let command = self.fill(command, &[]);
+        let args = args.unwrap_or_default();
+        // Also those that are not shown: they are looked at each time that the page is drawn.
+        if args.iter().map(|it| it.chars().count()).sum::<usize>() > LONGEST {
+            return Err(TOO_LONG.into());
+        }
+        let args: Vec<_> = args.iter().map(|it| self.fill(it, &own)).collect();
+        let is_given = |own: &&String| args.iter().any(|it| it.contains(&format!("${{{own}}}")));
+        self.stay = own.iter().filter(is_given).cloned().collect();
+        let (mut env, mut to_fill) = (BTreeMap::new(), BTreeMap::new());
+        for (name, value) in variables {
+            let (value, left) = filled_in(&value, &[], &mut self.filled);
+            to_fill.insert(name.clone(), left);
+            if env.insert(name, value).is_some() {
+                return Err("one of its variables is there twice".into());
+            }
+        }
+        self.connector.server = Server::Program {
+            command: command.into(),
+            args,
+            env,
+            env_in_keychain: BTreeSet::new(),
+            args_not_secret: BTreeSet::new(),
+            env_not_secret: BTreeMap::new(),
+        };
+        let taken = self.connector.taken_for_secrets().into_iter();
+        for one in taken.filter(|it| it.argument.is_none()) {
+            if let Server::Program {
+                env,
+                env_in_keychain,
+                ..
+            } = &mut self.connector.server
+                && let Some(value) = env.remove(&one.name)
+            {
+                let is_whole = to_fill.remove(&one.name).is_none_or(|it| it.is_empty());
+                let value = Some(value).filter(|it| is_whole && !it.is_empty());
+                env_in_keychain.insert(one.name.clone());
+                if value.is_some() && !looks_like_secret(&one.name) {
+                    self.unseen.push(one.name.clone());
+                }
+                self.secrets.push((one.name, value.map(Secret::new)));
+            }
+        }
+        self.to_fill.extend(to_fill.into_values().flatten());
+        Ok(())
+    }
+
+    fn read_address(&mut self, url: &str, its: &Table<&RawValue>) -> Result<(), String> {
+        let headers: Option<Table<String>> = its.get("headers", "a table of texts")?;
+        let url = self.fill(url, &[]);
+        let mut address = Address {
+            url: Some(url.clone()),
+            url_in_keychain: None,
+            headers_in_keychain: BTreeSet::new(),
+        };
+        let probe = |address: &Address| {
+            let connector = Connector {
+                name: "a".into(),
+                server: Server::Http(address.clone()),
+                ..self.connector.clone()
+            };
+            connector.check().is_ok()
+        };
+        self.address = Some(seen(&url));
+        // It is right as an address, and not for a file.
+        if self.to_fill.is_empty() && !probe(&address) && check_secret_address(&url).is_ok() {
+            (address.url, address.url_in_keychain) = (None, Some(String::new()));
+            self.address = Url::parse(&url).ok().map(|url| without_values(&url));
+            self.secrets
+                .push((ADDRESS_SECRET.to_owned(), Some(Secret::new(url))));
+        }
+        for (name, value) in headers.map(|it| it.0).unwrap_or_default() {
+            let (value, left) = filled_in(&value, &[], &mut self.filled);
+            let value = Some(value).filter(|it| left.is_empty() && !it.is_empty());
+            if !address.headers_in_keychain.insert(name.clone()) {
+                return Err("one of its headers is there twice".into());
+            }
+            self.secrets.push((name, value.map(Secret::new)));
+        }
+        self.connector.server = Server::Http(address);
+        Ok(())
+    }
+
+    fn fill(&mut self, text: &str, own: &[String]) -> String {
+        let (text, left) = filled_in(text, own, &mut self.filled);
+        self.to_fill.extend(left);
+        text
+    }
+}
+
+/// An address with the names of what is after its `?`, and not the values.
+fn without_values(url: &Url) -> String {
+    let names = url.query_pairs().map(|it| format!("{}=(secret)", it.0));
+    let names = names.collect::<Vec<_>>().join("&");
+    let before = &url[..url::Position::AfterPath];
+    seen(&format!("{before}?{names}"))
+}
+
+/// `text` with what it says itself for a variable that is not there, whose names go to `filled`; and
+/// each `${NAME}` that is left. Those in `own` stay, and are not told.
+fn filled_in(text: &str, own: &[String], filled: &mut Vec<String>) -> (String, Vec<String>) {
+    let (mut all, mut left, mut rest) = (String::new(), Vec::new(), text);
+    let is_letter = |it: char| it.is_ascii_alphanumeric() || it == '_';
+    let is_name = |it: &str| !it.is_empty() && it.chars().all(is_letter);
+    while let Some((before, after)) = rest.split_once("${") {
+        let Some((inside, after)) = after.split_once('}') else {
+            break;
+        };
+        all.push_str(before);
+        rest = after;
+        let (name, other) = match inside.split_once(":-") {
+            Some((name, other)) => (name, Some(other)),
+            None => (inside, None),
+        };
+        // One in the other would be cut in two.
+        let other = other.filter(|it| is_name(name) && !it.contains("${"));
+        let is_left = match name.split_once(':') {
+            Some(("env" | "input", it)) => is_name(&it.replace('-', "_")),
+            _ => is_name(name) && !own.iter().any(|it| it == name),
+        };
+        match other {
+            Some(other) => {
+                filled.push(name.to_owned());
+                all.push_str(other);
+            }
+            None => {
+                let its = format!("${{{inside}}}");
+                all.push_str(&its);
+                if is_left {
+                    left.push(its);
+                }
+            }
+        }
+    }
+    all.push_str(rest);
+    (all, left)
+}
+
+#[cfg(all(test, unix))]
+mod tests;
