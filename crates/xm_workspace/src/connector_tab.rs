@@ -331,7 +331,7 @@ impl ConnectorTab {
         self.name_tab(cx);
     }
 
-    fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         match words(self.form.text(Part::Name), 40) {
             name if name.is_empty() => "New Connector".into(),
             name => format!("Connector: {name}"),

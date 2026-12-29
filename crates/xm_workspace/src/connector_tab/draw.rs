@@ -12,6 +12,7 @@ use xm_editor::{InsertTab, Outdent};
 use xm_project::Connector;
 
 use super::form::{Kind, Part};
+use super::secrets::is_open_address;
 use super::{ConnectorTab, News};
 use crate::agents_tab::connectors::{ASKING, in_words};
 use crate::agents_tab::{column, section, small};
@@ -325,17 +326,40 @@ impl ConnectorTab {
         div().w_full().child(row)
     }
 
+    pub(super) fn warn_of_http(cx: &Context<Self>) -> Div {
+        let text = "With http:// all that is sent can be read on the way, also secrets. That is \
+                    right only for a service on this computer.";
+        Self::warning("connector-http", text.into(), cx)
+    }
+
+    /// That the last save did not end, and which secrets may not be what the user thinks.
+    fn render_half_saved(&self, cx: &Context<Self>) -> Option<Div> {
+        // The save that is under way is said by its button, and one that just failed by itself.
+        if self.is_busy || self.problem.is_some() {
+            return None;
+        }
+        let (_, kept) = self
+            .kept
+            .as_ref()
+            .filter(|it| !it.1.half_saved.is_empty())?;
+        let names: Vec<_> = kept.half_saved.iter().cloned().collect();
+        let text = format!(
+            "A save of it did not end, or another xmide is saving it now, so no chat is given it. In \
+             the keychain each of these can be the new one or the one of before: {}. Replace those \
+             that you are not sure of. Once you save, the others count as right, and chats are given \
+             them.",
+            in_words(&names)
+        );
+        Some(Self::warning("connector-half-saved", text, cx))
+    }
+
     fn render_address(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let what = "If the service wants you to sign in, each agent does it by itself and asks you then. \
                     Not every agent can: for those that cannot, add a token as a secret.";
         let is_secret = self.form.is_address_secret;
         let part = if is_secret { Part::Word } else { Part::Url };
-        let is_open = self.form.text(Part::Url).starts_with("http://");
-        let is_open = (is_open && !is_secret).then(|| {
-            let text = "With http:// all that is sent can be read on the way, also secrets. That is \
-                        right only for a service on this computer.";
-            Self::warning("connector-http", text.into(), cx)
-        });
+        let is_open = !is_secret && is_open_address(self.form.text(Part::Url));
+        let is_open = is_open.then(|| Self::warn_of_http(cx));
         let field = self.render_field(part, at, window, cx);
         let secret = self.render_secret_address(at, cx);
         let all = section("Address", what, cx).child(field);
@@ -456,6 +480,7 @@ impl ConnectorTab {
             .pb(px(12.0))
             .children(news)
             .children(problem)
+            .children(self.render_half_saved(cx))
             .child(div().flex().children(button))
             .children(
                 self.is_asking

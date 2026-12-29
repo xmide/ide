@@ -94,6 +94,8 @@ pub(crate) enum WhyNotGiven {
     NoAnswer,
     /// What the keychain has cannot be used: what is wrong with it.
     Value(String),
+    /// Its secrets are being changed, or a save of it did not end.
+    HalfSaved,
     /// The user changed it, or took it from the agent, while the keychain was asked.
     Changed,
     TooMany,
@@ -114,6 +116,11 @@ impl fmt::Display for WhyNotGiven {
             Self::Secret(name, why) => format!("It needs {name}. {why}"),
             Self::NoAnswer => "The system's keychain did not answer.".into(),
             Self::Value(what) => format!("What the system's keychain has is wrong: {what}."),
+            Self::HalfSaved => {
+                "It is being saved, or a save of it did not end: see Connectors in the Agents tab. \
+                 Another chat is given it once it is saved."
+                    .into()
+            }
             Self::Changed => {
                 "It was changed or removed meanwhile. Another chat is given what there is now."
                     .into()
@@ -165,6 +172,7 @@ impl Look {
         for (id, connector) in self.kept.all() {
             let (name, one) = match connector {
                 Ok(it) if !self.counts(&it) => continue,
+                Ok(it) if !it.half_saved.is_empty() => (Some(it.name), Err(WhyNotGiven::HalfSaved)),
                 Ok(it) if found.len() == MOST_CONNECTORS => {
                     (Some(it.name), Err(WhyNotGiven::TooMany))
                 }

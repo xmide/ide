@@ -28,6 +28,7 @@ fn program(name: &str) -> Connector {
         name: name.into(),
         folder: None,
         agents: BTreeSet::new(),
+        half_saved: [].into(),
         server: Server::Program {
             command: "npx".into(),
             args: vec!["-y".into(), "a \"b\"\nc".into()],
@@ -44,6 +45,7 @@ fn address(url: &str, headers: &[&str]) -> Connector {
         name: "web".into(),
         folder: Some("/work/site".into()),
         agents: [agent_in_file("acme.agents", "one")].into(),
+        half_saved: [].into(),
         server: Server::Http(Address {
             url: Some(url.into()),
             url_in_keychain: None,
@@ -84,6 +86,25 @@ fn with_variable(name: &str, value: &str) -> Connector {
         *env = [(name.into(), value.into())].into();
     }
     connector
+}
+
+#[test]
+fn a_save_that_has_not_ended_is_in_the_file_until_it_has() {
+    let temp = Temp::new("half-saved");
+    let kept = temp.kept();
+    let whole = program("github");
+    let half = Connector {
+        half_saved: ["GITHUB_TOKEN".to_owned()].into(),
+        ..whole.clone()
+    };
+    let id = kept.add(&whole).unwrap();
+    let text = || fs::read_to_string(kept.file(&id)).unwrap();
+    assert!(!text().contains("half_saved"));
+    kept.write(&id, &whole, &half).unwrap();
+    assert!(text().contains("half_saved = [\"GITHUB_TOKEN\"]"));
+    assert_eq!(kept.all(), [(id.clone(), Ok(half.clone()))]);
+    kept.write(&id, &half, &whole).unwrap();
+    assert!(!text().contains("half_saved"));
 }
 
 #[test]

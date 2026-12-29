@@ -1,7 +1,7 @@
 //! The page of the Agents tab with the user's connectors, which are servers of tools (MCP): all there
 //! are, whichever agents have them, in place of the chosen agent. Up and down go through them,
 //! Enter opens the form of one (`connector_tab.rs`), Backspace removes it
-//! after a question, and Escape closes the page.
+//! after a question, and Escape closes the page. Tab goes to New Connector and back.
 //!
 //! They are read again when the user comes back to the tab or to the window: a file that is wrong is
 //! mended by hand, and another window or another xmide can change them.
@@ -11,7 +11,9 @@
 //! One is removed with its secrets, and those go first: only its file knows their names. If the
 //! system does not take one away the file stays, to try again.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
@@ -47,8 +49,35 @@ impl Global for ConnectorsChanged {}
 
 type Kept = (String, Result<Connector, String>);
 
+static CHANGING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Had while a connector is saved or removed, by one window at a time: the keychain can take minutes, and
+/// another save in between would say that its secrets are right when some are not yet.
+pub(crate) struct Changing(String);
+
+impl Changing {
+    /// # Errors
+    /// That another has it, for the user.
+    pub fn of(id: &str) -> Result<Self, String> {
+        let mut all = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        match all.insert(id.to_owned()) {
+            true => Ok(Self(id.to_owned())),
+            false => Err("it is being saved or removed in another window".into()),
+        }
+    }
+}
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        let mut all = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        all.remove(&self.0);
+    }
+}
+
 pub(super) struct ConnectorsPart {
     pub focus: FocusHandle,
+    /// Of New Connector.
+    new: FocusHandle,
     pub is_open: bool,
     /// `None` until they were read.
     kept: Option<Vec<Kept>>,
@@ -75,6 +104,7 @@ impl ConnectorsPart {
         });
         Self {
             focus,
+            new: cx.focus_handle(),
             is_open: false,
             kept: None,
             chosen: 0,
@@ -167,6 +197,7 @@ async fn remove(
     was: Result<Connector, String>,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
+    let _alone = Changing::of(&id).map_err(|why| format!("Not removed: {why}."))?;
     let (files, its, before) = (kept.clone(), id.clone(), was.clone());
     let is_another = cx.background_spawn(async move { files.is_another(&its, &before) });
     if is_another.await {
@@ -232,12 +263,25 @@ impl AgentsTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.modifiers.modified() {
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let part = &mut self.connectors;
+        let is_on_new = part.new.is_focused(window);
+        // There are only the two, so backwards it is the same.
+        if key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform {
+            let next = if is_on_new { &part.focus } else { &part.new };
+            next.focus(window);
+            if !is_on_new {
+                // It is over the first.
+                part.scroll.set_offset(point(px(0.0), px(0.0)));
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
+        if modifiers.modified() || (is_on_new && key != "escape") {
             return;
         }
-        let part = &mut self.connectors;
         let count = part.kept.as_ref().map_or(0, Vec::len);
-        let forward = match event.keystroke.key.as_str() {
+        let forward = match key {
             "down" => true,
             "up" => false,
             "escape" => {
@@ -368,7 +412,7 @@ impl AgentsTab {
     ) -> Stateful<Div> {
         let colors = xm_theme::colors(cx);
         let part = &self.connectors;
-        let is_chosen = at == part.chosen && part.focus.contains_focused(window, cx);
+        let is_chosen = at == part.chosen && part.focus.is_focused(window);
         let words = |text: String| small(cx).w_full().child(text);
         let (name, words) = match its {
             Ok(it) => {
@@ -378,7 +422,17 @@ impl AgentsTab {
                     counts_in(it.folder.as_deref()),
                     given_to(it, agents),
                 ];
-                (it.name.clone(), all.map(words).into())
+                let half_saved = (!it.half_saved.is_empty()).then(|| {
+                    let half_saved = div().w_full().text_color(colors.notification_warning);
+                    half_saved
+                        .debug_selector(move || format!("agents-connector-{at}-half-saved"))
+                        .child(
+                            "It is being saved, or a save of it did not end. No chat is given it \
+                             until it is saved again.",
+                        )
+                });
+                let all = all.map(words).into_iter().chain(half_saved);
+                (it.name.clone(), all.collect())
             }
             Err(it) => {
                 let why = div().w_full().text_color(colors.notification_error);
@@ -490,6 +544,12 @@ impl AgentsTab {
         let new = xm_theme::button(true, cx)
             .id("agents-connector-new")
             .debug_selector(|| "agents-connector-new".into())
+            .track_focus(&part.new)
+            .border_2()
+            .border_color(match part.new.is_focused(window) {
+                true => colors.text,
+                false => gpui::transparent_black(),
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 let open = |it: &mut Workspace, cx: &mut Context<_>| {
                     it.open_connector(None, window, cx);

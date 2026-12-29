@@ -20,6 +20,7 @@ fn connector(name: &str, server: Server) -> Connector {
         name: name.into(),
         folder: None,
         agents: [agent_in_file("acme", "fake")].into(),
+        half_saved: [].into(),
         server,
     }
 }
@@ -235,6 +236,10 @@ fn one_that_cannot_be_given_is_left_out_and_the_chat_says_why(cx: &mut TestAppCo
     room.keep_secret(&id, "REFUSED", "hush");
     memory.refuse("/REFUSED", "reading password failed: -25293");
     room.add(&program("good", &[]));
+    room.add(&Connector {
+        half_saved: ["TOKEN".to_owned()].into(),
+        ..program("half", &["TOKEN"])
+    });
     let wrong = room.sessions.0.join("connectors/0-wrong.toml");
     std::fs::write(&wrong, "name = 1").unwrap();
     memory.take_asked();
@@ -248,7 +253,8 @@ fn one_that_cannot_be_given_is_left_out_and_the_chat_says_why(cx: &mut TestAppCo
         let one = all.find(|it| it.name.as_deref() == Some(name));
         one.unwrap_or_else(|| panic!("no {name}")).why.clone()
     };
-    assert_eq!(not_given.len(), 6);
+    assert_eq!(not_given.len(), 7);
+    assert_eq!(of("half"), WhyNotGiven::HalfSaved);
     assert_eq!(of("missing"), secret(SecretError::NotGiven));
     assert_eq!(
         of("gone"),
@@ -274,7 +280,7 @@ fn one_that_cannot_be_given_is_left_out_and_the_chat_says_why(cx: &mut TestAppCo
 
     let said = room.said_left_out();
     assert!(
-        said.len() == 4 && said[3] == "3 more were left out.",
+        said.len() == 4 && said[3] == "4 more were left out.",
         "{said:?}"
     );
     assert!(!format!("{said:?}{not_given:?}").contains("hush"));
@@ -286,7 +292,7 @@ fn one_that_cannot_be_given_is_left_out_and_the_chat_says_why(cx: &mut TestAppCo
     room.say("say One.");
     assert_eq!(room.said_given(), "The agent was given the connector good.");
     let said = room.said_left_out();
-    assert_eq!(said.len(), 6);
+    assert_eq!(said.len(), 7);
     assert!(!said.concat().contains("more"), "{said:?}");
     let [given, left_out, messages] =
         ["agent-given-connectors", "agent-left-out", "agent-messages"]

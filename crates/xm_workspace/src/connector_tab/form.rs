@@ -107,11 +107,15 @@ impl Form {
     }
 
     /// Whether the form can have all of `connector`: an argument with a line break, or with nothing
-    /// in it, is no line.
+    /// in it, is no line. That a save did not end is no part of it: the next one ends it.
     pub fn can_have(connector: &Connector) -> bool {
         let names = secret_names(connector);
         let made = Self::of(connector).connector(names);
-        made == Ok(connector.clone().tidied())
+        let whole = Connector {
+            half_saved: BTreeSet::new(),
+            ..connector.clone()
+        };
+        made == Ok(whole.tidied())
     }
 
     pub fn text(&self, part: Part) -> &str {
@@ -159,6 +163,7 @@ impl Form {
             name: self.text(Part::Name).to_owned(),
             folder: self.folder.clone(),
             agents: self.agents.clone(),
+            half_saved: BTreeSet::new(),
             server,
         })
     }
@@ -213,6 +218,7 @@ impl Form {
             name: String::new(),
             folder: None,
             agents: BTreeSet::new(),
+            half_saved: BTreeSet::new(),
             server: Server::Program {
                 command: PathBuf::new(),
                 args: lines(self.text(Part::Args)).map(str::to_owned).collect(),

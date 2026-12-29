@@ -28,6 +28,13 @@
 //! place of `url` is then `url_in_keychain`, with a word of the user to know it by, or `""`. xmide
 //! never takes that word from the address, whose host can be the secret.
 //!
+//! While its secrets are changed in the keychain, and after a save that did not end, it says which
+//! can be those of before. No chat is given it then:
+//!
+//! ```toml
+//! half_saved = ["GITHUB_TOKEN"]
+//! ```
+//!
 //! Secrets are in the system's keychain, and here only what they are the values of. All headers are
 //! taken for that. What looks like a secret elsewhere is refused, also in a file that was
 //! written by hand. It is told by the name before it, or by its place in an address, so **these
@@ -81,6 +88,10 @@ pub struct Connector {
     /// plugin may come back: who counts them counts the agents there are, with [`Self::is_for`].
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub agents: BTreeSet<String>,
+    /// The secrets that a save was to change, which has not ended: the keychain can have one of now
+    /// beside one of before, or for an address of before. Not to be given while there are any.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub half_saved: BTreeSet<String>,
     pub server: Server,
 }
 

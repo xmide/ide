@@ -621,7 +621,8 @@ fn no_agent_has_it_while_its_secrets_are_changed(cx: &mut TestAppContext) {
     let waits = page.memory.ignore("/X-Key");
     click(SAVE, page.cx);
     let between = page.first();
-    assert!(between.agents.is_empty());
+    // A chat that starts now is told so, and not given it.
+    assert_eq!(between.half_saved, ["X-Key".to_owned()].into());
     assert_eq!(secret_names(&between), ["X-Key"]);
     // The user is told, and nothing is typed that would be lost.
     assert!(!page.is_drawn("connector-asking"));
@@ -636,6 +637,22 @@ fn no_agent_has_it_while_its_secrets_are_changed(cx: &mut TestAppContext) {
     assert_eq!(form.read_with(page.cx, typed), "new");
     // Nor is it saved once more meanwhile.
     click(SAVE, page.cx);
+    // Nor from another window, which would say that all is right, nor removed.
+    let id = page.kept.all().remove(0).0;
+    let (workspace, kept) = (page.workspace().downgrade(), (id, between.clone()));
+    let other = page.cx.update(|window, cx| {
+        cx.new(|cx| ConnectorTab::new(workspace, Some(kept), None, window, cx))
+    });
+    other.update(page.cx, |it, cx| it.write(cx));
+    page.cx.run_until_parked();
+    let why = "Not saved: it is being saved or removed in another window.";
+    assert_eq!(wrong(&other, page.cx), why);
+    page.cx.dispatch_action(crate::OpenConnectors);
+    page.cx.run_until_parked();
+    page.cx.simulate_keystrokes("backspace");
+    page.cx.simulate_prompt_answer("Remove");
+    page.cx.run_until_parked();
+    assert_eq!(page.first(), between);
     drop(waits);
     page.cx.run_until_parked();
     assert_eq!(
@@ -668,14 +685,16 @@ fn what_the_keychain_refuses_is_told_with_what_is_left(cx: &mut TestAppContext) 
     assert_eq!(wrong(&form, page.cx), why);
     assert_eq!(page.first(), one);
     assert!(is_modified(&form, page.cx));
-    // One was done: nobody is given it, and its file still has the names of both.
+    // One was done: no chat is given it, and its file still has the names of both.
     page.memory.refuse("/B", refused);
     click(SAVE, page.cx);
     let why = "Not saved: B was not taken away. The system's keychain did not allow it. No agent is \
                given this connector until you save it again.";
     assert_eq!(wrong(&form, page.cx), why);
     let now = page.first();
-    assert!(now.agents.is_empty() && is_modified(&form, page.cx));
+    let both = ["A".to_owned(), "B".to_owned()];
+    assert_eq!((&now.half_saved, &now.agents), (&both.into(), &one.agents));
+    assert!(is_modified(&form, page.cx));
     assert_eq!(secret_names(&now), ["A", "B"]);
     // Nothing that was typed is lost by it.
     page.memory.refuse("/none", refused);
@@ -691,6 +710,77 @@ fn what_the_keychain_refuses_is_told_with_what_is_left(cx: &mut TestAppContext) 
     );
     assert_eq!(secret(&mut page, "A").as_deref(), Some("new"));
     assert_eq!(page.memory.entries().len(), 1);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_whose_save_did_not_end_says_so_until_it_is_saved(cx: &mut TestAppContext) {
+    let half = Connector {
+        half_saved: ["A".to_owned()].into(),
+        ..program("github", &["A", "B"])
+    };
+    let mut page = Page::new("connector-half", &[half], cx);
+    let form = edit(&mut page);
+    assert!(page.is_drawn("connector-half-saved"));
+    // Another save that does not end: what was left of the first is not forgotten.
+    let refused = "write password failed: -128";
+    page.memory.refuse("/B", refused);
+    click("connector-secret-1-remove", page.cx);
+    click("connector-secret-add", page.cx);
+    write("connector-secret-2-name", "C", page.cx);
+    page.cx.simulate_keystrokes("tab");
+    page.cx.simulate_input("new");
+    click(SAVE, page.cx);
+    assert!(wrong(&form, page.cx).contains("B was not taken away"));
+    let all = ["A", "B", "C"].map(str::to_owned);
+    assert_eq!(page.first().half_saved, all.into());
+    // The user was told, and says that the others are right.
+    page.memory.refuse("/none", refused);
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert!(page.first().half_saved.is_empty());
+    let says = form.read_with(page.cx, |it, _| {
+        it.kept.as_ref().map(|it| it.1.half_saved.len())
+    });
+    assert_eq!(says, Some(0));
+    assert_eq!(secret_names(&page.first()), ["A", "C"]);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_header_in_another_case_takes_the_place_of_the_one_before(cx: &mut TestAppContext) {
+    let one = address("mail", Some("https://a.example/mcp"));
+    let mut page = Page::new("connector-header-case", &[one], cx);
+    let form = edit(&mut page);
+    click("connector-secret-add", page.cx);
+    write("connector-secret-1-name", "x-key", page.cx);
+    page.cx.simulate_keystrokes("tab");
+    page.cx.simulate_input("new");
+    // Both at once are one too many.
+    click(SAVE, page.cx);
+    assert!(wrong(&form, page.cx).contains("is there twice"));
+    click("connector-secret-0-remove", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert_eq!(secret_names(&page.first()), ["X-Key"]);
+    assert_eq!(secret(&mut page, "X-Key").as_deref(), Some("new"));
+    assert_eq!(page.memory.entries().len(), 1);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_secret_address_that_others_can_read_is_told(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-address-open", &[], cx);
+    let form = new_form(&mut page);
+    click("connector-kind-Http", page.cx);
+    click("connector-address-secret", page.cx);
+    type_in(VALUE, "https://a.example/hush", &mut page);
+    let is_open = |it: &ConnectorTab, cx: &App| it.is_secret_address_open(cx);
+    assert!(!form.read_with(page.cx, is_open) && !page.is_drawn("connector-http"));
+    click("connector-address-secret", page.cx);
+    click("connector-address-secret", page.cx);
+    type_in(VALUE, "HTTP://a.example/hush", &mut page);
+    assert!(form.read_with(page.cx, is_open) && page.is_drawn("connector-http"));
     crate::agents::tests::remove_machine(&page.folder);
 }
 

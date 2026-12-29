@@ -12,6 +12,7 @@ use xm_project::{Connector, KeptConnectors, Server};
 use super::form::{Kind, Part};
 use super::{ConnectorTab, Kept};
 use crate::agent_chat::{ADDRESS_SECRET, check_secret, secret_names, secret_owner};
+use crate::agents_tab::connectors::Changing;
 use crate::agents_tab::{column, section, small};
 use crate::secret_field::{SecretField, SecretTyped};
 use crate::secrets::{Secret, Secrets};
@@ -75,8 +76,29 @@ impl ConnectorTab {
 
     /// The names that it has once it is saved.
     pub(super) fn secret_names(&self, cx: &App) -> Vec<String> {
-        let names = self.counting(cx).map(|it| it.name(cx));
+        let names = self.counting(cx).map(|it| self.name_of(it, cx));
         names.filter(|it| !it.is_empty()).collect()
+    }
+
+    /// The name that `row` is kept by. A header that takes the place of one with the same name in
+    /// another case is that one: to the service the two are the same.
+    fn name_of(&self, row: &Row, cx: &App) -> String {
+        let name = row.name(cx);
+        if self.form.kind == Kind::Program {
+            return name;
+        }
+        let before = self.secrets.iter().filter(|it| it.is_removed);
+        let mut before = before.map(|it| it.name(cx));
+        let its = before.find(|it| it.eq_ignore_ascii_case(&name));
+        its.unwrap_or(name)
+    }
+
+    /// Whether an address was typed as a secret that others can read on the way.
+    pub(super) fn is_secret_address_open(&self, cx: &App) -> bool {
+        let mut rows = self.secrets.iter();
+        let row = rows.find(|it| it.name(cx) == ADDRESS_SECRET);
+        let typed = row.and_then(|it| it.typed.as_ref());
+        typed.is_some_and(|it| is_open_address(it.read(cx).secret().expose()))
     }
 
     /// Without those that go. A program has no address, which can be there of before it was one.
@@ -123,7 +145,7 @@ impl ConnectorTab {
         let mut names = BTreeSet::new();
         let mut typed = Vec::new();
         for row in self.counting(cx) {
-            let name = row.name(cx);
+            let name = self.name_of(row, cx);
             let field = row.typed.as_ref().filter(|_| row.is_typed(cx));
             let is_new = !matches!(row.name, Name::Kept(_));
             match field {
@@ -245,7 +267,10 @@ impl ConnectorTab {
         let nth = (0..self.secrets.len()).find(|it| self.secrets[*it].name(cx) == ADDRESS_SECRET);
         let nth = nth.filter(|_| is_secret);
         let its = nth.map(|nth| self.render_secret(nth, at, cx));
-        column(8.0).child(tick).children(its)
+        // Of one that is kept already it is not known without asking the system for it.
+        let is_open = is_secret && self.is_secret_address_open(cx);
+        let is_open = is_open.then(|| Self::warn_of_http(cx));
+        column(8.0).child(tick).children(its).children(is_open)
     }
 
     fn render_secret(&mut self, nth: usize, at: usize, cx: &mut Context<Self>) -> Div {
@@ -328,11 +353,24 @@ impl ConnectorTab {
     }
 }
 
-/// What a connector is while its secrets are changed: given to nobody, for no chat that starts then
-/// to send a secret of now where the one of before went. It has the names of all that can be in the
-/// keychain, so that it can be saved again or removed whatever happens.
-fn held(mut connector: Connector, was: Option<&Connector>) -> Connector {
-    connector.agents.clear();
+/// Whether all that is sent to this address can be read on the way.
+pub(super) fn is_open_address(address: &str) -> bool {
+    let start = address.trim_start().get(..7);
+    start.is_some_and(|it| it.eq_ignore_ascii_case("http://"))
+}
+
+/// What a connector is while these secrets are `changed`: no chat is given it, or one that starts
+/// then would send a secret of now where the one of before went. It has the names of all that can be
+/// in the keychain, so that it can be saved again or removed whatever happens.
+fn held(
+    mut connector: Connector,
+    was: Option<&Connector>,
+    changed: impl Iterator<Item = String>,
+) -> Connector {
+    connector.half_saved = changed.collect();
+    // Also those of a save before this one that did not end.
+    let before = was.iter().flat_map(|it| it.half_saved.iter().cloned());
+    connector.half_saved.extend(before);
     match (&mut connector.server, was.map(|it| &it.server)) {
         (
             Server::Program {
@@ -401,13 +439,18 @@ pub(super) async fn keep(
         .unwrap_or_default();
     gone.retain(|it| !names.contains(it));
     let not_written = |why| (why, None);
+    let alone = was.as_ref().map(|it| Changing::of(&it.0)).transpose();
+    let alone = alone.map_err(not_written)?;
     if typed.is_empty() && gone.is_empty() {
         return write(&files, was, connector, cx).await.map_err(not_written);
     }
-    let between = held(connector.clone(), was.as_ref().map(|it| &it.1));
+    let changed = typed.iter().map(|it| &it.0).chain(&gone).cloned();
+    let between = held(connector.clone(), was.as_ref().map(|it| &it.1), changed);
     let between = write(&files, was.clone(), between, cx)
         .await
         .map_err(not_written)?;
+    // A new one has its id only now.
+    let _alone = alone.or_else(|| Changing::of(&between.0).ok());
     let owner = secret_owner(&between.0);
     let is_quitting = |_| {
         (

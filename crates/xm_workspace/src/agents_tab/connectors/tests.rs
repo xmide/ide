@@ -18,6 +18,7 @@ pub(crate) fn program(name: &str, secrets: &[&str]) -> Connector {
         name: name.into(),
         folder: None,
         agents: [agent_in_file("acme", "one"), agent_in_file("gone", "it")].into(),
+        half_saved: [].into(),
         server: Server::Program {
             command: "npx".into(),
             args: vec!["-y".into()],
@@ -33,6 +34,7 @@ pub(crate) fn address(name: &str, url: Option<&str>) -> Connector {
     Connector {
         folder: Some("/work/site".into()),
         agents: [].into(),
+        half_saved: [].into(),
         server: Server::Http(Address {
             url: url.map(Into::into),
             url_in_keychain: url.is_none().then(|| "of the house".into()),
@@ -195,6 +197,42 @@ fn each_is_told_by_what_it_is_where_it_counts_and_who_has_it(cx: &mut TestAppCon
     assert!(!chosen(&mut page).0);
     // Nothing was asked of the keychain to show them.
     assert!(page.memory.asked().is_empty());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_whose_save_did_not_end_says_so_and_can_be_edited(cx: &mut TestAppContext) {
+    let half = Connector {
+        half_saved: ["TOKEN".to_owned()].into(),
+        ..program("half", &["TOKEN"])
+    };
+    let all = [half, program("whole", &["TOKEN"])];
+    let mut page = Page::new("connectors-page-half", &all, cx);
+    click("agents-connectors", page.cx);
+    assert!(page.is_drawn("agents-connector-0-half-saved"));
+    assert!(!page.is_drawn("agents-connector-1-half-saved"));
+    assert!(page.is_drawn("agents-connector-0-edit"));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_new_one_is_made_with_the_keyboard(cx: &mut TestAppContext) {
+    let all = [program("github", &[])];
+    let mut page = Page::new("connectors-page-new-key", &all, cx);
+    click("agents-connectors", page.cx);
+    page.cx.simulate_keystrokes("tab");
+    page.press("enter");
+    // Not the chosen one of the list.
+    let form = page.form();
+    assert_eq!(form.read_with(page.cx, |it, _| it.title()), "New Connector");
+    // From New Connector the keys do nothing to that one either, and Tab goes back to it.
+    page.cx.dispatch_action(crate::OpenConnectors);
+    page.cx.run_until_parked();
+    page.cx.simulate_keystrokes("tab backspace");
+    assert!(!page.cx.has_pending_prompt());
+    page.cx.simulate_keystrokes("shift-tab backspace");
+    assert!(page.cx.has_pending_prompt());
+    page.cx.simulate_prompt_answer("Cancel");
     remove_machine(&page.folder);
 }
 
