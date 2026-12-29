@@ -571,6 +571,10 @@ impl Chat {
         self.subagent_that(|it| match asked {
             Asked::Permission(asked) => it.permissions().iter().any(|it| it.id == asked.id),
             Asked::Elicitation(asked) => it.elicitations().iter().any(|it| it.id == asked.id),
+            Asked::Tool(asked) => {
+                let id = asked.request().id;
+                it.tool_questions().any(|it| it.request().id == id)
+            }
         })
     }
 

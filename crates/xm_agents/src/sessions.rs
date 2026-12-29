@@ -30,6 +30,9 @@
 //! later ([`Sessions::answer_tool`]). It is the same whether the agent asks over its connection or
 //! through a program that it starts ([`Sessions::reach_tools_by`]).
 //!
+//! Before a tool that does something the user is asked ([`Sessions::ask_user`]). That is a question of
+//! xmide and not of the agent, which cannot answer it.
+//!
 //! The agent can make sessions under those that were asked for, for its subagents. They have a key
 //! and are followed, answered and stopped as the others ([`Sessions::children`]).
 //!
@@ -42,6 +45,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -69,6 +73,7 @@ use crate::session::{
     SessionState, StopReason, Turn,
 };
 use crate::tool_call::ToolCallUpdate;
+use crate::tool_question::{Answer, PATIENCE, ToolQuestions};
 use crate::tools::{ToolRequest, ToolRequestId};
 use crate::user_servers::{AddressKind, Given};
 
@@ -93,6 +98,9 @@ const MAX_OUTSIDE_SIZE: usize = 1024 * 1024;
 /// answered as cancelled: with some of them left out, the one the user wants may be missing.
 const MAX_OPTIONS: usize = 50;
 const MAX_OPTIONS_SIZE: usize = 64 * 1024;
+
+/// What an agent is told of what it asked for a session that the user stopped.
+const STOPPED: &str = "the user stopped what this session does";
 
 /// What an agent is told that asks for a session which is not the one of the tools, nor under it. Its
 /// model can read this.
@@ -131,8 +139,9 @@ enum Kind {
     QuotaStatus(u64, Option<Quota>),
     /// A prompt of this session is refused because of it: the answer comes next.
     QuotaExceeded(SessionKey, Refusal),
-    /// A program that this session was given is to use a tool.
-    Used(SessionKey, Used),
+    /// A program that this session was given is to use a tool. `None` if it does not wait any more
+    /// for something that it asked.
+    Used(SessionKey, Option<Used>),
 }
 
 /// Names a session here, from before the agent has made it. Never given twice by one
@@ -353,6 +362,10 @@ impl Sessions {
     /// Takes back all that the sessions were lent, as when nobody is there any more to do what is
     /// asked: what waits is cancelled, and what comes later is refused or not heard.
     pub fn take_tools_back(&mut self) {
+        for (key, session) in &mut self.sessions {
+            session.tool_questions.clear();
+            self.changes.insert(Change::Session(*key));
+        }
         let sessions = self.sessions.values_mut();
         let owed: Vec<_> = sessions.flat_map(|it| it.served.stop()).collect();
         for message in owed {
@@ -386,7 +399,7 @@ impl Sessions {
         };
         if !takes_tools {
             let send = self.send.clone();
-            let uses: Arc<dyn Fn(Used) + Send + Sync> =
+            let uses: Arc<dyn Fn(Option<Used>) + Send + Sync> =
                 Arc::new(move |used| send(News(Kind::Used(key, used))));
             let agent = self.agent.process_id();
             let door = self.door.as_ref();
@@ -445,6 +458,7 @@ impl Sessions {
         (session.is_stopped, session.goes_on) = (false, false);
         session.last_answer = None;
         session.options.forget_news();
+        session.tool_questions.start_turn();
         session.conversation.start_turn();
         let entry = session.conversation.send(content);
         self.changes
@@ -454,6 +468,7 @@ impl Sessions {
         for key in self.descendants(key) {
             if let Some(child) = self.sessions.get_mut(&key) {
                 child.is_stopped = false;
+                child.tool_questions.start_turn();
                 if child.is_cancelling() {
                     child.turn = Some(Turn::default());
                     self.changes.insert(Change::Session(key));
@@ -541,8 +556,16 @@ impl Sessions {
         }
     }
 
-    /// Answers all that a session asked as cancelled.
+    /// Answers all that a session asked as cancelled, also of tools.
     fn drop_asked(&mut self, key: SessionKey) {
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.tool_questions.clear();
+        }
+        let sessions = self.sessions.values();
+        let calls: Vec<_> = sessions.flat_map(|it| it.served.calls_of(key)).collect();
+        for call in calls {
+            self.answer_call(call, Err(STOPPED.into()));
+        }
         let Some(session) = self.sessions.get_mut(&key) else {
             return;
         };
@@ -869,7 +892,110 @@ impl Sessions {
     /// Answers a request for a tool: with what came out, of the kinds that a prompt can have too,
     /// or with why nothing did, for the model to read. Returns whether that was still wanted: not
     /// if the agent cancelled it, or if the session is over.
+    ///
+    /// The same for one that the user is asked about ([`Self::ask_user`]): each call that waits for it
+    /// is answered. It can be answered before the user does, with why it cannot be done any more, and
+    /// the question goes. If none waits after a yes, what came out is for a call that comes back at
+    /// once.
     pub fn answer_tool(&mut self, id: ToolRequestId, answer: Result<Vec<Content>, String>) -> bool {
+        self.tell(|it| it.settle(id, &answer)) || self.answer_call(id, answer)
+    }
+
+    /// Answers the calls of a question that is answered. Whether there was `one`.
+    fn tell(
+        &mut self,
+        one: impl Fn(&mut ToolQuestions) -> Option<(Vec<ToolRequestId>, Answer)>,
+    ) -> bool {
+        let mut sessions = self.sessions.iter_mut();
+        let its = sessions.find_map(|(key, it)| Some((*key, one(&mut it.tool_questions)?)));
+        let Some((key, (calls, answer))) = its else {
+            return false;
+        };
+        for call in calls {
+            self.answer_call(call, answer.clone());
+        }
+        self.changed(key, None);
+        true
+    }
+
+    /// Asks the user whether what `request` wants may be done, which came at `now`
+    /// ([`Session::tool_questions`]). If the same is asked already, or was refused, the request joins
+    /// that. Whoever owns this then does nothing until the user answers ([`Self::allow_tool`],
+    /// [`Self::refuse_tool`]), but for saying when time passes ([`Self::tell_late`]).
+    ///
+    /// The question goes, and the request with it, when the session is stopped or over, when the tools
+    /// are taken back, and when the agent gives up what it asked. Not when it ends its turn.
+    pub fn ask_user(&mut self, request: ToolRequest, now: Instant) {
+        let (call, key, chat) = (request.id, request.session, request.lent_to);
+        let sessions = self.sessions.values();
+        let counted = sessions.flat_map(|it| it.tool_questions.counted());
+        let count = counted.filter(|it| it.request().lent_to == chat).count();
+        let is_wanted = self.is_wanted(call);
+        let session = self.sessions.get_mut(&key).filter(|_| is_wanted);
+        let answer = match session {
+            Some(session) => session.tool_questions.ask(request, now, count),
+            // It was given up or stopped since it was taken.
+            None => Some(Err(STOPPED.into())),
+        };
+        if let Some(answer) = answer {
+            self.answer_call(call, answer);
+        }
+        self.changed(key, None);
+    }
+
+    /// The user lets the tool do what is asked in this question. Whoever owns this does it now, and
+    /// says what came out with [`Self::answer_tool`]. `None` if the question is gone or answered: then
+    /// nothing is to be done.
+    #[must_use]
+    pub fn allow_tool(&mut self, id: ToolRequestId) -> Option<ToolRequest> {
+        let mut sessions = self.sessions.values_mut();
+        let request = sessions.find_map(|it| it.tool_questions.allow(id))?;
+        self.changed(request.session, None);
+        Some(request)
+    }
+
+    /// The user does not let it. The agent is told now, or when it asks for the same again, and is not
+    /// asked about again until the user writes.
+    pub fn refuse_tool(&mut self, id: ToolRequestId) {
+        self.tell(|it| it.refuse(id));
+    }
+
+    /// Tells the agent to call again where it waited long enough for the user
+    /// ([`PATIENCE`]). The questions stay. When this has something to do next, if nothing else happens.
+    pub fn tell_late(&mut self, now: Instant) -> Option<Instant> {
+        let sessions = self.sessions.values_mut();
+        let late: Vec<_> = sessions
+            .flat_map(|it| it.tool_questions.take_late(now))
+            .collect();
+        for (call, why) in late {
+            self.answer_call(call, Err(why.into()));
+        }
+        let sessions = self.sessions.values();
+        let calls = sessions.flat_map(|it| it.tool_questions.calls());
+        calls.map(|it| it.1 + PATIENCE).min()
+    }
+
+    fn is_wanted(&self, call: ToolRequestId) -> bool {
+        self.sessions.values().any(|it| it.served.is_wanted(call))
+    }
+
+    /// The agent gave up something that it asked: a question for which nobody waits any more goes.
+    fn look_who_waits(&mut self) {
+        let sessions = self.sessions.iter();
+        let calls = sessions.flat_map(|(key, it)| it.tool_questions.calls().map(|it| (*key, it.0)));
+        let gone: Vec<_> = calls.filter(|it| !self.is_wanted(it.1)).collect();
+        for (key, call) in gone {
+            // What is owed to a program is still there.
+            self.answer_call(call, Err(STOPPED.into()));
+            if let Some(session) = self.sessions.get_mut(&key) {
+                session.tool_questions.forget_call(call);
+            }
+            self.changed(key, None);
+        }
+    }
+
+    /// Answers one call. Whether it was still wanted.
+    fn answer_call(&mut self, id: ToolRequestId, answer: Result<Vec<Content>, String>) -> bool {
         let mut sessions = self.sessions.values_mut();
         let message = match sessions.find_map(|it| it.served.take(id)) {
             None => return false,
@@ -1026,6 +1152,7 @@ impl Sessions {
             }
             Err(failure) => {
                 session.over = Some(Over::Failed(failure));
+                session.tool_questions.clear();
                 let mut served = std::mem::take(&mut session.served);
                 self.stop_serving(&mut served);
             }
@@ -1335,7 +1462,10 @@ impl Sessions {
 
     /// A program that the session `key` was given is to use a tool. Nobody is answered if it is not
     /// lent any more: the program was cut off.
-    fn used(&mut self, key: SessionKey, used: Used) {
+    fn used(&mut self, key: SessionKey, used: Option<Used>) {
+        let Some(used) = used else {
+            return self.look_who_waits();
+        };
         let is_lent = |it: &Session| it.over.is_none() && it.served.carries(&used.set);
         if !self.get(key).is_some_and(is_lent) {
             return;
@@ -1377,8 +1507,8 @@ impl Sessions {
             );
         };
         // The user is told that what it asks is refused.
-        if self.is_stopped(of) {
-            return Err("the user stopped what this session does");
+        if self.is_stopped(of) || self.get(of).is_some_and(Session::is_cancelling) {
+            return Err(STOPPED);
         }
         let folder = self.get(of).map(|it| it.folder().to_owned());
         Ok((of, folder.ok_or(NOT_OF_IT)?))
@@ -1397,7 +1527,8 @@ impl Sessions {
         let mut sessions = self.sessions.values_mut();
         if sessions.any(|it| it.served.withdraw(request)) {
             let cancelled = mcp_over_acp::cancelled();
-            return self.agent.respond(request, Err(cancelled));
+            self.agent.respond(request, Err(cancelled));
+            return self.look_who_waits();
         }
         let asked = self.sessions.iter().find_map(|(key, session)| {
             let mut asked = session.permissions.iter();

@@ -19,6 +19,7 @@ use crate::secrets::Secrets;
 use crate::served::Served;
 use crate::sessions::{Change, SessionKey};
 use crate::tool_call::{ToolCall, ToolCallUpdate};
+use crate::tool_question::{ToolQuestion, ToolQuestions};
 use crate::usage::Usage;
 use crate::user_servers::{self, AddressKind, Given, LeftOut, UserServer};
 
@@ -43,6 +44,8 @@ pub struct Session {
     pub(crate) last_answer: Option<Result<StopReason, ResponseError>>,
     pub(crate) permissions: Vec<Permission>,
     pub(crate) elicitations: Vec<Elicitation>,
+    /// What it asked of tools that the user is asked about first.
+    pub(crate) tool_questions: ToolQuestions,
     pub(crate) options: Options,
     pub(crate) commands: AgentCommands,
     pub(crate) usage: Usage,
@@ -176,11 +179,13 @@ pub struct Permission {
     pub(crate) held: usize,
 }
 
-/// Something the agent waits for the answer of.
+/// Something the agent waits for the answer of, or did until it was told to ask again.
 #[derive(Clone, Copy, Debug)]
 pub enum Asked<'a> {
     Permission(&'a Permission),
     Elicitation(&'a Elicitation),
+    /// What xmide asks before a tool of its own does something for the agent.
+    Tool(&'a ToolQuestion),
 }
 
 impl Asked<'_> {
@@ -189,6 +194,7 @@ impl Asked<'_> {
         match self {
             Self::Permission(it) => it.id.0,
             Self::Elicitation(it) => it.id.0,
+            Self::Tool(it) => it.request().id.0,
         }
     }
 }
@@ -260,6 +266,7 @@ impl Session {
             last_answer: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
+            tool_questions: ToolQuestions::default(),
             options: Options::default(),
             commands: AgentCommands::default(),
             usage: Usage::default(),
@@ -439,20 +446,24 @@ impl Session {
         &self.elicitations
     }
 
-    /// How many answers it waits for.
-    pub fn waiting(&self) -> usize {
-        self.permissions.len() + self.elicitations.len()
+    /// What xmide asks for it and was not answered, in order.
+    pub fn tool_questions(&self) -> impl Iterator<Item = &ToolQuestion> {
+        self.tool_questions.asked()
     }
 
-    /// What it asked first of all that was not answered.
+    /// How many answers it waits for.
+    pub fn waiting(&self) -> usize {
+        self.permissions.len() + self.elicitations.len() + self.tool_questions().count()
+    }
+
+    /// What was asked first of all that was not answered.
     pub fn asked_first(&self) -> Option<Asked<'_>> {
-        match (self.permissions.first(), self.elicitations.first()) {
-            (Some(first), Some(other)) if other.id.0 < first.id.0 => {
-                Some(Asked::Elicitation(other))
-            }
-            (Some(first), _) => Some(Asked::Permission(first)),
-            (None, other) => other.map(Asked::Elicitation),
-        }
+        let first = [
+            self.permissions.first().map(Asked::Permission),
+            self.elicitations.first().map(Asked::Elicitation),
+            self.tool_questions().next().map(Asked::Tool),
+        ];
+        first.into_iter().flatten().min_by_key(Asked::number)
     }
 
     /// Applies an update of the agent's. Returns what is to be drawn again, of the session that
@@ -545,6 +556,7 @@ impl Session {
         (self.turn, self.loading) = (None, None);
         self.permissions.clear();
         self.elicitations.clear();
+        self.tool_questions.clear();
         self.served.stop();
         let mut entries = self.conversation.leave_compactions();
         // How the work of a child ended nobody knows, and the protocol wants no guess.

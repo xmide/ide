@@ -24,6 +24,7 @@
 //! - `printed`: what a command of a tool prints, and how it ended.
 //! - `content`: what messages and tool calls hold.
 //! - `tools`: what xmide lends to an agent (decision-127), in sets.
+//! - `tool_question`: what xmide asks the user before one of those does something.
 //! - `user_servers`: the user's own servers, which the agent is told of beside that.
 //! - `secrets`: what is taken out of an error before anybody reads it.
 //! - `served`: the sets of a session, and what the agent asked of them.
@@ -65,6 +66,7 @@ mod served;
 mod session;
 mod sessions;
 mod tool_call;
+mod tool_question;
 mod tools;
 mod usage;
 mod user_servers;
@@ -106,6 +108,7 @@ pub use sessions::{Change, News, SessionKey, Sessions, Way};
 pub use tool_call::{
     ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation, ToolStatus,
 };
+pub use tool_question::{PATIENCE, ToolQuestion};
 pub use tools::{Tool, ToolRequest, ToolRequestId, ToolSet};
 pub use usage::{Cost, Usage};
 pub use user_servers::{AddressKind, Given, LeftOut, Reached, UserServer, WhyLeftOut};

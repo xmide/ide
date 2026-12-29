@@ -46,12 +46,12 @@ impl ToolsDoor {
     }
 
     /// Lets in what the agent whose process is `agent` starts, for the tools of `set`. `uses` is
-    /// told of each that is to be used.
+    /// told of each that is to be used, and `None` when one that waited does not any more.
     pub(crate) fn lend(
         &self,
         agent: u32,
         set: &ToolSet,
-        uses: Arc<dyn Fn(Used) + Send + Sync>,
+        uses: Arc<dyn Fn(Option<Used>) + Send + Sync>,
     ) -> io::Result<Lent> {
         let program = &self.0.program;
         // It was moved or taken away. An agent may refuse the whole session for it.
@@ -73,25 +73,28 @@ impl ToolsDoor {
                 lines: Mutex::new(Lines::new(set.clone())),
                 caller,
             });
-            let (set, uses, mut last) = (set.name.clone(), uses.clone(), 0);
+            let (set, mut last) = (set.name.clone(), 0);
+            let hearing = Hearing(talk, uses.clone());
             let hears = move |line: Vec<u8>| {
+                let Hearing(talk, uses) = &hearing;
                 last += 1;
                 let id = ToolRequestId(last);
                 let heard = lock(&talk.lines).hear(&line, id);
                 match heard {
                     Heard::Nothing => {}
+                    Heard::Cancelled => uses(None),
                     Heard::Say(line) => talk.caller.say(line),
                     Heard::Use {
                         tool,
                         arguments,
                         session,
-                    } => uses(Used {
+                    } => uses(Some(Used {
                         set: set.clone(),
                         tool,
                         arguments,
                         session,
                         owed: OwedLine(talk.clone(), id),
-                    }),
+                    })),
                 }
             };
             Box::new(hears) as xm_process::carry::Hears
@@ -114,6 +117,16 @@ impl ToolsDoor {
 struct Talk {
     lines: Mutex<Lines>,
     caller: Caller,
+}
+
+/// A program that is heard. Dropped when it is gone: it does not wait any more then.
+struct Hearing(Arc<Talk>, Arc<dyn Fn(Option<Used>) + Send + Sync>);
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        lock(&self.0.lines).end();
+        (self.1)(None);
+    }
 }
 
 /// The program that an agent is given for a set. Dropped, it is cut off.
@@ -144,6 +157,10 @@ impl fmt::Debug for OwedLine {
 }
 
 impl OwedLine {
+    pub fn is_wanted(&self) -> bool {
+        lock(&self.0.lines).is_waiting(self.1)
+    }
+
     /// Returns whether it was still wanted.
     pub fn give(self, answer: Result<Vec<Content>, String>) -> bool {
         let line = lock(&self.0.lines).answer(self.1, answer);

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use xm_agents::{
@@ -367,6 +367,7 @@ fn what_waits_is_answered_when_the_session_is_not_made() {
         .create_with_tools(&folder(), vec![set("look")]);
     let asked = owner.asked(1).remove(0);
     assert_eq!(asked.session, key);
+    owner.sessions.ask_user(asked.clone(), Instant::now());
     assert!(owner.answer(1)["result"]["result"].is_object());
     let refused = owner.answer(2);
     assert_eq!(refused["error"]["code"], -32800, "{refused}");
@@ -374,6 +375,8 @@ fn what_waits_is_answered_when_the_session_is_not_made() {
         owner.sessions.get(key).unwrap().state(),
         SessionState::Failed
     );
+    assert_eq!(owner.sessions.get(key).unwrap().waiting(), 0);
+    assert_eq!(owner.sessions.allow_tool(asked.id), None);
     assert!(!owner.sessions.answer_tool(asked.id, Ok(text("late"))));
 }
 

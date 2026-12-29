@@ -44,6 +44,8 @@ struct Waiting {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Heard {
     Nothing,
+    /// The client does not want an answer any more, if it waited for that.
+    Cancelled,
     /// A line to write, without its end.
     Say(String),
     /// A tool of the set is to be used, and [`Lines::answer`] makes the line of what comes out.
@@ -82,6 +84,7 @@ impl Lines {
             if method.is_some_and(|it| it == "notifications/cancelled") {
                 let cancelled = &said["params"]["requestId"];
                 self.waiting.retain(|it| it.message != *cancelled);
+                return Heard::Cancelled;
             }
             return Heard::Nothing;
         };
@@ -131,6 +134,16 @@ impl Lines {
                 }
             }
         }
+    }
+
+    /// Whether the client waits for the answer to the request `id`.
+    pub fn is_waiting(&self, id: ToolRequestId) -> bool {
+        self.waiting.iter().any(|it| it.id == id)
+    }
+
+    /// The client is gone, and waits for nothing.
+    pub fn end(&mut self) {
+        self.waiting.clear();
     }
 
     /// The line that answers the request `id`, as [`Sessions::answer_tool`] does it. `None` if it
@@ -425,12 +438,13 @@ mod tests {
         for line in [
             r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"look"}}"#,
             r#"{"jsonrpc":"2.0","method":"notifications/other","params":3}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#,
             r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"no"}}"#,
         ] {
             assert_eq!(hear(&mut lines, line), Heard::Nothing, "{line}");
         }
+        let nothing = r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#;
+        assert_eq!(hear(&mut lines, nothing), Heard::Cancelled);
         for (line, code) in [
             (r#"{"jsonrpc":"2.0","id":1}"#, -32600),
             (r#"{"jsonrpc":"2.0","id":1,"method":2}"#, -32600),
@@ -464,8 +478,8 @@ mod tests {
             json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params})
                 .to_string()
         };
-        assert_eq!(hear(&mut lines, &cancel(json!(9))), Heard::Nothing);
-        assert_eq!(hear(&mut lines, &cancel(json!(1))), Heard::Nothing);
+        assert_eq!(hear(&mut lines, &cancel(json!(9))), Heard::Cancelled);
+        assert_eq!(hear(&mut lines, &cancel(json!(1))), Heard::Cancelled);
         assert_eq!(lines.answer(ToolRequestId(1), Ok(Vec::new())), None);
         assert!(lines.answer(ToolRequestId(2), Ok(Vec::new())).is_some());
     }

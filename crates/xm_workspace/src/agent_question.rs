@@ -40,7 +40,7 @@ use gpui::{
 use xm_actions::{Keymap, display_keystrokes};
 use xm_agents::{
     Asked, ElicitationAnswer, ElicitationId, PermissionId, PermissionKind, PermissionOption,
-    SessionKey, Wanted,
+    SessionKey, ToolRequestId, Wanted,
 };
 use xm_editor::{InsertTab, Outdent};
 use xm_icons::{Icon, icon};
@@ -107,6 +107,7 @@ pub(crate) struct Question {
 enum AskedId {
     Permission(PermissionId),
     Elicitation(ElicitationId),
+    Tool(ToolRequestId),
 }
 
 /// What the answers are to, with what giving one needs.
@@ -169,6 +170,7 @@ fn id_of(asked: Asked<'_>) -> (AskedId, u64) {
         Asked::Permission(it) => (AskedId::Permission(it.id), it.revision),
         // Nothing changes it.
         Asked::Elicitation(it) => (AskedId::Elicitation(it.id), 0),
+        Asked::Tool(it) => (AskedId::Tool(it.request().id), 0),
     }
 }
 
@@ -262,6 +264,8 @@ impl AgentsPanel {
                 let rows = (0..count).map(Row::Answer);
                 (request, rows.collect(), answers_to)
             }
+            // No tool asks yet: its card is the second half of TASK-295.4.
+            Asked::Tool(_) => return,
         };
         self.questions += 1;
         // It is not where the one before was. More that is said of the same one leaves it there.

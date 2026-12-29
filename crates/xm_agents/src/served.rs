@@ -74,12 +74,13 @@ impl Served {
     }
 
     /// Makes each set a program for the agent whose process is `agent`, in place of serving it on
-    /// the connection. `uses` is told of each tool that is to be used. All of them or none.
+    /// the connection. `uses` is told of each tool that is to be used, and `None` when one is not
+    /// wanted any more. All of them or none.
     pub fn carry(
         &mut self,
         door: &ToolsDoor,
         agent: u32,
-        uses: &Arc<dyn Fn(Used) + Send + Sync>,
+        uses: &Arc<dyn Fn(Option<Used>) + Send + Sync>,
     ) -> io::Result<()> {
         for server in &mut self.servers {
             server.lent = Some(door.lend(agent, &server.set, uses.clone())?);
@@ -122,6 +123,21 @@ impl Served {
     /// Whether an answer is owed to this session.
     pub fn is_waited_for_by(&self, session: SessionKey) -> bool {
         self.waiting.iter().any(|it| it.session == session)
+    }
+
+    /// Whether an answer to `id` is still of use to the agent.
+    pub fn is_wanted(&self, id: ToolRequestId) -> bool {
+        let mut waiting = self.waiting.iter().filter(|it| it.id == id);
+        waiting.any(|it| match &it.owed {
+            Owed::Message { .. } => true,
+            Owed::Line(line) => line.is_wanted(),
+        })
+    }
+
+    /// The requests of this session that wait.
+    pub fn calls_of(&self, session: SessionKey) -> impl Iterator<Item = ToolRequestId> {
+        let its = self.waiting.iter().filter(move |it| it.session == session);
+        its.map(|it| it.id)
     }
 
     /// The agent asks something of one of the servers of the session `lent_to`, in `message`. The
