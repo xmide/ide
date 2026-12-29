@@ -31,6 +31,7 @@ fn start(arguments: &[&str]) -> (Agent, Receiver<AgentEvent>) {
         env: vec![("FAKE".into(), "yes".into())],
         cwd: folder(),
         subagents: false,
+        provider: None,
     };
     let (sender, events) = channel();
     let agent = Agent::start(&spec, move |event| {

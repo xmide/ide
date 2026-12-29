@@ -2,8 +2,9 @@
 //!
 //! [`Agent::start`] runs the program and greets it (`initialize`). When it has answered,
 //! [`AgentEvent::Ready`] is reported, [`Agent::details`] has what it said of itself, and it can
-//! be asked things. One that speaks another version of the protocol is disconnected.
-//! [`Agent::close`] takes leave of it.
+//! be asked things. Before that it is given the provider of models that it is to have, if any
+//! (`provider.rs`). One that does not take that, or that speaks another version of the protocol, is
+//! disconnected. [`Agent::close`] takes leave of it.
 //!
 //! However it ends (told to, by itself, killed), [`AgentEvent::Exited`] is the last event, with
 //! what is known of why. What the agent prints on its standard error is reported as it arrives
@@ -25,6 +26,8 @@ use xm_process::{Exit, Framing, LocalPrograms, Program, Programs, StartError};
 
 use crate::greeting::{self, AgentDetails};
 use crate::mcp_over_acp;
+use crate::provider::{self, Provider};
+use crate::secrets::Secrets;
 
 /// The requests of an agent that whoever owns it answers. Any other is answered here, as a
 /// method that is not known.
@@ -54,6 +57,9 @@ pub struct AgentSpec {
     /// has to answer: only for who draws them, and what the sessions say to each other
     /// ([`SessionMessage`](crate::SessionMessage)), as the task of a child is said nowhere else.
     pub subagents: bool,
+    /// What it is to use in place of the user's account with it, for all its sessions. Without one
+    /// it is not asked about that at all.
+    pub provider: Option<Provider>,
 }
 
 /// Without the values of the variables: a key of the user can be one.
@@ -66,6 +72,7 @@ impl fmt::Debug for AgentSpec {
             .field("env", &names)
             .field("cwd", &self.cwd)
             .field("subagents", &self.subagents)
+            .field("provider", &self.provider)
             .finish()
     }
 }
@@ -73,7 +80,8 @@ impl fmt::Debug for AgentSpec {
 /// What an agent did.
 #[derive(Debug)]
 pub enum AgentEvent {
-    /// The agent answered the greeting: [`Agent::details`] is there, and requests may be sent.
+    /// The agent answered the greeting, and has its provider if it is to have one:
+    /// [`Agent::details`] is there, and requests may be sent.
     Ready,
     /// A request of the agent's, to be answered with [`Agent::respond`], from any thread and
     /// whenever the answer is known.
@@ -95,7 +103,9 @@ pub enum AgentEvent {
         line: String,
         reason: String,
     },
-    /// The agent printed this on its standard error. It is split wherever it happened to be
+    /// The agent printed this on its standard error, as it is: who shows it takes the key and the
+    /// other secrets out ([`Sessions::without_secrets`](crate::Sessions::without_secrets)), which
+    /// cannot be done here, as one can be split over two of these. It is split wherever it happened to be
     /// read, though never inside a character, and comes on a thread of its own: in order, but
     /// not ordered with what the agent sends.
     Stderr(String),
@@ -123,6 +133,8 @@ struct Inner {
     /// Set right after the process is started. What the agent sends before that waits for it.
     connection: OnceLock<Connection>,
     details: OnceLock<AgentDetails>,
+    /// The key of its provider.
+    secrets: Arc<Secrets>,
     emit: Mutex<Box<dyn FnMut(AgentEvent) + Send>>,
 }
 
@@ -150,10 +162,12 @@ impl Agent {
         on_event: impl FnMut(AgentEvent) + Send + 'static,
     ) -> Result<Self, StartError> {
         let (program, pipes) = programs.start(&spec.program, &spec.args, &spec.env, &spec.cwd)?;
+        let secret = spec.provider.as_ref().map(Provider::secret);
         let inner = Arc::new(Inner {
             program,
             connection: OnceLock::new(),
             details: OnceLock::new(),
+            secrets: Arc::new(Secrets::default().with(secret.into_iter())),
             emit: Mutex::new(Box::new(on_event)),
         });
         let (printed, stderr) = (inner.clone(), pipes.stderr);
@@ -167,12 +181,12 @@ impl Agent {
         });
         let connection = inner.connection.get_or_init(|| connection);
 
-        let greeted = inner.clone();
+        let (greeted, provider) = (inner.clone(), spec.provider.clone());
         connection.request(
             "initialize",
             greeting::params(spec.subagents),
             move |answer| {
-                greeted.greeted(answer);
+                greeted.greeted(answer, provider);
             },
         );
         Ok(Self { inner })
@@ -186,6 +200,11 @@ impl Agent {
     /// What the agent said of itself. `None` until it is ready.
     pub fn details(&self) -> Option<&AgentDetails> {
         self.inner.details.get()
+    }
+
+    /// What it was given that is not to be read, as in what it prints. Not in its errors any more.
+    pub(crate) fn secrets(&self) -> Arc<Secrets> {
+        self.inner.secrets.clone()
     }
 
     /// Whether it was told to end.
@@ -203,7 +222,10 @@ impl Agent {
         on_response: impl FnOnce(Result<Value, RequestError>) + Send + 'static,
     ) -> Call {
         let connection = self.inner.connection();
-        Call(connection.request(method, params, on_response))
+        let secrets = self.inner.secrets.clone();
+        Call(connection.request(method, params, move |answer| {
+            on_response(secrets.hide_in(answer));
+        }))
     }
 
     /// Says that the answer to a request is no longer wanted, unless it is there already. The
@@ -276,26 +298,79 @@ impl Inner {
     }
 
     /// The answer to `initialize` arrived, or will never.
-    fn greeted(&self, answer: Result<Value, RequestError>) {
-        let details = match answer {
-            Ok(answer) => AgentDetails::read(&answer),
-            Err(RequestError::Response(error)) => Err(format!("it refused initialize: {error}")),
-            // It ended first: that is reported as its end.
-            Err(RequestError::Closed) => return,
+    fn greeted(self: &Arc<Self>, answer: Result<Value, RequestError>, provider: Option<Provider>) {
+        let Some(answer) = self.unless_refused("initialize", answer) else {
+            return;
         };
-        match details {
-            Ok(details) => {
-                let _ = self.details.set(details);
-                if !self.program.is_stopping() {
-                    self.emit(AgentEvent::Ready);
-                }
+        let details = AgentDetails::read(&answer);
+        let Some(details) = self.unless_wrong(details) else {
+            return;
+        };
+        let Some(provider) = provider else {
+            return self.ready(details);
+        };
+        if self.unless_wrong(Provider::check_agent(&details)).is_none() {
+            return;
+        }
+        let (say, take) = ("to say its provider of models", "the provider of models");
+        self.ask(provider::LIST, json!({}), say, move |this, list| {
+            let Some(params) = this.unless_wrong(provider.params(&list)) else {
+                return;
+            };
+            this.ask(provider::SET, params, take, move |this, _| {
+                // One that says yes and goes on as before would do it with the user's account.
+                this.ask(provider::LIST, json!({}), say, move |this, list| {
+                    if this.unless_wrong(provider.check_used(&list)).is_some() {
+                        this.ready(details);
+                    }
+                });
+            });
+        });
+    }
+
+    /// Asks it for something without which nothing more is asked of it.
+    fn ask(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        what: &'static str,
+        then: impl FnOnce(&Arc<Self>, Value) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.connection().request(method, params, move |answer| {
+            if let Some(answer) = this.unless_refused(what, answer) {
+                then(&this, answer);
             }
-            Err(reason) => {
-                // Nothing can be done with an agent that cannot be understood.
+        });
+    }
+
+    fn ready(&self, details: AgentDetails) {
+        let _ = self.details.set(details);
+        if !self.program.is_stopping() {
+            self.emit(AgentEvent::Ready);
+        }
+    }
+
+    /// What it answered. If it refused `what`, nothing more is asked of it.
+    fn unless_refused(&self, what: &str, answer: Result<Value, RequestError>) -> Option<Value> {
+        let answer = match self.secrets.hide_in(answer) {
+            Ok(answer) => Ok(answer),
+            Err(RequestError::Response(error)) => Err(format!("it refused {what}: {error}")),
+            // It ended first: that is reported as its end.
+            Err(RequestError::Closed) => return None,
+        };
+        self.unless_wrong(answer)
+    }
+
+    /// Nothing can be done with an agent that cannot be understood, or that would work with the
+    /// account of the user where it is not to.
+    fn unless_wrong<T>(&self, answer: Result<T, String>) -> Option<T> {
+        answer
+            .map_err(|reason| {
                 self.program.fail(reason);
                 self.program.kill();
-            }
-        }
+            })
+            .ok()
     }
 
     /// Something arrived from the agent, on the reading thread of its connection.

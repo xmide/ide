@@ -40,6 +40,10 @@
 //! - `--auth-status`: with `--account`, knows `auth/status` too.
 //! - `--quota=<json>`: knows `quota/status`, and answers it with this. `refuse`: with an error.
 //!   `never`: not at all.
+//! - `--providers=<json>`: says that it takes a provider of models, and has these.
+//! - `--provider=<how>`: what it does with one. `refuse`: it says no, with all that it was given.
+//!   `ended`: it exits with code 3. `forget`: it says yes, and goes on as before. `print`: it takes
+//!   it, and prints it on its standard error, and in a line that is too long where a message is to be.
 //! - `--expired`: sessions are refused also when `auth/status` says that the user is signed in.
 //! - `--keep-in`: refuses `logout`.
 //! - `--no-logout`: does not know it.
@@ -96,6 +100,9 @@
 //! - `_sessions`: with what each session that is open was asked for with.
 //! - `_told`: with the sessions it was told to cancel, to close, to load, to resume, to fork or not to open
 //!   any more (`give up`), each after the word, in order.
+//! - `_providers`: with what it was asked about its providers, each with how many sessions there
+//!   were by then.
+//! - `_quote_provider`: with an error that has the headers of its provider in it.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
 //! Any other it answers as a method that is not known.
@@ -133,6 +140,8 @@ struct Agent {
     sessions: script::Sessions,
     /// The sessions it was told to cancel, to close or to open, or not to.
     told: Vec<String>,
+    /// What it was asked about its providers.
+    providers: Vec<Value>,
 }
 
 fn send(message: &Value) {
@@ -174,6 +183,15 @@ fn quote(id: &Value, servers: &Value) {
 
 fn notify(method: &str, params: Value) {
     send(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+}
+
+/// Refuses as one who says the provider that it was given.
+fn quote_provider(id: &Value, given: &Value) {
+    let headers = given["headers"].as_object().into_iter().flatten();
+    let values: Vec<_> = headers.filter_map(|(_, it)| it.as_str()).collect();
+    let message = format!("no {} of {given}", values.join(" and "));
+    let error = json!({"code": -32602, "message": message, "data": given});
+    send(&json!({"jsonrpc": "2.0", "id": id, "error": error}));
 }
 
 impl Agent {
@@ -241,6 +259,42 @@ impl Agent {
                 respond(&id, json!({}));
             } else {
                 refuse(&id, -32603, "not opened");
+            }
+        }
+    }
+
+    /// The provider that it was given.
+    fn given(&self) -> Option<&Value> {
+        let mut asked = self.providers.iter().rev();
+        Some(&asked.find(|it| it[0] == "providers/set")?[1])
+    }
+
+    /// Answers what it is asked about its providers.
+    fn provide(&mut self, id: &Value, method: &str, params: &Value) {
+        let sessions = self.sessions.open().as_array().map_or(0, Vec::len);
+        self.providers.push(json!([method, params, sessions]));
+        match (method, self.value("--provider=")) {
+            ("providers/list", how) => {
+                let all = self.value("--providers=").expect("it has some");
+                let mut all: Value = serde_json::from_str(all).expect("the argument is JSON");
+                if let Some(given) = self.given().filter(|_| how != Some("forget")) {
+                    all[0]["current"] =
+                        json!({"apiType": given["apiType"], "baseUrl": given["baseUrl"]});
+                }
+                respond(id, json!({"providers": all}));
+            }
+            (_, Some("refuse")) => quote_provider(id, params),
+            (_, Some("ended")) => process::exit(3),
+            (_, how) => {
+                if how == Some("print") {
+                    eprintln!("given {params}");
+                    // 200 characters are told of a line: with the beginning of a value of a header.
+                    for (_, value) in params["headers"].as_object().into_iter().flatten() {
+                        let value = value.as_str().unwrap_or_default();
+                        println!("{}{value}", "-".repeat(200 - value.len() + 4));
+                    }
+                }
+                respond(id, json!({}));
             }
         }
     }
@@ -409,6 +463,15 @@ impl Agent {
                 respond(id, answers.into());
             }
             Some("_told") => respond(id, json!(self.told)),
+            Some(method @ ("providers/list" | "providers/set"))
+                if self.value("--providers=").is_some() =>
+            {
+                self.provide(id, method, params);
+            }
+            Some("_providers") => respond(id, json!(self.providers)),
+            Some("_quote_provider") => {
+                quote_provider(id, self.given().unwrap_or(&Value::Null));
+            }
             Some("_outcomes") => respond(id, self.sessions.outcomes()),
             Some("_echo") => respond(id, params.clone()),
             Some("_start") => {
@@ -518,6 +581,9 @@ impl Agent {
         if self.value("--quota=").is_some() {
             answer["agentCapabilities"]["quota"] = json!({});
         }
+        if self.value("--providers=").is_some() {
+            answer["agentCapabilities"]["providers"] = json!({});
+        }
         respond(id, answer);
         if self.told("--crash") {
             eprintln!("the fake agent crashes");
@@ -586,6 +652,7 @@ fn main() {
         late: Vec::new(),
         sessions: script::Sessions::default(),
         told: Vec::new(),
+        providers: Vec::new(),
     };
     if agent.told("--stay") {
         ignore_interrupt();

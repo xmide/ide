@@ -6,6 +6,7 @@
 //! - `agent`: an agent as a process, greeted, talked to, and ended.
 //! - `greeting`: what is said in the first message, and what the agent answers: its name, what
 //!   it can do and how one signs in to it.
+//! - `provider`: a key of the user's own, which an agent is given in place of its account.
 //! - `auth`: whether the user is signed in to it, and signing in and out.
 //! - `sessions`: the sessions of an agent, the model that a view draws: made, prompted,
 //!   cancelled and closed. How a view follows it is said there.
@@ -59,6 +60,7 @@ mod options;
 mod past;
 mod platform;
 mod printed;
+mod provider;
 mod quota;
 mod role;
 mod secrets;
@@ -94,6 +96,7 @@ pub use instructions::{
 pub use options::{OptionId, OptionNews, OptionRefusal, OptionValue, Options, SessionOption};
 pub use past::{PastAbilities, PastSession, PastSessions, PastWork};
 pub use printed::{Ended, Printed, PrintedUpdate};
+pub use provider::{KeyHeader, Provider, ProviderKind};
 pub use quota::{Limit, LimitStatus, QUOTA_EXCEEDED, Quota};
 pub use role::{
     EmptyTools, FolderState, LostList, Role, RoleCopy, RoleDoubt, RoleError, RoleField, RoleFile,

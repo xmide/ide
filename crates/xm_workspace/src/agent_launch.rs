@@ -158,6 +158,7 @@ impl Agents {
             env,
             cwd: folder.to_path_buf(),
             subagents: true,
+            provider: None,
         })
     }
 

@@ -519,6 +519,7 @@ mod tests {
             env: vec![("MY_KEY".into(), "hush".into())],
             cwd: "/work".into(),
             subagents: false,
+            provider: None,
         };
         let added = [
             ("PATH".into(), "/tmp".into()),

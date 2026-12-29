@@ -216,7 +216,8 @@ pub struct Sessions {
     /// What the agent asks for a request that is of no session, with that request, in order.
     outside: Vec<(Call, Elicitation)>,
     changes: BTreeSet<Change>,
-    /// The secrets of every session that it was asked for, also of one that was closed since.
+    /// The key of its provider, and the secrets of every session that it was asked for, also of one
+    /// that was closed since.
     given: Arc<Secrets>,
 }
 
@@ -259,6 +260,7 @@ impl Sessions {
             }));
         })?;
         Ok(Self {
+            given: agent.secrets(),
             agent,
             send,
             ready: false,
@@ -281,7 +283,6 @@ impl Sessions {
             quota: quota::Known::default(),
             outside: Vec::new(),
             changes: BTreeSet::new(),
-            given: Arc::default(),
         })
     }
 
@@ -402,7 +403,8 @@ impl Sessions {
         details.is_some_and(|it| it.supports(mcp_over_acp::CAPABILITY))
     }
 
-    /// What the agent printed, without the values that it was given with the user's servers.
+    /// What the agent printed, without the key and the values that it was given with the user's
+    /// servers.
     pub fn without_secrets(&self, printed: &str) -> String {
         self.given.hide(printed)
     }
@@ -1119,8 +1121,10 @@ impl Sessions {
                 }
             }
             Kind::Agent(AgentEvent::Cancelled(id)) => self.withdrawn(&id),
-            Kind::Agent(event) => {
-                match &event {
+            Kind::Agent(mut event) => {
+                match &mut event {
+                    // Now, while it is seen that the line was cut, which can be inside a secret.
+                    AgentEvent::BrokenLine { line, .. } => *line = self.given.hide(line),
                     AgentEvent::Ready => {
                         self.ready = true;
                         self.ask_quota();
