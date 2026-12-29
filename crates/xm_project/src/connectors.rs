@@ -291,6 +291,11 @@ fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
+/// Whether agents take two connectors with these names for one, so that only one can be kept.
+pub fn is_same_name(one: &str, other: &str) -> bool {
+    known_as(one) == known_as(other)
+}
+
 /// A name as agents know it: some have `_` for `-` in the names of tools, and one of two names that
 /// differ only in that, or in the case, is not given (`folded` in xm_agents).
 fn known_as(name: &str) -> String {

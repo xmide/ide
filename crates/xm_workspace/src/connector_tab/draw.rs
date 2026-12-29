@@ -43,7 +43,7 @@ pub(super) fn placeholder(part: Part) -> &'static str {
 }
 
 /// `names` as in a sentence.
-fn and(names: &[String]) -> String {
+pub(crate) fn and(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),

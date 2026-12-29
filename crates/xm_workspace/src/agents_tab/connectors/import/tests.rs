@@ -2,12 +2,21 @@ use std::fs;
 
 use gpui::TestAppContext;
 
-use super::super::tests::Page;
+use super::super::tests::{Page, program};
 use super::*;
 use crate::agents::tests::remove_machine;
 use crate::agents_tab::import::NOT_YET;
+use crate::agents_tab::tests::click;
 
 impl Page<'_> {
+    /// Shows a file with these `servers`, as the user does who chooses it.
+    fn show(&mut self, servers: &str) -> PathBuf {
+        let file = self.folder.join("servers.json");
+        fs::write(&file, format!(r#"{{"mcpServers": {servers}}}"#)).unwrap();
+        self.show_file(&file);
+        file
+    }
+
     fn show_file(&mut self, file: &std::path::Path) {
         let file = file.to_path_buf();
         self.cx.dispatch_action(crate::OpenConnectors);
@@ -27,7 +36,39 @@ impl Page<'_> {
 }
 
 #[gpui::test]
-fn the_servers_of_a_file_are_shown_and_nothing_is_made(cx: &mut TestAppContext) {
+fn one_that_cannot_be_taken_as_it_is_says_why(cx: &mut TestAppContext) {
+    let mut page = Page::new("connectors-import-not", &[program("git-hub", &[])], cx);
+    page.show(
+        r#"{
+            "Git_Hub": {"command": "a"},
+            "a-b": {"command": "a", "args": ["X:${A}"], "env": {"A": "1"}},
+            "a_b": {"command": "a"},
+            "fill": {"command": "${HOME}/a"},
+            "wrong": {}
+        }"#,
+    );
+    let why = |page: &mut Page, index| {
+        let kept = page
+            .tab
+            .read_with(page.cx, |it, _| it.connectors.kept.clone().unwrap());
+        page.from(|it| it.why_not(index, &kept)).unwrap()
+    };
+    assert_eq!(
+        why(&mut page, 0).unwrap(),
+        "there is a connector called git-hub already"
+    );
+    assert_eq!(why(&mut page, 1), None);
+    assert!(why(&mut page, 2).unwrap().contains("this name too"));
+    assert!(why(&mut page, 3).unwrap().contains("${HOME}"));
+    assert!(page.is_drawn("connectors-import-0-why-not"));
+    assert!(page.is_drawn("connectors-import-4-refused"));
+    assert!(page.is_drawn("agents-import-connectors-1-stay-names"));
+    assert!(!page.is_drawn("agents-import-connectors-2-stay"));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn those_of_a_project_are_for_its_folder_unless_the_user_says_otherwise(cx: &mut TestAppContext) {
     let mut page = Page::new("connectors-import-folder", &[], cx);
     let project = page.folder.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -38,6 +79,10 @@ fn the_servers_of_a_file_are_shown_and_nothing_is_made(cx: &mut TestAppContext) 
     )
     .unwrap();
     page.show_file(&file);
+    let its = page.from(|it| it.folder.clone()).unwrap();
+    assert!(its.as_ref().is_some_and(|it| it.ends_with("project")));
+    click("connectors-import-folder-0", page.cx);
+    assert_eq!(page.from(|it| it.folder.clone()), Some(None));
     page.cx.simulate_keystrokes("down down");
     assert_eq!(page.from(|it| it.place.marked), Some(Some(1)));
     // Nothing is made by looking at them.

@@ -90,7 +90,6 @@ mod commands;
 mod commits_tab;
 mod compared_text;
 mod conflicts;
-#[allow(dead_code, reason = "the page shows the rest next")]
 mod connector_import;
 mod connector_tab;
 mod context_menu;

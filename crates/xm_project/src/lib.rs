@@ -50,7 +50,8 @@ pub use breakpoints::{
     SavedBreakpoint,
 };
 pub use connectors::{
-    Address, Connector, KeptConnectors, Server, TakenForSecret, agent_in_file, check_secret_address,
+    Address, Connector, KeptConnectors, Server, TakenForSecret, agent_in_file,
+    check_secret_address, is_same_name,
 };
 pub use excludes::Excludes;
 pub use file::{

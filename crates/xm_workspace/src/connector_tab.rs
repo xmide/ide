@@ -35,6 +35,8 @@ mod secrets;
 
 use form::{Form, Kind, Part};
 
+pub(crate) use draw::and;
+
 /// What became of the file since the form was opened, while something was typed.
 #[derive(Debug, PartialEq)]
 enum News {
@@ -229,7 +231,7 @@ impl ConnectorTab {
     /// Ticks a new connector for the agents that are found. It is not a change of the user.
     fn offer(&mut self, cx: &mut Context<Self>) {
         if self.kept.is_none() {
-            for (id, _) in self.agents(cx) {
+            for (id, _) in agents_here(self.agents.read(cx)) {
                 if self.offered.insert(id.clone()) {
                     self.given.agents.insert(id.clone());
                     self.form.agents.insert(id);
@@ -513,6 +515,17 @@ impl ConnectorTab {
         })
         .detach();
     }
+}
+
+/// The agents that this machine has, as files have them and by name: a new connector is for them.
+pub(crate) fn agents_here(agents: &Agents) -> Vec<(String, String)> {
+    let listed = agents.listed().into_iter();
+    let here = listed.filter(|it| matches!(it.0, Standing::Ready | Standing::Incomplete));
+    let its = here.map(|(_, it)| {
+        let id = agent_in_file(&it.key.owner, &it.key.id);
+        (id, shown_name(&it.name))
+    });
+    its.collect()
 }
 
 /// Whether the form can have all of `connector`. One that it cannot have is changed in its file.
