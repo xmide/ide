@@ -90,6 +90,7 @@ fn a_chat_goes_on_without_its_agent_and_says_that_it_cannot_be_started_again(
     // It ends: the chat stays, however it is started again.
     room.send("exit");
     room.until(ChatState::Over);
+    room.until_its_code_is_said();
     assert_eq!(room.gone().as_deref(), Some(OVER));
     room.click("agent-start-again");
     let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
@@ -104,6 +105,9 @@ fn a_chat_goes_on_without_its_agent_and_says_that_it_cannot_be_started_again(
         .cx
         .update(|_, cx| cx.observe(&chat, move |_, _| count.set(count.get() + 1)));
     room.agent_comes("The false");
+    assert_eq!(heard.get(), 1);
+    // Nor again when something else of the list changes.
+    room.agents(|_, cx| cx.notify());
     assert_eq!(heard.get(), 1);
     assert_eq!(room.gone(), None);
     assert_eq!(room.name_and_icon().0, "The false");

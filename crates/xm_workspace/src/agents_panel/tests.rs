@@ -218,6 +218,17 @@ impl Room<'_> {
         });
     }
 
+    /// The chat is over once the agent does not answer any more. How it exited is said after that,
+    /// which is another change of the chat.
+    fn until_its_code_is_said(&mut self) {
+        let panel = self.panel.clone();
+        wait_until(&self.workspace, "its code", self.cx, &|cx| {
+            let chat = panel.read_with(cx, |it, _| it.chat.clone());
+            let problem = chat.read_with(cx, |it, _| it.chat().unwrap().problem());
+            problem.map(|it| it.text).as_deref() == Some("The fake: the agent exited with code 3.")
+        });
+    }
+
     /// Writes a prompt, line by line, and sends it.
     fn send(&mut self, prompt: &str) {
         for (at, line) in prompt.lines().enumerate() {
@@ -426,11 +437,7 @@ fn an_agent_that_ends_says_why_and_is_started_again(cx: &mut TestAppContext) {
             it.chat().unwrap().printed() == "the fake agent crashes"
         })
     });
-    wait_until(&room.workspace, "its code", room.cx, &|cx| {
-        let chat = panel.read_with(cx, |it, _| it.chat.clone());
-        let problem = chat.read_with(cx, |it, _| it.chat().unwrap().problem());
-        problem.map(|it| it.text).as_deref() == Some("The fake: the agent exited with code 3.")
-    });
+    room.until_its_code_is_said();
     assert!(room.cx.debug_bounds("agent-printed").is_some());
     let first = room.chat(|it| it.number);
     room.click("agent-start-again");
