@@ -651,6 +651,7 @@ impl AgentsPanel {
             .children(self.render_unsaved(colors, cx))
             .children(connectors)
             .children(self.render_beside(colors, cx))
+            .children(self.render_without_tools(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx));
         self.take_files(root, &name, colors, cx)
     }
@@ -739,6 +740,29 @@ impl AgentsPanel {
     fn render_beside(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
         let said = self.chat.read(cx).chat()?.beside()?.to_owned();
         let note = div().debug_selector(|| "agent-beside".into());
+        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
+        Some(note.child(said))
+    }
+
+    /// That the agent did not start the program for the tools of xmide by its first answer, until the
+    /// next prompt. Only of one that is known to start it by itself: another may not have needed it.
+    fn without_tools(&self, cx: &mut App) -> Option<String> {
+        let agents = Agents::global(cx);
+        let chat = self.chat.read(cx).chat()?;
+        let starts = agents.read(cx).starts_tools(&chat.agent);
+        let session = chat.session().filter(|_| starts == Some(true))?;
+        session.has_answered_without_tools().then(|| {
+            format!(
+                "{} has not started the program for the tools of xmide in this chat, though it did \
+                 so in another one. It can work without them.",
+                chat.name
+            )
+        })
+    }
+
+    fn render_without_tools(&self, colors: &ThemeColors, cx: &mut App) -> Option<Div> {
+        let said = self.without_tools(cx)?;
+        let note = div().debug_selector(|| "agent-without-tools".into());
         let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
         Some(note.child(said))
     }

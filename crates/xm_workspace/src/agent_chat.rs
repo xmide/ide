@@ -817,6 +817,21 @@ impl AgentChat {
                             format!("{} has no tools from xmide in this chat: {why}.", chat.name);
                         crate::agent_terminal::tell(crate::NotificationLevel::Warning, text, cx);
                     }
+                    if sessions.take_refused_tools() {
+                        // It can also be another program of the user that read the secret.
+                        let name = &chat.name;
+                        let text = format!(
+                            "A program came for the tools that xmide lends {name} in this chat, and \
+                             was not let in: {name} did not start it, or what started it has ended."
+                        );
+                        crate::agent_terminal::tell(crate::NotificationLevel::Warning, text, cx);
+                    }
+                    let session = running.key.and_then(|it| sessions.get(it));
+                    if let Some(starts) = session.and_then(Session::starts_tools) {
+                        Agents::global(cx).update(cx, |it, cx| {
+                            it.set_starts_tools(agent, &running.spec, starts, cx);
+                        });
+                    }
                     if is_ready {
                         let takes = sessions.takes_tools();
                         let details = sessions.agent().details();

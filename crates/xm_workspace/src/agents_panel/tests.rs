@@ -1382,6 +1382,101 @@ fn the_user_is_told_when_the_program_for_the_tools_is_gone(cx: &mut TestAppConte
     assert!(room.copy_all().contains("hello"));
 }
 
+/// This test has the secret, and the agent did not start what comes with it.
+#[gpui::test]
+fn the_user_is_told_when_a_program_for_the_tools_is_not_let_in(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::lend_tools_by_program(fake_agent(), cx));
+    let mut room = open_chat("lent-refused", &[], cx);
+    let (sender, answer) = std::sync::mpsc::channel();
+    room.chat(|chat| {
+        let agent = chat.sessions().unwrap().agent();
+        agent.request("_sessions", serde_json::Value::Null, move |it| {
+            let _ = sender.send(it);
+        });
+    });
+    let sessions = answer.recv().unwrap().unwrap();
+    let env = &sessions[0]["mcpServers"][0]["env"];
+    let env = [0, 1].map(|it| ["name", "value"].map(|key| env[it][key].as_str().unwrap()));
+    let mut program = std::process::Command::new(fake_agent());
+    let program = program
+        .arg("--carry-tools")
+        .envs(env.map(|[name, value]| (name, value)));
+    let program = program.stdin(std::process::Stdio::piped());
+    let mut program = program.stderr(std::process::Stdio::null()).spawn().unwrap();
+    let expected = "A program came for the tools that xmide lends The fake in this chat, and was not \
+        let in: The fake did not start it, or what started it has ended.";
+    let workspace = room.workspace.clone();
+    wait_until(&workspace, "it is told", room.cx, &|cx| {
+        !crate::tests::told(cx).is_empty()
+    });
+    assert_eq!(room.told(), expected);
+    program.wait().unwrap();
+}
+
+/// One that did it by itself in another chat, and not in this one.
+#[gpui::test]
+fn that_the_program_for_the_tools_did_not_come_is_said_after_the_first_answer(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| crate::lend_tools_by_program(fake_agent(), cx));
+    let folder = TestFolder::new("agents-lent-there", &["there"]);
+    let there = folder.0.join("there");
+    let starts = format!("--programs-while={}", there.display());
+    let mut room = open_chat("lent-while", &[&starts], cx);
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    let key = agent("fake", &[]).key;
+    let is_known = |it: &App| agents.read(it).starts_tools(&key);
+    wait_until(&room.workspace.clone(), "it came", room.cx, &|cx| {
+        cx.update(|_, cx| is_known(cx)) == Some(true)
+    });
+    // What was drawn once is known to have been, also when it is gone.
+    let is_said = |room: &mut Room| {
+        let panel = room.panel.clone();
+        panel.update(room.cx, |it, cx| it.without_tools(cx).is_some())
+    };
+    room.say("say hello");
+    assert!(!is_said(&mut room));
+
+    std::fs::remove_file(&there).unwrap();
+    let again = |room: &mut Room| {
+        room.click("agent-leave");
+        room.click("agent-acme-fake");
+        room.until(ChatState::Ready);
+    };
+    again(&mut room);
+    assert!(!is_said(&mut room));
+    room.say("say hello");
+    assert!(is_said(&mut room));
+    assert!(room.cx.debug_bounds("agent-without-tools").is_some());
+    room.say("say more");
+    assert!(!is_said(&mut room));
+    // It starts it when it needs it, after all: from now on nothing is said.
+    room.say("start");
+    wait_until(&room.workspace.clone(), "it came late", room.cx, &|cx| {
+        cx.update(|_, cx| is_known(cx)) == Some(false)
+    });
+    again(&mut room);
+    room.say("say hello");
+    assert!(!is_said(&mut room));
+    // Nor is that forgotten when it comes by itself once more.
+    std::fs::write(&there, "").unwrap();
+    again(&mut room);
+    room.say("use open_files");
+    assert!(room.copy_all().contains("left_out"));
+    assert_eq!(room.cx.update(|_, cx| is_known(cx)), Some(false));
+}
+
+/// It can be one that starts it when it needs it.
+#[gpui::test]
+fn nothing_is_said_of_an_agent_that_started_no_program_in_any_chat(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::lend_tools_by_program(fake_agent(), cx));
+    let mut room = open_chat("lent-never", &["--programs-while=/nowhere"], cx);
+    room.say("say hello");
+    room.chat(|chat| assert!(chat.session().unwrap().has_answered_without_tools()));
+    let panel = room.panel.clone();
+    assert_eq!(panel.update(room.cx, |it, cx| it.without_tools(cx)), None);
+}
+
 #[gpui::test]
 fn whether_an_agent_takes_the_tools_is_known_once_it_ran(cx: &mut TestAppContext) {
     let key = agent("fake", &[]).key;

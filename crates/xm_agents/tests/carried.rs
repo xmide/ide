@@ -400,6 +400,84 @@ fn the_programs_go_with_what_they_were_lent_for() {
     assert_eq!(owner.sessions.take_tools_problem().unwrap(), "xmide ends");
 }
 
+/// Has the agent do what the script says, and waits for its answer.
+fn say(owner: &mut Owner, key: SessionKey, script: &str) {
+    assert!(owner.sessions.prompt(key, text(script)));
+    while owner.sessions.get(key).unwrap().last_answer().is_none() {
+        owner.receive();
+    }
+}
+
+fn seen(owner: &Owner, key: SessionKey) -> (Option<bool>, bool) {
+    let session = owner.sessions.get(key).unwrap();
+    (session.starts_tools(), session.has_answered_without_tools())
+}
+
+#[test]
+fn whether_the_program_was_started_by_itself_is_known() {
+    let door = door();
+    let (mut owner, key) = connect(&door);
+    // It came before the session was made, and is told of on a thread of its own.
+    while seen(&owner, key).0.is_none() {
+        owner.receive();
+    }
+    say(&mut owner, key, "say done");
+    assert_eq!(seen(&owner, key), (Some(true), false));
+
+    let mut owner = start(&["--programs-while=/nowhere"]);
+    owner.sessions.reach_tools_by(door.clone());
+    let key = owner.session();
+    assert_eq!(seen(&owner, key), (None, false));
+    say(&mut owner, key, "say done");
+    assert_eq!(seen(&owner, key), (None, true));
+    // Only the first answer says it, and one that comes later is one that was needed.
+    say(&mut owner, key, "say more");
+    assert_eq!(seen(&owner, key), (None, false));
+    say(&mut owner, key, "start");
+    while seen(&owner, key).0.is_none() {
+        owner.receive();
+    }
+    assert_eq!(seen(&owner, key), (Some(false), false));
+    // One that came while the first prompt was worked on may have been needed or not.
+    let key = owner.session();
+    say(&mut owner, key, "start\nsay done");
+    assert!(owner.look(Value::Null).is_ok());
+    assert_eq!(seen(&owner, key), (None, false));
+
+    // Nothing is said of an agent that was given none.
+    let key = owner.sessions.create(&folder());
+    owner.made(key);
+    say(&mut owner, key, "say done");
+    assert_eq!(seen(&owner, key), (None, false));
+}
+
+/// This test has the secret, and the agent did not start it.
+#[test]
+fn a_program_that_is_turned_away_is_told_once() {
+    let door = door();
+    let mut owner = start(&["--programs-while=/nowhere"]);
+    owner.sessions.reach_tools_by(door.clone());
+    let key = owner.session();
+    let env = env(&owner.servers()[0]);
+    for is_first in [true, false] {
+        let mut program = std::process::Command::new(FAKE);
+        let program = program
+            .arg("--carry-tools")
+            .stdin(std::process::Stdio::piped());
+        let program = program.stderr(std::process::Stdio::null());
+        let names = ["XMIDE_TOOLS_SOCKET", "XMIDE_TOOLS_KEY"];
+        let mut program = program.envs(names.iter().zip(&env)).spawn().unwrap();
+        // Its end is not that of its input.
+        let input = program.stdin.take();
+        assert!(!program.wait().unwrap().success());
+        drop(input);
+        owner.receive();
+        assert_eq!(owner.sessions.take_refused_tools(), is_first);
+    }
+    say(&mut owner, key, "say done");
+    assert_eq!(seen(&owner, key), (None, false));
+}
+
 #[test]
 fn what_was_said_before_the_end_is_ignored_after_it() {
     let door = door();

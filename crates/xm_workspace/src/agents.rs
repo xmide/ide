@@ -234,6 +234,8 @@ struct Said {
     signed_in: SignedIn,
     /// Whether it takes the tools that xmide lends.
     takes_tools: Option<bool>,
+    /// Whether it starts the program for them by itself, or when it needs them.
+    starts_tools: Option<bool>,
     /// Whether it takes a connector with an address.
     takes_addresses: Option<bool>,
 }
@@ -393,6 +395,26 @@ impl Agents {
         cx: &mut Context<Self>,
     ) {
         self.keep_said(key, started, |it| it.takes_tools = Some(takes), cx);
+    }
+
+    /// Whether an agent starts the program for those tools by itself, if a chat showed it.
+    pub(crate) fn starts_tools(&self, key: &AgentKey) -> Option<bool> {
+        self.said.get(key)?.starts_tools
+    }
+
+    /// Keeps it: see [`Self::set_takes_tools`]. One that did it once only when it needed them is one
+    /// of those from then on.
+    pub(crate) fn set_starts_tools(
+        &mut self,
+        key: &AgentKey,
+        started: &AgentSpec,
+        starts: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let known = self.starts_tools(key);
+        if known != Some(false) && known != Some(starts) {
+            self.keep_said(key, started, |it| it.starts_tools = Some(starts), cx);
+        }
     }
 
     /// Whether an agent takes a connector with an address, if one of its chats said so.

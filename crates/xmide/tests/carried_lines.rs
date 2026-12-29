@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use xm_process::carry::{Caller, Door, Pass, WORD};
+use xm_process::carry::{Caller, Door, Hears, Pass, WORD};
 use xm_process::{Pipes, Program};
 
 const XMIDE: &str = env!("CARGO_BIN_EXE_xmide");
@@ -46,11 +46,21 @@ fn tell(pipes: &mut Pipes, env: &[(String, String)]) {
 
 /// A pass that gives each line back, and tells of each caller.
 fn echoes(door: &Door, agent: &Program) -> (Pass, Receiver<Caller>) {
+    echoes_or_tells(door, agent, || {})
+}
+
+/// The same, and `refused` is told of one that was turned away.
+fn echoes_or_tells(
+    door: &Door,
+    agent: &Program,
+    refused: impl Fn() + Send + Sync + 'static,
+) -> (Pass, Receiver<Caller>) {
     let (called, calls) = channel();
-    let pass = door.lend(agent.id(), move |caller| {
+    let hears = move |caller: Caller| -> Hears {
         called.send(caller.clone()).unwrap();
         Box::new(move |line| caller.say(format!("<{}>", String::from_utf8(line).unwrap())))
-    });
+    };
+    let pass = door.lend(agent.id(), hears, refused);
     (pass.unwrap(), calls)
 }
 
@@ -171,7 +181,7 @@ fn another_version_of_xmide_is_understood() {
     let hears = |caller: Caller| -> xm_process::carry::Hears {
         Box::new(move |line| caller.say(format!("<{}>", String::from_utf8(line).unwrap())))
     };
-    let pass = door.lend(std::process::id(), hears).unwrap();
+    let pass = door.lend(std::process::id(), hears, || {}).unwrap();
     let [(socket, at), (name, key)] = pass.env() else {
         panic!("another variable");
     };
@@ -244,7 +254,9 @@ fn only_what_the_agent_of_the_pass_started_is_let_in() {
     let door = Door::open().unwrap();
     // One that starts nothing: it is there until its input ends.
     let (lent, mut lent_to) = agent("read -r it");
-    let (pass, calls) = echoes(&door, &lent);
+    let (turned, turned_away) = channel();
+    let tells = move || turned.send(()).unwrap();
+    let (pass, calls) = echoes_or_tells(&door, &lent, tells);
     tell(&mut lent_to, pass.env());
     let refused = |script: &str, env: &[(String, String)]| {
         let (program, mut pipes) = agent(script);
@@ -256,11 +268,9 @@ fn only_what_the_agent_of_the_pass_started_is_let_in() {
     };
     // The agent of another chat, with the right secret.
     refused(STARTS, pass.env());
-    // One that no agent started, as this test, is not even asked for it.
-    let mut stream = UnixStream::connect(&pass.env()[0].1).unwrap();
-    let mut said = Vec::new();
-    let _ = stream.read_to_end(&mut said);
-    assert!(said.is_empty());
+    let is_told = || turned_away.recv_timeout(LONG) == Ok(());
+    assert!(is_told());
+    // One that no agent started, as what this test starts, is only asked for whom it is there.
     let mut other = Command::new(XMIDE);
     other.arg(WORD).envs(pass.env().iter().cloned());
     other
@@ -275,6 +285,7 @@ fn only_what_the_agent_of_the_pass_started_is_let_in() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(calls.try_recv().is_err());
+    assert!(is_told());
 
     let wrong = |env: &[(String, String)]| {
         let mut env = env.to_vec();
@@ -283,6 +294,8 @@ fn only_what_the_agent_of_the_pass_started_is_let_in() {
         env
     };
     refused(STARTS, &wrong(pass.env()));
+    // It is not known for whom that was there.
+    assert!(turned_away.try_recv().is_err());
     // Under the agent, and through others that are there still.
     let through =
         r#"sh -c 'sh -c "\"\$0\" \"\$1\"; exit \$?" "$0" "$1"; exit $?' "$0" "$1"; exit $?"#;
@@ -301,20 +314,49 @@ fn only_what_the_agent_of_the_pass_started_is_let_in() {
     // It is of nobody any more once the one that started it is gone. It says how it ended.
     let left = r#"(sh -c 'sleep 0.5; "$0" "$1"; echo "ended $?"' "$0" "$1" <&3 &) 3<&0; sleep 2"#;
     let (program, mut pipes) = agent(left);
-    let (own, calls) = echoes(&door, &program);
+    let (refused, told) = channel();
+    let tells = move || refused.send(()).unwrap();
+    let (own, calls) = echoes_or_tells(&door, &program, tells);
     tell(&mut pipes, own.env());
     assert_eq!(rest(&program, pipes), ("ended 1\n".into(), Some(0)));
+    assert_eq!(told.recv_timeout(LONG), Ok(()));
     assert!(calls.try_recv().is_err());
     drop(lent_to);
     lent.wait_for_code();
 }
 
 /// By the order and not by the clock: one that came before and says nothing is still waited for.
+/// Those are of no agent, as this test starts none of them.
+#[test]
+fn strangers_have_room_of_their_own_and_take_none_from_an_agent() {
+    let door = Door::open().unwrap();
+    let (program, mut pipes) = agent(STARTS);
+    let (pass, calls) = echoes(&door, &program);
+    let since = Instant::now();
+    let mut strangers: Vec<_> = (0..70)
+        .map(|_| UnixStream::connect(&pass.env()[0].1).unwrap())
+        .collect();
+    let is_asked = |it: &mut UnixStream| it.read_exact(&mut [0; 64]).is_ok();
+    let asked = strangers
+        .iter_mut()
+        .filter_map(|it| is_asked(it).then_some(()));
+    let asked = asked.count();
+    // After five seconds there is room again.
+    assert!(
+        asked == 64 || since.elapsed() > Duration::from_secs(4),
+        "{asked}"
+    );
+    tell(&mut pipes, pass.env());
+    assert!(calls.recv_timeout(LONG).is_ok());
+    drop(pass);
+    program.wait_for_code();
+}
+
 #[test]
 fn who_is_refused_is_told_at_once() {
     let door = Door::open().unwrap();
     // This test is the agent, which starts itself.
-    let pass = door.lend(std::process::id(), |_| panic!("it is let in"));
+    let pass = door.lend(std::process::id(), |_| panic!("it is let in"), || {});
     let pass = pass.unwrap();
     let mut word = [0; 64];
     let mut connect = || {

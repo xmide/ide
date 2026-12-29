@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use xm_process::rpc::{RequestId, ResponseError};
 
-use crate::carried::{Lent, OwedLine, ToolsDoor, Used};
+use crate::carried::{Carried, Lent, OwedLine, ToolsDoor, Used};
 use crate::mcp::{self, Reply};
 use crate::mcp_over_acp::{self as binding, Envelope};
 use crate::sessions::SessionKey;
@@ -25,6 +25,19 @@ pub(crate) const TOO_MANY: &str = "Too many requests wait for an answer. Try aga
 pub(crate) struct Served {
     servers: Vec<Server>,
     waiting: Vec<Waiting>,
+    /// The first program that came for a set.
+    pub came: Option<Came>,
+}
+
+/// When the first of the programs came that the agent was given, or that it was turned away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Came {
+    /// Before the agent was asked anything.
+    First,
+    /// While it worked on the first prompt.
+    Meanwhile,
+    AfterAnswer,
+    Refused,
 }
 
 /// A set, by the id that only this session was told: what comes with it is of this session, also
@@ -69,21 +82,20 @@ impl Served {
         };
         Self {
             servers: sets.into_iter().map(server).collect(),
-            waiting: Vec::new(),
+            ..Self::default()
         }
     }
 
     /// Makes each set a program for the agent whose process is `agent`, in place of serving it on
-    /// the connection. `uses` is told of each tool that is to be used, and `None` when one is not
-    /// wanted any more. All of them or none.
+    /// the connection. `tell` is told what comes of them. All of them or none.
     pub fn carry(
         &mut self,
         door: &ToolsDoor,
         agent: u32,
-        uses: &Arc<dyn Fn(Option<Used>) + Send + Sync>,
+        tell: &Arc<dyn Fn(Carried) + Send + Sync>,
     ) -> io::Result<()> {
         for server in &mut self.servers {
-            server.lent = Some(door.lend(agent, &server.set, uses.clone())?);
+            server.lent = Some(door.lend(agent, &server.set, tell.clone())?);
         }
         Ok(())
     }
@@ -118,6 +130,11 @@ impl Served {
     pub fn carries(&self, set: &str) -> bool {
         let mut servers = self.servers.iter();
         servers.any(|it| it.set.name == set && it.lent.is_some())
+    }
+
+    /// Whether the agent was given a program for any.
+    pub fn is_carried(&self) -> bool {
+        self.servers.iter().any(|it| it.lent.is_some())
     }
 
     /// Whether an answer is owed to this session.

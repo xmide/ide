@@ -45,13 +45,13 @@ impl ToolsDoor {
         drop(doors);
     }
 
-    /// Lets in what the agent whose process is `agent` starts, for the tools of `set`. `uses` is
-    /// told of each that is to be used, and `None` when one that waited does not any more.
+    /// Lets in what the agent whose process is `agent` starts, for the tools of `set`. `tell` is
+    /// told what comes of it.
     pub(crate) fn lend(
         &self,
         agent: u32,
         set: &ToolSet,
-        uses: Arc<dyn Fn(Option<Used>) + Send + Sync>,
+        tell: Arc<dyn Fn(Carried) + Send + Sync>,
     ) -> io::Result<Lent> {
         let program = &self.0.program;
         // It was moved or taken away. An agent may refuse the whole session for it.
@@ -68,39 +68,44 @@ impl ToolsDoor {
             doors.push(Door::open()?);
         }
         let (name, set) = (set.name.clone(), set.clone());
+        let refused = {
+            let tell = tell.clone();
+            move || tell(Carried::Refused)
+        };
         let calls = move |caller| {
+            tell(Carried::CameIn);
             let talk = Arc::new(Talk {
                 lines: Mutex::new(Lines::new(set.clone())),
                 caller,
             });
             let (set, mut last) = (set.name.clone(), 0);
-            let hearing = Hearing(talk, uses.clone());
+            let hearing = Hearing(talk, tell.clone());
             let hears = move |line: Vec<u8>| {
-                let Hearing(talk, uses) = &hearing;
+                let Hearing(talk, tell) = &hearing;
                 last += 1;
                 let id = ToolRequestId(last);
                 let heard = lock(&talk.lines).hear(&line, id);
                 match heard {
                     Heard::Nothing => {}
-                    Heard::Cancelled => uses(None),
+                    Heard::Cancelled => tell(Carried::Unwanted),
                     Heard::Say(line) => talk.caller.say(line),
                     Heard::Use {
                         tool,
                         arguments,
                         session,
-                    } => uses(Some(Used {
+                    } => tell(Carried::Use(Box::new(Used {
                         set: set.clone(),
                         tool,
                         arguments,
                         session,
                         owed: OwedLine(talk.clone(), id),
-                    })),
+                    }))),
                 }
             };
             Box::new(hears) as xm_process::carry::Hears
         };
         let door = doors.last().expect("there is one");
-        let pass = door.lend(agent, calls)?;
+        let pass = door.lend(agent, calls, refused)?;
         let reached = Reached::Program {
             command: program.clone(),
             args: vec![WORD.into()],
@@ -120,12 +125,12 @@ struct Talk {
 }
 
 /// A program that is heard. Dropped when it is gone: it does not wait any more then.
-struct Hearing(Arc<Talk>, Arc<dyn Fn(Option<Used>) + Send + Sync>);
+struct Hearing(Arc<Talk>, Arc<dyn Fn(Carried) + Send + Sync>);
 
 impl Drop for Hearing {
     fn drop(&mut self) {
         lock(&self.0.lines).end();
-        (self.1)(None);
+        (self.1)(Carried::Unwanted);
     }
 }
 
@@ -134,6 +139,18 @@ pub(crate) struct Lent {
     /// As one of the user's own is told of. Its variables have the secret.
     pub server: UserServer,
     _pass: Pass,
+}
+
+/// What comes of the program for a set.
+#[derive(Debug)]
+pub(crate) enum Carried {
+    /// One was let in.
+    CameIn,
+    /// One was not, that has the secret: the agent did not start it, or what did has ended.
+    Refused,
+    Use(Box<Used>),
+    /// One that waited for a tool does not any more.
+    Unwanted,
 }
 
 /// A tool of a set is to be used, and a program waits.

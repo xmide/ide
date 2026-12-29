@@ -98,13 +98,14 @@ mod unix {
         key: String,
         agent: Process,
         calls: Arc<dyn Fn(Caller) -> Hears + Send + Sync>,
+        refused: Arc<dyn Fn() + Send + Sync>,
     }
 
     /// A connection.
     struct Open {
         id: u64,
-        /// The number of the agent it is under.
-        agent: u32,
+        /// The number of the agent it is under. `None` for one that is of nobody.
+        agent: Option<u32>,
         /// With which it was let in.
         pass: Option<u64>,
         stream: Arc<UnixStream>,
@@ -185,7 +186,8 @@ mod unix {
         }
 
         /// A pass for what the agent starts whose process is `agent`. `calls` is told of each that
-        /// comes in, on a thread of its own, and gives who hears its lines.
+        /// comes in, on a thread of its own, and gives who hears its lines. `refused` is told of each
+        /// that has the secret and was turned away, as the agent did not start it or what did has ended.
         ///
         /// The agent has to run and not have been waited for: later its number may be of another.
         /// The pass is to be dropped when it ends.
@@ -196,6 +198,7 @@ mod unix {
             &self,
             agent: u32,
             calls: impl Fn(Caller) -> Hears + Send + Sync + 'static,
+            refused: impl Fn() + Send + Sync + 'static,
         ) -> io::Result<Pass> {
             let agent = process(agent).ok_or(io::ErrorKind::NotFound)?;
             let (id, key) = (next(), secret()?);
@@ -204,6 +207,7 @@ mod unix {
                 key: key.clone(),
                 agent,
                 calls: Arc::new(calls),
+                refused: Arc::new(refused),
             });
             Ok(Pass {
                 inside: self.inside.clone(),
@@ -292,26 +296,28 @@ mod unix {
         either[1].revents().is_empty()
     }
 
-    /// Looks who it is that came, and if an agent started it, hears it on a thread of its own. Of
-    /// another nothing is heard, nor is it told anything.
+    /// Looks who it is that came, and hears it on a thread of its own. One that no agent started is
+    /// asked for the secret too, and is not let in with it: it says for whom it was there, so that
+    /// the user is told.
     fn receive(inside: &Arc<Mutex<Inside>>, stream: UnixStream) {
         let Some(who) = caller(&stream, now()) else {
             return;
         };
         let mut agents: Vec<_> = lock(inside).passes.iter().map(|it| it.agent).collect();
         agents.dedup();
-        let Some(agent) = agents.iter().find(|it| who.is_under(it)) else {
+        if agents.is_empty() {
             return;
-        };
+        }
+        let agent = agents.iter().find(|it| who.is_under(it)).map(|it| it.id);
         let (id, stream) = (next(), Arc::new(stream));
         {
             let callers = &mut lock(inside).callers;
-            if callers.iter().filter(|it| it.agent == agent.id).count() >= MOST_CALLERS {
+            if callers.iter().filter(|it| it.agent == agent).count() >= MOST_CALLERS {
                 return;
             }
             callers.push(Open {
                 id,
-                agent: agent.id,
+                agent,
                 pass: None,
                 stream: stream.clone(),
             });
@@ -372,11 +378,22 @@ mod unix {
         }
         // Whoever said the word was there after it was asked.
         let who = caller(stream, asked).ok_or_else(refused)?;
+        let its = |it: &Admits| is_same(key, it.key.as_bytes());
+        let of = lock(inside).passes.iter().find(|it| its(it)).map(|it| {
+            // Told once this is not locked any more.
+            (it.agent, it.refused.clone())
+        });
+        let (agent, turned_away) = of.ok_or_else(refused)?;
+        if !who.is_under(&agent) {
+            // Not of one that was only ended meanwhile, as with its agent.
+            if caller(stream, asked).is_some() {
+                turned_away();
+            }
+            return Err(refused());
+        }
         let Inside { passes, callers } = &mut *lock(inside);
-        let pass = passes.iter().find(|it| is_same(key, it.key.as_bytes()));
-        let pass = pass
-            .filter(|it| who.is_under(&it.agent))
-            .ok_or_else(refused)?;
+        // It may have been given back.
+        let pass = passes.iter().find(|it| its(it)).ok_or_else(refused)?;
         let its = callers
             .iter_mut()
             .find(|it| it.id == *id)
@@ -451,10 +468,11 @@ mod unix {
         /// A pass for this test, which is its own agent, that gives each line back.
         fn echoes(door: &Door) -> (Pass, Receiver<Caller>) {
             let (called, calls) = channel();
-            let pass = door.lend(std::process::id(), move |caller| {
+            let calls_of = move |caller: Caller| -> Hears {
                 called.send(caller.clone()).unwrap();
                 Box::new(move |line| caller.say(String::from_utf8(line).unwrap()))
-            });
+            };
+            let pass = door.lend(std::process::id(), calls_of, || {});
             (pass.unwrap(), calls)
         }
 
@@ -645,7 +663,7 @@ mod unix {
             let door = Door::open().unwrap();
             let mut child = std::process::Command::new("true").spawn().unwrap();
             child.wait().unwrap();
-            let lent = door.lend(child.id(), |_| Box::new(|_| {}));
+            let lent = door.lend(child.id(), |_| Box::new(|_| {}), || {});
             assert!(lent.is_err_and(|it| it.kind() == io::ErrorKind::NotFound));
         }
     }
@@ -680,6 +698,7 @@ mod no_door {
             &self,
             _agent: u32,
             _calls: impl Fn(Caller) -> Hears + Send + Sync + 'static,
+            _refused: impl Fn() + Send + Sync + 'static,
         ) -> io::Result<Pass> {
             match *self {}
         }

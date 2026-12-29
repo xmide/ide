@@ -16,7 +16,7 @@ use crate::conversation::Conversation;
 use crate::elicitation::{Elicitation, ElicitationId};
 use crate::options::Options;
 use crate::secrets::Secrets;
-use crate::served::Served;
+use crate::served::{Came, Served};
 use crate::sessions::{Change, Fork, SessionKey};
 use crate::tool_call::{ToolCall, ToolCallUpdate};
 use crate::tool_question::{ToolQuestion, ToolQuestions};
@@ -42,6 +42,8 @@ pub struct Session {
     /// Whether the agent did more in it since the prompt was answered.
     pub(crate) goes_on: bool,
     pub(crate) last_answer: Option<Result<StopReason, ResponseError>>,
+    /// How many the agent was given, without those of before it was opened.
+    pub(crate) prompts: usize,
     pub(crate) permissions: Vec<Permission>,
     pub(crate) elicitations: Vec<Elicitation>,
     /// What it asked of tools that the user is asked about first.
@@ -266,6 +268,7 @@ impl Session {
             is_stopped: false,
             goes_on: false,
             last_answer: None,
+            prompts: 0,
             permissions: Vec::new(),
             elicitations: Vec::new(),
             tool_questions: ToolQuestions::default(),
@@ -444,6 +447,27 @@ impl Session {
     /// if the agent ended before it answered.
     pub fn last_answer(&self) -> Option<&Result<StopReason, ResponseError>> {
         self.last_answer.as_ref()
+    }
+
+    /// Whether the agent starts the program for the tools of xmide by itself: it did here before it
+    /// was asked anything. `Some(false)` if it came only after an answer: it does so when it needs
+    /// them. `None` if this session does not show it.
+    pub fn starts_tools(&self) -> Option<bool> {
+        match self.served.came? {
+            Came::First => Some(true),
+            Came::AfterAnswer => Some(false),
+            Came::Meanwhile | Came::Refused => None,
+        }
+    }
+
+    /// Whether the agent has only given its first answer, and by then had not started a program for
+    /// the tools of xmide that it was given. It can be one that does so when it needs them.
+    pub fn has_answered_without_tools(&self) -> bool {
+        let has_answered = match &self.last_answer {
+            Some(Ok(reason)) => *reason != StopReason::Cancelled,
+            Some(Err(_)) | None => false,
+        };
+        has_answered && self.prompts == 1 && self.served.is_carried() && self.served.came.is_none()
     }
 
     /// What the agent asks and was not answered, in order.

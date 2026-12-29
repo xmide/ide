@@ -18,6 +18,7 @@
 //! - `--eager`: with `--tools`, also uses the tool that has the name of the server before that.
 //! - `--programs`: starts the programs that it is given as servers with a session, and greets each
 //!   before it says that the session is made.
+//! - `--programs-while=<file>`: the same, but only while this file is there.
 //! - `--ended=<file>`: writes this file when one of those programs ends.
 //! - `--no-http`, `--sse`: says that it does not take servers with an address, or also the older
 //!   kind of them.
@@ -665,6 +666,7 @@ fn main() {
     let kept = json("--kept=");
     (agent.sessions.offered, agent.sessions.then) = (offered, then);
     agent.sessions.starts_programs = agent.told("--programs");
+    agent.sessions.starts_while = agent.value("--programs-while=").map(String::from);
     agent.sessions.asks_to_sign_in = agent.value("--sign-in-page=") == Some("session");
     agent.sessions.ended = agent.value("--ended=").map(String::from);
     agent.sessions.kept = kept.as_array().cloned().unwrap_or_default();

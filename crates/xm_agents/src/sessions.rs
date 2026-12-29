@@ -55,7 +55,7 @@ use xm_process::{Exit, LocalPrograms, Programs, StartError};
 
 use crate::agent::{Agent, AgentEvent, AgentSpec, Call, ELICIT, REQUEST_PERMISSION};
 use crate::auth::{Attempt, Auth, AuthWork, SignedIn};
-use crate::carried::{ToolsDoor, Used};
+use crate::carried::{Carried, ToolsDoor};
 use crate::content::{Content, take, take_list, take_text};
 use crate::conversation::EntryKind;
 use crate::early::EarlyUpdates;
@@ -68,7 +68,7 @@ use crate::options::OptionId;
 use crate::past::{Page, PastSessions};
 use crate::quota::{self, Quota, Refusal};
 use crate::secrets::Secrets;
-use crate::served::{Owed, Served};
+use crate::served::{Came, Owed, Served};
 use crate::session::{
     Failure, Loading, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
     SessionState, StopReason, Turn,
@@ -147,7 +147,7 @@ enum Kind {
     QuotaExceeded(SessionKey, Refusal),
     /// A program that this session was given is to use a tool. `None` if it does not wait any more
     /// for something that it asked.
-    Used(SessionKey, Option<Used>),
+    Carried(SessionKey, Carried),
 }
 
 /// Names a session here, from before the agent has made it. Never given twice by one
@@ -195,6 +195,8 @@ pub struct Sessions {
     door: Option<ToolsDoor>,
     /// Why a session has no tools that it was to have.
     tools_problem: Option<String>,
+    /// Whether a program for the tools was turned away, and nobody was told yet.
+    refused_tools: bool,
     /// How much the children hold, as each was last counted, and how much they may.
     children_size: usize,
     children_room: usize,
@@ -271,6 +273,7 @@ impl Sessions {
             is_here: false,
             door: None,
             tools_problem: None,
+            refused_tools: false,
             children_size: 0,
             children_room: children::MAX_SIZE,
             let_go: LetGo::default(),
@@ -382,6 +385,12 @@ impl Sessions {
         self.tools_problem.take()
     }
 
+    /// Whether a program was turned away that was there for the tools of a session: its agent did not
+    /// start it, or what did has ended. Said once of each session, as one may try again and again.
+    pub fn take_refused_tools(&mut self) -> bool {
+        std::mem::take(&mut self.refused_tools)
+    }
+
     /// Takes back all that the sessions were lent, as when nobody is there any more to do what is
     /// asked: what waits is cancelled, and what comes later is refused or not heard.
     pub fn take_tools_back(&mut self) {
@@ -423,11 +432,11 @@ impl Sessions {
         };
         if !takes_tools {
             let send = self.send.clone();
-            let uses: Arc<dyn Fn(Option<Used>) + Send + Sync> =
-                Arc::new(move |used| send(News(Kind::Used(key, used))));
+            let tell: Arc<dyn Fn(Carried) + Send + Sync> =
+                Arc::new(move |said| send(News(Kind::Carried(key, said))));
             let agent = self.agent.process_id();
             let door = self.door.as_ref();
-            let lent = door.map(|it| session.served.carry(it, agent, &uses));
+            let lent = door.map(|it| session.served.carry(it, agent, &tell));
             if !matches!(lent, Some(Ok(()))) {
                 session.served.stop();
             }
@@ -494,6 +503,7 @@ impl Sessions {
         session.turn = Some(Turn::default());
         (session.is_stopped, session.goes_on) = (false, false);
         session.last_answer = None;
+        session.prompts += 1;
         session.options.forget_news();
         session.tool_questions.start_turn();
         session.conversation.start_turn();
@@ -1090,7 +1100,7 @@ impl Sessions {
                 }
             }
             Kind::QuotaExceeded(key, refusal) => self.quota.refuse(key, refusal),
-            Kind::Used(key, used) => self.used(key, used),
+            Kind::Carried(key, said) => self.carried(key, said),
             Kind::Agent(AgentEvent::Notification { method, params })
                 if method == "session/update" =>
             {
@@ -1505,11 +1515,14 @@ impl Sessions {
         session.served.ask((key, asker), request, id, envelope)
     }
 
-    /// A program that the session `key` was given is to use a tool. Nobody is answered if it is not
-    /// lent any more: the program was cut off.
-    fn used(&mut self, key: SessionKey, used: Option<Used>) {
-        let Some(used) = used else {
-            return self.look_who_waits();
+    /// What came of a program that the session `key` was given. If it is to use a tool, nobody is
+    /// answered if that is not lent any more: the program was cut off.
+    fn carried(&mut self, key: SessionKey, said: Carried) {
+        let used = match said {
+            Carried::Use(used) => *used,
+            Carried::Unwanted => return self.look_who_waits(),
+            Carried::CameIn => return self.came_for_tools(key, false),
+            Carried::Refused => return self.came_for_tools(key, true),
         };
         let is_lent = |it: &Session| it.over.is_none() && it.served.carries(&used.set);
         if !self.get(key).is_some_and(is_lent) {
@@ -1525,6 +1538,26 @@ impl Sessions {
         let request = ToolRequestId(self.last_number);
         if let Some(session) = self.sessions.get_mut(&key) {
             session.served.use_carried((key, asker), request, used);
+        }
+    }
+
+    /// A program came for the tools of the session `key`, and may have been refused.
+    fn came_for_tools(&mut self, key: SessionKey, is_refused: bool) {
+        let session = self.sessions.get_mut(&key);
+        let Some(session) = session.filter(|it| it.over.is_none() && it.served.is_carried()) else {
+            return;
+        };
+        let (prompts, is_working) = (session.prompts, session.turn.is_some());
+        let came = &mut session.served.came;
+        if is_refused {
+            self.refused_tools |= came.replace(Came::Refused) != Some(Came::Refused);
+        } else if came.is_none() {
+            *came = Some(match (prompts, is_working) {
+                (0, _) => Came::First,
+                (1, true) => Came::Meanwhile,
+                _ => Came::AfterAnswer,
+            });
+            self.changes.insert(Change::Session(key));
         }
     }
 

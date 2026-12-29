@@ -16,6 +16,7 @@
 //! - `also-elicit <json>`: the same, and goes on with what follows without the answer.
 //! - `complete <id>`: says that what it asked the user with this name is finished.
 //! - `withdraw`: does not want to know any more what it asked last.
+//! - `start`: starts the programs that it was given as servers, as one that does when it needs them.
 //! - `use <name>`: uses this tool of the first server the session was lent, and says the answer. If
 //!   that is a program, it says which session it is, as OpenCode does.
 //! - `use-as <session> <name>`: the same of a program, as this session, or `-` to say none.
@@ -68,6 +69,8 @@ pub struct Sessions {
     held_list: Option<(Value, Value)>,
     /// Whether it starts the programs that it is given as servers.
     pub starts_programs: bool,
+    /// The file that has to be there for it, if there is one.
+    pub starts_while: Option<String>,
     /// Whether each asks for a page to sign in once it is there.
     pub asks_to_sign_in: bool,
     /// The file that is written when one of them ends.
@@ -167,7 +170,7 @@ impl Sessions {
                 json!({"sessionId": "other", "update": update}),
             );
         }
-        if self.starts_programs {
+        if self.starts_programs() {
             session.start_programs(&self.ended);
         }
         let mut answer = json!({"sessionId": session.id});
@@ -230,7 +233,7 @@ impl Sessions {
         let script = kept["script"].as_str().unwrap_or_default();
         session.lines = script.lines().map(str::to_string).collect();
         (session.prompt, session.is_opening) = (Some(id.clone()), true);
-        if self.starts_programs {
+        if self.starts_programs() {
             session.start_programs(&self.ended);
         }
         self.made.push(session);
@@ -268,6 +271,11 @@ impl Sessions {
         session.say("agent_message_chunk", "before it is opened");
         self.made.push(session);
         respond(id, json!({"sessionId": name}));
+    }
+
+    fn starts_programs(&self) -> bool {
+        let its = self.starts_while.as_ref();
+        its.map_or(self.starts_programs, |it| std::path::Path::new(it).exists())
     }
 
     /// See `_carry`.
@@ -470,6 +478,7 @@ impl Sessions {
                     let last = session.asked.last().expect("it asked something");
                     notify("$/cancel_request", json!({"requestId": last}));
                 }
+                "start" => session.start_programs(&self.ended),
                 "use" => session.use_tool(rest),
                 "use-as" => {
                     let (named, name) = rest.split_once(' ').expect("two words");
