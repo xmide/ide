@@ -16,7 +16,7 @@ use gpui::{AppContext, AsyncApp, Context, WeakEntity};
 use xm_agents::{
     AUTH_REQUIRED, Failure, KeyHeader, Provider, ProviderKind, ResponseError, Session,
 };
-use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
+use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider, Payer};
 
 use super::connectors::{PATIENCE, check_secret, read_secret};
 use super::{AgentChat, Chat, ChatState, Problem};
@@ -50,8 +50,9 @@ pub(super) enum PaidBy {
 pub(super) struct Key {
     /// Of the provider.
     pub id: String,
-    /// What the user calls that, once its file was read.
+    /// What the user calls that and its address, once its file was read.
     name: Option<String>,
+    address: String,
     /// Whether the keychain takes long to give it.
     is_waited_for: bool,
     /// Whether it could not be given, so that no agent was started.
@@ -131,6 +132,7 @@ async fn read(
     let provider = provider.map_err(|why| NoKey::File(why.clone()))?;
     tell(cx, &|it| it.name = Some(provider.name.clone()));
     let (kind, address) = way(provider)?;
+    tell(cx, &|it| it.address = address.to_owned());
     let header = match provider.key {
         Some(KeySent::XApiKey) => KeyHeader::ApiKey,
         Some(KeySent::Bearer) => KeyHeader::Bearer,
@@ -171,6 +173,15 @@ impl Chat {
     /// The key as the user calls it, if its provider could be read.
     pub(super) fn key_name(&self) -> Option<String> {
         Some(shown_name(self.key()?.name.as_deref()?))
+    }
+
+    /// Where what is said in it goes, if that is not the account of the agent.
+    pub(super) fn payer(&self) -> Option<Payer> {
+        let key = self.key()?;
+        Some(Payer {
+            provider: key.id.clone(),
+            address: key.address.clone(),
+        })
     }
 
     /// What the chat says all the time of who is paid. Nothing if no key was chosen for the agent.
@@ -330,6 +341,7 @@ impl PaidBy {
             Self::Key(Key {
                 id: id.to_owned(),
                 name: None,
+                address: String::new(),
                 is_waited_for: false,
                 is_missing: false,
             })

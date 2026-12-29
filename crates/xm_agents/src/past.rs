@@ -118,6 +118,11 @@ impl PastSession {
         hash.finish()
     }
 
+    /// The agent's name for it, by which it is known again when the IDE runs another time.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Whether it is the same session, whatever was said of it since.
     pub fn is(&self, other: &Self) -> bool {
         self.id == other.id

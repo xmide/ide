@@ -16,12 +16,12 @@ use crate::tests::says_what_it_does;
 /// Of the keychain: as in `connectors.rs`.
 const MOMENT: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_mins(2);
-const ADDRESS: &str = "https://a.example/v1";
+pub(super) const ADDRESS: &str = "https://a.example/v1";
 
 /// That the fake agent takes a provider for Claude's interface.
 const TAKES: &str = r#"--providers=[{"providerId":"main","supported":["anthropic"]}]"#;
 
-fn work() -> ModelProvider {
+pub(super) fn work() -> ModelProvider {
     ModelProvider {
         name: "Work".into(),
         key: Some(KeySent::XApiKey),
@@ -45,7 +45,7 @@ pub(super) fn open_paid<'a>(
 }
 
 impl Room<'_> {
-    fn providers(&self) -> KeptProviders {
+    pub(super) fn providers(&self) -> KeptProviders {
         KeptProviders::new(&self.sessions.0)
     }
 
@@ -422,33 +422,5 @@ fn a_key_that_is_refused_later_is_said_as_such(cx: &mut TestAppContext) {
     assert_eq!(said, SignedIn::Unknown);
     assert_eq!(room.chat(|it| it.ways_in().len()), Some(0));
     assert!(!room.is_drawn_now("agent-account-block"));
-    remove_machine(&room.folder.0);
-}
-
-#[gpui::test]
-fn a_past_chat_is_not_sent_to_who_has_the_key(cx: &mut TestAppContext) {
-    let folder = format!("xmide-agents-paid-old-{}/work", std::process::id());
-    let folder = std::env::temp_dir().canonicalize().unwrap().join(folder);
-    let kept = json!([{"sessionId": "a", "title": "One", "cwd": folder, "script": "say Before.",
-        "updatedAt": "2020-01-02T03:04:05Z"}]);
-    let (mut room, ..) = open_paid("old", &[&format!("--kept={kept}")], cx);
-    room.click("agent-past-acme-fake");
-    room.until_chat("the list", |it| it.past_rows().len() == 1);
-    assert_eq!(room.paid_by().as_deref(), Some("Key: Work"));
-    room.click("agent-past-0");
-    assert!(
-        room.told()
-            .starts_with("xmide cannot open a past chat with a key yet")
-    );
-    assert_eq!(
-        room.chat(|it| it.is_listing() && it.session().is_none()),
-        Some(true)
-    );
-    room.choose_provider(None);
-    room.leave_anyway();
-    room.click("agent-past-acme-fake");
-    room.until_chat("the list", |it| it.past_rows().len() == 1);
-    room.click("agent-past-0");
-    room.until(ChatState::Ready);
     remove_machine(&room.folder.0);
 }

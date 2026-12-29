@@ -356,7 +356,7 @@ impl AgentChat {
 
     /// The one at this place in the list, if the agent can do `what` and nothing else is done with
     /// it: that is said. By its place, so that none comes here that another agent listed.
-    fn free_past(
+    pub(super) fn free_past(
         &self,
         at: usize,
         what: &str,
@@ -384,13 +384,7 @@ impl AgentChat {
     /// Opens the chat of before at this place in the list, in the place of that.
     pub fn open_past(&mut self, at: usize, cx: &mut Context<Self>) {
         if let Some(past) = self.free_past(at, "open", |it| it.load || it.resume, cx) {
-            // The agent would send all that was said in it to whoever has the key.
-            if self.chat().is_some_and(Chat::has_key) {
-                let why = "xmide cannot open a past chat with a key yet, but only with the sign-in \
-                           of its agent.";
-                return tell(NotificationLevel::Info, why.into(), cx);
-            }
-            self.go_on(Aim::Open(past), cx);
+            self.open_if_paid_so(past, cx);
         }
     }
 
@@ -412,7 +406,6 @@ impl AgentChat {
     /// Asks the user, and then the agent, to delete the one that is at this place now, wherever it
     /// is by then. `used` says when it was used.
     pub fn ask_to_delete_past(&mut self, at: usize, used: &str, cx: &mut Context<Self>) {
-        // Asked once, however many times the button is pressed.
         if self.is_past_asked {
             return;
         }
@@ -421,11 +414,29 @@ impl AgentChat {
             return;
         };
         let (number, words) = (chat.number, delete_in_words(chat, at, &past, used));
+        let buttons = ["Keep It", "Delete It"];
+        self.ask_of_past(words, buttons, cx, move |this, cx| {
+            this.delete_past(number, &past, cx);
+        });
+    }
+
+    /// Asks something of a chat of before, once however many times it is pressed, and does `yes` if
+    /// the user says so.
+    pub(super) fn ask_of_past(
+        &mut self,
+        words: Words,
+        buttons: [&'static str; 2],
+        cx: &mut Context<Self>,
+        yes: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        if self.is_past_asked {
+            return;
+        }
         let workspace = self.workspace.clone();
         self.is_past_asked = true;
         cx.spawn(async move |this, cx| {
             let answered = cx.update(|cx| {
-                let (kind, buttons) = (QuestionKind::YesOrNo, ["Keep It", "Delete It"]);
+                let kind = QuestionKind::YesOrNo;
                 let workspace = workspace.upgrade()?;
                 Some(ask_in(&workspace, words, kind, buttons, AskedBy::Xmide, cx))
             });
@@ -436,7 +447,7 @@ impl AgentChat {
             let _ = this.update(cx, |this, cx| {
                 this.is_past_asked = false;
                 if answer.as_deref() == Some("yes") {
-                    this.delete_past(number, &past, cx);
+                    yes(this, cx);
                 }
             });
         })
@@ -492,7 +503,7 @@ impl AgentChat {
     }
 
     /// Not once there is a chat in the place of the list.
-    fn go_on(&mut self, aim: Aim, cx: &mut Context<Self>) {
+    pub(super) fn go_on(&mut self, aim: Aim, cx: &mut Context<Self>) {
         if let Some(chat) = self.chat.as_mut().filter(|it| it.is_listing()) {
             chat.aim = aim;
             let number = chat.number;

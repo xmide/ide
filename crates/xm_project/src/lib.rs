@@ -15,6 +15,7 @@
 //! - `own_agents`: the agents that are the user's own.
 //! - `connectors`: the servers of tools that the user gives to agents.
 //! - `providers`: the providers of models that the user has, for agents too.
+//! - `paid_chats`: which chats were paid by a key of one of them.
 //! - `own_files`: which files are of these, and can have a secret.
 
 mod agent_options;
@@ -30,6 +31,7 @@ mod kept_files;
 mod names;
 mod own_agents;
 mod own_files;
+mod paid_chats;
 mod place_watch;
 mod platform;
 mod providers;
@@ -71,6 +73,7 @@ pub use index::{FileChange, FileIndex, HiddenBy};
 pub use names::{FileNames, is_in_folder, is_of_added};
 pub use own_agents::{KeptOwnAgents, MadeFrom, OwnAgent, is_program_name};
 pub use own_files::OwnFiles;
+pub use paid_chats::{PaidChats, Payer};
 pub use place_watch::{PlaceWatcher, Quiet};
 pub use platform::{has_trash, move_to_trash, user_data_dir};
 pub use providers::{ApiKind, KeptProviders, KeySent, ModelProvider};

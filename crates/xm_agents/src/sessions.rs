@@ -307,6 +307,12 @@ impl Sessions {
         sessions.filter(|(_, it)| it.child.is_none())
     }
 
+    /// The agent's names for all of them that it has made or was asked to open, the children too: as
+    /// [`PastSession::id`].
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.ids.keys().map(String::as_str)
+    }
+
     /// What is to be drawn again since this was last asked, the sessions in order and the
     /// entries of each too. A session changes with those under it, as it may be busy with them.
     pub fn take_changes(&mut self) -> BTreeSet<Change> {

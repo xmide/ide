@@ -7,7 +7,7 @@ use super::*;
 use crate::agent_chat::Aim;
 use crate::agents::tests::key;
 
-const LINK: &str = "agent-past-acme-fake";
+pub(super) const LINK: &str = "agent-past-acme-fake";
 const LATE: Duration = Duration::from_secs(10);
 
 mod changed;
@@ -21,7 +21,7 @@ fn work_of(name: &str) -> PathBuf {
 
 /// What tells the fake agent of `name` to keep these, each an id, a title and what it does when it
 /// is opened.
-fn keeping(name: &str, all: &[(&str, Value, &str)]) -> String {
+pub(super) fn keeping(name: &str, all: &[(&str, Value, &str)]) -> String {
     let one = |(id, title, script): &(&str, Value, &str)| {
         json!({"sessionId": id, "title": title, "cwd": work_of(name), "script": script,
             "updatedAt": "2020-01-02T03:04:05Z"})
@@ -53,7 +53,7 @@ fn user(text: &str) -> String {
 }
 
 impl Room<'_> {
-    fn until_past(&mut self, count: usize) {
+    pub(super) fn until_past(&mut self, count: usize) {
         self.until_chat("the list", |it| {
             it.past_rows().len() == count && it.past().is_some_and(|it| !it.is_asking())
         });
@@ -62,7 +62,7 @@ impl Room<'_> {
 
     /// Until the agent of the chat that was left has ended: it may write in it until then, so the
     /// same one is not opened again before.
-    fn until_left(&mut self) {
+    pub(super) fn until_left(&mut self) {
         let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());
         wait_until(&self.workspace, "its end", self.cx, &|cx| {
             chat.read_with(cx, |it, _| !it.has_leaving())

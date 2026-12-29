@@ -13,6 +13,7 @@
 //! - What the agent asks, permission for something, to open a page or to fill in a form, waits for
 //!   the user (`agent_question.rs`). Stopping it and leaving the chat answer that as cancelled.
 //! - What it is paid by, its own account or a key of the user, is in `agent_chat/paid_by.rs`.
+//!   Which chats of before were paid by one is in `agent_chat/paid_before.rs`.
 //! - Signing in to it and out is in `agent_chat/account.rs`, and its subagents are in
 //!   `agent_chat/children.rs`. The files that they edited are in `agent_chat/edited.rs`, and the
 //!   chats of before that it keeps in `agent_chat/past.rs`.
@@ -53,6 +54,7 @@ mod edited;
 mod given;
 mod leaving;
 mod listed;
+mod paid_before;
 mod paid_by;
 mod past;
 
@@ -184,6 +186,8 @@ pub(crate) struct Chat {
     /// It stops with the chat.
     making: Option<Task<()>>,
     paid_by: paid_by::PaidBy,
+    /// The sessions of its agent of which it was written that they are paid by a key.
+    noted: HashSet<String>,
     /// What is said of others at work in its folder, and of which it was said (`beside.rs`).
     beside: Option<String>,
     said_beside: HashSet<beside::Other>,
@@ -666,6 +670,7 @@ impl AgentChat {
             connectors: connectors::Connectors::default(),
             making: None,
             paid_by: PaidBy::Account,
+            noted: HashSet::new(),
             beside: None,
             said_beside: HashSet::new(),
             listed: listed::Listed::default(),
@@ -899,6 +904,7 @@ impl AgentChat {
                     self.signed_in(cx);
                 }
                 self.look_at_edited(cx);
+                self.note_payer(cx);
                 match done {
                     Some(work) => self.tell_account(work, cx),
                     None => self.go_on_if_in(cx),
