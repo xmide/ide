@@ -31965,6 +31965,94 @@ fn versions_of_a_file_are_compared_and_restored(cx: &mut TestAppContext) {
     assert_eq!(active_tab(&workspace, cx), ("Untitled-2".into(), true));
 }
 
+/// Nothing is kept of a file of the IDE itself that can have a secret, however it is changed, and
+/// its history says so.
+#[gpui::test]
+fn no_versions_are_kept_of_the_files_of_xmide_itself(cx: &mut TestAppContext) {
+    use crate::history_tab::HistoryTab;
+    let folder = TestFolder::new("history-own", &["a.toml", "sessions/connectors/one.toml"]);
+    let kept = TestFolder::new("history-own-kept", &[]);
+    let root = std::fs::canonicalize(&folder.0).unwrap();
+    let (own, other) = (
+        root.join("sessions/connectors/one.toml"),
+        root.join("a.toml"),
+    );
+    let link = root.join("link.toml");
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| {
+        cx.set_global(LocalHistory::new(kept.0.clone(), cx));
+        cx.set_global(SessionStore(root.join("sessions")));
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(&root, window, cx).unwrap();
+    });
+    for path in [&link, &other] {
+        // Saved here, changed by another program while it is open, and written by a replacement.
+        std::fs::write(path, "secret one").unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_file(path, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("secret two ");
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.save_active_tab(window, cx)
+        });
+        cx.run_until_parked();
+        std::fs::write(path, "secret three").unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.check_open_files(window, cx)
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let keeper = workspace.keeper(cx).unwrap();
+            keeper.wrote(path, "secret three", "secret four");
+        });
+        cx.run_until_parked();
+    }
+    let versions = |path: &std::path::Path| {
+        let of = xm_project::HistoryFile {
+            machine: None,
+            path: path.to_path_buf(),
+        };
+        xm_project::History::new(kept.0.clone()).versions(&of).len()
+    };
+    assert_eq!([&own, &link].map(|it| versions(it)), [0, 0]);
+    assert!(versions(&other) > 2);
+    // Only the folder of the other one.
+    let count = || std::fs::read_dir(&kept.0).unwrap().count();
+    assert_eq!(count(), 1);
+
+    // Nor if it is saved when its folder is gone: the tab is that of the link, which leads nowhere.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(&link, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_input("secret five ");
+    std::fs::remove_dir_all(root.join("sessions/connectors")).unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_tab(window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count(), 1);
+
+    let mut said = |path: &std::path::Path| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_history(path, window, cx)
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.area.pane.read(cx).active_view().cloned();
+            let tab = view.unwrap().downcast::<HistoryTab>().unwrap();
+            tab.read(cx).message.clone().unwrap_or_default()
+        })
+    };
+    assert!(said(&own).contains("files of xmide itself"));
+    let new = root.join("new.toml");
+    std::fs::write(&new, "").unwrap();
+    assert!(said(&new).contains("are kept yet"));
+}
+
 /// The tab follows the file when it is opened, edited, renamed and closed after the tab was,
 /// and a version is restored whatever the file is now.
 #[gpui::test]

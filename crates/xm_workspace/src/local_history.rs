@@ -11,6 +11,9 @@
 //! so what that one had before the first change is not known. The index has no files that
 //! git ignores, and on another machine it does not tell of files whose text changed: those
 //! are only kept while they are open.
+//!
+//! Nothing is kept of the files of the IDE itself that can have a secret ([`OwnFiles`]). On another
+//! machine it is not known which those are.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,13 +22,13 @@ use std::time::{Duration, SystemTime};
 
 use gpui::{App, AppContext, BorrowAppContext, Context, Global, Subscription, Task};
 use xm_project::{
-    FileChange, FileFormat, Files, History, HistoryFile, HistoryLimits, MAX_VERSION_SIZE, TextFile,
-    VersionKind,
+    FileChange, FileFormat, Files, History, HistoryFile, HistoryLimits, MAX_VERSION_SIZE, OwnFiles,
+    TextFile, VersionKind,
 };
 use xm_settings::{Kind, RegisterError, Setting, Settings, SettingsRegistry, Value};
 use xm_text::Buffer;
 
-use crate::Workspace;
+use crate::{SessionStore, Workspace};
 
 const DAYS_KEY: &str = "local_history.days";
 const SIZE_KEY: &str = "local_history.size";
@@ -91,6 +94,8 @@ struct ToKeep {
     kind: VersionKind,
     at: SystemTime,
     limits: HistoryLimits,
+    /// The folder of the sessions, none of whose files is kept.
+    sessions: Option<PathBuf>,
 }
 
 enum Work {
@@ -165,6 +170,10 @@ impl LocalHistory {
                         continue;
                     }
                 };
+                let own = || OwnFiles::new(next.sessions.as_deref());
+                if next.of.machine.is_none() && own().has(&next.of.path) {
+                    continue;
+                }
                 if next
                     .at
                     .duration_since(cleaned)
@@ -280,6 +289,7 @@ pub(crate) struct Keeper {
     work: async_channel::Sender<Work>,
     machine: Option<String>,
     limits: HistoryLimits,
+    sessions: Option<PathBuf>,
 }
 
 impl Keeper {
@@ -303,6 +313,7 @@ impl Keeper {
             kind,
             at: SystemTime::now(),
             limits: self.limits,
+            sessions: self.sessions.clone(),
         }));
     }
 
@@ -363,6 +374,7 @@ impl Workspace {
             work,
             machine: self.machine_name(),
             limits,
+            sessions: SessionStore::folder(cx),
         })
     }
 

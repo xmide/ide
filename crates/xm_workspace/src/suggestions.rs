@@ -12,8 +12,9 @@
 //! (`suggestion_fit.rs`), and is dropped if it cannot be. The next request takes the place of
 //! the one before, and moving the cursor or leaving the editor takes it back.
 //!
-//! A source is given text only here. It is not asked where the editor shows no suggestion (a
-//! text that is only read or compared), nor of a text without a file, one longer than
+//! A source is given text only here. It is never asked in a file of the IDE itself that can have
+//! a secret, as that of a connector ([`OwnFiles`]). Nor is it asked where the editor shows no
+//! suggestion (a text that is only read or compared), in a text without a file, one longer than
 //! [`MAX_TEXT`], one that usually holds secrets or is left out with `suggestions.exclude`, by any
 //! of its names, or while the suggestions are off. The first request about a file is the first
 //! the source hears of it, and it is told when it can forget it.
@@ -23,9 +24,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity};
+use gpui::{
+    App, AppContext, AsyncApp, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity,
+};
 use xm_editor::{Editor, Suggestion, SuggestionFate};
-use xm_project::Excludes;
+use xm_project::{Excludes, OwnFiles};
 use xm_settings::{
     FromValue, Kind, RegisterError, Setting, Settings, SettingsEvent, SettingsRegistry, Value,
     language_key,
@@ -34,7 +37,7 @@ use xm_text::Indentation;
 
 use crate::asked_diagnostics::TYPING_PAUSE;
 use crate::suggestion_fit::{GivenSuggestion, left_to_write};
-use crate::{Notification, NotificationLevel, Workspace, language_id, notify};
+use crate::{Notification, NotificationLevel, SessionStore, Workspace, language_id, notify};
 
 const ENABLED_KEY: &str = "suggestions.enabled";
 const PAUSED_KEY: &str = "suggestions.paused";
@@ -388,6 +391,20 @@ fn show(
     })
 }
 
+/// Whether the file in the editor `view` is one of the IDE itself that can have a secret.
+async fn is_own(workspace: &WeakEntity<Workspace>, view: EntityId, cx: &mut AsyncApp) -> bool {
+    let looked = workspace.update(cx, |workspace, cx| {
+        let mut files = workspace.open_files.iter();
+        let file = files.find(|it| workspace.files.is_local() && it.views.contains(&view))?;
+        let (path, sessions) = (file.path.clone(), SessionStore::folder(cx));
+        Some(cx.background_spawn(async move { OwnFiles::new(sessions.as_deref()).has(&path) }))
+    });
+    match looked {
+        Ok(Some(looked)) => looked.await,
+        _ => false,
+    }
+}
+
 /// Whether text of the file called `names` may be given to a source. The project has a say, but
 /// only to refuse: a folder that was just opened must not have more given than the user lets.
 fn may_be_given(names: &[Name], language: Option<&str>, project: Option<&Path>, cx: &App) -> bool {
@@ -469,6 +486,10 @@ impl Workspace {
         let (view, editor) = (editor.entity_id(), editor.downgrade());
         let asking = cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(TYPING_PAUSE).await;
+            // Whatever the settings say: these are no files of a project.
+            if is_own(&workspace, view, cx).await {
+                return;
+            }
             let _ = workspace.update(cx, |workspace, cx| {
                 let Some(editor) = editor.upgrade() else {
                     return;
@@ -1059,6 +1080,28 @@ mod tests {
         });
         let closed = ("acme.one", SuggestionNews::FileClosed(first.file));
         assert_eq!(heard.take(), [closed]);
+    }
+
+    /// Not even if the user brings all files back.
+    #[gpui::test]
+    fn no_text_of_the_files_of_xmide_itself_is_given(cx: &mut TestAppContext) {
+        let files = ["a.toml", "sessions/connectors/one.toml"];
+        let settings = "suggestions.exclude = [\"!*\"]\n";
+        let (folder, workspace, cx) = open("suggestions-own", &files, settings, cx);
+        let sessions = SessionStore(folder.0.join("sessions"));
+        cx.update(|_, cx| cx.set_global(sessions));
+        let link = folder.0.join("link.toml");
+        std::os::unix::fs::symlink(folder.0.join(files[1]), &link).unwrap();
+        let heard = Heard::default();
+        source("acme.guess", &[], &heard, cx);
+        for path in [&link, &folder.0.join(files[1])] {
+            type_in(path, "x", &workspace, cx);
+            pause(cx);
+            assert_eq!(heard.take(), [], "{path:?}");
+        }
+        type_in(&folder.0.join("a.toml"), "x", &workspace, cx);
+        pause(cx);
+        assert_eq!(&*asked(&heard).text, "xone\n");
     }
 
     #[gpui::test]

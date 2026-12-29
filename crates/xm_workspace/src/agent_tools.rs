@@ -23,11 +23,11 @@ use std::path::{Component, Path, PathBuf};
 use gpui::{App, AppContext, EntityId, Global, Task};
 use serde_json::{Map, Value, json};
 use xm_agents::{Content, Session, Sessions, Tool, ToolRequestId, ToolSet, ToolsDoor};
-use xm_project::AgentOptions;
+use xm_project::{AgentOptions, OwnFiles};
 
 use crate::agent_problems::{Looked, PROBLEMS, look, problems_tool};
 use crate::file_tab::OpenFile;
-use crate::{AgentKey, Agents, Workspace};
+use crate::{AgentKey, Agents, SessionStore, Workspace};
 
 /// The set of what the editor knows.
 const EDITOR: &str = "xmide-editor";
@@ -199,7 +199,7 @@ impl Workspace {
         later
     }
 
-    fn look_for_problems(
+    pub(crate) fn look_for_problems(
         &self,
         trusted: &Path,
         folder: &Path,
@@ -219,7 +219,17 @@ impl Workspace {
         };
         let (trusted, folder) = (trusted.to_owned(), folder.to_owned());
         let files = self.files_with_problems();
-        Ok(cx.background_spawn(async move { look(&trusted, &folder, &path, files) }))
+        let sessions = SessionStore::folder(cx);
+        Ok(cx.background_spawn(async move {
+            // The words of a problem can have a part of the text.
+            let own = OwnFiles::new(sessions.as_deref());
+            let files = files.into_iter().filter(|it| !own.has(it)).collect();
+            let looked = look(&trusted, &folder, &path, files)?;
+            match own.has(&folder.join(&path)) {
+                true => Err("That is of xmide itself, which tells nothing of its files.".into()),
+                false => Ok(looked),
+            }
+        }))
     }
 
     /// Answers the agent `key` with the problems, once it was `looked` which files they are of. The

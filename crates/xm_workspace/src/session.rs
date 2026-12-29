@@ -35,6 +35,11 @@ impl SessionStore {
     pub fn of_user() -> Option<Self> {
         xm_project::sessions_dir().map(Self)
     }
+
+    /// The folder, for who asks which files are of the IDE itself ([`xm_project::OwnFiles`]).
+    pub(crate) fn folder(cx: &App) -> Option<PathBuf> {
+        cx.try_global::<Self>().map(|it| it.0.clone())
+    }
 }
 
 impl Global for SessionStore {}

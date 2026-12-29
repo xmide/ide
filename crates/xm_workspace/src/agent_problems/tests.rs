@@ -247,6 +247,39 @@ fn the_errors_and_warnings_of_the_folder_are_told_and_of_no_other(cx: &mut TestA
     }
 }
 
+/// The words of a problem can have a part of the text: of a connector, that can be its secret.
+#[gpui::test]
+fn nothing_is_told_of_the_files_of_xmide_itself(cx: &mut TestAppContext) {
+    let (folder, workspace, _, cx) = open_cards("agent-problems-own", &["--diagnose"], cx);
+    let app = folder.0.canonicalize().unwrap().join("app");
+    wait_for_a(&workspace, &app, cx);
+    let connectors = app.join("sessions/connectors");
+    fs::create_dir_all(&connectors).unwrap();
+    fs::write(connectors.join("one.card"), "").unwrap();
+    cx.update(|_, cx| cx.set_global(crate::SessionStore(app.join("sessions"))));
+    let bad = vec![problem(Severity::Error, "secret", 0)];
+    publish(&workspace, &connectors.join("one.card"), bad, cx);
+    let look = |path: &str, cx: &mut VisualTestContext| {
+        let arguments = json!({"path": path});
+        let looking = workspace.read_with(cx, |it, cx| {
+            let arguments = arguments.as_object().unwrap();
+            it.look_for_problems(&app, &app, arguments, cx).unwrap()
+        });
+        cx.executor().block_test(looking)
+    };
+    let looked = look("", cx).unwrap();
+    let told = answer(&workspace, &looked, cx).to_string();
+    assert!(
+        told.contains("an error") && !told.contains("one.card"),
+        "{told}"
+    );
+    for path in ["sessions", "sessions/connectors/one.card"] {
+        let why = look(path, cx).err().unwrap();
+        assert!(why.contains("of xmide itself"), "{path}: {why}");
+    }
+    assert!(look("a.card", cx).is_ok());
+}
+
 #[gpui::test]
 fn what_is_not_saved_is_told_and_that_the_server_did_not_judge_it(cx: &mut TestAppContext) {
     let (folder, workspace, editor, cx) = open_cards("agent-unsaved", &["--diagnose"], cx);

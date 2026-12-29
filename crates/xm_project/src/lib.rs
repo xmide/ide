@@ -14,6 +14,7 @@
 //! - `agent_options`: what the user changed of how an agent is started.
 //! - `own_agents`: the agents that are the user's own.
 //! - `connectors`: the servers of tools that the user gives to agents.
+//! - `own_files`: which files are of these, and can have a secret.
 
 mod agent_options;
 mod breakpoints;
@@ -27,6 +28,7 @@ mod index;
 mod kept_files;
 mod names;
 mod own_agents;
+mod own_files;
 mod place_watch;
 mod platform;
 mod rail_order;
@@ -65,6 +67,7 @@ pub use ignore_files::walk_folder;
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use names::{FileNames, is_in_folder, is_of_added};
 pub use own_agents::{KeptOwnAgents, MadeFrom, OwnAgent, is_program_name};
+pub use own_files::OwnFiles;
 pub use place_watch::{PlaceWatcher, Quiet};
 pub use platform::{has_trash, move_to_trash, user_data_dir};
 pub use rail_order::RailOrder;

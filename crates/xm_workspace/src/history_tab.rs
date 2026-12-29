@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use xm_editor::{Document, DocumentEvent, Editor, same_lines};
-use xm_project::{History, HistoryFile, LineEnding, OpenError, Version, VersionKind};
+use xm_project::{History, HistoryFile, LineEnding, OpenError, OwnFiles, Version, VersionKind};
 use xm_text::Buffer;
 use xm_theme::OneLine;
 
@@ -23,7 +23,7 @@ use crate::compared_text::{ComparedText, LineKind, Side};
 use crate::custom_editors::CustomEditorView;
 use crate::file_tab::tab_title;
 use crate::local_history::LocalHistory;
-use crate::{GrammarRegistry, Workspace};
+use crate::{GrammarRegistry, SessionStore, Workspace};
 
 /// How long after an edit of the file it is compared again.
 const EDITED: Duration = Duration::from_millis(300);
@@ -47,6 +47,8 @@ pub(crate) struct HistoryTab {
     of: HistoryFile,
     /// The same, as the history tells of it, once it is known.
     real: Option<HistoryFile>,
+    /// Whether it is one of the IDE itself, of which nothing is kept.
+    is_own: bool,
     pub(crate) versions: Vec<Version>,
     pub(crate) chosen: Option<Version>,
     pub(crate) against: Against,
@@ -111,6 +113,7 @@ impl HistoryTab {
             of,
             real: None,
             path,
+            is_own: false,
             versions: Vec::new(),
             chosen: None,
             against: Against::Now,
@@ -136,17 +139,19 @@ impl HistoryTab {
         let Some(history) = cx.try_global::<LocalHistory>().map(LocalHistory::folder) else {
             return;
         };
-        let of = self.of.clone();
+        let (of, sessions) = (self.of.clone(), SessionStore::folder(cx));
         let reading = cx.background_spawn(async move {
             let versions = History::new(history).versions(&of);
-            (History::real(&of), versions)
+            let own = || OwnFiles::new(sessions.as_deref());
+            let is_own = of.machine.is_none() && own().has(&of.path);
+            (History::real(&of), is_own, versions)
         });
         self._reading = cx.spawn(async move |this, cx| {
-            let (real, versions) = reading.await;
+            let (real, is_own, versions) = reading.await;
             let _ = this.update(cx, |this, cx| {
                 let is_it = |it: &&Version| Some(it.at) == this.chosen.map(|chosen| chosen.at);
                 let chosen = versions.iter().find(is_it).or(versions.first()).copied();
-                this.real = Some(real);
+                (this.real, this.is_own) = (Some(real), is_own);
                 this.versions = versions;
                 if this.chosen != chosen {
                     (this.chosen, this.text) = (chosen, None);
@@ -186,8 +191,13 @@ impl HistoryTab {
         }
         cx.notify();
         let Some((chosen, index)) = self.chosen.zip(self.chosen_index()) else {
-            let nothing = "No versions of this file are kept yet: one is with each save, \
-                           and when another program changes it.";
+            let nothing = match self.is_own {
+                true => "No versions are kept of the files of xmide itself: they can have secrets.",
+                false => {
+                    "No versions of this file are kept yet: one is with each save, and when \
+                     another program changes it."
+                }
+            };
             return self.show(Err(nothing.into()), cx);
         };
         let Some((history, workspace)) = cx
