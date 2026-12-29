@@ -231,6 +231,7 @@ mod save;
 mod search_everywhere;
 mod search_panel;
 mod secondary_dock;
+mod secret_field;
 mod secrets;
 mod seen;
 mod session;

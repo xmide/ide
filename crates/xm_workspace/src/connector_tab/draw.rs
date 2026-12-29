@@ -14,6 +14,7 @@ use xm_project::Connector;
 use super::form::{Kind, Part};
 use super::{ConnectorTab, News};
 use crate::agent_chat::{ADDRESS_SECRET, secret_names};
+use crate::agents_tab::connectors::{ASKING, in_words};
 use crate::agents_tab::{column, section, small};
 use crate::go_to_file::check_box;
 use crate::shown_folder::{folder_name, seen};
@@ -23,7 +24,7 @@ use crate::shown_folder::{folder_name, seen};
 pub(super) struct Draws {
     handles: HashMap<SharedString, FocusHandle>,
     /// Those there are now, in their order, each with the section that it is in.
-    stops: Vec<(FocusHandle, Option<usize>)>,
+    pub stops: Vec<(FocusHandle, Option<usize>)>,
     /// The one that had the keyboard last.
     last: Option<FocusHandle>,
     /// The one that has it, if the form has it.
@@ -56,8 +57,7 @@ impl ConnectorTab {
         let agents = self.agents(cx).into_iter();
         let agents = agents.filter(|(id, _)| form.agents.contains(id));
         let agents: Vec<_> = agents.map(|(_, name)| name).collect();
-        let secrets = self.kept.as_ref().map(|it| secret_names(&it.1));
-        let secrets = secrets.unwrap_or_default();
+        let secrets = self.secret_names(cx);
         if agents.is_empty() {
             return vec!["No agent has it: tick those that should.".into()];
         }
@@ -90,7 +90,7 @@ impl ConnectorTab {
             format!(
                 "Each of these agents gets the {which} {}, and so do the programs that it runs. An \
                  agent can show a secret in what it writes.",
-                secrets.join(", ")
+                in_words(&secrets)
             )
         });
         [does].into_iter().chain(secrets).collect()
@@ -110,7 +110,7 @@ impl ConnectorTab {
     }
 
     /// A button that `does` something, in the section `at`.
-    fn press(
+    pub(super) fn press(
         &mut self,
         id: &str,
         label: impl Into<SharedString>,
@@ -389,6 +389,10 @@ impl ConnectorTab {
             .children(news)
             .children(problem)
             .child(div().flex().children(button))
+            .children(
+                self.is_asking
+                    .then(|| Self::warning("connector-asking", ASKING.into(), cx)),
+            )
             .children(said.map(|it| div().child(it)))
     }
 
@@ -401,6 +405,7 @@ impl ConnectorTab {
             Kind::Program => all.extend(self.render_program(2, window, cx)),
             Kind::Http | Kind::Sse => all.push(self.render_address(2, window, cx)),
         }
+        all.push(self.render_secrets(all.len(), cx));
         all.push(self.render_agents(all.len(), cx));
         all.push(self.render_folder(all.len(), cx));
         div()

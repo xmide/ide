@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use xm_project::{Address, Connector, Server};
 
+use crate::agent_chat::{ADDRESS_SECRET, secret_names};
 use crate::agent_launch::{lines, read_program};
 
 /// What is written in the form.
@@ -81,7 +82,8 @@ impl Form {
     /// Whether the form can have all of `connector`: an argument with a line break, or with nothing
     /// in it, is no line.
     pub fn can_have(connector: &Connector) -> bool {
-        let made = Self::of(connector).connector(Some(connector));
+        let names = secret_names(connector);
+        let made = Self::of(connector).connector(names, Some(connector));
         made == Ok(connector.clone().tidied())
     }
 
@@ -89,11 +91,16 @@ impl Form {
         self.texts.get(&part).map_or("", |it| it.trim())
     }
 
-    /// The connector that it makes of the one that `was`, whose secrets stay.
+    /// The connector that it makes of the one that `was`, with secrets of these `names`.
     ///
     /// # Errors
     /// Why there is none, for the user. Without the value of anything.
-    pub fn connector(&self, was: Option<&Connector>) -> Result<Connector, String> {
+    pub fn connector(
+        &self,
+        names: Vec<String>,
+        was: Option<&Connector>,
+    ) -> Result<Connector, String> {
+        let names = names.into_iter();
         let server = match self.kind {
             Kind::Program => {
                 let command = read_program(self.text(Part::Command), true)?;
@@ -102,7 +109,6 @@ impl Form {
                 let env = variables(self.text(Part::Env))?;
                 match was.map(|it| it.server.clone()) {
                     Some(Server::Program {
-                        env_in_keychain,
                         args_not_secret,
                         env_not_secret,
                         ..
@@ -110,7 +116,7 @@ impl Form {
                         command,
                         args,
                         env,
-                        env_in_keychain,
+                        env_in_keychain: names.collect(),
                         args_not_secret,
                         env_not_secret,
                     },
@@ -118,7 +124,7 @@ impl Form {
                         command,
                         args,
                         env,
-                        env_in_keychain: BTreeSet::new(),
+                        env_in_keychain: names.collect(),
                         args_not_secret: BTreeSet::new(),
                         env_not_secret: BTreeMap::new(),
                     },
@@ -133,6 +139,7 @@ impl Form {
                         headers_in_keychain: BTreeSet::new(),
                     },
                 };
+                address.headers_in_keychain = names.filter(|it| it != ADDRESS_SECRET).collect();
                 if address.url_in_keychain.is_none() {
                     address.url = Some(self.text(Part::Url).to_owned());
                 }

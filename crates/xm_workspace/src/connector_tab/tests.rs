@@ -5,9 +5,11 @@ use xm_project::{Server, agent_in_file};
 
 use super::*;
 use crate::CloseActiveTab;
+use crate::agent_chat::{secret_names, secret_owner};
 use crate::agents::tests::{agent, wait_for_the_look, write_program};
 use crate::agents_tab::connectors::tests::{Page, address, program};
 use crate::agents_tab::tests::{click, write};
+use crate::secrets::Secrets;
 
 const NAME: &str = "connector-field-Name";
 const SAVE: &str = "connector-save";
@@ -299,12 +301,12 @@ fn the_form_is_gone_through_with_the_keyboard(cx: &mut TestAppContext) {
     page.cx.simulate_keystrokes("enter");
     let form = page.form();
     // The name has the keyboard. Then come the program with its arguments and
-    // variables, the agents, the folders, and the button.
+    // variables, the secrets, the agents, the folders, and the button.
     page.cx.simulate_keystrokes("end");
     page.cx.simulate_input("2");
     let ticked = |page: &mut Page| form.read_with(page.cx, |it, _| it.form.agents.len());
     assert_eq!(ticked(&mut page), 2);
-    page.cx.simulate_keystrokes("tab tab tab tab");
+    page.cx.simulate_keystrokes("tab tab tab tab tab");
     page.press("space");
     assert_eq!(ticked(&mut page), 1);
     page.cx.simulate_keystrokes("shift-tab tab tab tab tab");
@@ -480,5 +482,188 @@ fn one_that_no_form_can_have_is_opened_in_its_file(cx: &mut TestAppContext) {
         files.map(|it| it.path.clone()).collect::<Vec<_>>()
     });
     assert_eq!((opened, page.forms()), (vec![file], 0));
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+const VALUE: &str = "connector-secret-0-value";
+
+/// What the keychain has of the first connector.
+fn secret(page: &mut Page, name: &str) -> Option<String> {
+    let owner = secret_owner(&page.kept.all().remove(0).0);
+    let read = page.cx.update(|_, cx| Secrets::read(&owner, name, cx));
+    let read = page.cx.executor().block_test(read);
+    read.ok().map(|it| it.expose().to_owned())
+}
+
+/// The form of the first connector, opened.
+fn edit(page: &mut Page) -> Entity<ConnectorTab> {
+    click("agents-connectors", page.cx);
+    click("agents-connector-0-edit", page.cx);
+    page.form()
+}
+
+fn type_in(field: &'static str, text: &str, page: &mut Page) {
+    click(field, page.cx);
+    page.cx.simulate_input(text);
+    page.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_secret_goes_to_the_keychain_and_only_its_name_to_the_file(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-secret", &[], cx);
+    click("agents-connectors", page.cx);
+    click("agents-connector-new", page.cx);
+    let form = page.form();
+    let fields = [(NAME, "github"), ("connector-field-Command", "npx")];
+    fill(&mut page, &fields);
+    click("connector-secret-add", page.cx);
+    write("connector-secret-0-name", "TOKEN", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "Not saved: TOKEN has no value.");
+    type_in(VALUE, "hush 1", &mut page);
+    let said = form.read_with(page.cx, |it, cx| it.said(cx));
+    assert!(
+        said[1].starts_with("Each of these agents gets the secret TOKEN, and so do the programs"),
+        "{said:?}"
+    );
+    click(SAVE, page.cx);
+    assert_eq!(
+        (wrong(&form, page.cx), is_modified(&form, page.cx)),
+        (String::new(), false)
+    );
+    assert_eq!(secret_names(&page.first()), ["TOKEN"]);
+    assert_eq!(page.first().agents.len(), 1);
+    assert_eq!(secret(&mut page, "TOKEN").as_deref(), Some("hush 1"));
+    let id = page.kept.all().remove(0).0;
+    assert!(
+        !fs::read_to_string(page.kept.file(&id))
+            .unwrap()
+            .contains("hush")
+    );
+    // Nothing has it any more.
+    let has = |it: &ConnectorTab| it.secrets.iter().any(|it| it.typed.is_some());
+    assert!(!form.read_with(page.cx, |it, _| has(it)));
+
+    // It can be another, or be left as it was.
+    click("connector-secret-0-replace", page.cx);
+    page.cx.simulate_input("lost");
+    page.cx.run_until_parked();
+    assert!(is_modified(&form, page.cx));
+    click("connector-secret-0-keep", page.cx);
+    assert!(!is_modified(&form, page.cx));
+    click("connector-secret-0-replace", page.cx);
+    page.cx.simulate_input("other");
+    page.cx.run_until_parked();
+    click(SAVE, page.cx);
+    assert_eq!(secret(&mut page, "TOKEN").as_deref(), Some("other"));
+    // It goes from both.
+    click("connector-secret-0-remove", page.cx);
+    assert!(secret(&mut page, "TOKEN").is_some());
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert!(page.memory.entries().is_empty() && secret_names(&page.first()).is_empty());
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn no_agent_has_it_while_its_secrets_are_changed(cx: &mut TestAppContext) {
+    let mut one = address("mail", Some("https://a.example/mcp"));
+    one.agents = [agent_in_file("acme", "one")].into();
+    one.folder = None;
+    let mut page = Page::new("connector-secret-between", &[one], cx);
+    let form = edit(&mut page);
+    write("connector-field-Url", "https://b.example/mcp", page.cx);
+    click("connector-secret-0-replace", page.cx);
+    page.cx.simulate_input("new");
+    let waits = page.memory.ignore("/X-Key");
+    click(SAVE, page.cx);
+    let between = page.first();
+    assert!(between.agents.is_empty());
+    assert_eq!(secret_names(&between), ["X-Key"]);
+    // The user is told, and nothing is typed that would be lost.
+    assert!(!page.is_drawn("connector-asking"));
+    page.cx.executor().advance_clock(MOMENT);
+    page.cx.run_until_parked();
+    assert!(page.is_drawn("connector-asking"));
+    type_in(VALUE, "lost", &mut page);
+    drop(waits);
+    page.cx.run_until_parked();
+    assert_eq!(
+        (wrong(&form, page.cx), is_modified(&form, page.cx)),
+        (String::new(), false)
+    );
+    let now = page.first();
+    let url = match &now.server {
+        Server::Http(it) => it.url.as_deref(),
+        _ => None,
+    };
+    assert_eq!((url, now.agents.len()), (Some("https://b.example/mcp"), 1));
+    assert_eq!(secret(&mut page, "X-Key").as_deref(), Some("new"));
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn what_the_keychain_refuses_is_told_with_what_is_left(cx: &mut TestAppContext) {
+    let one = program("github", &["A", "B"]);
+    let mut page = Page::new("connector-secret-refused", std::slice::from_ref(&one), cx);
+    let form = edit(&mut page);
+    let refused = "write password failed: -128";
+    // Nothing was done: it is all as it was.
+    page.memory.refuse("/A", refused);
+    click("connector-secret-0-replace", page.cx);
+    page.cx.simulate_input("new");
+    click("connector-secret-1-remove", page.cx);
+    click(SAVE, page.cx);
+    let why = "Not saved: A was not kept. The system's keychain did not allow it.";
+    assert_eq!(wrong(&form, page.cx), why);
+    assert_eq!(page.first(), one);
+    assert!(is_modified(&form, page.cx));
+    // One was done: nobody is given it, and its file still has the names of both.
+    page.memory.refuse("/B", refused);
+    click(SAVE, page.cx);
+    let why = "Not saved: B was not taken away. The system's keychain did not allow it. No agent is \
+               given this connector until you save it again.";
+    assert_eq!(wrong(&form, page.cx), why);
+    let now = page.first();
+    assert!(now.agents.is_empty() && is_modified(&form, page.cx));
+    assert_eq!(secret_names(&now), ["A", "B"]);
+    // Nothing that was typed is lost by it.
+    page.memory.refuse("/none", refused);
+    click(SAVE, page.cx);
+    assert_eq!(
+        (wrong(&form, page.cx), is_modified(&form, page.cx)),
+        (String::new(), false)
+    );
+    let now = page.first();
+    assert_eq!(
+        (secret_names(&now), now.agents),
+        (vec!["A".to_owned()], one.agents)
+    );
+    assert_eq!(secret(&mut page, "A").as_deref(), Some("new"));
+    assert_eq!(page.memory.entries().len(), 1);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_new_one_whose_secret_is_refused_is_not_there(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-secret-none", &[], cx);
+    click("agents-connectors", page.cx);
+    click("agents-connector-new", page.cx);
+    let form = page.form();
+    let fields = [(NAME, "github"), ("connector-field-Command", "npx")];
+    fill(&mut page, &fields);
+    click("connector-secret-add", page.cx);
+    write("connector-secret-0-name", "TOKEN", page.cx);
+    type_in(VALUE, "hush", &mut page);
+    page.memory.refuse("/TOKEN", "write password failed: -128");
+    click(SAVE, page.cx);
+    assert!(wrong(&form, page.cx).starts_with("Not saved: TOKEN was not kept."));
+    assert!(page.names().is_empty() && page.memory.entries().is_empty());
+    page.memory.refuse("/none", "");
+    click(SAVE, page.cx);
+    assert_eq!(
+        (page.names(), page.memory.entries().len()),
+        (vec!["github".to_owned()], 1)
+    );
     crate::agents::tests::remove_machine(&page.folder);
 }

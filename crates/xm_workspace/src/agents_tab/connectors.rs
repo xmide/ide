@@ -35,9 +35,9 @@ use crate::{Agents, SessionStore, Workspace};
 const LONGEST_REASON: usize = 600;
 
 /// How long the system may take before it is said that it can be asking the user something.
-const MOMENT: Duration = Duration::from_secs(1);
+pub(crate) const MOMENT: Duration = Duration::from_secs(1);
 
-const ASKING: &str = "Waiting for the system's keychain. It may be asking you, in a window of its \
+pub(crate) const ASKING: &str = "Waiting for the system's keychain. It may be asking you, in a window of its \
                       own.";
 
 /// Set when the files of the connectors were changed from here: the pages read them again.
@@ -139,7 +139,7 @@ fn counts_in(folder: Option<&Path>) -> String {
     }
 }
 
-fn in_words(names: &[String]) -> String {
+pub(crate) fn in_words(names: &[String]) -> String {
     shortened(&seen(&names.join(", ")), LONGEST_REASON)
 }
 

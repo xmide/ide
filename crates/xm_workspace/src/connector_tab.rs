@@ -20,11 +20,12 @@ use xm_project::{Connector, KeptConnectors, RealFolder, agent_in_file};
 
 use crate::agent_messages::words;
 use crate::agents::{Standing, shown_name};
-use crate::agents_tab::connectors::ConnectorsChanged;
+use crate::agents_tab::connectors::{ConnectorsChanged, MOMENT};
 use crate::{Agents, CustomEditorData, CustomEditorView, EditorRequest, SessionStore, Workspace};
 
 mod draw;
 mod form;
+mod secrets;
 
 use form::{Form, Part};
 
@@ -53,7 +54,10 @@ pub(crate) struct ConnectorTab {
     here: Option<PathBuf>,
     news: Option<News>,
     problem: Option<String>,
+    secrets: Vec<secrets::Row>,
     is_busy: bool,
+    /// It takes so long that the system can be asking the user something.
+    is_asking: bool,
     /// Those who asked to save.
     waiting: Vec<oneshot::Sender<bool>>,
     data: Entity<CustomEditorData>,
@@ -61,6 +65,7 @@ pub(crate) struct ConnectorTab {
     draws: draw::Draws,
     scroll: ScrollHandle,
     _reading: Task<()>,
+    _moment: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,7 +123,7 @@ impl ConnectorTab {
         });
         // The workspace takes all for saved once a save is done. What was typed meanwhile is not.
         subscriptions.push(cx.observe(&data, |this, data, cx| {
-            let is_modified = this.is_modified();
+            let is_modified = this.is_modified(cx);
             data.update(cx, |data, cx| data.set_modified(is_modified, cx));
         }));
         let focus = cx.focus_handle();
@@ -140,15 +145,19 @@ impl ConnectorTab {
             here: None,
             news: None,
             problem: None,
+            secrets: Vec::new(),
             is_busy: false,
+            is_asking: false,
             waiting: Vec::new(),
             data,
             focus,
             draws: draw::Draws::default(),
             scroll: ScrollHandle::new(),
             _reading: Task::ready(()),
+            _moment: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        this.show_secrets();
         this.show_form(cx);
         this.offer(cx);
         this.read(cx);
@@ -176,13 +185,13 @@ impl ConnectorTab {
         self.changed(cx);
     }
 
-    fn is_modified(&self) -> bool {
-        self.form != self.given
+    fn is_modified(&self, cx: &App) -> bool {
+        self.form != self.given || self.are_secrets_changed(cx)
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
-        let is_modified = self.is_modified();
+        let is_modified = self.is_modified(cx);
         self.data
             .update(cx, |data, cx| data.set_modified(is_modified, cx));
         cx.notify();
@@ -239,7 +248,7 @@ impl ConnectorTab {
             )),
             Some(Err(why)) => Some(News::Wrong(why)),
             Some(Ok(now)) if *was == now => None,
-            Some(Ok(now)) if self.is_modified() => Some(News::Changed(Box::new(now))),
+            Some(Ok(now)) if self.is_modified(cx) => Some(News::Changed(Box::new(now))),
             Some(Ok(now)) => return self.load(now, cx),
         };
     }
@@ -250,6 +259,7 @@ impl ConnectorTab {
         (self.form, self.news) = (Form::of(&now), None);
         self.given = self.form.clone();
         kept.1 = now;
+        self.show_secrets();
         self.show_form(cx);
         self.name_tab(cx);
     }
@@ -290,18 +300,32 @@ impl ConnectorTab {
         }
     }
 
-    fn saved(&mut self, done: Result<Kept, String>, form: Form, cx: &mut Context<Self>) {
-        self.is_busy = false;
+    /// It is kept with what `form` had, or why it is not, with what the file has now if that is
+    /// another.
+    fn saved(
+        &mut self,
+        done: Result<Kept, (String, Option<Box<Kept>>)>,
+        form: Form,
+        cx: &mut Context<Self>,
+    ) {
+        (self.is_busy, self.is_asking) = (false, false);
+        self.lock_secrets(false, cx);
         self.problem = match done {
             Ok(kept) => {
                 // Not what the form has now: something may have been typed meanwhile.
                 (self.kept, self.given, self.news) = (Some(kept), form, None);
+                self.show_secrets();
                 None
             }
-            Err(why) => Some(format!("Not saved: {}.", why.trim_end_matches('.'))),
+            Err((why, now)) => {
+                if let Some(now) = now {
+                    (self.given, self.kept) = (Form::of(&now.1), Some(*now));
+                }
+                Some(format!("Not saved: {}.", why.trim_end_matches('.')))
+            }
         };
-        self.answer(self.problem.is_none() && !self.is_modified());
-        let is_modified = self.is_modified();
+        self.answer(self.problem.is_none() && !self.is_modified(cx));
+        let is_modified = self.is_modified(cx);
         self.data
             .update(cx, |data, cx| data.set_modified(is_modified, cx));
         cx.notify();
@@ -318,25 +342,30 @@ impl ConnectorTab {
         let form = self.form.clone();
         let was = self.kept.clone();
         let sessions = cx.try_global::<SessionStore>().map(|it| it.0.clone());
-        let connector = form.connector(was.as_ref().map(|it| &it.1));
-        let (connector, sessions) = match (connector, sessions) {
-            (Ok(connector), Some(sessions)) => (connector, sessions),
-            (Err(why), _) => return self.saved(Err(why), form, cx),
-            (_, None) => return self.saved(Err("nothing is kept now".into()), form, cx),
+        let made = self.typed_secrets(cx).and_then(|typed| {
+            let names = self.secret_names(cx);
+            let connector = form.connector(names, was.as_ref().map(|it| &it.1))?;
+            let sessions = sessions.ok_or("nothing is kept now")?;
+            Ok((KeptConnectors::new(&sessions), connector, typed))
+        });
+        let (files, connector, typed) = match made {
+            Ok(made) => made,
+            Err(why) => return self.saved(Err((why, None)), form, cx),
         };
         self.is_busy = true;
-        cx.notify();
-        let written = cx.background_spawn(async move {
-            let kept = KeptConnectors::new(&sessions);
-            let id = match was {
-                None => kept.add(&connector)?,
-                Some((id, was)) => kept.write(&id, &was, &connector).map(|()| id)?,
-            };
-            Ok((id, connector))
+        self.lock_secrets(true, cx);
+        let is_long = cx.background_executor().timer(MOMENT);
+        self._moment = cx.spawn(async move |this, cx| {
+            is_long.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_asking = this.is_busy;
+                cx.notify();
+            });
         });
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let written = written.await;
-            let _ = this.update(cx, |this, cx| this.saved(written, form, cx));
+            let done = secrets::keep(files, was, connector, typed, cx).await;
+            let _ = this.update(cx, |this, cx| this.saved(done, form, cx));
             let _ = cx.update(|cx| cx.set_global(ConnectorsChanged));
         })
         .detach();
