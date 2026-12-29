@@ -9,14 +9,14 @@ use gpui::{
     div, prelude::*, px, relative,
 };
 use xm_editor::{InsertTab, Outdent};
-use xm_project::{Connector, Server};
+use xm_project::Connector;
 
-use super::form::Part;
+use super::form::{Kind, Part};
 use super::{ConnectorTab, News};
-use crate::agent_chat::secret_names;
+use crate::agent_chat::{ADDRESS_SECRET, secret_names};
 use crate::agents_tab::{column, section, small};
 use crate::go_to_file::check_box;
-use crate::shown_folder::folder_name;
+use crate::shown_folder::{folder_name, seen};
 
 /// What the keyboard goes through.
 #[derive(Default)]
@@ -33,6 +33,10 @@ pub(super) struct Draws {
 pub(super) fn placeholder(part: Part) -> &'static str {
     match part {
         Part::Name => "github",
+        Part::Command => "Its name, or its whole path",
+        Part::Args => "No arguments",
+        Part::Env => "NAME=value",
+        Part::Url => "https://example.com/mcp",
     }
 }
 
@@ -52,7 +56,8 @@ impl ConnectorTab {
         let agents = self.agents(cx).into_iter();
         let agents = agents.filter(|(id, _)| form.agents.contains(id));
         let agents: Vec<_> = agents.map(|(_, name)| name).collect();
-        let secrets = secret_names(&self.kept.1);
+        let secrets = self.kept.as_ref().map(|it| secret_names(&it.1));
+        let secrets = secrets.unwrap_or_default();
         if agents.is_empty() {
             return vec!["No agent has it: tick those that should.".into()];
         }
@@ -61,13 +66,18 @@ impl ConnectorTab {
             None => "in every folder".into(),
             Some(it) => format!("in {} only", folder_name(it)),
         };
-        let does = match &self.kept.1.server {
-            Server::Program { command, .. } => format!(
-                "With each new chat {place}, {who} will start the program {}. It can do all that you \
-                 can on this computer.",
-                folder_name(command)
-            ),
-            Server::Http(_) | Server::Sse(_) => format!(
+        let does = match form.kind {
+            Kind::Program => {
+                let program = match form.text(Part::Command) {
+                    "" => "the program that you say below",
+                    command => &format!("the program {}", seen(command)),
+                };
+                format!(
+                    "With each new chat {place}, {who} will start {program}. It can do all that you \
+                     can on this computer."
+                )
+            }
+            Kind::Http | Kind::Sse => format!(
                 "In each new chat {place}, {who} will be able to use the service at its address."
             ),
         };
@@ -155,7 +165,13 @@ impl ConnectorTab {
         cx.notify();
     }
 
-    fn render_field(&mut self, part: Part, at: usize, cx: &mut Context<Self>) -> Div {
+    fn render_field(
+        &mut self,
+        part: Part,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut fields = self.fields.iter();
         let (_, editor) = fields
             .find(|it| it.0 == part)
@@ -165,6 +181,16 @@ impl ConnectorTab {
         let field = xm_theme::field(cx)
             .debug_selector(move || format!("connector-field-{part:?}"))
             .w_full();
+        if !matches!(part, Part::Args | Part::Env) {
+            return field.child(editor);
+        }
+        let height = editor.update(cx, |editor, _| {
+            let lines = editor.rows_drawn(window).clamp(2, 10);
+            let height = editor.options().line_height * lines as f32;
+            editor.set_height(height);
+            height
+        });
+        let field = field.items_start().h(height + px(10.0)).py(px(4.0));
         field.child(editor)
     }
 
@@ -175,6 +201,68 @@ impl ConnectorTab {
             .debug_selector(|| id.into())
             .text_color(color)
             .child(text)
+    }
+
+    /// What it is: a program or an address. Of one that is kept it stays, with its secrets.
+    fn render_kind(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
+        let what = match self.kept {
+            None => "Who made it says which of the two, where they say how to set it up.",
+            Some(_) => "It stays what it is. For the other, make a new connector.",
+        };
+        let all = section("What it is", what, cx);
+        if self.kept.is_some() {
+            return all.child(match self.form.kind {
+                Kind::Program => "A program on this computer",
+                Kind::Http => "A service at an address",
+                Kind::Sse => {
+                    "A service at an address in the older way (SSE), which few agents take"
+                }
+            });
+        }
+        let kinds = [
+            (Kind::Program, "Program on This Computer"),
+            (Kind::Http, "Service at an Address"),
+        ];
+        let kinds = kinds.map(|(kind, label)| {
+            let id = format!("connector-kind-{kind:?}");
+            let how = (self.form.kind == kind, Some(at));
+            self.press(&id, label, how, cx, move |this, _, cx| {
+                this.form.kind = kind;
+                this.changed(cx);
+            })
+        });
+        all.child(div().flex().flex_wrap().gap(px(6.0)).children(kinds))
+    }
+
+    fn render_program(
+        &mut self,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Div; 3] {
+        let args = "One on each line, as they are: no shell reads them. Every program of this \
+                    computer can see them, so no passwords or keys.";
+        let env = "One on each line, as NAME=value. They are in a file as plain text, so no \
+                   passwords or keys here either. It has the PATH of your shell anyway.";
+        let parts = [
+            (Part::Command, "Program", "Without its arguments."),
+            (Part::Args, "Arguments", args),
+            (Part::Env, "Variables", env),
+        ];
+        let mut at = at..;
+        parts.map(|(part, title, what)| {
+            let field = self.render_field(part, at.next().unwrap_or_default(), window, cx);
+            section(title, what, cx).child(field)
+        })
+    }
+
+    fn render_address(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let all = section("Address", "", cx);
+        let names = self.kept.as_ref().map(|it| secret_names(&it.1));
+        if names.is_some_and(|it| it.iter().any(|it| it == ADDRESS_SECRET)) {
+            return all.child("It is in the system's keychain.");
+        }
+        all.child(self.render_field(Part::Url, at, window, cx))
     }
 
     fn render_folder(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
@@ -227,9 +315,10 @@ impl ConnectorTab {
             false => "There are none on this computer.",
         });
         let mut rows = Vec::new();
-        for (nth, (id, name)) in agents.into_iter().enumerate() {
+        for (id, name) in agents {
             let is_ticked = self.form.agents.contains(&id);
-            let selector = SharedString::from(format!("connector-agent-{nth}"));
+            // By the agent: their order changes as they are found.
+            let selector = SharedString::from(format!("connector-agent-{id}"));
             let handle = self.stop(&selector, Some(at), cx);
             let has_keyboard = self.draws.focused.as_ref() == Some(&handle);
             let row = xm_theme::popup_row(has_keyboard, cx)
@@ -303,12 +392,17 @@ impl ConnectorTab {
             .children(said.map(|it| div().child(it)))
     }
 
-    fn render_form(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let what =
             "Agents show its tools under this name. Letters without accents, digits, - and _.";
-        let name = section("Name", what, cx).child(self.render_field(Part::Name, 0, cx));
-        let agents = self.render_agents(1, cx);
-        let all = [name, agents, self.render_folder(2, cx)];
+        let name = section("Name", what, cx).child(self.render_field(Part::Name, 0, window, cx));
+        let mut all = vec![name, self.render_kind(1, cx)];
+        match self.form.kind {
+            Kind::Program => all.extend(self.render_program(2, window, cx)),
+            Kind::Http | Kind::Sse => all.push(self.render_address(2, window, cx)),
+        }
+        all.push(self.render_agents(all.len(), cx));
+        all.push(self.render_folder(all.len(), cx));
         div()
             .id("connector-form")
             .flex_1()
@@ -331,14 +425,17 @@ impl Render for ConnectorTab {
         let stops = std::mem::take(&mut self.draws.stops);
         let focused = stops.into_iter().find(|(it, _)| it.is_focused(window));
         self.draws.focused = focused.map(|it| it.0);
-        let form = self.render_form(cx);
+        let form = self.render_form(window, cx);
         let header = self.render_header(cx);
         let mut stops = self.draws.stops.iter().filter(|it| it.1.is_some());
         if let Some((last, _)) = stops.find(|it| Some(&it.0) == self.draws.focused.as_ref()) {
             self.draws.last = Some(last.clone());
         }
-        // The tab had the keyboard before there was anything to give it to.
-        if is_first && self.focus.contains_focused(window, cx) {
+        // The tab had the keyboard before there was anything to give it to, or what had it is gone,
+        // as Save when there is something to load.
+        let is_gone = |it: &FocusHandle| !self.draws.stops.iter().any(|stop| stop.0 == *it);
+        let is_gone = self.draws.focused.as_ref().is_some_and(is_gone);
+        if is_gone || (is_first && self.focus.contains_focused(window, cx)) {
             cx.defer_in(window, Self::focus_last);
         }
         let colors = xm_theme::colors(cx);

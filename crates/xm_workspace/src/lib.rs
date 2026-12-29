@@ -508,6 +508,8 @@ actions!(
         OpenAgents,
         /// The agents of a file that the user chooses.
         ImportAgents,
+        /// The servers of tools that the agents share.
+        OpenConnectors,
         SearchAgentRoles,
         /// The files with instructions of the agent that is chosen in its tab.
         GoToAgentInstructions,
@@ -761,6 +763,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.import_agents",
         "Agents: Import Agents from a File...",
         ImportAgents,
+    )?;
+    registry.register(
+        "workspace.open_connectors",
+        "Agents: Open Connectors",
+        OpenConnectors,
     )?;
     registry.register(
         "workspace.search_agent_roles",

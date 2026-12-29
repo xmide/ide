@@ -108,15 +108,15 @@ impl<'a> Page<'a> {
 }
 
 #[gpui::test]
-fn nothing_is_shown_of_them_while_there_are_none(cx: &mut TestAppContext) {
+fn one_that_was_written_by_hand_is_found_by_looking_again(cx: &mut TestAppContext) {
     let mut page = Page::new("connectors-page-none", &[], cx);
-    assert!(!page.is_drawn("agents-connectors"));
-    // One is written by hand.
+    click("agents-connectors", page.cx);
+    assert!(page.listed().is_empty() && page.is_drawn("agents-connectors-none"));
     page.kept.add(&program("github", &[])).unwrap();
     click("agents-look-again", page.cx);
     let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
     wait_for_the_look(&agents, page.cx);
-    assert!(page.is_drawn("agents-connectors"));
+    assert_eq!(page.listed(), ["github"]);
     remove_machine(&page.folder);
 }
 

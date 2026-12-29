@@ -1,16 +1,17 @@
 use std::fs;
 
 use gpui::TestAppContext;
-use xm_project::Server;
+use xm_project::{Server, agent_in_file};
 
 use super::*;
 use crate::CloseActiveTab;
+use crate::agents::tests::{agent, wait_for_the_look, write_program};
 use crate::agents_tab::connectors::tests::{Page, address, program};
 use crate::agents_tab::tests::{click, write};
 
 const NAME: &str = "connector-field-Name";
 const SAVE: &str = "connector-save";
-const AGENT: &str = "connector-agent-0";
+const AGENT: &str = "connector-agent-acme/one";
 
 impl Page<'_> {
     /// Opens the form of the first in the list.
@@ -218,17 +219,92 @@ fn what_another_window_changed_is_taken_or_told(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_was_changed_by_hand_is_seen_on_coming_back(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-form-by-hand", &[program("github", &[])], cx);
+    let form = page.edit();
+    let id = page.kept.all().remove(0).0;
+    let file = page.kept.file(&id);
+    let text = fs::read_to_string(&file).unwrap();
+    let name =
+        |page: &mut Page| form.read_with(page.cx, |it, _| it.form.text(Part::Name).to_owned());
+    let news = |page: &mut Page| form.read_with(page.cx, |it, _| it.news.is_some());
+    // Nobody tells that the file is another.
+    let come_back = |page: &mut Page, text: &str| {
+        fs::write(&file, text).unwrap();
+        page.cx.dispatch_action(crate::OpenConnectors);
+        page.cx.run_until_parked();
+        let open = |it: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            it.show_tab(form.entity_id(), window, cx);
+        };
+        page.workspace().update_in(page.cx, open);
+        page.cx.run_until_parked();
+    };
+    come_back(&mut page, "wrong");
+    assert!(news(&mut page));
+    // It is mended, and can be saved again.
+    come_back(&mut page, &text.replace("github", "hub"));
+    assert_eq!((name(&mut page), news(&mut page)), ("hub".into(), false));
+
+    // Changed while the form has the keyboard, it is noticed as it is saved. The button is another
+    // one then, and the keyboard is not lost with it.
+    write(NAME, "mine", page.cx);
+    fs::write(&file, text.replace("github", "theirs")).unwrap();
+    page.cx.simulate_keystrokes("shift-tab");
+    page.press("enter");
+    assert_eq!(
+        (page.names(), news(&mut page)),
+        (vec!["theirs".into()], true)
+    );
+    page.cx.simulate_keystrokes("end");
+    page.cx.simulate_input("2");
+    assert_eq!(name(&mut page), "mine2");
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_that_is_not_on_this_computer_can_be_ticked_again(cx: &mut TestAppContext) {
+    let mut one = program("github", &[]);
+    one.agents = [agent_in_file("acme", "two")].into();
+    let mut page = Page::new("connector-form-absent", &[one], cx);
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    agents.update(page.cx, |it, cx| {
+        let mut two = agent("acme", "two");
+        two.name = "two\u{202e}".into();
+        it.register(two, cx);
+    });
+    wait_for_the_look(&agents, page.cx);
+    let form = page.edit();
+    let its = |page: &mut Page| {
+        form.read_with(page.cx, |it, cx| {
+            let all = it.agents(cx).into_iter();
+            let all = all.map(|(id, name)| (it.form.agents.contains(&id), name));
+            all.collect::<Vec<_>>()
+        })
+    };
+    let two = crate::agents::shown_name("two\u{202e}");
+    assert!(!two.contains('\u{202e}'));
+    let expected = |is_ticked| vec![(false, "one".to_owned()), (is_ticked, two.clone())];
+    assert_eq!(its(&mut page), expected(true));
+    for is_ticked in [false, true] {
+        click("connector-agent-acme/two", page.cx);
+        assert_eq!(its(&mut page), expected(is_ticked));
+    }
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
 fn the_form_is_gone_through_with_the_keyboard(cx: &mut TestAppContext) {
     let mut page = Page::new("connector-form-keys", &[program("github", &[])], cx);
     click("agents-connectors", page.cx);
     page.cx.simulate_keystrokes("enter");
     let form = page.form();
-    // The name has the keyboard. Then come the agents, the folders, and the button.
+    // The name has the keyboard. Then come the program with its arguments and
+    // variables, the agents, the folders, and the button.
     page.cx.simulate_keystrokes("end");
     page.cx.simulate_input("2");
     let ticked = |page: &mut Page| form.read_with(page.cx, |it, _| it.form.agents.len());
     assert_eq!(ticked(&mut page), 2);
-    page.cx.simulate_keystrokes("tab");
+    page.cx.simulate_keystrokes("tab tab tab tab");
     page.press("space");
     assert_eq!(ticked(&mut page), 1);
     page.cx.simulate_keystrokes("shift-tab tab tab tab tab");
@@ -236,5 +312,173 @@ fn the_form_is_gone_through_with_the_keyboard(cx: &mut TestAppContext) {
     let now = page.first();
     assert_eq!((&*now.name, now.agents.len()), ("github2", 1));
     assert!(matches!(now.server, Server::Program { .. }));
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+/// The fields of a connector, a line for each.
+fn fill(page: &mut Page, fields: &[(&'static str, &str)]) {
+    for (field, text) in fields {
+        write(field, text, page.cx);
+    }
+}
+
+#[gpui::test]
+fn a_new_one_is_for_the_agents_there_are_until_it_is_saved(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-new", &[], cx);
+    page.cx.dispatch_action(crate::OpenConnectors);
+    page.cx.run_until_parked();
+    click("agents-connector-new", page.cx);
+    let form = page.form();
+    assert_eq!(form.read_with(page.cx, |it, _| it.title()), "New Connector");
+    // Nothing was done in it yet, so nothing is asked when it is closed.
+    assert!(!is_modified(&form, page.cx));
+    // Found while the form is open: it is seen there before it is saved.
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    let comes = |page: &mut Page, id: &str| {
+        write_program(&page.folder.join(id), "echo 1.0.0");
+        agents.update(page.cx, |it, cx| it.register(agent("acme", id), cx));
+        wait_for_the_look(&agents, page.cx);
+        page.cx.run_until_parked();
+    };
+    comes(&mut page, "two");
+    fill(
+        &mut page,
+        &[
+            (NAME, "github"),
+            ("connector-field-Command", "npx"),
+            ("connector-field-Args", "-y\n server-github \n\n--read only"),
+            ("connector-field-Env", "LOG = 1\nWHERE=a=b"),
+        ],
+    );
+    let said = form.read_with(page.cx, |it, cx| it.said(cx));
+    let expected = "With each new chat in every folder, one and two will start the program npx. It \
+                    can do all that you can on this computer.";
+    assert_eq!(said, [expected]);
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    let mut expected = program("github", &[]);
+    expected.agents = [agent_in_file("acme", "one"), agent_in_file("acme", "two")].into();
+    if let Server::Program { args, env, .. } = &mut expected.server {
+        *args = ["-y", "server-github", "--read only"]
+            .map(Into::into)
+            .into();
+        *env = [("LOG", "1"), ("WHERE", "a=b")]
+            .map(|(a, b)| (a.into(), b.into()))
+            .into();
+    }
+    assert_eq!(page.first(), expected);
+    // Later it is for the user to say.
+    comes(&mut page, "three");
+    assert!(!is_modified(&form, page.cx));
+    assert_eq!(form.read_with(page.cx, |it, _| it.form.agents.len()), 2);
+    // Saved again it is the same one.
+    write(NAME, "hub", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(page.names(), ["hub"]);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_new_one_can_be_an_address(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-new-address", &[], cx);
+    click("agents-connectors", page.cx);
+    click("agents-connector-new", page.cx);
+    let form = page.form();
+    click("connector-kind-Http", page.cx);
+    fill(
+        &mut page,
+        &[(NAME, "mail"), ("connector-field-Url", "ftp://example.com")],
+    );
+    click(SAVE, page.cx);
+    assert!(wrong(&form, page.cx).contains("its address is not one that starts with"));
+    write("connector-field-Url", " https://example.com/mcp ", page.cx);
+    click(SAVE, page.cx);
+    let url = match page.first().server {
+        Server::Http(it) => it.url,
+        _ => None,
+    };
+    assert_eq!(url.as_deref(), Some("https://example.com/mcp"));
+    // What it is stays from then on.
+    page.cx.run_until_parked();
+    let is_there = form.read_with(page.cx, |it, _| it.kept.is_some());
+    assert!(is_there);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn what_looks_like_a_secret_is_not_written_nor_shown(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-new-secret", &[], cx);
+    click("agents-connectors", page.cx);
+    click("agents-connector-new", page.cx);
+    let form = page.form();
+    fill(
+        &mut page,
+        &[(NAME, "github"), ("connector-field-Command", "npx")],
+    );
+    for (field, text) in [
+        ("connector-field-Env", "MY_TOKEN=hush"),
+        ("connector-field-Env", "hush"),
+        ("connector-field-Env", "A=hush\nA=hush"),
+        ("connector-field-Args", "--token=hush"),
+        ("connector-field-Command", "npx hush"),
+    ] {
+        let before = form.read_with(page.cx, |it, _| it.form.texts.clone());
+        write(field, text, page.cx);
+        click(SAVE, page.cx);
+        let why = wrong(&form, page.cx);
+        assert!(
+            why.starts_with("Not saved: ") && !why.contains("hush"),
+            "{why}"
+        );
+        for (part, text) in before {
+            let field = match part {
+                Part::Env => "connector-field-Env",
+                Part::Args => "connector-field-Args",
+                Part::Command => "connector-field-Command",
+                Part::Name | Part::Url => continue,
+            };
+            write(field, &text, page.cx);
+        }
+    }
+    assert!(page.names().is_empty());
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[test]
+fn a_form_has_all_of_one_or_none_of_it() {
+    let with = |its: &[&str]| {
+        let mut it = program("github", &["TOKEN"]);
+        if let Server::Program { args, .. } = &mut it.server {
+            *args = its.iter().map(ToString::to_string).collect();
+        }
+        it
+    };
+    assert!(Form::can_have(&with(&["-y", "a b", "--sort=x"])));
+    assert!(Form::can_have(&address(
+        "mail",
+        Some("https://example.com")
+    )));
+    assert!(Form::can_have(&address("mail", None)));
+    for args in [&["a\nb"][..], &[""], &[" a"]] {
+        assert!(!Form::can_have(&with(args)), "{args:?}");
+    }
+}
+
+#[gpui::test]
+fn one_that_no_form_can_have_is_opened_in_its_file(cx: &mut TestAppContext) {
+    let mut one = program("github", &[]);
+    if let Server::Program { args, .. } = &mut one.server {
+        *args = vec!["a\nb".into()];
+    }
+    let mut page = Page::new("connector-lines", &[one], cx);
+    click("agents-connectors", page.cx);
+    assert!(!page.is_drawn("agents-connector-0-edit"));
+    click("agents-connector-0-open", page.cx);
+    let file = page.kept.file(&page.kept.all()[0].0);
+    let opened = page.workspace().read_with(page.cx, |it, _| {
+        let files = it.open_files.iter();
+        files.map(|it| it.path.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!((opened, page.forms()), (vec![file], 0));
     crate::agents::tests::remove_machine(&page.folder);
 }

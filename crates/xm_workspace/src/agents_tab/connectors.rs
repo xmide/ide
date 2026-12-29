@@ -25,6 +25,7 @@ use super::roles::next_row;
 use super::{AgentsTab, button, column, small};
 use crate::agent_chat::{secret_names, secret_owner};
 use crate::agents::shown_name;
+use crate::connector_tab::has_form;
 use crate::secrets::{SecretError, Secrets};
 use crate::shown_folder::{folder_name, seen, shortened};
 use crate::{Agents, SessionStore, Workspace};
@@ -209,15 +210,9 @@ impl AgentsTab {
         });
     }
 
-    /// The button that shows them. Not while there are none, as one is made by hand until
-    /// TASK-182.5 has its form.
-    pub(super) fn render_connectors_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let kept = self.connectors.kept.as_ref()?;
+    pub(super) fn render_connectors_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let shown = button("agents-connectors", "Connectors", cx);
-        let shown = shown.on_click(cx.listener(|this, _, window, cx| {
-            this.open_connectors(window, cx);
-        }));
-        (!kept.is_empty() || self.connectors.is_open).then_some(shown)
+        shown.on_click(cx.listener(|this, _, window, cx| this.open_connectors(window, cx)))
     }
 
     pub(super) fn open_connectors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -272,9 +267,11 @@ impl AgentsTab {
 
     fn edit_connector(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let kept = self.connectors.kept.as_ref().and_then(|it| it.get(at));
-        if let Some((id, Ok(connector))) = kept.cloned() {
+        if let Some((id, Ok(connector))) =
+            kept.cloned().filter(|it| it.1.as_ref().is_ok_and(has_form))
+        {
             let open = |it: &mut Workspace, cx: &mut Context<_>| {
-                it.open_connector((id, connector), window, cx);
+                it.open_connector(Some((id, connector)), window, cx);
             };
             let _ = self.workspace.update(cx, open);
         }
@@ -394,6 +391,7 @@ impl AgentsTab {
         let removing = part.removing.as_ref().filter(|it| it.0 == *id);
         let removing =
             removing.map(|(_, is_long)| if *is_long { ASKING } else { "Removing it..." });
+        let has_form = its.as_ref().is_ok_and(has_form);
         let problem = part.problem.as_ref().filter(|it| it.0 == *id);
         let problem = problem.map(|(_, why)| {
             div()
@@ -405,7 +403,7 @@ impl AgentsTab {
         // In a window of another machine that path would be looked for there.
         let is_here = |it: &Workspace| it.machine_name().is_none();
         let is_here = self.workspace.read_with(cx, |it, _| is_here(it));
-        let open = (its.is_err() && is_here.unwrap_or(false)).then(|| {
+        let open = (!has_form && is_here.unwrap_or(false)).then(|| {
             let id = id.clone();
             let open = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 let sessions = cx.try_global::<SessionStore>();
@@ -426,7 +424,7 @@ impl AgentsTab {
                 }))
         });
         let open = open.filter(|_| !id.is_empty());
-        let edit = its.is_ok().then(|| {
+        let edit = has_form.then(|| {
             button("agents-connector-edit", "Edit", cx)
                 .id(("agents-connector-edit", at))
                 .debug_selector(move || format!("agents-connector-{at}-edit"))
@@ -489,6 +487,16 @@ impl AgentsTab {
                 cx.notify();
             },
         ));
+        let new = xm_theme::button(true, cx)
+            .id("agents-connector-new")
+            .debug_selector(|| "agents-connector-new".into())
+            .on_click(cx.listener(|this, _, window, cx| {
+                let open = |it: &mut Workspace, cx: &mut Context<_>| {
+                    it.open_connector(None, window, cx);
+                };
+                let _ = this.workspace.update(cx, open);
+            }))
+            .child("New Connector");
         let title = div()
             .text_size(px(18.0))
             .font_weight(FontWeight::BOLD)
@@ -504,13 +512,16 @@ impl AgentsTab {
                 "Each agent also has a list of its own, which xmide does not read: what is in both \
                  can be there twice. A change here is for the chats started or opened from then on.",
             ))
-            .child(div().flex().child(close));
+            .child(div().flex().flex_wrap().gap_2().child(new).child(close));
         let none = match &part.kept {
             None => Some("Reading them..."),
-            Some(kept) if kept.is_empty() => Some("There are none."),
+            Some(kept) if kept.is_empty() => Some("You have none yet."),
             _ => None,
         };
-        let none = none.map(|it| div().text_color(colors.text_muted).child(it));
+        let none = none.map(|it| {
+            let none = div().debug_selector(|| "agents-connectors-none".into());
+            none.text_color(colors.text_muted).child(it)
+        });
         let kept = part.kept.iter().flatten().enumerate();
         let rows: Vec<_> = kept
             .map(|(at, its)| self.render_connector(at, its, window, cx))
@@ -535,6 +546,16 @@ impl AgentsTab {
             .children(rows)
             .children(none)
             .into_any_element()
+    }
+}
+
+impl Workspace {
+    /// Agents: Open Connectors. Goes to the Agents tab, and shows them there.
+    pub fn open_connectors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agents(window, cx);
+        if let Some(tab) = self.agents_tab.as_ref().and_then(|it| it.upgrade()) {
+            tab.update(cx, |tab, cx| tab.open_connectors(window, cx));
+        }
     }
 }
 

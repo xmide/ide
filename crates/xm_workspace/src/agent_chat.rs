@@ -56,8 +56,8 @@ mod past;
 pub(crate) use account::Login;
 pub(crate) use children::{DESCRIPTION_LENGTH, FAILED, Heading, NAME_LENGTH, Name, Subagent};
 #[cfg(test)]
-pub(crate) use connectors::{ADDRESS_SECRET, WhyNotGiven};
-pub(crate) use connectors::{secret_names, secret_owner};
+pub(crate) use connectors::WhyNotGiven;
+pub(crate) use connectors::{ADDRESS_SECRET, secret_names, secret_owner};
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
 pub(crate) use past::{Aim, PastRow, title_of};

@@ -56,6 +56,8 @@ impl Workspace {
         let root = on::<OpenAgents>(root, true, |it, w, cx| it.open_agents(w, cx), cx);
         let import: Act = |it, w, cx| it.import_agents(w, cx);
         let root = on::<ImportAgents>(root, true, import, cx);
+        let connectors: Act = |it, w, cx| it.open_connectors(w, cx);
+        let root = on::<OpenConnectors>(root, true, connectors, cx);
         let search: Act = |it, w, cx| it.search_agent_roles(w, cx);
         let root = on::<SearchAgentRoles>(root, true, search, cx);
         let files: Act = |it, w, cx| it.go_to_agent_instructions(w, cx);

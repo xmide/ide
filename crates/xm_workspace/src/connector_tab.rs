@@ -1,5 +1,5 @@
-//! The form of a connector, in a tab of its own (decision-148). The list of them is in
-//! `agents_tab/connectors.rs`.
+//! The form of a connector, in a tab of its own (decision-148): a new one, or one that is there. The
+//! list of them is in `agents_tab/connectors.rs`.
 //!
 //! Saving is at once: who gets it, what will be started and where is over the form all the time,
 //! beside the button. Nothing is started or asked to try it, so nothing says that it works.
@@ -7,6 +7,7 @@
 //! What another window made of it meanwhile is taken, unless something was typed here: then the
 //! user says when to load it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use futures::channel::oneshot;
@@ -18,7 +19,7 @@ use xm_editor::{Editor, EditorEvent};
 use xm_project::{Connector, KeptConnectors, RealFolder, agent_in_file};
 
 use crate::agent_messages::words;
-use crate::agents::Standing;
+use crate::agents::{Standing, shown_name};
 use crate::agents_tab::connectors::ConnectorsChanged;
 use crate::{Agents, CustomEditorData, CustomEditorView, EditorRequest, SessionStore, Workspace};
 
@@ -40,11 +41,14 @@ type Kept = (String, Connector);
 pub(crate) struct ConnectorTab {
     workspace: WeakEntity<Workspace>,
     agents: Entity<Agents>,
-    kept: Kept,
+    /// `None` until it is saved once.
+    kept: Option<Kept>,
     /// What the form had when it was opened, saved or loaded.
     given: Form,
     form: Form,
     fields: Vec<(Part, Entity<Editor>)>,
+    /// The agents that a new one was ticked for. Of those that come later it is for the user to say.
+    offered: BTreeSet<String>,
     /// The folder of the window, as chats have it.
     here: Option<PathBuf>,
     news: Option<News>,
@@ -69,19 +73,22 @@ impl Focusable for ConnectorTab {
 impl ConnectorTab {
     fn new(
         workspace: WeakEntity<Workspace>,
-        kept: Kept,
+        kept: Option<Kept>,
         folder: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let agents = Agents::global(cx);
         let mut subscriptions = vec![
-            cx.observe(&agents, |_, _, cx| cx.notify()),
+            cx.observe(&agents, |this, _, cx| this.offer(cx)),
             cx.observe_global::<ConnectorsChanged>(Self::read),
         ];
         let fields = Part::ALL.map(|part| {
             let editor = cx.new(|cx| {
-                let mut editor = Editor::single_line(window, cx);
+                let mut editor = match part {
+                    Part::Args | Part::Env => Editor::text_box(window, cx),
+                    _ => Editor::single_line(window, cx),
+                };
                 editor.set_placeholder(draw::placeholder(part));
                 editor
             });
@@ -119,7 +126,9 @@ impl ConnectorTab {
             // Not while the window is drawn: it would not be drawn again for it.
             cx.defer_in(window, Self::focus_last);
         }));
-        let form = Form::of(&kept.1);
+        // Another xmide may have changed it, or the user by hand.
+        subscriptions.push(cx.on_focus_in(&focus, window, |this, _, cx| this.read(cx)));
+        let form = kept.as_ref().map_or_else(Form::new, |it| Form::of(&it.1));
         let mut this = Self {
             workspace,
             agents,
@@ -127,6 +136,7 @@ impl ConnectorTab {
             given: form.clone(),
             form,
             fields: fields.into(),
+            offered: BTreeSet::new(),
             here: None,
             news: None,
             problem: None,
@@ -140,6 +150,7 @@ impl ConnectorTab {
             _subscriptions: subscriptions,
         };
         this.show_form(cx);
+        this.offer(cx);
         this.read(cx);
         if let Some(folder) = folder {
             let real = cx.background_spawn(async move { RealFolder::of(&folder) });
@@ -178,15 +189,29 @@ impl ConnectorTab {
     }
 
     /// The agents of this machine, and whether each is one: those that are gone are in the file and
-    /// not here.
+    /// not here. One that was ticked stays in view, so that it can be ticked again.
     fn agents(&self, cx: &App) -> Vec<(String, String)> {
         let listed = self.agents.read(cx).listed().into_iter();
         let all = listed.filter_map(|(standing, it)| {
             let id = agent_in_file(&it.key.owner, &it.key.id);
             let is_here = matches!(standing, Standing::Ready | Standing::Incomplete);
-            (is_here || self.form.agents.contains(&id)).then(|| (id, it.name.to_string()))
+            let is_its = self.form.agents.contains(&id) || self.given.agents.contains(&id);
+            (is_here || is_its).then(|| (id, shown_name(&it.name)))
         });
         all.collect()
+    }
+
+    /// Ticks a new connector for the agents that are found. It is not a change of the user.
+    fn offer(&mut self, cx: &mut Context<Self>) {
+        if self.kept.is_none() {
+            for (id, _) in self.agents(cx) {
+                if self.offered.insert(id.clone()) {
+                    self.given.agents.insert(id.clone());
+                    self.form.agents.insert(id);
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Reads what is kept: another window may have changed it.
@@ -204,16 +229,16 @@ impl ConnectorTab {
 
     fn learn(&mut self, read: Vec<(String, Result<Connector, String>)>, cx: &mut Context<Self>) {
         cx.notify();
-        if self.is_busy {
+        let Some((id, was)) = self.kept.as_ref().filter(|_| !self.is_busy) else {
             return;
-        }
-        let its = read.into_iter().find(|it| it.0 == self.kept.0);
+        };
+        let its = read.into_iter().find(|it| it.0 == *id);
         self.news = match its.map(|it| it.1) {
             None => Some(News::Wrong(
                 "It was removed, so nothing can be saved".into(),
             )),
             Some(Err(why)) => Some(News::Wrong(why)),
-            Some(Ok(now)) if self.kept.1 == now => None,
+            Some(Ok(now)) if *was == now => None,
             Some(Ok(now)) if self.is_modified() => Some(News::Changed(Box::new(now))),
             Some(Ok(now)) => return self.load(now, cx),
         };
@@ -221,15 +246,19 @@ impl ConnectorTab {
 
     /// The form has `now`, and what was typed is lost.
     fn load(&mut self, now: Connector, cx: &mut Context<Self>) {
+        let Some(kept) = &mut self.kept else { return };
         (self.form, self.news) = (Form::of(&now), None);
         self.given = self.form.clone();
-        self.kept.1 = now;
+        kept.1 = now;
         self.show_form(cx);
         self.name_tab(cx);
     }
 
     fn title(&self) -> String {
-        format!("Connector: {}", words(self.form.text(Part::Name), 40))
+        match words(self.form.text(Part::Name), 40) {
+            name if name.is_empty() => "New Connector".into(),
+            name => format!("Connector: {name}"),
+        }
     }
 
     fn name_tab(&self, cx: &mut Context<Self>) {
@@ -266,7 +295,7 @@ impl ConnectorTab {
         self.problem = match done {
             Ok(kept) => {
                 // Not what the form has now: something may have been typed meanwhile.
-                (self.kept, self.given, self.news) = (kept, form, None);
+                (self.kept, self.given, self.news) = (Some(kept), form, None);
                 None
             }
             Err(why) => Some(format!("Not saved: {}.", why.trim_end_matches('.'))),
@@ -287,9 +316,9 @@ impl ConnectorTab {
             return self.answer(false);
         }
         let form = self.form.clone();
-        let (id, was) = self.kept.clone();
+        let was = self.kept.clone();
         let sessions = cx.try_global::<SessionStore>().map(|it| it.0.clone());
-        let connector = form.connector(&self.kept.1);
+        let connector = form.connector(was.as_ref().map(|it| &it.1));
         let (connector, sessions) = match (connector, sessions) {
             (Ok(connector), Some(sessions)) => (connector, sessions),
             (Err(why), _) => return self.saved(Err(why), form, cx),
@@ -299,7 +328,10 @@ impl ConnectorTab {
         cx.notify();
         let written = cx.background_spawn(async move {
             let kept = KeptConnectors::new(&sessions);
-            kept.write(&id, &was, &connector)?;
+            let id = match was {
+                None => kept.add(&connector)?,
+                Some((id, was)) => kept.write(&id, &was, &connector).map(|()| id)?,
+            };
             Ok((id, connector))
         });
         cx.spawn(async move |this, cx| {
@@ -351,20 +383,31 @@ impl ConnectorTab {
     }
 }
 
+/// Whether the form can have all of `connector`. One that it cannot have is changed in its file.
+pub(crate) fn has_form(connector: &Connector) -> bool {
+    Form::can_have(connector)
+}
+
 impl Workspace {
-    /// Opens the form of a connector, or goes to it if it is open.
+    /// Opens the form of a connector, or goes to it if it is open; of a new one without `kept`.
     pub(crate) fn open_connector(
         &mut self,
-        kept: Kept,
+        kept: Option<Kept>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.connector_tabs.retain(|it| it.upgrade().is_some());
-        let mut open = self.connector_tabs.iter().filter_map(WeakEntity::upgrade);
-        if let Some(tab) = open.find(|it| it.read(cx).kept.0 == kept.0)
-            && self.pane_of(tab.entity_id(), cx).is_some()
-        {
-            return self.show_tab(tab.entity_id(), window, cx);
+        if let Some((id, _)) = &kept {
+            let mut open = self.connector_tabs.iter().filter_map(WeakEntity::upgrade);
+            let is_its = |it: &Entity<ConnectorTab>| {
+                let kept = it.read(cx).kept.as_ref();
+                kept.is_some_and(|it| it.0 == *id)
+            };
+            if let Some(tab) = open.find(is_its)
+                && self.pane_of(tab.entity_id(), cx).is_some()
+            {
+                return self.show_tab(tab.entity_id(), window, cx);
+            }
         }
         let folder = self.project().filter(|_| self.machine().is_none());
         let folder = folder.map(|it| it.entry(it.root()).path().to_path_buf());

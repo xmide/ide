@@ -359,7 +359,7 @@ impl Part {
 }
 
 /// The lines of a list: what is around each, and those with nothing, are of who wrote it.
-fn lines(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|line| !line.is_empty())
 }
 

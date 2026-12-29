@@ -836,7 +836,7 @@ impl AgentsTab {
                     .child(search)
                     .child(self.render_add(cx))
                     .child(self.render_import_button(cx))
-                    .children(self.render_connectors_button(cx))
+                    .child(self.render_connectors_button(cx))
                     .child(look),
             )
             .children(problem)
@@ -976,10 +976,9 @@ impl Render for AgentsTab {
         let is_narrow = self.is_narrow;
         let list = div()
             .map(|list| match is_narrow {
-                true => list.w_full().h(relative(0.35)).pr(px(14.0)),
-                false => list.w(relative(0.36)).max_w(px(280.0)).h_full(),
+                true => list.w_full().h(relative(0.35)).min_h_0().pr(px(14.0)),
+                false => list.flex_none().w(relative(0.36)).max_w(px(280.0)).h_full(),
             })
-            .flex_none()
             .pl(px(14.0))
             .flex()
             .flex_col()
@@ -1015,7 +1014,15 @@ impl Render for AgentsTab {
                     .flex()
                     .when(is_narrow, |body| body.flex_col())
                     .child(list)
-                    .child(chosen),
+                    // In a low window the list gives way: a search in the page stays in view.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(px(64.0))
+                            .child(chosen),
+                    ),
             )
     }
 }

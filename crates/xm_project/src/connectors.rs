@@ -199,8 +199,9 @@ impl Connector {
         }
     }
 
-    /// Without what was overruled and is not there any more.
-    fn tidied(mut self) -> Self {
+    /// Without what was overruled and is not there any more. So it is kept.
+    #[must_use]
+    pub fn tidied(mut self) -> Self {
         if let Server::Program {
             args,
             env,
