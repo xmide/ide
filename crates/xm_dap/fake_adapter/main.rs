@@ -103,6 +103,13 @@ fn arguments_named<'a>(name: &str, given: &'a [String]) -> Option<&'a str> {
     given.iter().find_map(|given| given.strip_prefix(name))
 }
 
+/// Writes `file`, which is there only once it has all of `text`: a test waits until it is there.
+fn record(file: &str, text: &str) {
+    let part = format!("{file}.part");
+    let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, file));
+    written.expect("the record can be written");
+}
+
 fn main() {
     let arguments_given: Vec<String> = env::args().skip(1).collect();
     let told = |argument: &str| arguments_given.iter().any(|given| given == argument);
@@ -157,11 +164,11 @@ fn main() {
             Some("launch" | "attach") => {
                 if let Some(file) = arguments_named("--record-start=", &arguments_given) {
                     let arguments = message["arguments"].to_string();
-                    std::fs::write(file, arguments).expect("the record can be written");
+                    record(file, &arguments);
                 }
                 if let Some(file) = arguments_named("--record-command=", &arguments_given) {
                     let command = message["command"].as_str().unwrap();
-                    std::fs::write(file, command).expect("the record can be written");
+                    record(file, command);
                 }
                 if told("--back") {
                     let more = json!({"capabilities": {"supportsStepBack": true}});
