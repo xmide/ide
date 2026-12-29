@@ -27508,6 +27508,16 @@ fn the_users_run_configurations_of_a_folder_of_another_machine_are_read_and_edit
     wait_until(&workspace, "the file", cx, &|cx| text(cx).is_some());
     assert_eq!(text(cx).as_deref(), Some(USER_RUN_EXAMPLE));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), USER_RUN_EXAMPLE);
+    // That it says nothing yet is read there too. What is saved before that answer comes may not
+    // be listed (TASK-815).
+    wait_until(&workspace, "what the example says", cx, &|cx| {
+        listed(cx);
+        workspace.read_with(cx, |workspace, _| {
+            workspace
+                .run_roots()
+                .any(|(owner, _)| owner == USER_RUN_OWNER)
+        })
+    });
 
     // Add puts an entry at its end, in the editor; saved, it is listed.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -29926,14 +29936,19 @@ fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is
     assert_eq!(there, "a thread here\n");
 
     // What the panel does with a search it no longer waits for, as when another query
-    // is typed: what is looked for on that machine, in a file that takes it several
-    // seconds, is stopped there at once. (Here the panel's own wait would hold the test.)
-    let lines = "nothing to find in this line of the file\n".repeat(1 << 14);
-    let mut large = std::fs::File::create(work.join("large.txt")).unwrap();
-    for _ in 0..768 {
-        std::io::Write::write_all(&mut large, lines.as_bytes()).unwrap();
+    // is typed: what is looked for on that machine is stopped there. (Here the panel's own
+    // wait would hold the test.) It would not end by itself: its git reads a pipe, which
+    // this test holds open.
+    let config = work.join(".git/config");
+    for (program, args, path) in [
+        ("git", &["init", "-q"][..], &work),
+        ("rm", &[], &config),
+        ("mkfifo", &[], &config),
+    ] {
+        let mut command = std::process::Command::new(program);
+        let done = command.args(args).arg(path).status();
+        assert!(done.unwrap().success(), "{program}");
     }
-    drop(large);
     // Text that nothing else on this machine has among its arguments.
     let sought = format!("xmide-sought-{}", std::process::id());
     let query = xm_project::SearchQuery {
@@ -29951,25 +29966,19 @@ fn find_in_files_searches_a_folder_of_another_machine_and_stops_there_when_it_is
     let mut search = search.unwrap();
     let stops = search.stops_when_dropped();
     let waiting = std::thread::spawn(move || search.next());
-    let waited = std::time::Instant::now();
-    while looking(&sought) == 0 {
-        assert!(
-            !waiting.is_finished(),
-            "that machine was through the file too soon"
-        );
-        assert!(
-            waited.elapsed().as_secs() < 20,
-            "it was never looked for there"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    // Opened once somebody reads it there.
+    let (sender, opened) = std::sync::mpsc::channel();
+    let pipe = config.clone();
+    std::thread::spawn(move || sender.send(std::fs::File::options().write(true).open(pipe)));
+    let held = opened.recv_timeout(PATIENCE);
+    let _held = held.expect("it is looked for there").unwrap();
+    // Only for who reads it already: one that is not stopped ends with this test.
+    std::fs::remove_file(&config).unwrap();
+    assert!(looking(&sought) > 0 && !waiting.is_finished());
     drop(stops);
     let waited = std::time::Instant::now();
     while looking(&sought) > 0 {
-        assert!(
-            waited.elapsed().as_secs() < 2,
-            "it is still looked for there"
-        );
+        assert!(waited.elapsed() < PATIENCE, "it is still looked for there");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert_eq!(waiting.join().unwrap(), None);

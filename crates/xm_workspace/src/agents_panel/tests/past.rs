@@ -60,6 +60,15 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
+    /// Until the agent of the chat that was left has ended: it may write in it until then, so the
+    /// same one is not opened again before.
+    fn until_left(&mut self) {
+        let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());
+        wait_until(&self.workspace, "its end", self.cx, &|cx| {
+            chat.read_with(cx, |it, _| !it.has_leaving())
+        });
+    }
+
     /// Another window with the same folder.
     fn other_window(&mut self) -> gpui::WeakEntity<Workspace> {
         let folder = self.folder.0.join("work");
@@ -649,6 +658,7 @@ fn a_chat_has_the_tools_that_were_on_when_it_began_or_was_opened_again(cx: &mut 
         let said = room.copy_all();
         assert_eq!(said.contains("left_out"), is_on, "{said}");
         room.click("agent-leave");
+        room.until_left();
         room.click(LINK);
     }
 }
