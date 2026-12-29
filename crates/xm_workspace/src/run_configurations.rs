@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{App, Context, Global, Window};
 use xm_project::ProjectRoot;
@@ -218,6 +219,8 @@ pub(crate) struct RunRoots {
     user_there: Option<String>,
     /// That text was just read: it is what there is, and is not asked for again.
     user_fresh: bool,
+    /// When that text was asked for.
+    user_asked: Option<Instant>,
 }
 
 impl Workspace {
@@ -301,17 +304,40 @@ impl Workspace {
     fn read_user_runs_there(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let (files, path) = (self.files(), folder.join(USER_RUN_FILE));
         let read = files.read_small(&path);
-        let folder = folder.to_path_buf();
+        let (folder, asked) = (folder.to_path_buf(), Instant::now());
         self.when_files(read, cx, move |this, text, cx| {
             let project = this.project.as_ref();
             let same_folder = project.is_some_and(|it| it.entry(it.root()).path() == folder);
-            if same_folder && text != this.run_roots.user_there {
-                this.run_roots.user_there = text;
-                this.run_roots.user_fresh = true;
-                this.run_roots.stale = true;
-                this.sync_run_roots(cx);
+            if same_folder {
+                this.user_runs_were_read(asked, text, cx);
             }
         });
+    }
+
+    /// The user's file of a folder of another machine had this `text`, as it was `asked` for
+    /// then. Answers can come in another order: one that is older than what is known counts for
+    /// nothing. If something changed since the last look, as when the user just saved the file,
+    /// it is not known whether the answer has that, and the file is read again.
+    pub(crate) fn user_runs_were_read(
+        &mut self,
+        asked: Instant,
+        text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_roots.user_asked.is_some_and(|last| asked < last) {
+            return;
+        }
+        self.run_roots.user_asked = Some(asked);
+        if text == self.run_roots.user_there {
+            return;
+        }
+        let changed = self.changes_with_roots();
+        let seen = self.run_roots.seen.as_ref();
+        let is_last = !self.run_roots.stale && seen.is_some_and(|seen| seen.2 == changed);
+        self.run_roots.user_there = text;
+        self.run_roots.user_fresh = is_last;
+        self.run_roots.stale = true;
+        self.sync_run_roots(cx);
     }
 
     /// A file of the folder was written: what can be run may have changed.

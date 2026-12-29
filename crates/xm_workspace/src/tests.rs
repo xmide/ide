@@ -27553,16 +27553,6 @@ fn the_users_run_configurations_of_a_folder_of_another_machine_are_read_and_edit
     wait_until(&workspace, "the file", cx, &|cx| text(cx).is_some());
     assert_eq!(text(cx).as_deref(), Some(USER_RUN_EXAMPLE));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), USER_RUN_EXAMPLE);
-    // That it says nothing yet is read there too. What is saved before that answer comes may not
-    // be listed (TASK-815).
-    wait_until(&workspace, "what the example says", cx, &|cx| {
-        listed(cx);
-        workspace.read_with(cx, |workspace, _| {
-            workspace
-                .run_roots()
-                .any(|(owner, _)| owner == USER_RUN_OWNER)
-        })
-    });
 
     // Add puts an entry at its end, in the editor; saved, it is listed.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -27584,6 +27574,23 @@ fn the_users_run_configurations_of_a_folder_of_another_machine_are_read_and_edit
     wait_until(&workspace, "their configuration", cx, &|cx| {
         listed(cx) == ["Theirs"]
     });
+
+    // Read before the file was saved, and told right after that: it is read again.
+    let has = |name: &str| other.replace("Theirs", name);
+    let before = std::time::Instant::now();
+    std::fs::write(&file, has("Saved")).unwrap();
+    workspace.update(cx, |workspace, cx| {
+        workspace.run_configurations_may_have_changed();
+        workspace.user_runs_were_read(std::time::Instant::now(), Some(has("Late")), cx);
+    });
+    wait_until(&workspace, "what was saved", cx, &|cx| {
+        listed(cx) == ["Saved"]
+    });
+    // One that was asked for before what is known counts for nothing.
+    workspace.update(cx, |workspace, cx| {
+        workspace.user_runs_were_read(before, Some(has("Late")), cx)
+    });
+    assert_eq!(listed(cx), ["Saved"]);
     assert_eq!(told(cx), [""; 0]);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.leave_folder(window, cx)
