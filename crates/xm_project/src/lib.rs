@@ -22,6 +22,7 @@ mod excludes;
 mod file;
 mod files;
 mod history;
+mod ignore_files;
 mod index;
 mod kept_files;
 mod names;
@@ -60,6 +61,7 @@ pub use history::{
     HISTORY_DIR_VARIABLE, History, HistoryFile, HistoryLimits, MAX_VERSION_SIZE, Version,
     VersionKind, history_dir,
 };
+pub use ignore_files::walk_folder;
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use names::{FileNames, is_in_folder, is_of_added};
 pub use own_agents::{KeptOwnAgents, MadeFrom, OwnAgent, is_program_name};

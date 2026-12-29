@@ -236,7 +236,7 @@ fn with_line_ending(text: &str, line_ending: LineEnding) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Writes `bytes` to a new temporary file, hands its path to `check`, then deletes it.
@@ -339,7 +339,7 @@ mod tests {
 
     /// What `ask` answers. Fails if it waits for something.
     #[cfg(unix)]
-    fn soon<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
+    pub(crate) fn soon<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
         let (send, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || send.send(ask()));
         let answer = answer.recv_timeout(std::time::Duration::from_secs(10));

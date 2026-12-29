@@ -9057,7 +9057,6 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "globset",
- "ignore",
  "image",
  "resvg",
  "serde_json",

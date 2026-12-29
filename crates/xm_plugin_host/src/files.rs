@@ -12,8 +12,7 @@ use futures::{
     future::{join, join_all},
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use ignore::WalkBuilder;
-use xm_project::{FolderElsewhere, OpenError};
+use xm_project::{FolderElsewhere, OpenError, walk_folder};
 
 use crate::bindings::xmide::plugin::files::FileInfo;
 
@@ -39,13 +38,9 @@ pub(crate) fn list(
     let names = names(patterns)?;
 
     // As the IDE lists the files of a folder (`xm_project`).
-    let walk = WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build();
+    let walk = walk_folder(root, true, |entry| entry.file_name() != ".git");
     let mut files = Vec::new();
-    for entry in walk {
+    for entry in walk.build() {
         if Instant::now() >= deadline {
             return Err(OUT_OF_TIME.into());
         }
@@ -387,6 +382,25 @@ mod tests {
         let late = list(&root, &[], Instant::now()).unwrap_err();
         assert_eq!(late, OUT_OF_TIME);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gitignore_that_is_a_pipe_is_not_waited_for() {
+        let folder = folder("ignore-pipe");
+        write(&folder, "a", "");
+        let made = std::process::Command::new("mkfifo")
+            .arg(folder.join("pipe"))
+            .status();
+        assert!(made.unwrap().success());
+        std::os::unix::fs::symlink("pipe", folder.join(".gitignore")).unwrap();
+        let (send, listed) = std::sync::mpsc::channel();
+        let root = folder.clone();
+        std::thread::spawn(move || send.send(list(&root, &[], soon())));
+        let listed = listed.recv_timeout(Duration::from_secs(10));
+        let listed = listed.expect("it waits").unwrap();
+        assert_eq!(listed.len(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //!
 //! Files that git is told to ignore (`.gitignore` and the like) are left out unless asked
 //! for: build output and downloaded dependencies are most of the files of many projects and
-//! almost never what is looked for. The `ignore` crate knows those rules.
+//! almost never what is looked for. `ignore_files.rs` knows those rules.
 //!
 //! The index keeps itself up to date. It watches the whole folder and, when a file or a
 //! directory appears, goes or is renamed in a directory it listed, reads that directory again
@@ -42,10 +42,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
-use ignore::WalkBuilder;
+use ignore::DirEntry;
 use notify::event::ModifyKind;
 
 use crate::excludes::Excludes;
+use crate::ignore_files::walk_folder;
 use crate::names::{FileNames, is_of_added};
 use crate::platform::is_changed_since;
 use crate::watch::note_limit;
@@ -906,29 +907,21 @@ impl State {
         let excludes = self.excludes_of(added, patterns);
         let names = self.names(added);
         let mut listing = Listing::default();
-        let mut walk = WalkBuilder::new(first);
+        // What git keeps for itself is never something to open: a `.git` is seen, so that it can be
+        // known to be there, and not entered.
+        let is_wanted = move |entry: &DirEntry| {
+            if let Some(only) = only.as_ref().filter(|_| entry.depth() == 1)
+                && !only.contains(entry.path())
+            {
+                return false;
+            }
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            !is_git(entry.path().parent()) && !excludes.excludes(entry.path(), is_dir)
+        };
+        let mut walk = walk_folder(first, rules, is_wanted);
         for folder in others {
             walk.add(folder);
         }
-        walk.hidden(false) // files starting with a dot are files like any other
-            .parents(rules)
-            .ignore(rules)
-            .git_ignore(rules)
-            .git_global(rules)
-            .git_exclude(rules)
-            // A `.gitignore` says what is not source, in a git repository or not.
-            .require_git(false)
-            // What git keeps for itself is never something to open: a `.git` is seen, so
-            // that it can be known to be there, and not entered.
-            .filter_entry(move |entry| {
-                if let Some(only) = only.as_ref().filter(|_| entry.depth() == 1)
-                    && !only.contains(entry.path())
-                {
-                    return false;
-                }
-                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-                !is_git(entry.path().parent()) && !excludes.excludes(entry.path(), is_dir)
-            });
 
         // Entries that cannot be read (no permission, gone meanwhile) are left out.
         for entry in walk.build().flatten() {

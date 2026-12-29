@@ -29,6 +29,7 @@ use regex::{Regex, RegexBuilder};
 use crate::Files;
 use crate::excludes::Excludes;
 use crate::file::read_text_file;
+use crate::ignore_files::walk_folder;
 use crate::names::{FileNames, is_of_added};
 
 /// What to look for.
@@ -388,15 +389,11 @@ fn mask(folder: &Path, file_mask: &str) -> Result<Override, SearchError> {
 /// order of their names so results come in a stable order.
 fn walk(folder: &Path, file_mask: &str, excludes: Excludes) -> Result<WalkBuilder, SearchError> {
     let mask = mask(folder, file_mask)?;
-    let mut walk = WalkBuilder::new(folder);
-    walk.hidden(false)
-        .require_git(false)
-        .overrides(mask)
-        .sort_by_file_name(|a, b| a.cmp(b))
-        .filter_entry(move |entry| {
-            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            entry.file_name() != ".git" && !excludes.excludes(entry.path(), is_dir)
-        });
+    let mut walk = walk_folder(folder, true, move |entry| {
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        entry.file_name() != ".git" && !excludes.excludes(entry.path(), is_dir)
+    });
+    walk.overrides(mask).sort_by_file_name(|a, b| a.cmp(b));
     Ok(walk)
 }
 
@@ -776,6 +773,17 @@ mod tests {
         );
         let error = TextSearch::start(&folder.0, &query("x"), &mask("a[b"), HashMap::new());
         assert!(matches!(error, Err(SearchError::FileMask(_))));
+    }
+
+    #[test]
+    fn a_file_mask_does_not_bring_back_what_git_ignores() {
+        let files = [(".gitignore", "made.rs"), ("made.rs", "x"), ("a.rs", "x")];
+        let folder = TestFolder::new("mask-ignored", &files);
+        let scope = SearchScope {
+            file_mask: "*.rs".into(),
+            ..SearchScope::default()
+        };
+        assert_eq!(search(&folder, &query("x"), &scope), ["a.rs:1:1"]);
     }
 
     #[test]
