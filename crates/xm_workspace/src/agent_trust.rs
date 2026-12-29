@@ -255,17 +255,19 @@ async fn ask(workspace: &WeakEntity<Workspace>, looked: Looked, cx: &mut AsyncAp
     }
 }
 
-/// What the question says, under the path of the folder.
+/// What the question says, under the path of the folder. Short, or it is not read, and in words for
+/// somebody who does not know what a hook or an MCP server is: those are programs that files start.
+/// Not every agent has skills, and which one it is asked for is not known here.
 fn in_words(is_for_itself: bool) -> SharedString {
     let inside = match is_for_itself {
         true => "Only this folder is trusted: you are asked about each one in it.",
         false => "The folders in it are trusted too.",
     };
     format!(
-        "Agents read and change files and run commands that can do all you can on this \
-         computer, often without asking you.\n\n\
-         They also run what the files of the folder, and at times of those above it, tell them \
-         to: hooks, MCP servers, helper commands. Some start with the agent, without asking.\n\n\
+        "Agents read and change files and run commands that can do all you can, often without \
+         asking you.\n\n\
+         Files in this folder, and at times above it, can have them run programs, some at once and \
+         without asking. So can skills in it: instructions that some agents follow.\n\n\
          Trust it only if you know who wrote what is in it. {inside}"
     )
     .into()
@@ -383,6 +385,16 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[test]
+    fn the_question_is_short_and_says_what_a_folder_can_do() {
+        for (is_for_itself, inside) in [(false, "trusted too"), (true, "Only this folder")] {
+            let said = in_words(is_for_itself);
+            let all = ["run programs", "without asking", "So can skills", inside];
+            assert!(all.iter().all(|it| said.contains(it)), "{said}");
+            assert!(said.split_whitespace().count() <= 75, "{said}");
+        }
+    }
+
     #[gpui::test]
     fn agents_work_in_a_folder_only_after_the_user_said_so(cx: &mut TestAppContext) {
         // The project says that it is trusted, where it could.
@@ -414,8 +426,8 @@ mod tests {
         for part in [
             "run commands",
             "often without asking you",
-            "of those above it",
-            "hooks, MCP servers",
+            "at times above it",
+            "So can skills",
             "folders in it are",
         ] {
             assert!(asked.contains(part), "{part}: {asked}");
