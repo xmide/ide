@@ -208,6 +208,14 @@ mod tests {
             }
         }
 
+        /// The files were only just made, and the watch tells of that when it does. From here on
+        /// only what the test notes has changed.
+        fn without_the_watch(mut self) -> Self {
+            self.workspace.update(self.cx, |it, _| it.file_index = None);
+            self.again(|it| *it = CheckAgain::default());
+            self
+        }
+
         fn again<R>(&mut self, change: impl FnOnce(&mut CheckAgain) -> R) -> R {
             self.workspace.update(self.cx, |it, _| {
                 change(&mut it.language_servers[0].check_again)
@@ -269,7 +277,7 @@ mod tests {
 
     #[gpui::test]
     fn a_check_is_asked_for_once_when_the_writing_is_still(cx: &mut TestAppContext) {
-        let mut desk = Desk::new("again-still", &[], cx);
+        let mut desk = Desk::new("again-still", &[], cx).without_the_watch();
         assert_eq!(desk.checks_after(PAUSE), 0);
         for _ in 0..4 {
             desk.note();
@@ -289,7 +297,7 @@ mod tests {
 
     #[gpui::test]
     fn it_is_asked_whatever_is_open_and_told_of_no_save(cx: &mut TestAppContext) {
-        let mut desk = Desk::new("again-unsaved", &[], cx);
+        let mut desk = Desk::new("again-unsaved", &[], cx).without_the_watch();
         desk.type_in("!");
         desk.note();
         assert_eq!(desk.checks_after(STILL), 1);
@@ -304,7 +312,7 @@ mod tests {
 
     #[gpui::test]
     fn no_check_is_asked_for_while_the_server_is_at_work(cx: &mut TestAppContext) {
-        let mut desk = Desk::new("again-at-work", &["--work"], cx);
+        let mut desk = Desk::new("again-at-work", &["--work"], cx).without_the_watch();
         let of = desk.workspace.clone();
         wait_until(&desk.workspace, "its work", desk.cx, &|cx| {
             of.update(cx, |it, _| it.language_servers[0].work.is_begun())

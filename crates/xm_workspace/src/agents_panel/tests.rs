@@ -774,9 +774,18 @@ impl Room<'_> {
 fn only_what_is_in_view_is_read_and_the_list_stays_where_the_user_is(cx: &mut TestAppContext) {
     let mut room = open_chat("long", &[], cx);
     let all = (0..1000).map(|at| piece(&format!("m{at}"), &format!("Message {at}\n\nMore")));
+    // All there before the first is drawn: else each part that arrives is drawn, and its end read.
+    let turn_dock = |room: &mut Room| {
+        let toggle = Workspace::toggle_secondary_side_dock;
+        room.workspace.update(room.cx, toggle);
+        room.cx.run_until_parked();
+    };
+    turn_dock(&mut room);
     room.say(&all.collect::<Vec<_>>().join("\n"));
+    assert_eq!(room.read(), 0);
+    turn_dock(&mut room);
     let read = room.read();
-    assert!((1..200).contains(&read), "{read}");
+    assert!((1..100).contains(&read), "{read}");
     assert!(room.is_at_end());
     room.say(&piece("n", "One more"));
     assert!(room.is_at_end());
