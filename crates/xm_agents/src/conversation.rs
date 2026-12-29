@@ -924,16 +924,29 @@ mod tests {
 
     #[test]
     fn many_commands_that_print_many_lines_take_time_in_proportion() {
-        let mut conversation = Conversation::default();
         let ids: Vec<_> = (0..10).map(|it| it.to_string()).collect();
         let line = format!("{}\n", "a line that is long ".repeat(5));
-        let started = Instant::now();
-        for index in 0..300_000 {
-            conversation.apply(printed("terminal_output_delta", &ids[index % 10], &line));
-        }
-        let took = started.elapsed();
-        assert!(took < Duration::from_secs(5), "{took:?}");
-        assert!(conversation.size < 10 * 600 * 1024 && !conversation.is_full());
+        let print = |conversation: &mut Conversation, lines: usize| {
+            let started = Instant::now();
+            for index in 0..lines {
+                conversation.apply(printed("terminal_output_delta", &ids[index % 10], &line));
+            }
+            started.elapsed()
+        };
+        // So many that the start of each is not kept any more.
+        let mut long = Conversation::default();
+        print(&mut long, 60_000);
+        // More lines take there what they take at the start. Of both the least of many short times,
+        // in turn, as the computer may be busy with other work. How often what is kept is moved is
+        // counted in `printed.rs`.
+        let times = (0..20).map(|_| {
+            let first = print(&mut Conversation::default(), 2000);
+            [first, print(&mut long, 2000)]
+        });
+        let least = times.reduce(|all, it| [all[0].min(it[0]), all[1].min(it[1])]);
+        let [first, later] = least.unwrap();
+        assert!(later < first * 3 / 2, "{first:?} {later:?}");
+        assert!(long.size < 10 * 600 * 1024 && !long.is_full());
     }
 
     #[test]

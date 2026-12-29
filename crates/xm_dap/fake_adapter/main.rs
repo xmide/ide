@@ -23,6 +23,7 @@
 //!   `setBreakpoints` it is sent, before it answers.
 //! - `--record-start=<file>`: writes to that file the arguments of the `launch` or
 //!   `attach` it is sent.
+//! - `--record-command=<file>`: writes to that file which of the two it was.
 //!
 //! As some real adapters do, it answers `launch` or `attach` only once the configuration
 //! is done. Then it says what it was started with (an `output` event with the folder it
@@ -157,6 +158,10 @@ fn main() {
                 if let Some(file) = arguments_named("--record-start=", &arguments_given) {
                     let arguments = message["arguments"].to_string();
                     std::fs::write(file, arguments).expect("the record can be written");
+                }
+                if let Some(file) = arguments_named("--record-command=", &arguments_given) {
+                    let command = message["command"].as_str().unwrap();
+                    std::fs::write(file, command).expect("the record can be written");
                 }
                 if told("--back") {
                     let more = json!({"capabilities": {"supportsStepBack": true}});

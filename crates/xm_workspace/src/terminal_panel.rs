@@ -1448,8 +1448,11 @@ mod tests {
         // The button opens another and shows it; what is typed goes to the one shown.
         click("terminal-new", cx);
         name("two", cx);
-        wait_for(&panel, cx, |panel| panel.text().contains("two is "));
-        assert_eq!(state(cx), (vec!["one".to_owned(), "two".to_owned()], 1));
+        // What it prints is on the screen before the panel is told the title.
+        wait_for(&panel, cx, |panel| {
+            panel.text().contains("two is ") && panel.titles() == ["one", "two"]
+        });
+        assert_eq!(state(cx).1, 1);
         assert!(!panel.read_with(cx, |panel, _| panel.text().contains("one")));
 
         // A click on a tab shows that terminal, as it was left.

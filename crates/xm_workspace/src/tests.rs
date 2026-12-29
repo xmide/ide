@@ -30062,7 +30062,7 @@ fn a_debugger_is_attached_to_a_running_program_chosen_from_a_list(cx: &mut TestA
         .spawn();
     let mut napping = Napping(napping.unwrap());
     let pid = napping.0.id();
-    let started = home.join("started");
+    let (started, command) = (home.join("started"), home.join("command"));
 
     let (workspace, cx) = open_workspace(cx);
     workspace.update_in(cx, |workspace, window, cx| {
@@ -30076,7 +30076,10 @@ fn a_debugger_is_attached_to_a_running_program_chosen_from_a_list(cx: &mut TestA
             languages: vec!["card".into()],
             program: fake_debug_adapter().to_string_lossy().into_owned(),
             install: None,
-            args: vec![format!("--record-start={}", started.display())],
+            args: vec![
+                format!("--record-start={}", started.display()),
+                format!("--record-command={}", command.display()),
+            ],
             configurations: Vec::new(),
             launch: DebugLaunchFields::default(),
             attach: attaches.then(|| -> crate::DebugAttach {
@@ -30151,16 +30154,18 @@ fn a_debugger_is_attached_to_a_running_program_chosen_from_a_list(cx: &mut TestA
         given,
         json!({ "pid": pid, "with": "card-debug", "cwd": root })
     );
-    let said = cx.update(|_, cx| {
-        let channels = cx.default_global::<OutputChannels>();
-        let mut all = channels.iter();
-        let id = all.find(|(_, title)| title.contains(&name));
-        let id = id
-            .map(|(id, _)| id.clone())
-            .expect("the session has a channel");
-        channels.text(&id).unwrap()
+    assert_eq!(std::fs::read_to_string(&command).unwrap(), "attach");
+    // The adapter says where it runs only after it answered that it is attached.
+    wait_until(&workspace, "what the adapter says", cx, &|cx| {
+        cx.update(|_, cx| {
+            let channels = cx.default_global::<OutputChannels>();
+            let mut all = channels.iter();
+            let id = all.find(|(_, title)| title.contains(&name));
+            let id = id.map(|(id, _)| id.clone());
+            let id = id.expect("the session has a channel");
+            channels.text(&id).unwrap().contains(&root)
+        })
     });
-    assert!(said.contains("attach"), "{said}");
 
     // Twice is refused; with two that can, the user chooses which.
     pick(&name, cx);
