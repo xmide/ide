@@ -1,6 +1,7 @@
 //! The page of the Agents tab with the providers of models that the user has a key of (decision-150),
 //! as `agents_tab/kept_list.rs` shows them: what each is called, whose key it is and which agents use
-//! it. Which one an agent uses is kept with the agent, and only shown here.
+//! it. Which one an agent uses is kept with the agent, and only shown here. The form of a new one
+//! is in `provider_tab.rs`.
 //!
 //! Nothing here says that a key works: xmide sends it to nobody but the agent.
 
@@ -30,6 +31,8 @@ impl Global for ProvidersChanged {}
 
 pub(super) struct ProvidersPart {
     pub list: KeptList<KeptProviders>,
+    /// Of New Provider.
+    new: FocusHandle,
 }
 
 impl ProvidersPart {
@@ -38,6 +41,7 @@ impl ProvidersPart {
             .detach();
         Self {
             list: KeptList::new(search, window, cx),
+            new: cx.focus_handle(),
         }
     }
 }
@@ -191,7 +195,8 @@ impl AgentsTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.key_in_list::<KeptProviders>(&[], event, window, cx);
+        let new = self.providers.new.clone();
+        self.key_in_list::<KeptProviders>(&[new], event, window, cx);
     }
 
     fn render_provider(
@@ -254,6 +259,17 @@ impl AgentsTab {
                 this.providers.list.is_open = false;
                 cx.notify();
             }));
+        let new = xm_theme::button(true, cx)
+            .id("agents-provider-new")
+            .debug_selector(|| "agents-provider-new".into())
+            .child("New Provider");
+        let new = Self::with_keyboard(new, &self.providers.new, window, cx);
+        let new = new.on_click(cx.listener(|this, _, window, cx| {
+            let open = |it: &mut Workspace, cx: &mut Context<_>| {
+                it.open_new_provider(window, cx);
+            };
+            let _ = this.workspace.update(cx, open);
+        }));
         let title = div()
             .text_size(px(18.0))
             .font_weight(FontWeight::BOLD)
@@ -268,7 +284,7 @@ impl AgentsTab {
                 "An agent that you choose none for goes on with its own sign-in. The keys are in the \
                  system's keychain and are not shown again. xmide does not try whether one works.",
             ))
-            .child(div().flex().flex_wrap().gap_2().child(close));
+            .child(div().flex().flex_wrap().gap_2().children([new, close]));
         let none = match &list.kept {
             None => Some("Reading them..."),
             Some(kept) if kept.is_empty() => Some("You have none yet."),

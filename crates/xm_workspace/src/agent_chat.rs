@@ -71,7 +71,7 @@ pub(crate) use connectors::{
 pub(crate) use edit::Edit;
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
-pub(crate) use paid_by::{KEY_SECRET, key_owner};
+pub(crate) use paid_by::{KEY_SECRET, check_key, key_owner};
 pub(crate) use past::{Aim, PastRow, title_of};
 
 /// How long what the agent says is taken in before others have their turn on this thread.

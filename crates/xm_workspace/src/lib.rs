@@ -181,6 +181,7 @@ mod nowhere;
 mod output;
 mod owner_icons;
 mod palette_host;
+mod provider_tab;
 use editor_area::EditorArea;
 mod main_menu;
 mod outline_panel;
@@ -1334,6 +1335,8 @@ pub struct Workspace {
     role_tabs: Vec<gpui::WeakEntity<role_tab::RoleTab>>,
     /// The forms of connectors that are open. See `connector_tab.rs`.
     connector_tabs: Vec<gpui::WeakEntity<connector_tab::ConnectorTab>>,
+    /// Those of providers of models. See `provider_tab.rs`.
+    provider_tabs: Vec<gpui::WeakEntity<provider_tab::ProviderTab>>,
     /// The Key Bindings tab, while it is open. See `keys_tab.rs`.
     keys_tab: Option<gpui::WeakEntity<keys_tab::KeysTab>>,
     /// The pages with all the changes of a group, or of a set that a provider shows. See
@@ -1668,6 +1671,7 @@ impl Workspace {
             agent_tree: None,
             role_tabs: Vec::new(),
             connector_tabs: Vec::new(),
+            provider_tabs: Vec::new(),
             keys_tab: None,
             group_pages: Vec::new(),
             viewed_files: group_page::ViewedFiles::default(),

@@ -21,7 +21,7 @@ use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider, Payer};
 use super::connectors::{PATIENCE, check_secret, read_secret};
 use super::{AgentChat, Chat, ChatState, Problem};
 use crate::agents::shown_name;
-use crate::secrets::{SecretError, SecretOwner};
+use crate::secrets::{Secret, SecretError, SecretOwner};
 use crate::shown_folder::folder_name;
 use crate::{AgentTrust, Agents, SessionStore};
 
@@ -169,6 +169,18 @@ async fn read(
         |why: String| NoKey::Provider(format!("What the system's keychain has is wrong: {why}"));
     check_secret("the key", &secret, false).map_err(wrong)?;
     Provider::new(kind, address, header, secret.expose()).map_err(wrong)
+}
+
+/// Whether `key` can be given to an agent for all addresses of `provider`.
+///
+/// # Errors
+/// Why not, without the key.
+pub(crate) fn check_key(provider: &ModelProvider, key: &Secret) -> Result<(), String> {
+    check_secret("the key", key, false)?;
+    // Which kind and header it is makes no difference for what can be one.
+    let (kind, header) = (ProviderKind::Anthropic, KeyHeader::Bearer);
+    let check = |it: &String| Provider::new(kind, it, header, key.expose()).map(drop);
+    provider.ways.values().try_for_each(check)
 }
 
 impl Chat {
