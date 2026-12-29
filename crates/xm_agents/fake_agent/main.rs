@@ -65,7 +65,8 @@
 //!   `everywhere`: it does not look at the folder.
 //! - `--same-id`: gives each session the same id.
 //! - `--no-close`: does not know `session/close`.
-//! - `--stay`: goes on for a minute when its input is closed. Without this it exits with code 0.
+//! - `--stay`: goes on for a minute when its input is closed, and when it is interrupted. Without
+//!   this it exits with code 0.
 //! - `--pictures`: takes pictures in a prompt.
 //! - `--child=<address>`: starts a process that connects to this address and stays until that is
 //!   closed.
@@ -509,6 +510,27 @@ fn go_on_silent(_script: &str, _argument: &str) -> ! {
     panic!("not done on this system");
 }
 
+/// Goes on as the same process that ignores what Ctrl-C sends, which a shell can ask for.
+#[cfg(unix)]
+fn ignore_interrupt() {
+    use std::os::unix::process::CommandExt;
+    const DONE: &str = "XM_FAKE_AGENT_IGNORES_INTERRUPT";
+    if env::var_os(DONE).is_none() {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "trap '' INT; exec \"$0\" \"$@\""]);
+        let itself = env::current_exe().expect("it has a path");
+        let error = shell
+            .arg(itself)
+            .args(env::args_os().skip(1))
+            .env(DONE, "1")
+            .exec();
+        panic!("no shell: {error}");
+    }
+}
+
+#[cfg(not(unix))]
+fn ignore_interrupt() {}
+
 /// Longer than any test waits, and not for ever: one that fails ends nothing.
 fn stay() -> ! {
     thread::sleep(Duration::from_secs(60));
@@ -530,6 +552,9 @@ fn main() {
         sessions: script::Sessions::default(),
         told: Vec::new(),
     };
+    if agent.told("--stay") {
+        ignore_interrupt();
+    }
     let json = |name| -> Value {
         let value = agent.value(name).unwrap_or("null");
         serde_json::from_str(value).expect("the argument is JSON")

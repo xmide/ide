@@ -124,8 +124,9 @@ pub fn interrupt_tree(child: &Child) {
 /// that left its group. The process must not have been waited for: until then its id, which
 /// is also its group's, cannot have been given to another.
 ///
-/// Returns when they have ended, which takes some milliseconds, or after [`KILL_TIMEOUT`];
-/// on Linux, at once.
+/// Returns when they have ended, which takes some milliseconds, or after [`KILL_TIMEOUT`] and
+/// [`KILL_LOOKS`] looks, whichever is later: on a very busy computer that can be seconds. On
+/// Linux, at once.
 ///
 /// None goes on because another ended before it. One that is just being started may still do
 /// something before it is found, on macOS: nothing tells of it before it is there.
@@ -142,6 +143,13 @@ pub fn kill_tree(child: &mut Child) {
 /// or this ends what has nothing to do with it. Whether there was something to end.
 #[cfg(unix)]
 pub fn kill_group(leader: u32) -> bool {
+    kill_group_held(leader, || {})
+}
+
+/// [`kill_group`], where `held` is what may hold this thread once the group was killed: a busy
+/// computer does, and nothing says for how long.
+#[cfg(unix)]
+fn kill_group_held(leader: u32, held: impl FnOnce()) -> bool {
     use rustix::process::{Pid, Signal, kill_process_group};
     // Never 0, which would be the group of the IDE.
     let group = i32::try_from(leader).ok().and_then(Pid::from_raw);
@@ -161,12 +169,16 @@ pub fn kill_group(leader: u32) -> bool {
     // for.
     if cfg!(not(target_os = "linux")) {
         let killed = Instant::now();
-        while killed.elapsed() < KILL_TIMEOUT {
+        held();
+        let mut looks = 0;
+        // Not by the clock alone: if this thread was held for all that time, nobody has looked.
+        while killed.elapsed() < KILL_TIMEOUT || looks < KILL_LOOKS {
             // Without a pause at first, which is when a new one comes up: in a millisecond it
             // would do much. But it may also not be in the group yet when the one that started
             // it has ended, so only what is said after a pause is the end.
             let pause = killed.elapsed() > KILL_POLL;
             if pause {
+                looks += 1;
                 std::thread::sleep(KILL_POLL);
             }
             if !send(Signal::KILL) && pause {
@@ -195,6 +207,10 @@ const KILL_TIMEOUT: Duration = Duration::from_millis(500);
 /// How often it looks whether they have.
 #[cfg(unix)]
 const KILL_POLL: Duration = Duration::from_millis(1);
+
+/// How many times it looks at least before it gives up.
+#[cfg(unix)]
+const KILL_LOOKS: u32 = 100;
 
 /// A name no other program of this IDE has, for the file that says where one runs.
 pub fn token() -> String {
@@ -444,5 +460,36 @@ mod tests {
             assert_eq!(line, "started\n");
             child.wait().unwrap();
         }
+    }
+
+    #[test]
+    fn it_ends_too_if_the_computer_is_too_busy_to_look_in_time() {
+        // As above, but this thread goes on only when all the time for it is over.
+        let start_and_kill = |moment: u64| {
+            let mut command = Command::new("sh");
+            command.args(["-c", "echo started; sleep 30; echo late"]);
+            own_group(&mut command);
+            let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            let written = Instant::now();
+            while written.elapsed() < Duration::from_micros(2 * moment) {
+                std::hint::spin_loop();
+            }
+            let killed = Instant::now();
+            assert!(kill_group_held(child.id(), || {
+                std::thread::sleep(KILL_TIMEOUT + KILL_POLL);
+            }));
+            output.read_to_string(&mut line).unwrap();
+            assert!(killed.elapsed() < Duration::from_secs(20), "one was left");
+            assert_eq!(line, "started\n");
+            child.wait().unwrap();
+        };
+        std::thread::scope(|scope| {
+            for first in 0..16 {
+                scope.spawn(move || (0..5).for_each(|it| start_and_kill(first + 16 * it)));
+            }
+        });
     }
 }
