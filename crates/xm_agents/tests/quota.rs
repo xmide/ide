@@ -109,6 +109,24 @@ fn an_agent_that_knows_it_is_asked_and_tells_its_changes() {
     assert!(owner.sessions.quota().is_none());
 }
 
+/// Who hears each thing by itself writes the prompt again when it hears of the refusal.
+#[test]
+fn a_prompt_is_answered_once_it_is_known_to_be_refused_for_it() {
+    let mut owner = start(&[]);
+    let key = owner.create();
+    let content = vec![Content::Text("say hello\nexceed null".into())];
+    assert!(owner.sessions.prompt(key, content));
+    loop {
+        let news = owner.news.recv_timeout(WAIT).expect("the agent answers");
+        owner.receive(news);
+        let is_answered = owner.sessions.get(key).unwrap().last_answer().is_some();
+        assert_eq!(owner.sessions.take_quota_refused(), is_answered);
+        if is_answered {
+            break;
+        }
+    }
+}
+
 #[test]
 fn one_that_does_not_know_or_does_not_answer_is_no_error() {
     // Only what was sent to know the number.

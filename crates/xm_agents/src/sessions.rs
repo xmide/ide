@@ -130,8 +130,14 @@ enum Kind {
     Listed(u64, Result<Option<Page>, RequestError>),
     /// The answer to the request to delete or rename one of those, with the agent's name for it.
     PastChanged(String, Result<Value, RequestError>),
-    /// The answer to `session/prompt`, with the agent's name for the session.
-    Answered(SessionKey, String, Result<Value, RequestError>),
+    /// The answer to `session/prompt`, with the agent's name for the session, and with what it says
+    /// of the quota if it is refused for that: who hears of one knows the other.
+    Answered(
+        SessionKey,
+        String,
+        Result<Value, RequestError>,
+        Option<Refusal>,
+    ),
     /// The answer to a request for another value of an option, with the number of that.
     OptionSet(SessionKey, u64, Result<Value, RequestError>),
     /// The answer to `authenticate` or `logout`, with the number of the attempt.
@@ -143,8 +149,6 @@ enum Kind {
     /// `None` if there was an error.
     Quota(Quota),
     QuotaStatus(u64, Option<Quota>),
-    /// A prompt of this session is refused because of it: the answer comes next.
-    QuotaExceeded(SessionKey, Refusal),
     /// A program that this session was given is to use a tool. `None` if it does not wait any more
     /// for something that it asked.
     Carried(SessionKey, Carried),
@@ -531,10 +535,9 @@ impl Sessions {
         let send = self.send.clone();
         self.agent
             .request("session/prompt", params, move |mut answer| {
-                if let Some(refusal) = quota::take_refusal(&mut answer) {
-                    send(News(Kind::QuotaExceeded(key, refusal)));
-                }
-                send(News(Kind::Answered(key, id, secrets.hide_in(answer))));
+                let refusal = quota::take_refusal(&mut answer);
+                let answer = secrets.hide_in(answer);
+                send(News(Kind::Answered(key, id, answer, refusal)));
             });
         true
     }
@@ -1078,7 +1081,12 @@ impl Sessions {
             Kind::Left(id) => self.left(&id),
             Kind::Listed(number, page) => self.listed(number, page),
             Kind::PastChanged(id, answer) => self.past_changed(id, answer),
-            Kind::Answered(key, id, answer) => self.answered(key, &id, answer),
+            Kind::Answered(key, id, answer, refusal) => {
+                if let Some(refusal) = refusal {
+                    self.quota.refuse(key, refusal);
+                }
+                self.answered(key, &id, answer);
+            }
             Kind::OptionSet(key, number, answer) => self.option_set(key, number, answer),
             Kind::AuthDone(number, answer) => {
                 let is_done = answer.is_ok();
@@ -1105,7 +1113,6 @@ impl Sessions {
                     self.changes.insert(Change::Quota);
                 }
             }
-            Kind::QuotaExceeded(key, refusal) => self.quota.refuse(key, refusal),
             Kind::Carried(key, said) => self.carried(key, said),
             Kind::Agent(AgentEvent::Notification { method, params })
                 if method == "session/update" =>

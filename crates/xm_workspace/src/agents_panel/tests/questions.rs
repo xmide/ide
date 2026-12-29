@@ -397,6 +397,8 @@ fn requests_are_shown_one_at_a_time_and_are_gone_when_withdrawn_or_stopped(
     room.click("agent-stop");
     room.until(ChatState::Ready);
     assert!(!room.is_shown());
+    // It says what it was answered after it has ended its work.
+    room.until_said("cancelled", 2);
     let said = room.copy_all();
     assert_eq!(said.matches("reject-once").count(), 1, "{said}");
     assert_eq!(said.matches("cancelled").count(), 2, "{said}");
