@@ -3,14 +3,19 @@
 //!
 //! Saving is at once: who gets it, what will be started and where is over the form all the time,
 //! beside the button. Nothing is started or asked to try it, so nothing says that it works.
+//!
+//! What another window made of it meanwhile is taken, unless something was typed here: then the
+//! user says when to load it.
+
+use std::path::PathBuf;
 
 use futures::channel::oneshot;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, Subscription, Task,
-    WeakEntity, Window,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, PathPromptOptions, ScrollHandle,
+    Subscription, Task, WeakEntity, Window,
 };
 use xm_editor::{Editor, EditorEvent};
-use xm_project::{Connector, KeptConnectors, agent_in_file};
+use xm_project::{Connector, KeptConnectors, RealFolder, agent_in_file};
 
 use crate::agent_messages::words;
 use crate::agents::Standing;
@@ -22,6 +27,13 @@ mod form;
 
 use form::{Form, Part};
 
+/// What became of the file since the form was opened, while something was typed.
+#[derive(Debug, PartialEq)]
+enum News {
+    Changed(Box<Connector>),
+    Wrong(String),
+}
+
 /// A connector as it is kept, by its id.
 type Kept = (String, Connector);
 
@@ -29,17 +41,22 @@ pub(crate) struct ConnectorTab {
     workspace: WeakEntity<Workspace>,
     agents: Entity<Agents>,
     kept: Kept,
-    /// What the form had when it was opened or saved.
+    /// What the form had when it was opened, saved or loaded.
     given: Form,
     form: Form,
     fields: Vec<(Part, Entity<Editor>)>,
+    /// The folder of the window, as chats have it.
+    here: Option<PathBuf>,
+    news: Option<News>,
     problem: Option<String>,
     is_busy: bool,
     /// Those who asked to save.
     waiting: Vec<oneshot::Sender<bool>>,
     data: Entity<CustomEditorData>,
     focus: FocusHandle,
+    draws: draw::Draws,
     scroll: ScrollHandle,
+    _reading: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -53,11 +70,15 @@ impl ConnectorTab {
     fn new(
         workspace: WeakEntity<Workspace>,
         kept: Kept,
+        folder: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let agents = Agents::global(cx);
-        let mut subscriptions = vec![cx.observe(&agents, |_, _, cx| cx.notify())];
+        let mut subscriptions = vec![
+            cx.observe(&agents, |_, _, cx| cx.notify()),
+            cx.observe_global::<ConnectorsChanged>(Self::read),
+        ];
         let fields = Part::ALL.map(|part| {
             let editor = cx.new(|cx| {
                 let mut editor = Editor::single_line(window, cx);
@@ -79,7 +100,7 @@ impl ConnectorTab {
             CustomEditorData::new(move |request, cx| {
                 let saving = |this: &mut Self, cx: &mut Context<Self>| match request {
                     EditorRequest::Save => this.save(cx),
-                    // Each field has its own.
+                    // Each field has its own, and the file is read again by itself.
                     EditorRequest::Undo | EditorRequest::Redo | EditorRequest::Reload => {
                         Task::ready(Ok(()))
                     }
@@ -96,9 +117,7 @@ impl ConnectorTab {
         let focus = cx.focus_handle();
         subscriptions.push(cx.on_focus(&focus, window, |_, window, cx| {
             // Not while the window is drawn: it would not be drawn again for it.
-            cx.defer_in(window, |this, window, cx| {
-                this.fields[0].1.focus_handle(cx).focus(window);
-            });
+            cx.defer_in(window, Self::focus_last);
         }));
         let form = Form::of(&kept.1);
         let mut this = Self {
@@ -108,15 +127,31 @@ impl ConnectorTab {
             given: form.clone(),
             form,
             fields: fields.into(),
+            here: None,
+            news: None,
             problem: None,
             is_busy: false,
             waiting: Vec::new(),
             data,
             focus,
+            draws: draw::Draws::default(),
             scroll: ScrollHandle::new(),
+            _reading: Task::ready(()),
             _subscriptions: subscriptions,
         };
         this.show_form(cx);
+        this.read(cx);
+        if let Some(folder) = folder {
+            let real = cx.background_spawn(async move { RealFolder::of(&folder) });
+            cx.spawn(async move |this, cx| {
+                let real = real.await.ok().map(|it| it.path().to_path_buf());
+                let _ = this.update(cx, |this, cx| {
+                    this.here = real;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         this
     }
 
@@ -152,6 +187,45 @@ impl ConnectorTab {
             (is_here || self.form.agents.contains(&id)).then(|| (id, it.name.to_string()))
         });
         all.collect()
+    }
+
+    /// Reads what is kept: another window may have changed it.
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let Some(sessions) = cx.try_global::<SessionStore>() else {
+            return;
+        };
+        let kept = KeptConnectors::new(&sessions.0);
+        let read = cx.background_spawn(async move { kept.all() });
+        self._reading = cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| this.learn(read, cx));
+        });
+    }
+
+    fn learn(&mut self, read: Vec<(String, Result<Connector, String>)>, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.is_busy {
+            return;
+        }
+        let its = read.into_iter().find(|it| it.0 == self.kept.0);
+        self.news = match its.map(|it| it.1) {
+            None => Some(News::Wrong(
+                "It was removed, so nothing can be saved".into(),
+            )),
+            Some(Err(why)) => Some(News::Wrong(why)),
+            Some(Ok(now)) if self.kept.1 == now => None,
+            Some(Ok(now)) if self.is_modified() => Some(News::Changed(Box::new(now))),
+            Some(Ok(now)) => return self.load(now, cx),
+        };
+    }
+
+    /// The form has `now`, and what was typed is lost.
+    fn load(&mut self, now: Connector, cx: &mut Context<Self>) {
+        (self.form, self.news) = (Form::of(&now), None);
+        self.given = self.form.clone();
+        self.kept.1 = now;
+        self.show_form(cx);
+        self.name_tab(cx);
     }
 
     fn title(&self) -> String {
@@ -192,7 +266,7 @@ impl ConnectorTab {
         self.problem = match done {
             Ok(kept) => {
                 // Not what the form has now: something may have been typed meanwhile.
-                (self.kept, self.given) = (kept, form);
+                (self.kept, self.given, self.news) = (kept, form, None);
                 None
             }
             Err(why) => Some(format!("Not saved: {}.", why.trim_end_matches('.'))),
@@ -207,6 +281,10 @@ impl ConnectorTab {
     fn write(&mut self, cx: &mut Context<Self>) {
         if self.is_busy {
             return;
+        }
+        if self.news.is_some() {
+            // It is said over the form.
+            return self.answer(false);
         }
         let form = self.form.clone();
         let (id, was) = self.kept.clone();
@@ -231,6 +309,46 @@ impl ConnectorTab {
         })
         .detach();
     }
+
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = answer.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.take_folder(folder, cx));
+        })
+        .detach();
+    }
+
+    /// Only chats in `folder` are given it, without a link on the way there: chats have it so.
+    fn take_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let real = cx.background_spawn(async move { RealFolder::of(&folder) });
+        cx.spawn(async move |this, cx| {
+            let real = real.await;
+            let _ = this.update(cx, |this, cx| {
+                match real {
+                    Ok(real) => {
+                        this.form.folder = Some(real.path().to_path_buf());
+                        this.changed(cx);
+                    }
+                    Err(why) => {
+                        this.problem = Some(format!("That folder cannot be used: {why}."));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Workspace {
@@ -248,8 +366,10 @@ impl Workspace {
         {
             return self.show_tab(tab.entity_id(), window, cx);
         }
+        let folder = self.project().filter(|_| self.machine().is_none());
+        let folder = folder.map(|it| it.entry(it.root()).path().to_path_buf());
         let workspace = cx.weak_entity();
-        let tab = cx.new(|cx| ConnectorTab::new(workspace, kept, window, cx));
+        let tab = cx.new(|cx| ConnectorTab::new(workspace, kept, folder, window, cx));
         self.connector_tabs.push(tab.downgrade());
         let (title, data) = (tab.read(cx).title(), tab.read(cx).data.clone());
         let built = CustomEditorView::new(tab, cx).with_data(data);
