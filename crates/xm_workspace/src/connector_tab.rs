@@ -26,7 +26,8 @@ use crate::agent_chat::MOST_CONNECTORS;
 use crate::agent_launch::read_program;
 use crate::agent_messages::words;
 use crate::agents::{Standing, shown_name};
-use crate::agents_tab::connectors::{ConnectorsChanged, MOMENT};
+use crate::agents_tab::connectors::ConnectorsChanged;
+use crate::kept_secrets::MOMENT;
 use crate::secrets::Secret;
 use crate::{Agents, CustomEditorData, CustomEditorView, EditorRequest, SessionStore, Workspace};
 

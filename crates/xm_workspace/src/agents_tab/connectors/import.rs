@@ -18,10 +18,11 @@ use super::super::import::{
     Note, Place, in_code, is_meant, letter_notes, render_command, render_note,
 };
 use super::super::{AgentsTab, button, column, small};
-use super::{ASKING, ConnectorsChanged, MOMENT};
+use super::ConnectorsChanged;
 use crate::connector_import::{ConnectorsFile, Importable, read_file};
 use crate::connector_tab::{Draft, agents_here, and, fits_form, keep};
 use crate::go_to_file::check_box;
+use crate::kept_secrets::{ASKING, MOMENT};
 use crate::secrets::Secret;
 use crate::shown_folder::folder_name;
 use crate::{SessionStore, Workspace};
@@ -59,7 +60,7 @@ impl FromFile {
     }
 
     /// Why the one at `index` cannot be taken as it is, beside those that are `kept`.
-    fn why_not(&self, index: usize, kept: &[super::Kept]) -> Option<String> {
+    fn why_not(&self, index: usize, kept: &[super::Kept<KeptConnectors>]) -> Option<String> {
         let its = self.server(index)?;
         let name = &its.connector.name;
         let mut kept = kept.iter().filter_map(|it| it.1.as_ref().ok());
@@ -114,7 +115,7 @@ impl AgentsTab {
         cx: &mut Context<Self>,
     ) {
         // The user went elsewhere while the dialog was there.
-        if !self.connectors.is_open {
+        if !self.connectors.list.is_open {
             return;
         }
         let here = self.workspace.read_with(cx, |it, _| {
@@ -149,12 +150,12 @@ impl AgentsTab {
             place: Place::default(),
             _reading: reading,
         });
-        self.connectors.focus.focus(window);
+        self.connectors.list.focus.focus(window);
         cx.notify();
     }
 
     fn tick_server(&mut self, index: usize, cx: &mut Context<Self>) {
-        let kept = self.connectors.kept.as_deref().unwrap_or_default();
+        let kept = self.connectors.list.kept.as_deref().unwrap_or_default();
         let Some(from) = &mut self.connectors.from_file else {
             return;
         };
@@ -244,7 +245,7 @@ impl AgentsTab {
 
     /// Opens the form of a new connector with what the one at `index` has, for the user to go on.
     fn open_in_form(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let kept = self.connectors.kept.as_deref().unwrap_or_default();
+        let kept = self.connectors.list.kept.as_deref().unwrap_or_default();
         let Some(from) = &mut self.connectors.from_file else {
             return;
         };
@@ -500,7 +501,7 @@ impl AgentsTab {
                 cx,
             ))
             .children(notes);
-        let kept = self.connectors.kept.as_deref().unwrap_or_default();
+        let kept = self.connectors.list.kept.as_deref().unwrap_or_default();
         let says = |id: &'static str, color, text: String| {
             let says = div().debug_selector(move || format!("connectors-import-{index}-{id}"));
             says.text_color(color).child(text)

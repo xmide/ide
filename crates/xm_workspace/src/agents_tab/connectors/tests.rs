@@ -7,8 +7,9 @@ use xm_project::{Address, agent_in_file};
 use super::super::tests::{click, open};
 use super::*;
 use crate::agents::tests::{agent, machine, remove_machine, wait_for_the_look, write_program};
-use crate::secrets::Secret;
+use crate::kept_secrets::MOMENT;
 use crate::secrets::tests::Memory;
+use crate::secrets::{Secret, Secrets};
 
 /// What macOS says when the user refuses.
 const REFUSED: &str = "delete password failed: -128";
@@ -86,14 +87,14 @@ impl<'a> Page<'a> {
     /// The names in the page, of those that can be used.
     pub(crate) fn listed(&mut self) -> Vec<String> {
         self.tab.read_with(self.cx, |tab, _| {
-            let kept = tab.connectors.kept.iter().flatten();
+            let kept = tab.connectors.list.kept.iter().flatten();
             let names = kept.filter_map(|it| it.1.as_ref().ok());
             names.map(|it| it.name.clone()).collect()
         })
     }
 
     fn problem(&mut self) -> String {
-        let problem = |tab: &AgentsTab, _: &_| tab.connectors.problem.clone();
+        let problem = |tab: &AgentsTab, _: &_| tab.connectors.list.problem.clone();
         self.tab.read_with(self.cx, problem).unwrap_or_default().1
     }
 
@@ -181,7 +182,8 @@ fn each_is_told_by_what_it_is_where_it_counts_and_who_has_it(cx: &mut TestAppCon
     click("agents-connectors", page.cx);
     assert!(page.is_drawn("agents-connector-2") && !page.is_drawn("agents-connectors-problem"));
     let chosen = |page: &mut Page| {
-        let part = |tab: &AgentsTab, _: &_| (tab.connectors.is_open, tab.connectors.chosen);
+        let part =
+            |tab: &AgentsTab, _: &_| (tab.connectors.list.is_open, tab.connectors.list.chosen);
         page.tab.read_with(page.cx, part)
     };
     for (key, at) in [("down", 1), ("down", 2), ("down", 2), ("up", 1)] {
@@ -307,7 +309,8 @@ fn the_window_does_not_wait_for_the_keychain(cx: &mut TestAppContext) {
     click("agents-connectors", page.cx);
     page.remove();
     let is_long = |page: &mut Page| {
-        let removing = |tab: &AgentsTab, _: &_| tab.connectors.removing.as_ref().map(|it| it.1);
+        let removing =
+            |tab: &AgentsTab, _: &_| tab.connectors.list.removing.as_ref().map(|it| it.1);
         page.tab.read_with(page.cx, removing)
     };
     assert_eq!(is_long(&mut page), Some(false));
@@ -430,7 +433,7 @@ fn one_whose_file_is_wrong_says_why_and_can_be_opened(cx: &mut TestAppContext) {
     fs::write(page.kept.file(&id), right).unwrap();
     page.cx.dispatch_action(crate::OpenAgents);
     page.cx.run_until_parked();
-    let is_right = |tab: &AgentsTab, _: &_| tab.connectors.kept.as_ref().unwrap()[0].1.is_ok();
+    let is_right = |tab: &AgentsTab, _: &_| tab.connectors.list.kept.as_ref().unwrap()[0].1.is_ok();
     assert!(page.tab.read_with(page.cx, is_right));
     remove_machine(&page.folder);
 }

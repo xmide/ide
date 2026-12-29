@@ -165,7 +165,7 @@ fn one_that_cannot_be_taken_as_it_is_says_why_and_has_no_tick(cx: &mut TestAppCo
     let why = |page: &mut Page, index| {
         let kept = page
             .tab
-            .read_with(page.cx, |it, _| it.connectors.kept.clone().unwrap());
+            .read_with(page.cx, |it, _| it.connectors.list.kept.clone().unwrap());
         page.from(|it| it.why_not(index, &kept)).unwrap()
     };
     assert_eq!(
@@ -319,14 +319,14 @@ fn a_file_that_is_no_list_says_so_and_the_dialog_is_asked_for_first(cx: &mut Tes
     let focused = |tab: &mut AgentsTab, window: &mut Window, _: &mut Context<_>| {
         let part = &tab.connectors;
         let [new, import] = &part.buttons;
-        [&part.focus, new, import].map(|it| it.is_focused(window))
+        [&part.list.focus, new, import].map(|it| it.is_focused(window))
     };
     assert_eq!(page.tab.update_in(page.cx, focused), [false, false, true]);
     page.cx.simulate_keystrokes("shift-tab");
     assert_eq!(page.tab.update_in(page.cx, focused), [false, true, false]);
     // A file that comes once the user went elsewhere is not shown.
     page.tab
-        .update(page.cx, |tab, _| tab.connectors.is_open = false);
+        .update(page.cx, |tab, _| tab.connectors.list.is_open = false);
     let show = |tab: &mut AgentsTab, window: &mut Window, cx: &mut Context<_>| {
         tab.show_connectors_of(file, window, cx);
     };

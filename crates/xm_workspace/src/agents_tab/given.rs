@@ -11,12 +11,13 @@ use gpui::{Context, Div, FocusHandle, Focusable, KeyDownEvent, Window, div, prel
 use xm_process::find_program;
 use xm_project::{Connector, KeptConnectors, Server, agent_in_file};
 
-use super::connectors::{Changing, ConnectorsChanged, counts_in, in_words, what_it_is};
+use super::connectors::{ConnectorsChanged, counts_in, what_it_is};
 use super::roles::{PLACINGS, next_row};
 use super::{AgentsTab, button, column, section, small};
 use crate::agent_chat::{WhyNotGiven, secret_names};
 use crate::agents::shown_name;
 use crate::go_to_file::check_box;
+use crate::kept_secrets::{Changing, in_words};
 use crate::{AgentKey, DeclaredAgent, SessionStore, Workspace};
 
 /// Of this the agent did not say anything that is kept.
@@ -43,7 +44,7 @@ impl GivenPart {
         // One may have been changed by hand while another application was in front.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.read_connectors(cx);
+                this.read_kept::<KeptConnectors>(cx);
             }
         })
         .detach();
@@ -69,7 +70,7 @@ fn no_use(connector: &Connector, takes: Option<bool>, name: &str) -> Option<Stri
 impl AgentsTab {
     /// Those that can be used, in the order of their page.
     fn usable(&self) -> Vec<(String, Connector)> {
-        let kept = self.connectors.kept.iter().flatten();
+        let kept = self.connectors.list.kept.iter().flatten();
         let usable = kept.filter_map(|(id, it)| Some((id.clone(), it.clone().ok()?)));
         usable.collect()
     }
@@ -99,7 +100,7 @@ impl AgentsTab {
                 let is_other = this.given.not_found != looked;
                 this.given.not_found = looked;
                 // It is not in the page of the connectors.
-                if is_other && !this.connectors.is_open {
+                if is_other && !this.connectors.list.is_open {
                     cx.notify();
                 }
             });
@@ -156,7 +157,7 @@ impl AgentsTab {
                 this.given.problem = written.err().map(|why| (id.clone(), why));
                 if this.given.problem.is_none() {
                     // Before they are read again: the next switch is from this.
-                    let mut kept = this.connectors.kept.iter_mut().flatten();
+                    let mut kept = this.connectors.list.kept.iter_mut().flatten();
                     if let Some(one) = kept.find(|it| it.0 == id) {
                         one.1 = Ok(now);
                     }
@@ -317,7 +318,7 @@ impl AgentsTab {
         let usable = self.usable();
         let chosen = self.chosen_connector(&usable);
         let has_keyboard = self.given.focus.is_focused(window);
-        if has_keyboard && usable.is_empty() && self.connectors.kept.is_some() {
+        if has_keyboard && usable.is_empty() && self.connectors.list.kept.is_some() {
             let search = self.query.focus_handle(cx);
             window.defer(cx, move |window, _| search.focus(window));
         }
@@ -335,7 +336,7 @@ impl AgentsTab {
                 .debug_selector(|| "agents-given-not-known".into())
                 .child(text)
         });
-        let kept = self.connectors.kept.as_ref();
+        let kept = self.connectors.list.kept.as_ref();
         let note = match (kept.map(|it| it.len() - usable.len()), usable.len()) {
             (None, _) => Some("Reading them...".to_owned()),
             (Some(0), 0) => Some("You have none yet.".into()),

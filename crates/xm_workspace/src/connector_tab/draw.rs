@@ -14,9 +14,9 @@ use xm_project::Connector;
 use super::form::{Kind, Part};
 use super::secrets::is_open_address;
 use super::{ConnectorTab, News};
-use crate::agents_tab::connectors::{ASKING, in_words};
 use crate::agents_tab::{column, section, small};
 use crate::go_to_file::check_box;
+use crate::kept_secrets::{ASKING, in_words};
 use crate::shown_folder::{folder_name, seen};
 
 /// What the keyboard goes through.

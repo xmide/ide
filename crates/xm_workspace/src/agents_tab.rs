@@ -20,7 +20,7 @@ use gpui::{
 };
 use xm_agents::{Installed, Version};
 use xm_editor::{Editor, EditorEvent};
-use xm_project::AgentOptions;
+use xm_project::{AgentOptions, KeptConnectors};
 use xm_text::Selection;
 use xm_theme::OneLine;
 
@@ -38,6 +38,7 @@ pub(crate) mod connectors;
 mod given;
 mod import;
 pub(crate) mod instructions;
+mod kept_list;
 mod own;
 pub(crate) mod roles;
 mod tools;
@@ -206,7 +207,7 @@ impl AgentsTab {
             _subscriptions: vec![edited, learnt],
         };
         this.learn(cx);
-        this.read_connectors(cx);
+        this.read_kept::<KeptConnectors>(cx);
         this
     }
 
@@ -284,7 +285,7 @@ impl AgentsTab {
     pub(crate) fn choose(&mut self, key: AgentKey, cx: &mut Context<Self>) {
         self.problem = None;
         self.import = None;
-        self.connectors.is_open = false;
+        self.close_lists();
         if self.chosen.as_ref() != Some(&key) && self.may_leave(cx) {
             self.show(key);
         }
@@ -296,8 +297,13 @@ impl AgentsTab {
         (self.is_new, self.to_name) = (false, false);
         self.problem = None;
         self.import = None;
-        self.connectors.is_open = false;
+        self.close_lists();
         self.drop_fields();
+    }
+
+    /// Closes the pages that are in the place of an agent's.
+    fn close_lists(&mut self) {
+        self.connectors.list.is_open = false;
     }
 
     /// Takes what was typed. Whether the chosen agent may be left: see [`Self::choose`].
@@ -797,8 +803,8 @@ impl AgentsTab {
                         this.import_focus.focus(window);
                         this.import_key(event, window, cx);
                     }
-                    "down" | "up" | "escape" if this.connectors.is_open => {
-                        this.connectors.focus.focus(window);
+                    "down" | "up" | "escape" if this.connectors.list.is_open => {
+                        this.connectors.list.focus.focus(window);
                         this.connectors_key(event, window, cx);
                     }
                     "down" => this.step(true, cx),
@@ -811,7 +817,7 @@ impl AgentsTab {
             .debug_selector(|| "agents-look-again".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.agents.update(cx, Agents::look_again);
-                this.read_connectors(cx);
+                this.read_kept::<KeptConnectors>(cx);
             }))
             .child(if is_looking {
                 "Looking..."
@@ -869,7 +875,7 @@ impl AgentsTab {
         };
         let agents = self.agents.read(cx);
         // Not while another page is in the place of its own.
-        let is_shown = self.import.is_none() && !self.connectors.is_open;
+        let is_shown = self.import.is_none() && !self.connectors.list.is_open;
         let line = line(is_shown && self.chosen.as_ref() == Some(&key), cx);
         let Some(agent) = agents.agent(&key) else {
             let its = agents.unusable().find(|(it, ..)| **it == key);
@@ -946,7 +952,7 @@ impl Render for AgentsTab {
         // The page that had the keyboard was closed. First: who else asks for it gets it.
         let is_closed = |this: &Self| {
             (this.import.is_none() && this.import_focus.is_focused(window))
-                || (!this.connectors.is_open && this.connectors.focus.is_focused(window))
+                || (!this.connectors.list.is_open && this.connectors.list.focus.is_focused(window))
         };
         if is_closed(self) {
             let search = self.query.focus_handle(cx);
@@ -1000,7 +1006,7 @@ impl Render for AgentsTab {
                 self.import = Some(import);
                 page
             }
-            None if self.connectors.is_open => self.render_connectors(window, cx),
+            None if self.connectors.list.is_open => self.render_connectors(window, cx),
             None => self.render_page(window, cx),
         };
         div()

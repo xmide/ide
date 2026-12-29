@@ -12,8 +12,8 @@ use xm_project::{Connector, KeptConnectors, Server};
 use super::form::{Kind, Part};
 use super::{ConnectorTab, Kept};
 use crate::agent_chat::{ADDRESS_SECRET, check_secret, secret_names, secret_owner};
-use crate::agents_tab::connectors::Changing;
 use crate::agents_tab::{column, section, small};
+use crate::kept_secrets::Changing;
 use crate::secret_field::{SecretField, SecretTyped};
 use crate::secrets::{Secret, Secrets};
 

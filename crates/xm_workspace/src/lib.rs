@@ -144,6 +144,7 @@ mod icon_button;
 mod icon_themes;
 mod indentation_popup;
 mod kept;
+mod kept_secrets;
 mod keys_tab;
 mod keys_tab_change;
 mod language_server_status;
