@@ -34,8 +34,15 @@ pub(crate) struct Secrets {
 }
 
 impl Secrets {
-    pub fn new<'a>(values: impl Iterator<Item = &'a str>) -> Self {
-        let mut all = Vec::new();
+    #[cfg(test)]
+    fn new<'a>(values: impl Iterator<Item = &'a str>) -> Self {
+        Self::default().with(values)
+    }
+
+    /// These and more. All are looked for at once: hidden one set after the other, a short value of
+    /// the first can cut a longer one of the next, whose rest nobody would know.
+    pub fn with<'a>(&self, values: impl Iterator<Item = &'a str>) -> Self {
+        let mut all: Vec<_> = self.values.values().flatten().cloned().collect();
         for value in values {
             // Agents leave out what is around it.
             let value = value.trim();
@@ -67,6 +74,30 @@ impl Secrets {
         })
     }
 
+    /// What an agent says when a server did not start, without them: a notice, or a tool call that
+    /// failed, which is how Codex says it. Only in the words of these: a value like `text` or an
+    /// id would be hidden where it means something else.
+    pub fn hide_in_update(&self, update: &mut Value) {
+        if self.values.is_empty() {
+            return;
+        }
+        let hide = |text: Option<&mut Value>| {
+            if let Some(Value::String(text)) = text {
+                *text = self.hide(text);
+            }
+        };
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let is_call = ["tool_call", "tool_call_update"].contains(&kind);
+        if kind == "notice" || is_call && update["status"] == "failed" {
+            hide(update.get_mut("title"));
+            hide(update.get_mut("description"));
+            let content = update.get_mut("content").and_then(Value::as_array_mut);
+            for it in content.into_iter().flatten() {
+                hide(it.pointer_mut("/content/text"));
+            }
+        }
+    }
+
     fn hide_in_value(&self, value: Value) -> Value {
         match value {
             Value::Null => Value::Null,
@@ -92,26 +123,56 @@ impl Secrets {
         }
     }
 
-    fn hide(&self, text: &str) -> String {
+    pub fn hide(&self, text: &str) -> String {
         let text: Vec<_> = text.chars().collect();
         let mut clean = String::with_capacity(text.len());
         let mut at = 0;
         while at < text.len() {
-            let end = |values: &Vec<Vec<char>>| values.iter().find_map(|it| end_of(it, &text, at));
-            let end = match text[at] {
-                // Any can come after it.
-                '\\' => self.values.values().find_map(end),
-                first => self.values.get(&first).and_then(end),
-            };
-            if let Some(end) = end {
+            if let Some(end) = self.end_of_hidden(&text, at) {
                 clean.push_str(HIDDEN);
                 at = end;
             } else {
-                clean.push(text[at]);
-                at += 1;
+                // What does not begin with the first `\` of some does not with the others either.
+                let next = at + marks_at(&text[at..]).max(1);
+                clean.extend(&text[at..next]);
+                at = next;
             }
         }
         clean
+    }
+
+    /// Where what is hidden from `at` on ends in `text`, if a value begins there: with those that
+    /// begin inside it and go on after it.
+    fn end_of_hidden(&self, text: &[char], at: usize) -> Option<usize> {
+        let mut end = self.end_of_one(text, at)?;
+        let mut inside = at + 1;
+        while inside < end {
+            end = end.max(self.end_of_one(text, inside).unwrap_or(end));
+            inside += 1;
+        }
+        Some(end)
+    }
+
+    /// Where the value ends that begins in `text` at `at`, if there is one.
+    fn end_of_one(&self, text: &[char], at: usize) -> Option<usize> {
+        let end = |values: &Vec<Vec<char>>| values.iter().find_map(|it| end_of(it, text, at));
+        match text[at] {
+            // Any can come after it.
+            '\\' => self.values.values().find_map(end),
+            first => self.values.get(&first).and_then(end),
+        }
+    }
+
+    /// The byte `from` of `text`, or the end of the value that it is in.
+    pub fn after_one_at(&self, text: &str, from: usize) -> usize {
+        let chars: Vec<_> = text.chars().collect();
+        let (mut at, mut byte) = (0, 0);
+        while byte < from {
+            let end = self.end_of_hidden(&chars, at).unwrap_or(at + 1);
+            byte += chars[at..end].iter().map(|it| it.len_utf8()).sum::<usize>();
+            at = end;
+        }
+        byte
     }
 }
 
@@ -284,6 +345,29 @@ mod tests {
     }
 
     #[test]
+    fn one_that_goes_on_after_the_end_of_another_is_hidden_whole() {
+        let values = ["my-git", "github_pat"];
+        assert_eq!(hide(&values, "my-github_pat."), "[hidden].");
+        assert_eq!(hide(&values, "my-git my-hub"), "[hidden] my-hub");
+        let secrets = Secrets::new(values.into_iter());
+        assert_eq!(secrets.after_one_at("my-github_pat.", 7), 13);
+    }
+
+    #[test]
+    fn what_is_kept_of_a_text_does_not_begin_inside_a_value() {
+        let secrets = Secrets::new(["hush\nh\u{e9}sh"].into_iter());
+        let text = "\u{e9} hush\nh\u{e9}sh and";
+        let (start, end) = (3, 13);
+        assert_eq!(&text[start..end], "hush\nh\u{e9}sh");
+        for from in [0, 2, start, end, end + 1, text.len()] {
+            assert_eq!(secrets.after_one_at(text, from), from);
+        }
+        for from in [start + 1, start + 5, end - 1] {
+            assert_eq!(secrets.after_one_at(text, from), end);
+        }
+    }
+
+    #[test]
     fn many_values_in_a_long_answer_take_no_time() {
         let values: Vec<_> = (0..600).map(|it| format!("Bearer key-{it}")).collect();
         let values: Vec<_> = values.iter().map(String::as_str).collect();
@@ -299,6 +383,35 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(hide(&["hush", "\\h"], &text).ends_with(HIDDEN));
         assert!(started.elapsed().as_secs() < 10);
+    }
+
+    #[test]
+    fn what_is_said_of_a_server_that_did_not_start_is_cleaned_in_its_words_only() {
+        let secrets = Secrets::new(["hush", "notice", "text", "failed"].into_iter());
+        let said = |update: Value| {
+            let mut update = update;
+            secrets.hide_in_update(&mut update);
+            update
+        };
+        let notice = json!({"sessionUpdate": "notice", "severity": "error", "title": "no hush",
+            "description": "hush, hush"});
+        let clean = json!({"sessionUpdate": "notice", "severity": "error", "title": "no [hidden]",
+            "description": "[hidden], [hidden]"});
+        assert_eq!(said(notice), clean);
+        for kind in ["tool_call", "tool_call_update"] {
+            let call = |status: &str, word: &str| {
+                json!({"sessionUpdate": kind, "toolCallId": "hush", "status": status,
+                    "title": word, "content": [{"type": "content",
+                        "content": {"type": "text", "text": word}}, {"type": "terminal"}]})
+            };
+            assert_eq!(said(call("failed", "hush")), call("failed", HIDDEN));
+            // What a tool did is what the user is to see.
+            let done = call("completed", "hush");
+            assert_eq!(said(done.clone()), done);
+        }
+        let answer = json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "hush"}});
+        assert_eq!(said(answer.clone()), answer);
     }
 
     #[test]

@@ -52,7 +52,8 @@ pub struct Session {
     pub(crate) served: Served,
     /// The user's own servers, until the agent is asked for it.
     pub(crate) servers: Vec<UserServer>,
-    /// What is to be hidden in each error that the agent answers in it, from then on.
+    /// What is to be hidden from then on in each error that the agent answers in it, and in what it
+    /// says of a server that did not start.
     pub(crate) secrets: Arc<Secrets>,
     /// The names of those that the agent was told of, and those that it was not.
     pub(crate) told_servers: Vec<String>,
@@ -289,14 +290,19 @@ impl Session {
     }
 
     /// What it is asked for with as its servers, of an agent that `takes` some kinds: the sets of
-    /// xmide first, and then those of the user.
-    pub(crate) fn choose_servers(&mut self, takes: impl Fn(AddressKind) -> bool) -> Vec<Value> {
+    /// xmide first, and then those of the user. What it was `given` before for others is hidden in
+    /// this one too.
+    pub(crate) fn choose_servers(
+        &mut self,
+        takes: impl Fn(AddressKind) -> bool,
+        given: &Secrets,
+    ) -> Vec<Value> {
         let servers = std::mem::take(&mut self.servers);
         let (servers, left_out) = user_servers::choose(servers, self.served.names(), takes);
         self.told_servers = servers.iter().map(|it| it.name.clone()).collect();
         self.left_out = left_out;
         let values = servers.iter().flat_map(UserServer::values);
-        self.secrets = Arc::new(Secrets::new(values.chain(self.served.secrets())));
+        self.secrets = Arc::new(given.with(values.chain(self.served.secrets())));
         let all = self.served.declarations();
         all.chain(servers.iter().map(UserServer::declare)).collect()
     }
@@ -447,6 +453,7 @@ impl Session {
     /// Applies an update of the agent's. Returns what is to be drawn again, of the session that
     /// is `key`.
     pub(crate) fn apply(&mut self, key: SessionKey, mut update: Value) -> Vec<Change> {
+        self.secrets.hide_in_update(&mut update);
         if self.options.hear(&mut update) || self.commands.hear(&mut update) {
             return vec![Change::Session(key)];
         }

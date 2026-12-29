@@ -457,9 +457,15 @@ impl Chat {
         self.state() == ChatState::Over || matches!(answer, Some(Err(_)))
     }
 
-    /// The end of what the agent printed, without what gives it colours.
+    /// The end of what the agent printed, without what gives it colours, and without the secrets of
+    /// its connectors.
     pub fn printed(&self) -> String {
-        without_escapes(&self.printed).trim().to_owned()
+        let printed = without_escapes(&self.printed);
+        let printed = match &self.running {
+            Some(running) => running.sessions.without_secrets(&printed),
+            None => printed,
+        };
+        printed.trim().to_owned()
     }
 
     #[cfg(test)]
@@ -479,6 +485,11 @@ impl Chat {
             let mut from = self.printed.len() - PRINTED;
             while !self.printed.is_char_boundary(from) {
                 from += 1;
+            }
+            from += self.printed[from..].find('\n').unwrap_or_default();
+            // It can have many lines, and a line can be longer than all that is kept.
+            if let Some(running) = &self.running {
+                from = running.sessions.after_secret(&self.printed, from);
             }
             self.printed.drain(..from);
         }

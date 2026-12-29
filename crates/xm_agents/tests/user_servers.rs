@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use xm_agents::{
-    AddressKind, AgentEvent, AgentSpec, Content, Failure, Given, LeftOut, News, Reached,
+    AddressKind, AgentEvent, AgentSpec, Content, EntryKind, Failure, Given, LeftOut, News, Reached,
     SessionKey, SessionState, Sessions, Tool, ToolSet, UserServer, WhyLeftOut,
 };
 
@@ -36,6 +36,7 @@ fn start(arguments: &[&str]) -> Owner {
         program: env!("CARGO_BIN_EXE_xm-agents-fake-agent").into(),
         args,
         cwd: folder(),
+        subagents: true,
         ..AgentSpec::default()
     };
     let (sender, news) = channel();
@@ -53,7 +54,12 @@ fn address(name: &str, kind: AddressKind) -> UserServer {
     let url = "https://a.example/mcp".into();
     UserServer {
         name: name.into(),
-        reached: Reached::Address { kind, url, headers },
+        reached: Reached::Address {
+            kind,
+            url,
+            headers,
+            is_secret: false,
+        },
     }
 }
 
@@ -260,5 +266,75 @@ fn what_is_refused_later_in_the_session_says_none_either() {
     assert_eq!(printed.matches("cannot use [hidden] and").count(), 4);
     for part in ["hush", "to-ken"] {
         assert!(!printed.contains(part), "{part} in {printed}");
+    }
+}
+
+#[test]
+fn a_notice_says_none_either_also_that_of_a_subagent() {
+    let mut owner = start(&[]);
+    let (key, _) = owner.ask(true);
+    let child = json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+        "title": "Tester", "state": {"state": "running"}});
+    let notice = json!({"sessionUpdate": "notice", "severity": "error",
+        "title": "no to-ken", "description": "Bearer to-ken"});
+    let script = format!("update {child}\nupdate {notice}\nin child {notice}");
+    assert!(owner.sessions.prompt(key, vec![Content::Text(script)]));
+    owner.until(|it| it.get(key).unwrap().last_answer().is_some());
+    let (child, _) = owner.sessions.children(key).next().expect("a subagent");
+    for key in [key, child] {
+        let entries = owner.sessions.get(key).unwrap().conversation().entries();
+        let EntryKind::Notice(notice) = entries.last().unwrap().kind() else {
+            panic!("not a notice");
+        };
+        assert_eq!(notice.title, "no [hidden]");
+        assert_eq!(notice.description.as_deref(), Some("[hidden]"));
+    }
+}
+
+#[test]
+fn what_was_printed_is_cleaned_of_the_values_of_a_session_that_was_closed_too() {
+    let mut owner = start(&[]);
+    let (key, _) = owner.ask(true);
+    let printed = format!("given {}", SECRETS[1]);
+    let check = |it: &Owner| {
+        assert_eq!(it.sessions.without_secrets(&printed), "given [hidden]");
+    };
+    check(&owner);
+    // As when the user signs in: another is asked for then, or the agent ends before that.
+    owner.sessions.close(key);
+    check(&owner);
+    owner.sessions.create(&folder());
+    check(&owner);
+}
+
+#[test]
+fn a_harmless_value_of_one_session_does_not_cut_the_secret_of_the_next() {
+    let mut owner = start(&[]);
+    // Made of parts, for nobody to take it for a real one.
+    let token = ["github", "_pat_", "11ABC"].concat();
+    for (name, value) in [("SERVICE", "github"), ("TOKEN", &token)] {
+        let server = UserServer {
+            name: "one".into(),
+            reached: Reached::Program {
+                command: "/bin/one".into(),
+                args: Vec::new(),
+                env: vec![(name.into(), value.into())],
+            },
+        };
+        let given = Given {
+            tools: Vec::new(),
+            servers: vec![server],
+        };
+        let key = owner.sessions.create_with_tools(&folder(), given);
+        owner.until(|it| it.get(key).unwrap().state() != SessionState::Starting);
+        owner.sessions.close(key);
+    }
+    let printed = format!("no {token}, of github.");
+    let clean = "no [hidden], of [hidden].";
+    assert_eq!(owner.sessions.without_secrets(&printed), clean);
+    // What is kept of it begins after the whole of it.
+    let (start, end) = (3, 3 + token.len());
+    for from in [start + 1, start + "github".len(), end - 1] {
+        assert_eq!(owner.sessions.after_secret(&printed, from), end);
     }
 }

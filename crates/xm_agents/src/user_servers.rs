@@ -56,6 +56,8 @@ pub enum Reached {
         kind: AddressKind,
         url: String,
         headers: Vec<(String, String)>,
+        /// Whether the address is a secret itself, with its host.
+        is_secret: bool,
     },
 }
 
@@ -97,8 +99,13 @@ impl fmt::Debug for UserServer {
                 .field("command", command)
                 .field("args", &format_args!("{} of them", args.len()))
                 .field("env", &names(env)),
-            Reached::Address { kind, url, headers } => {
-                let url = Url::parse(url).ok();
+            Reached::Address {
+                kind,
+                url,
+                headers,
+                is_secret,
+            } => {
+                let url = Url::parse(url).ok().filter(|_| !is_secret);
                 let host = url.as_ref().and_then(Url::host_str);
                 all.field("kind", kind)
                     .field("host", &host)
@@ -110,11 +117,30 @@ impl fmt::Debug for UserServer {
 }
 
 impl UserServer {
-    /// The values of its variables, or of its headers.
+    /// The values of its variables, or of its headers, and its address if that is a secret: whole,
+    /// and its host and what comes after that alone, as agents say what did not answer.
     pub(crate) fn values(&self) -> impl Iterator<Item = &str> {
-        let (Reached::Program { env: named, .. } | Reached::Address { headers: named, .. }) =
-            &self.reached;
-        named.iter().map(|(_, value)| value.as_str())
+        let (named, address) = match &self.reached {
+            Reached::Program { env, .. } => (env, None),
+            Reached::Address {
+                headers,
+                url,
+                is_secret,
+                ..
+            } => (headers, is_secret.then_some(url)),
+        };
+        let parts = address.into_iter().flat_map(|url| {
+            let (_, rest) = url.split_once("://").unwrap_or_default();
+            let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+            // Many leave the port out.
+            let host = host.split_once(':').map_or(host, |it| it.0);
+            [url.as_str(), host, if path == "/" { "" } else { path }]
+        });
+        // Most programs have the same, which xmide puts there: what did not start would not be told.
+        let is_program = matches!(self.reached, Reached::Program { .. });
+        let named = named.iter();
+        let named = named.filter(move |(name, _)| !is_program || name != "PATH");
+        named.map(|(_, value)| value.as_str()).chain(parts)
     }
 
     /// As a session is asked for with it.
@@ -130,7 +156,9 @@ impl UserServer {
             Reached::Program { command, args, env } => {
                 json!({"name": self.name, "command": command, "args": args, "env": list(env)})
             }
-            Reached::Address { kind, url, headers } => {
+            Reached::Address {
+                kind, url, headers, ..
+            } => {
                 json!({"type": kind.word(), "name": self.name, "url": url,
                     "headers": list(headers)})
             }
@@ -148,7 +176,7 @@ impl AddressKind {
     }
 
     /// Whether the agent says that it takes servers of this kind.
-    pub(crate) fn is_taken_by(self, agent: &AgentDetails) -> bool {
+    pub fn is_taken_by(self, agent: &AgentDetails) -> bool {
         agent.supports(&format!("mcpCapabilities.{}", self.word()))
     }
 }
@@ -215,6 +243,7 @@ mod tests {
                 kind,
                 url: "https://user:word@a.example/pathed?key=asked".into(),
                 headers: vec![("Authorization".into(), "Bearer hush".into())],
+                is_secret: false,
             },
         }
     }
@@ -331,5 +360,59 @@ mod tests {
                 assert!(printed.contains(told), "{told} not in {printed}");
             }
         }
+    }
+
+    #[test]
+    fn the_path_of_the_user_is_no_secret() {
+        let env = [("PATH", "/usr/bin:/bin"), ("KEY", "hush")];
+        let env = env.map(|(name, value)| (name.into(), value.into()));
+        let server = UserServer {
+            name: "a".into(),
+            reached: Reached::Program {
+                command: "/bin/a".into(),
+                args: Vec::new(),
+                env: env.into(),
+            },
+        };
+        assert_eq!(server.values().collect::<Vec<_>>(), ["hush"]);
+        // A header of that name is another thing.
+        let mut server = address("a", AddressKind::Http);
+        if let Reached::Address { headers, .. } = &mut server.reached {
+            headers[0].0 = "PATH".into();
+        }
+        assert_eq!(server.values().collect::<Vec<_>>(), ["Bearer hush"]);
+    }
+
+    #[test]
+    fn an_address_that_is_a_secret_is_one_in_all_its_parts() {
+        let of = |address: &str| {
+            let mut server = address_of(address);
+            if let Reached::Address { headers, .. } = &mut server.reached {
+                headers.clear();
+            }
+            assert!(!format!("{server:?}").contains("a.example"), "{server:?}");
+            server.values().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let whole = "https://a.example:1/s/hush/mcp?x=1";
+        assert_eq!(of(whole), [whole, "a.example", "/s/hush/mcp?x=1"]);
+        assert_eq!(
+            of("https://a.example?hush"),
+            ["https://a.example?hush", "a.example", "?hush"]
+        );
+        // A / alone is in every path.
+        let whole = "https://a.example/";
+        assert_eq!(of(whole), [whole, "a.example", ""]);
+        // One that is none is told, as it says what did not answer.
+        let open = address("a", AddressKind::Http);
+        assert_eq!(open.values().collect::<Vec<_>>(), ["Bearer hush"]);
+    }
+
+    /// One whose address is a secret.
+    fn address_of(address: &str) -> UserServer {
+        let mut server = self::address("a", AddressKind::Http);
+        if let Reached::Address { url, is_secret, .. } = &mut server.reached {
+            (*url, *is_secret) = (address.into(), true);
+        }
+        server
     }
 }

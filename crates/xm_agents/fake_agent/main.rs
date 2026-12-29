@@ -25,6 +25,7 @@
 //!   all its servers in it: each value, the JSON of them, and that as a text in JSON.
 //! - `--quote-later`: makes the session, and refuses each prompt and option in this way.
 //! - `--signed-out`: answers `session/new` with the error of one who has to sign in.
+//! - `--print-refused`: prints the servers of a session that it refuses for that.
 //! - `--account=<file>`: the user is signed in while this file is there. Without it a session is
 //!   refused as with `--signed-out`. `authenticate` makes the file, and `logout` deletes it.
 //! - `--late-refusal`: with `--account`, sessions are made anyway, and prompts are refused.
@@ -292,6 +293,9 @@ impl Agent {
                 }
                 let is_out = self.is_signed_out() && !self.told("--late-refusal");
                 if is_out || self.told("--expired") {
+                    if self.told("--print-refused") {
+                        eprintln!("{}", params["mcpServers"]);
+                    }
                     return refuse(id, -32000, "Authentication required");
                 }
                 let (early, same_id) = (self.told("--early"), self.told("--same-id"));

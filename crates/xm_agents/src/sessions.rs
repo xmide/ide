@@ -62,6 +62,7 @@ use crate::mcp_over_acp::{self, Envelope};
 use crate::options::OptionId;
 use crate::past::{Page, PastSessions};
 use crate::quota::{self, Quota, Refusal};
+use crate::secrets::Secrets;
 use crate::served::{Owed, Served};
 use crate::session::{
     Failure, Loading, Over, Permission, PermissionId, PermissionKind, PermissionOption, Session,
@@ -200,6 +201,8 @@ pub struct Sessions {
     /// What the agent asks for a request that is of no session, with that request, in order.
     outside: Vec<(Call, Elicitation)>,
     changes: BTreeSet<Change>,
+    /// The secrets of every session that it was asked for, also of one that was closed since.
+    given: Arc<Secrets>,
 }
 
 impl Sessions {
@@ -263,6 +266,7 @@ impl Sessions {
             quota: quota::Known::default(),
             outside: Vec::new(),
             changes: BTreeSet::new(),
+            given: Arc::default(),
         })
     }
 
@@ -363,6 +367,17 @@ impl Sessions {
         details.is_some_and(|it| it.supports(mcp_over_acp::CAPABILITY))
     }
 
+    /// What the agent printed, without the values that it was given with the user's servers.
+    pub fn without_secrets(&self, printed: &str) -> String {
+        self.given.hide(printed)
+    }
+
+    /// Where the end of `printed` can begin that is kept, `from` there or later: not inside such a
+    /// value, as the rest of it would not be known.
+    pub fn after_secret(&self, printed: &str, from: usize) -> usize {
+        self.given.after_one_at(printed, from)
+    }
+
     /// Asks for a session that is new, or for one of before.
     fn ask_for(&mut self, key: SessionKey) {
         let takes_tools = self.takes_tools();
@@ -383,8 +398,9 @@ impl Sessions {
         }
         let details = self.agent.details();
         let takes = |kind: AddressKind| details.is_some_and(|it| kind.is_taken_by(it));
-        let servers = session.choose_servers(takes);
+        let servers = session.choose_servers(takes, &self.given);
         let secrets = session.secrets.clone();
+        self.given = secrets.clone();
         let (send, folder) = (self.send.clone(), session.folder.to_str());
         let mut params = json!({"cwd": folder, "mcpServers": servers});
         if let Some(loading) = &mut session.loading {

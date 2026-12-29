@@ -216,7 +216,9 @@ impl Sessions {
     pub(super) fn place(&mut self, id: &str, child: Child) -> Option<SessionKey> {
         self.last_number += 1;
         let key = SessionKey(self.last_number);
-        let mut session = Session::new(self.get(child.parent)?.folder());
+        let parent = self.get(child.parent)?;
+        let mut session = Session::new(parent.folder());
+        session.secrets = parent.secrets.clone();
         session.id = Some(id.into());
         session.child = Some(child);
         self.sessions.insert(key, session);
