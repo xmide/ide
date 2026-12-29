@@ -140,6 +140,7 @@ impl AgentsTab {
             });
         });
         self.drop_fields();
+        self.connectors.is_open = false;
         self.problem = None;
         self.import_focus.focus(window);
         self.import = Some(Import {

@@ -7,7 +7,8 @@
 //! ([`Agents::look`]). No agent is started here, but in a terminal when the user asks for it.
 //!
 //! What is only of the user's own agents is in `agents_tab/own.rs`, and the page that imports
-//! some from a file in `agents_tab/import.rs`.
+//! some from a file in `agents_tab/import.rs`. The page of the connectors is in
+//! `agents_tab/connectors.rs`.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -33,6 +34,7 @@ use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
 use crate::{AgentFiles, AgentKey, Agents, DeclaredAgent, Workspace};
 
+mod connectors;
 mod import;
 pub(crate) mod instructions;
 mod own;
@@ -90,6 +92,8 @@ pub(crate) struct AgentsTab {
     import: Option<import::Import>,
     /// Of its page.
     import_focus: FocusHandle,
+    /// The servers of tools that the agents share. See `agents_tab/connectors.rs`.
+    connectors: connectors::ConnectorsPart,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -175,6 +179,7 @@ impl AgentsTab {
         let agents = Agents::global(cx);
         let learnt = cx.observe(&agents, |this: &mut Self, _, cx| this.learn(cx));
         agents.update(cx, Agents::look);
+        let search = query.focus_handle(cx);
         let mut this = Self {
             workspace,
             agents,
@@ -193,9 +198,11 @@ impl AgentsTab {
             tools: tools::ToolsPart::new(cx),
             import: None,
             import_focus: cx.focus_handle(),
+            connectors: connectors::ConnectorsPart::new(&search, window, cx),
             _subscriptions: vec![edited, learnt],
         };
         this.learn(cx);
+        this.read_connectors(cx);
         this
     }
 
@@ -272,6 +279,7 @@ impl AgentsTab {
     pub(crate) fn choose(&mut self, key: AgentKey, cx: &mut Context<Self>) {
         self.problem = None;
         self.import = None;
+        self.connectors.is_open = false;
         if self.chosen.as_ref() != Some(&key) && self.may_leave(cx) {
             self.show(key);
         }
@@ -283,6 +291,7 @@ impl AgentsTab {
         (self.is_new, self.to_name) = (false, false);
         self.problem = None;
         self.import = None;
+        self.connectors.is_open = false;
         self.drop_fields();
     }
 
@@ -782,6 +791,10 @@ impl AgentsTab {
                         this.import_focus.focus(window);
                         this.import_key(event, window, cx);
                     }
+                    "down" | "up" | "escape" if this.connectors.is_open => {
+                        this.connectors.focus.focus(window);
+                        this.connectors_key(event, window, cx);
+                    }
                     "down" => this.step(true, cx),
                     "up" => this.step(false, cx),
                     _ => {}
@@ -792,6 +805,7 @@ impl AgentsTab {
             .debug_selector(|| "agents-look-again".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.agents.update(cx, Agents::look_again);
+                this.read_connectors(cx);
             }))
             .child(if is_looking {
                 "Looking..."
@@ -822,6 +836,7 @@ impl AgentsTab {
                     .child(search)
                     .child(self.render_add(cx))
                     .child(self.render_import_button(cx))
+                    .children(self.render_connectors_button(cx))
                     .child(look),
             )
             .children(problem)
@@ -847,7 +862,9 @@ impl AgentsTab {
             Row::Agent(key) => key.clone(),
         };
         let agents = self.agents.read(cx);
-        let line = line(self.chosen.as_ref() == Some(&key), cx);
+        // Not while another page is in the place of its own.
+        let is_shown = self.import.is_none() && !self.connectors.is_open;
+        let line = line(is_shown && self.chosen.as_ref() == Some(&key), cx);
         let Some(agent) = agents.agent(&key) else {
             let its = agents.unusable().find(|(it, ..)| **it == key);
             let name = its.map(|(_, name, _)| name).unwrap_or_default();
@@ -921,7 +938,11 @@ impl Render for AgentsTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = xm_theme::colors(cx);
         // The page that had the keyboard was closed. First: who else asks for it gets it.
-        if self.import.is_none() && self.import_focus.is_focused(window) {
+        let is_closed = |this: &Self| {
+            (this.import.is_none() && this.import_focus.is_focused(window))
+                || (!this.connectors.is_open && this.connectors.focus.is_focused(window))
+        };
+        if is_closed(self) {
             let search = self.query.focus_handle(cx);
             window.defer(cx, move |window, _| search.focus(window));
         }
@@ -974,6 +995,7 @@ impl Render for AgentsTab {
                 self.import = Some(import);
                 page
             }
+            None if self.connectors.is_open => self.render_connectors(window, cx),
             None => self.render_page(window, cx),
         };
         div()

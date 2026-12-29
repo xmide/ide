@@ -305,6 +305,8 @@ fn what_cannot_be_given_to_an_agent_is_refused() {
         (no_agent, "\u{201c}claude\u{201d} is not an agent"),
         (command("bin/npx"), "neither a whole path"),
         (command(""), "neither a whole path"),
+        (command("/bin/npx --api-key hush"), "secret (--api-key)"),
+        (command("npx --token=hush"), "secret (--token)"),
         (with_args(&["a\0"]), "argument 1 cannot"),
         (with_variable("A", "\0"), "value of A cannot"),
         (with_variable("A B", ""), "the name of one of its variables"),
@@ -321,9 +323,9 @@ fn what_cannot_be_given_to_an_agent_is_refused() {
         ),
     ] {
         let told = connector.check().unwrap_err();
-        assert!(told.contains(why), "{told}");
+        assert!(told.contains(why) && !told.contains("hush"), "{told}");
     }
-    for path in ["/bin/npx", "npx"] {
+    for path in ["/bin/npx", "npx", "/my tools/token-server"] {
         assert_eq!(command(path).check(), Ok(()));
     }
 }

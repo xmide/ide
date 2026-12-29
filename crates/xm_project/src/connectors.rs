@@ -243,6 +243,15 @@ impl Connector {
                 if !command.is_absolute() && !is_program_name(command) {
                     return Err("its program is neither a whole path nor a name alone".into());
                 }
+                let command = command.to_string_lossy();
+                let options = command.split_whitespace().filter(|it| it.starts_with('-'));
+                let mut options = options.filter_map(secret_in_argument);
+                if let Some(name) = secret_in(&command).or_else(|| options.next()) {
+                    return Err(format!(
+                        "its program has what looks like a secret ({name}): arguments are not \
+                         written there"
+                    ));
+                }
                 if let Some(one) = self.taken_for_secrets().first() {
                     return Err(one.why_refused());
                 }
@@ -478,6 +487,11 @@ impl KeptConnectors {
             }
         }
         all
+    }
+
+    /// The file of one, to open it.
+    pub fn file(&self, id: &str) -> PathBuf {
+        self.0.file(id)
     }
 
     fn wrong(&self, id: &str, why: &str) -> String {
