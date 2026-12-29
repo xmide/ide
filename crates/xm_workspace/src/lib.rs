@@ -276,6 +276,7 @@ mod workspace_edit;
 
 pub use agent_launch::NoLaunch;
 pub use agent_roles::{AgentFiles, AgentRoles, NoRoles};
+pub use agent_tools::lend_tools_by_program;
 pub use agent_trust::AgentTrust;
 pub use agent_unsaved::register_agent_settings;
 pub use agents::{

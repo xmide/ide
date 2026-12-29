@@ -1321,6 +1321,49 @@ fn the_tools_of_a_chat_at_work_are_switched_off_at_once(cx: &mut TestAppContext)
     );
 }
 
+/// The same by a program that the agent starts, of which it says itself which session asks.
+#[gpui::test]
+fn the_tools_that_a_program_brings_are_switched_off_and_go_with_the_chat(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::lend_tools_by_program(fake_agent(), cx));
+    let folder = TestFolder::new("agents-lent-ended", &["a.txt"]);
+    let ended = folder.0.join("ended");
+    let its = format!("--ended={}", ended.display());
+    // It does not go at once when it is left.
+    let mut room = open_chat("lent-program", &["--programs", "--stay", &its], cx);
+    let set = |it: &mut AgentOptions, on| it.tools = [("xmide-editor".into(), on)].into();
+    let copied = |room: &mut Room, what: &str| {
+        room.say(what);
+        room.copy_all()
+    };
+    let said = copied(&mut room, "use-as other open_files");
+    assert!(said.contains("not for the session that asks"), "{said}");
+    assert!(!said.contains("left_out"), "{said}");
+    change_options("fake", &mut room, |it| set(it, false));
+    let said = copied(&mut room, "use open_files");
+    assert!(said.contains("The user switched these tools off"), "{said}");
+    assert!(!said.contains("left_out"), "{said}");
+    change_options("fake", &mut room, |it| set(it, true));
+    let said = copied(&mut room, "use open_files");
+    assert!(said.contains("left_out"), "{said}");
+    let said = copied(&mut room, "use problems");
+    assert!(said.contains("No language server looks at it"), "{said}");
+    assert!(!ended.exists());
+    room.click("agent-leave");
+    let workspace = room.workspace.clone();
+    wait_until(&workspace, "the program ends", room.cx, &|_| ended.exists());
+}
+
+#[gpui::test]
+fn the_user_is_told_when_the_program_for_the_tools_is_gone(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::lend_tools_by_program(Path::new("/nowhere/xmide"), cx));
+    let mut room = open_chat("lent-no-program", &["--programs"], cx);
+    let expected = "The fake has no tools from xmide in this chat: /nowhere/xmide is not there any \
+        more. Quit xmide and open it again.";
+    assert_eq!(room.told(), expected);
+    room.say("say hello");
+    assert!(room.copy_all().contains("hello"));
+}
+
 #[gpui::test]
 fn whether_an_agent_takes_the_tools_is_known_once_it_ran(cx: &mut TestAppContext) {
     let key = agent("fake", &[]).key;

@@ -13,6 +13,7 @@ const ON: &str = "agents-tools-xmide-editor-on";
 const OFF: &str = "agents-tools-xmide-editor-off";
 const NONE: &str = "agents-tools-none";
 const NOT_KNOWN: &str = "agents-tools-not-known";
+const BY_PROGRAM: &str = "agents-tools-by-program";
 
 impl Room<'_> {
     fn go_to_tools(&mut self) -> (Entity<AgentsTab>, Entity<Agents>) {
@@ -103,6 +104,32 @@ fn one_that_does_not_take_them_has_no_switch(cx: &mut TestAppContext) {
     });
     room.enter();
     assert!(room.kept().is_none());
+}
+
+#[gpui::test]
+fn one_that_gets_them_by_a_program_has_switches_and_it_is_said(cx: &mut TestAppContext) {
+    let mut room = Room::new("tools-by-program", declared(), &[], cx);
+    let program = std::env::current_exe().unwrap();
+    room.cx
+        .update(|_, cx| crate::lend_tools_by_program(&program, cx));
+    write_program(&room.folder.0.join("one"), "echo 1.0.0");
+    let (_, agents) = room.go_to_tools();
+    let key = declared().key;
+    let mut said = |takes: Option<bool>| {
+        let folder = room.folder.0.clone();
+        agents.update(room.cx, |it, cx| {
+            let started = it.launch(&key, &folder).unwrap();
+            if let Some(takes) = takes {
+                it.set_takes_tools(&key, &started, takes, cx);
+            }
+        });
+        [ON, NOT_KNOWN, NONE, BY_PROGRAM].map(|it| room.is_drawn_now(it))
+    };
+    assert_eq!(said(None), [true, true, false, false]);
+    assert_eq!(said(Some(true)), [true, false, false, false]);
+    assert_eq!(said(Some(false)), [true, false, false, true]);
+    room.enter();
+    assert!(room.is_drawn_now(OFF));
 }
 
 #[gpui::test]

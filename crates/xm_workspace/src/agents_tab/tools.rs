@@ -1,8 +1,9 @@
 //! The tools of xmide that the chosen agent is lent, in the Agents tab under its roles: each set with
 //! what it is for and a switch. What the sets are and when a switch counts is in `agent_tools.rs`.
 //!
-//! An agent says only while it runs whether it takes them. One that said no has no switches: they
-//! would do nothing.
+//! An agent says only while it runs how it takes them. One that does not on its own connection gets
+//! them by a program that it starts, which any command that it runs can do as well: that is said. On
+//! a system where this is not possible it has no switches, as they would do nothing.
 
 use gpui::{
     Context, Div, FocusHandle, Focusable, KeyDownEvent, Stateful, Window, div, prelude::*, px,
@@ -11,7 +12,7 @@ use xm_project::AgentOptions;
 
 use super::roles::{PLACINGS, next_row};
 use super::{AgentsTab, column, section, small};
-use crate::agent_tools::{LentSet, lent_sets};
+use crate::agent_tools::{LentSet, ProgramsDoor, lent_sets};
 use crate::agents::shown_name;
 use crate::go_to_file::check_box;
 use crate::{DeclaredAgent, Workspace};
@@ -132,9 +133,11 @@ impl AgentsTab {
         cx: &mut Context<Self>,
     ) -> Div {
         let takes = self.agents.read(cx).takes_tools(&agent.key);
+        let by_program = cx.has_global::<ProgramsDoor>();
+        let has_none = takes == Some(false) && !by_program;
         let name = shown_name(&agent.name);
         let what = match takes {
-            Some(false) => "",
+            _ if has_none => "",
             _ => {
                 "What the agent may use of xmide. Switching off counts at once, also in chats at \
                  work; switching on, for new chats, those opened again and those that had the \
@@ -151,7 +154,7 @@ impl AgentsTab {
             .debug_selector(|| "agents-tools".into())
             .relative()
             .children(to_top);
-        if takes == Some(false) {
+        if has_none {
             if self.tools.focus.is_focused(window) {
                 let search = self.query.focus_handle(cx);
                 window.defer(cx, move |window, _| search.focus(window));
@@ -170,12 +173,33 @@ impl AgentsTab {
             .track_focus(&self.tools.focus)
             .on_key_down(cx.listener(|this, event, _, cx| this.tools_key(event, cx)))
             .children(rows);
-        let not_known = takes.is_none().then(|| {
-            let text = format!(
-                "Not every agent can use them. xmide knows whether {name} can once it has run."
-            );
+        let how = match takes {
+            Some(true) => None,
+            Some(false) => Some((
+                "agents-tools-by-program",
+                format!(
+                    "{name} gets them from a small program that it starts with each chat. Any \
+                     command that {name} runs can use them too."
+                ),
+            )),
+            None if by_program => Some((
+                "agents-tools-not-known",
+                format!(
+                    "Some agents get them from a small program that they start with each chat. Any \
+                     command that such an agent runs can use them too. xmide knows whether {name} is \
+                     one of them once it has run."
+                ),
+            )),
+            None => Some((
+                "agents-tools-not-known",
+                format!(
+                    "Not every agent can use them. xmide knows whether {name} can once it has run."
+                ),
+            )),
+        };
+        let how = how.map(|(selector, text)| {
             small(cx)
-                .debug_selector(|| "agents-tools-not-known".into())
+                .debug_selector(move || selector.into())
                 .child(text)
         });
         let problem = self.tools.problem.as_ref().map(|why| {
@@ -184,7 +208,7 @@ impl AgentsTab {
                 .text_color(xm_theme::colors(cx).notification_error)
                 .child(format!("Not switched: {why}."))
         });
-        all.child(rows).children(not_known).children(problem)
+        all.child(rows).children(how).children(problem)
     }
 }
 

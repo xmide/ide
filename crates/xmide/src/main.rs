@@ -464,6 +464,12 @@ fn main() {
             let agents = xm_workspace::Agents::global(cx);
             agents.update(cx, |it, _| it.set_surroundings(surroundings));
         }
+        // What some agents start for the tools is this program: where it is now, as on Linux the
+        // system gives another path once a build took its place.
+        match std::env::current_exe() {
+            Ok(program) => xm_workspace::lend_tools_by_program(&program, cx),
+            Err(error) => eprintln!("xmide: some agents have no tools: {error}"),
+        }
         // What is open in a folder is remembered here, to open it again with the folder.
         if let Some(sessions) = xm_workspace::SessionStore::of_user() {
             cx.set_global(sessions);

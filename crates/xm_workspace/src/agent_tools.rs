@@ -20,9 +20,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use gpui::{App, AppContext, EntityId, Task};
+use gpui::{App, AppContext, EntityId, Global, Task};
 use serde_json::{Map, Value, json};
-use xm_agents::{Content, Session, Sessions, Tool, ToolRequestId, ToolSet};
+use xm_agents::{Content, Session, Sessions, Tool, ToolRequestId, ToolSet, ToolsDoor};
 use xm_project::AgentOptions;
 
 use crate::agent_problems::{Looked, PROBLEMS, look, problems_tool};
@@ -39,6 +39,35 @@ pub(crate) const OUTSIDE: &str = "You work outside the folder that the user open
 
 /// How many files are told at most: a model reads all of them.
 const MOST_FILES: usize = 200;
+
+/// Where the programs arrive that some agents start for the tools. Without it those agents have
+/// none.
+pub(crate) struct ProgramsDoor(ToolsDoor);
+
+impl Global for ProgramsDoor {}
+
+/// Lends the tools also to agents that take them only from a program they start, which is
+/// `program`: the path of this xmide, as it was started. Only the application says it, as a test is
+/// another program. Does nothing on a system where that cannot be done.
+pub fn lend_tools_by_program(program: &Path, cx: &mut App) {
+    if let Some(door) = ToolsDoor::new(program) {
+        let its = door.clone();
+        // Quitting drops nothing.
+        cx.on_app_quit(move |_| {
+            its.close();
+            async {}
+        })
+        .detach();
+        cx.set_global(ProgramsDoor(door));
+    }
+}
+
+/// Lets an agent that was just started reach the tools so, if it is one of those.
+pub(crate) fn show_the_door(sessions: &mut Sessions, cx: &App) {
+    if let Some(door) = cx.try_global::<ProgramsDoor>() {
+        sessions.reach_tools_by(door.0.clone());
+    }
+}
 
 /// A set of tools, as the user is told of it.
 pub(crate) struct LentSet {
@@ -540,6 +569,39 @@ mod tests {
                 assert!(result.is_null(), "it is refused: {result}");
             }
         }
+        sessions.agent().end();
+    }
+
+    #[gpui::test]
+    fn the_door_for_programs_goes_when_the_application_quits(cx: &mut TestAppContext) {
+        let folder = TestFolder::new("agent-tools-quit", &["a.txt"]);
+        let folder = folder.0.canonicalize().unwrap();
+        cx.update(|cx| lend_tools_by_program(fake_agent(), cx));
+        let spec = AgentSpec {
+            program: fake_agent().to_str().unwrap().into(),
+            args: vec!["--programs".into()],
+            cwd: folder.clone(),
+            ..AgentSpec::default()
+        };
+        let (sender, news) = channel();
+        let mut sessions = Sessions::start(&spec, move |news| drop(sender.send(news))).unwrap();
+        cx.update(|cx| show_the_door(&mut sessions, cx));
+        let sets = lent_sets().into_iter().map(|it| it.set).collect::<Vec<_>>();
+        let session = sessions.create_with_tools(&folder, sets);
+        while sessions.get(session).unwrap().state() == xm_agents::SessionState::Starting {
+            sessions.receive(news.recv_timeout(Duration::from_secs(20)).unwrap());
+        }
+        let (sender, answer) = channel();
+        let answered = move |it| drop(sender.send(it));
+        sessions.agent().request("_sessions", Value::Null, answered);
+        let its = answer
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap()
+            .unwrap();
+        let socket = its[0]["mcpServers"][0]["env"][0]["value"].as_str().unwrap();
+        assert!(Path::new(socket).exists());
+        cx.quit();
+        assert!(!Path::new(socket).exists());
         sessions.agent().end();
     }
 

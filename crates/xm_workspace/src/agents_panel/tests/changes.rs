@@ -65,7 +65,7 @@ impl Room<'_> {
     }
 
     /// What the user was told, which then goes: it is over the panel.
-    fn told(&mut self) -> String {
+    pub(super) fn told(&mut self) -> String {
         self.cx.update(|_, cx| {
             let center = NotificationCenter::global(cx);
             center.update(cx, |it, cx| {

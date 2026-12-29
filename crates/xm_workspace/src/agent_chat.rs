@@ -38,6 +38,7 @@ use xm_markdown::harmless;
 
 use crate::agent_changes::without_escapes;
 use crate::agent_messages::words;
+use crate::agent_tools::show_the_door;
 use crate::agent_trust::AgentsAsked;
 use crate::shown_folder::{folder_name, shortened};
 use crate::{AgentKey, AgentTrust, Agents, NoLaunch, Workspace};
@@ -687,7 +688,8 @@ impl AgentChat {
         });
         let started = spec.and_then(|spec| {
             let send = move |news| drop(send.try_send(news));
-            let sessions = Sessions::start(&spec, send).map_err(|error| error.to_string())?;
+            let mut sessions = Sessions::start(&spec, send).map_err(|error| error.to_string())?;
+            show_the_door(&mut sessions, cx);
             Ok((spec, sessions))
         });
         let (spec, sessions) = match started {
@@ -775,6 +777,11 @@ impl AgentChat {
                             });
                         })
                         .detach();
+                    }
+                    if let Some(why) = sessions.take_tools_problem() {
+                        let text =
+                            format!("{} has no tools from xmide in this chat: {why}.", chat.name);
+                        crate::agent_terminal::tell(crate::NotificationLevel::Warning, text, cx);
                     }
                     if is_ready {
                         let takes = sessions.takes_tools();
@@ -998,6 +1005,8 @@ impl AgentChat {
                 running.sessions.cancel_with_children(key);
             }
             running.sessions.leave_outside();
+            // Nobody answers it from now on, and it may not go at once.
+            running.sessions.take_tools_back();
             running.sessions.agent().close();
             self.leaving.push(running);
         }
@@ -1063,6 +1072,7 @@ impl AgentChat {
             running.sessions.cancel_with_children(key);
         }
         running.sessions.leave_outside();
+        running.sessions.take_tools_back();
         running.sessions.agent().end();
         let folder = folder_name(&chat.folder);
         chat.problem = Some(format!(

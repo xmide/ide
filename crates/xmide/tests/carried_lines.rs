@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -20,6 +20,9 @@ const STARTS: &str = r#""$0" "$1"; exit $?"#;
 
 /// Far more than an end takes, and less than anything here waits for by itself.
 const SOON: Duration = Duration::from_secs(4);
+
+/// How long what comes at once is waited for, also when the machine is busy.
+const LONG: Duration = Duration::from_secs(20);
 
 /// An agent, which is told on its input what is in a pass and then does `script`: there `$0` is
 /// xmide and `$1` the word. One that is still there after a while is ended.
@@ -120,6 +123,74 @@ fn lines_go_both_ways_until_the_input_ends() {
         ("<at the end>\n", Some(0))
     );
     assert!(since.elapsed() < SOON);
+}
+
+/// The program and the door can be of different versions of xmide, so what they say to each other is
+/// never changed (`carry.rs` of xm_process). All of it is written out here, for that reason: if
+/// this fails, it is not the test that is to be mended.
+#[test]
+fn another_version_of_xmide_is_understood() {
+    let (word, key) = ("a".repeat(64), "b".repeat(64));
+    // The door of another version.
+    let folder = std::env::temp_dir().join(format!("xmide-door-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let socket = folder.join("door");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut program = Command::new(XMIDE);
+    program.arg("--carry-tools");
+    program
+        .env("XMIDE_TOOLS_SOCKET", &socket)
+        .env("XMIDE_TOOLS_KEY", &key);
+    program.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut program = program.spawn().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut door = loop {
+        if let Ok((door, _)) = listener.accept() {
+            break door;
+        }
+        assert_eq!(program.try_wait().unwrap(), None, "it does not come");
+        thread::sleep(Duration::from_millis(5));
+    };
+    door.set_nonblocking(false).unwrap();
+    door.set_read_timeout(Some(LONG)).unwrap();
+    door.write_all(word.as_bytes()).unwrap();
+    let mut stdin = program.stdin.take().unwrap();
+    stdin.write_all(b"one\n").unwrap();
+    let expected = format!("{word}{key}one\n");
+    let mut said = vec![0; expected.len()];
+    door.read_exact(&mut said).unwrap();
+    assert_eq!(String::from_utf8(said).unwrap(), expected);
+    door.write_all(b"two\n").unwrap();
+    let mut answer = [0; 4];
+    let mut stdout = program.stdout.take().unwrap();
+    stdout.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"two\n");
+    drop(stdin);
+    assert_eq!(program.wait().unwrap().code(), Some(0));
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    // The program of another version, which this test is, as an agent that starts itself.
+    let door = Door::open().unwrap();
+    let hears = |caller: Caller| -> xm_process::carry::Hears {
+        Box::new(move |line| caller.say(format!("<{}>", String::from_utf8(line).unwrap())))
+    };
+    let pass = door.lend(std::process::id(), hears).unwrap();
+    let [(socket, at), (name, key)] = pass.env() else {
+        panic!("another variable");
+    };
+    assert_eq!(
+        (&**socket, &**name),
+        ("XMIDE_TOOLS_SOCKET", "XMIDE_TOOLS_KEY")
+    );
+    let mut program = UnixStream::connect(at).unwrap();
+    program.set_read_timeout(Some(LONG)).unwrap();
+    let mut word = [0; 64];
+    program.read_exact(&mut word).unwrap();
+    program.write_all(&word).unwrap();
+    program.write_all(format!("{key}one\n").as_bytes()).unwrap();
+    let mut answer = [0; 6];
+    program.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"<one>\n");
 }
 
 #[test]
