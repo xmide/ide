@@ -45,6 +45,20 @@ const MOST_SAID: usize = 3;
 /// The name of the secret that is an address itself. No header can have it, for the space.
 pub(crate) const ADDRESS_SECRET: &str = "the address";
 
+/// The names of what a connector has in the keychain.
+pub(crate) fn secret_names(connector: &Connector) -> Vec<String> {
+    match &connector.server {
+        Server::Program {
+            env_in_keychain, ..
+        } => env_in_keychain.iter().cloned().collect(),
+        Server::Http(it) | Server::Sse(it) => {
+            let own = it.url.is_none().then(|| ADDRESS_SECRET.to_owned());
+            let headers = it.headers_in_keychain.iter().cloned();
+            own.into_iter().chain(headers).collect()
+        }
+    }
+}
+
 /// Whose the secrets of the connector `id` are.
 pub(crate) fn secret_owner(id: &str) -> SecretOwner {
     SecretOwner {

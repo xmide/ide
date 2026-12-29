@@ -81,7 +81,7 @@ impl Memory {
         })
     }
 
-    fn entries(&self) -> Vec<String> {
+    pub(crate) fn entries(&self) -> Vec<String> {
         let mut entries: Vec<_> = self.0.lock().unwrap().entries.keys().cloned().collect();
         entries.sort();
         entries

@@ -7,7 +7,11 @@ use xm_project::{Address, agent_in_file};
 use super::super::tests::{click, open};
 use super::*;
 use crate::agents::tests::{agent, machine, remove_machine, wait_for_the_look, write_program};
+use crate::secrets::Secret;
 use crate::secrets::tests::Memory;
+
+/// What macOS says when the user refuses.
+const REFUSED: &str = "delete password failed: -128";
 
 fn program(name: &str, secrets: &[&str]) -> Connector {
     Connector {
@@ -54,9 +58,15 @@ impl<'a> Page<'a> {
         let memory = Memory::set(cx);
         let kept = KeptConnectors::new(&folder.join("sessions"));
         for connector in connectors {
-            kept.add(connector).unwrap();
+            let owner = secret_owner(&kept.add(connector).unwrap());
+            for name in secret_names(connector) {
+                let secret = Secret::new("hush".into());
+                let written = cx.update(|cx| Secrets::write(&owner, &name, secret, cx));
+                assert_eq!(cx.executor().block_test(written), Ok(()));
+            }
         }
         let (tab, cx) = open(&folder, vec![agent("acme", "one")], cx);
+        memory.take_asked();
         Self {
             folder,
             kept,
@@ -66,8 +76,25 @@ impl<'a> Page<'a> {
         }
     }
 
+    fn names(&self) -> Vec<String> {
+        let all = self.kept.all().into_iter();
+        all.map(|(id, it)| it.map_or(id, |it| it.name)).collect()
+    }
+
+    fn problem(&mut self) -> String {
+        let problem = |tab: &AgentsTab, _: &_| tab.connectors.problem.clone();
+        self.tab.read_with(self.cx, problem).unwrap_or_default().1
+    }
+
     fn is_drawn(&mut self, selector: &'static str) -> bool {
         self.cx.debug_bounds(selector).is_some()
+    }
+
+    /// Asks to remove the first, and says yes.
+    fn remove(&mut self) {
+        click("agents-connector-0-remove", self.cx);
+        self.cx.simulate_prompt_answer("Remove");
+        self.cx.run_until_parked();
     }
 }
 
@@ -141,7 +168,7 @@ fn each_is_told_by_what_it_is_where_it_counts_and_who_has_it(cx: &mut TestAppCon
     // The page takes the place of the agent, and gives it back.
     assert!(page.is_drawn("agent-field-Command"));
     click("agents-connectors", page.cx);
-    assert!(page.is_drawn("agents-connector-2"));
+    assert!(page.is_drawn("agents-connector-2") && !page.is_drawn("agents-connectors-problem"));
     let chosen = |page: &mut Page| {
         let part = |tab: &AgentsTab, _: &_| (tab.connectors.is_open, tab.connectors.chosen);
         page.tab.read_with(page.cx, part)
@@ -159,6 +186,166 @@ fn each_is_told_by_what_it_is_where_it_counts_and_who_has_it(cx: &mut TestAppCon
     assert!(!chosen(&mut page).0);
     // Nothing was asked of the keychain to show them.
     assert!(page.memory.asked().is_empty());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_is_removed_with_its_secrets_after_a_question(cx: &mut TestAppContext) {
+    let all = [
+        program("github", &["TOKEN", "KEY"]),
+        address("house", None),
+        program("last", &[]),
+        program("lost", &[]),
+    ];
+    let mut page = Page::new("connectors-page-remove", &all, cx);
+    click("agents-connectors", page.cx);
+    // Of the last one the one before takes the place.
+    page.cx.simulate_keystrokes("down down down backspace");
+    page.cx.simulate_prompt_answer("Remove");
+    page.cx.run_until_parked();
+    page.cx.simulate_keystrokes("backspace");
+    page.cx.simulate_prompt_answer("Remove");
+    page.cx.run_until_parked();
+    assert_eq!(page.names(), ["github", "house"]);
+    page.cx.simulate_keystrokes("up");
+    page.cx.simulate_keystrokes("backspace");
+    page.cx.simulate_prompt_answer("Cancel");
+    page.cx.run_until_parked();
+    assert_eq!(page.names(), ["github", "house"]);
+    assert_eq!(page.memory.entries().len(), 4);
+
+    page.remove();
+    assert_eq!(
+        (page.names(), page.problem()),
+        (vec!["house".into()], String::new())
+    );
+    assert_eq!(page.memory.entries().len(), 2);
+    // The next took its place. Its address goes too, which is a secret itself.
+    page.cx.simulate_keystrokes("backspace");
+    page.cx.simulate_prompt_answer("Remove");
+    page.cx.run_until_parked();
+    assert_eq!(page.names(), Vec::<String>::new());
+    assert_eq!(page.memory.entries(), Vec::<String>::new());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_whose_secret_stays_is_there_to_try_again(cx: &mut TestAppContext) {
+    let all = [program("github", &["KEY", "TOKEN"])];
+    let mut page = Page::new("connectors-page-refused", &all, cx);
+    page.memory.refuse("/TOKEN", REFUSED);
+    click("agents-connectors", page.cx);
+    page.remove();
+    let why = "Not removed: the secret TOKEN is still in the system's keychain. The system's \
+               keychain did not allow it.";
+    assert!(page.problem().starts_with(why), "{}", page.problem());
+    assert!(page.is_drawn("agents-connectors-problem"));
+    // With the names of both.
+    assert_eq!(page.kept.all()[0].1, Ok(all[0].clone()));
+    page.memory.refuse("/NONE", "");
+    page.remove();
+    assert_eq!((page.names(), page.problem()), (Vec::new(), String::new()));
+    assert!(page.memory.entries().is_empty());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn the_window_does_not_wait_for_the_keychain(cx: &mut TestAppContext) {
+    let mut page = Page::new(
+        "connectors-page-silent",
+        &[program("github", &["TOKEN"])],
+        cx,
+    );
+    let silent = page.memory.ignore("/TOKEN");
+    click("agents-connectors", page.cx);
+    page.remove();
+    let is_long = |page: &mut Page| {
+        let removing = |tab: &AgentsTab, _: &_| tab.connectors.removing.as_ref().map(|it| it.1);
+        page.tab.read_with(page.cx, removing)
+    };
+    assert_eq!(is_long(&mut page), Some(false));
+    // It is asked once, whatever is pressed meanwhile.
+    page.cx.simulate_keystrokes("backspace");
+    assert!(!page.cx.has_pending_prompt());
+    page.cx.executor().advance_clock(MOMENT);
+    page.cx.run_until_parked();
+    assert_eq!(is_long(&mut page), Some(true));
+    // It goes on also if the page is left.
+    click("agents-row-acme-one", page.cx);
+    assert_eq!(page.names(), ["github"]);
+    drop(silent);
+    page.cx.run_until_parked();
+    assert_eq!((page.names(), is_long(&mut page)), (Vec::new(), None));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_that_changed_meanwhile_is_not_removed(cx: &mut TestAppContext) {
+    let mut page = Page::new(
+        "connectors-page-changed",
+        &[program("github", &["KEY"])],
+        cx,
+    );
+    click("agents-connectors", page.cx);
+    click("agents-connector-0-remove", page.cx);
+    // Another window gives it one secret more.
+    let (id, was) = page.kept.all().remove(0);
+    let now = program("github", &["KEY", "TOKEN"]);
+    page.kept.write(&id, &was.unwrap(), &now).unwrap();
+    page.cx.simulate_prompt_answer("Remove");
+    page.cx.run_until_parked();
+    assert!(page.problem().contains("it was changed meanwhile"));
+    assert!(page.memory.asked().is_empty());
+    page.remove();
+    assert_eq!(page.names(), Vec::<String>::new());
+    assert_eq!(page.memory.asked().len(), 2);
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_that_changed_while_the_keychain_was_asked_stays(cx: &mut TestAppContext) {
+    let all = [program("other", &[]), program("github", &["KEY"])];
+    let mut page = Page::new("connectors-page-changed-late", &all, cx);
+    let silent = page.memory.ignore("/KEY");
+    click("agents-connectors", page.cx);
+    page.cx.simulate_keystrokes("down backspace");
+    page.cx.simulate_prompt_answer("Remove");
+    page.cx.run_until_parked();
+    // Another window gives it one secret more, which nobody would know of without the file.
+    let (id, was) = page.kept.all().remove(1);
+    let now = program("github", &["KEY", "TOKEN"]);
+    page.kept.write(&id, &was.unwrap(), &now).unwrap();
+    drop(silent);
+    page.cx.run_until_parked();
+    assert_eq!(page.names(), ["other", "github"]);
+    let why = "Not removed: it was changed meanwhile. These secrets of it are gone from the \
+               system's keychain already: KEY.";
+    assert_eq!(page.problem(), why);
+    // It is said where the user looks: at that one.
+    let mut top = |selector| page.cx.debug_bounds(selector).unwrap().top();
+    assert!(top("agents-connectors-problem") > top("agents-connector-1"));
+    remove_machine(&page.folder);
+}
+
+#[test]
+fn the_names_of_secrets_that_stay_are_told_as_they_are_seen() {
+    let left = ["A", "B\u{202e}"].map(|it| (it.to_owned(), SecretError::Locked));
+    let told = not_deleted(left.into());
+    assert!(
+        told.starts_with("Not removed: these secrets A, B\u{fffd} are still"),
+        "{told}"
+    );
+}
+
+#[gpui::test]
+fn one_whose_file_is_wrong_can_be_removed(cx: &mut TestAppContext) {
+    let mut page = Page::new("connectors-page-wrong-gone", &[program("github", &[])], cx);
+    let id = page.kept.all().remove(0).0;
+    fs::write(page.kept.file(&id), "name = 3").unwrap();
+    click("agents-connectors", page.cx);
+    page.remove();
+    assert_eq!(page.names(), Vec::<String>::new());
+    assert!(page.memory.asked().is_empty() && page.problem().is_empty());
     remove_machine(&page.folder);
 }
 

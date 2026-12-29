@@ -1,29 +1,47 @@
 //! The page of the Agents tab with the user's connectors, which are servers of tools (MCP): all there
-//! are, whichever agents have them, in place of the chosen agent. Up and down go through them, and
-//! Escape closes the page.
+//! are, whichever agents have them, in place of the chosen agent. Up and down go through them,
+//! Backspace removes one after a question, and Escape closes the page.
 //!
 //! They are read again when the user comes back to the tab or to the window: a file that is wrong is
 //! mended by hand, and another window or another xmide can change them.
 //!
 //! Nothing here says that one works: xmide starts none and asks none, the agents do.
+//!
+//! One is removed with its secrets, and those go first: only its file knows their names. If the
+//! system does not take one away the file stays, to try again.
 
 use std::path::Path;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ScrollHandle, Stateful,
-    Subscription, Task, Window, div, point, prelude::*, px,
+    AnyElement, AsyncApp, Context, Div, FocusHandle, FontWeight, Global, KeyDownEvent, PromptLevel,
+    ScrollHandle, Stateful, Subscription, Task, Window, div, point, prelude::*, px,
 };
 use url::{Position, Url};
 use xm_project::{Connector, KeptConnectors, Server};
 
 use super::roles::next_row;
 use super::{AgentsTab, button, column, small};
+use crate::agent_chat::{secret_names, secret_owner};
 use crate::agents::shown_name;
+use crate::secrets::{SecretError, Secrets};
 use crate::shown_folder::{folder_name, seen, shortened};
 use crate::{Agents, SessionStore, Workspace};
 
-/// How wide the reason is at most why one cannot be used: it can quote a name in the file.
+/// How wide the reason is at most why one cannot be used, and the names of its secrets: they are as
+/// the file has them.
 const LONGEST_REASON: usize = 600;
+
+/// How long the system may take before it is said that it can be asking the user something.
+const MOMENT: Duration = Duration::from_secs(1);
+
+const ASKING: &str = "Waiting for the system's keychain. It may be asking you, in a window of its \
+                      own.";
+
+/// Set when the files of the connectors were changed from here: the pages read them again.
+struct ConnectorsChanged;
+
+impl Global for ConnectorsChanged {}
 
 type Kept = (String, Result<Connector, String>);
 
@@ -33,6 +51,10 @@ pub(super) struct ConnectorsPart {
     /// `None` until they were read.
     kept: Option<Vec<Kept>>,
     chosen: usize,
+    /// The one that is being removed, and whether that takes long.
+    removing: Option<(String, bool)>,
+    /// Which one was not removed, and why.
+    problem: Option<(String, String)>,
     scroll: ScrollHandle,
     _reading: Task<()>,
     _back: [Subscription; 2],
@@ -41,6 +63,8 @@ pub(super) struct ConnectorsPart {
 impl ConnectorsPart {
     /// `search` has the keyboard when the user comes back to the tab.
     pub fn new(search: &FocusHandle, window: &mut Window, cx: &mut Context<AgentsTab>) -> Self {
+        cx.observe_global::<ConnectorsChanged>(AgentsTab::read_connectors)
+            .detach();
         let focus = cx.focus_handle();
         let back = [search, &focus].map(|it| {
             cx.on_focus_in(it, window, |this: &mut AgentsTab, _, cx| {
@@ -52,6 +76,8 @@ impl ConnectorsPart {
             is_open: false,
             kept: None,
             chosen: 0,
+            removing: None,
+            problem: None,
             scroll: ScrollHandle::new(),
             _reading: Task::ready(()),
             _back: back,
@@ -111,6 +137,56 @@ fn counts_in(folder: Option<&Path>) -> String {
     }
 }
 
+fn in_words(names: &[String]) -> String {
+    shortened(&seen(&names.join(", ")), LONGEST_REASON)
+}
+
+/// Which secrets are still there, and why.
+fn not_deleted(left: Vec<(String, SecretError)>) -> String {
+    let why = left.first().map(|(_, why)| why.to_string());
+    let names: Vec<_> = left.into_iter().map(|(name, _)| name).collect();
+    let its = match names.len() {
+        1 => format!("the secret {} is", in_words(&names)),
+        _ => format!("these secrets {} are", in_words(&names)),
+    };
+    format!(
+        "Not removed: {its} still in the system's keychain. {} Remove it again to try once more. \
+         Until then it can lack its other secrets, and is then left out of chats.",
+        why.unwrap_or_default()
+    )
+}
+
+/// Takes away the secrets of a connector, and then its file. Neither if it is not what it `was`: there
+/// could be a secret in it that nobody would know of any more. As the system can take long, that is
+/// looked at again before the file goes.
+async fn remove(
+    kept: KeptConnectors,
+    id: String,
+    was: Result<Connector, String>,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let (files, its, before) = (kept.clone(), id.clone(), was.clone());
+    let is_another = cx.background_spawn(async move { files.is_another(&its, &before) });
+    if is_another.await {
+        return Err("Not removed: it was changed meanwhile. Look at it again.".into());
+    }
+    let names = was.as_ref().map(secret_names).unwrap_or_default();
+    if !names.is_empty() {
+        let deleted = cx.update(|cx| Secrets::delete(&secret_owner(&id), names.clone(), cx));
+        let deleted = deleted.map_err(|_| String::new())?;
+        deleted.await.map_err(not_deleted)?;
+    }
+    let removed = cx.background_spawn(async move { kept.remove_unchanged(&id, &was) });
+    let removed = removed.await;
+    removed.map_err(|why| match names.is_empty() {
+        true => format!("Not removed: {why}."),
+        false => format!(
+            "Not removed: {why}. These secrets of it are gone from the system's keychain already: {}.",
+            in_words(&names)
+        ),
+    })
+}
+
 impl AgentsTab {
     pub(super) fn read_connectors(&mut self, cx: &mut Context<Self>) {
         let Some(sessions) = cx.try_global::<SessionStore>() else {
@@ -149,7 +225,7 @@ impl AgentsTab {
         }
         self.drop_fields();
         (self.problem, self.import) = (None, None);
-        self.connectors.is_open = true;
+        (self.connectors.is_open, self.connectors.problem) = (true, None);
         self.connectors.focus.focus(window);
         self.read_connectors(cx);
     }
@@ -157,7 +233,7 @@ impl AgentsTab {
     pub(super) fn connectors_key(
         &mut self,
         event: &KeyDownEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.modifiers.modified() {
@@ -172,6 +248,10 @@ impl AgentsTab {
                 part.is_open = false;
                 return cx.notify();
             }
+            "backspace" | "delete" if !event.is_held => {
+                let at = part.chosen;
+                return self.ask_to_remove_connector(at, window, cx);
+            }
             _ => return,
         };
         if let Some(next) = next_row(count, part.chosen, forward, |_| true) {
@@ -183,6 +263,88 @@ impl AgentsTab {
             part.scroll.set_offset(point(px(0.0), px(0.0)));
             cx.notify();
         }
+    }
+
+    fn ask_to_remove_connector(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.connectors.kept.as_ref().and_then(|it| it.get(at));
+        let Some((id, its)) = kept.filter(|it| !it.0.is_empty()).cloned() else {
+            return;
+        };
+        if self.connectors.removing.is_some() {
+            return;
+        }
+        let (question, detail) = match &its {
+            Ok(it) => {
+                let secrets = match secret_names(it) {
+                    names if names.is_empty() => String::new(),
+                    names => format!(
+                        "First its secrets are taken out of the system's keychain: {}. ",
+                        in_words(&names)
+                    ),
+                };
+                let detail = format!(
+                    "{secrets}This cannot be undone. The program or the service itself stays as \
+                     it is, and a chat that has the connector keeps it until it ends."
+                );
+                (format!("Remove the connector {}?", it.name), detail)
+            }
+            Err(_) => {
+                let detail = format!(
+                    "Its file cannot be used, so xmide does not know which secrets it has. If it has \
+                     some, they stay in the system's keychain, with names that start with \
+                     xmide://connector/{}: mend the file first to have them removed too. This cannot \
+                     be undone.",
+                    seen(&id)
+                );
+                ("Remove the file of this connector?".into(), detail)
+            }
+        };
+        let buttons = &["Remove", "Cancel"];
+        let answer = window.prompt(PromptLevel::Warning, &question, Some(&detail), buttons, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| this.remove_connector(id, its, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Takes its secrets away and then its file, also if the tab is closed meanwhile.
+    fn remove_connector(
+        &mut self,
+        id: String,
+        was: Result<Connector, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sessions) = cx.try_global::<SessionStore>() else {
+            return;
+        };
+        let kept = KeptConnectors::new(&sessions.0);
+        self.connectors.removing = Some((id.clone(), false));
+        let of = id.clone();
+        self.connectors.problem = None;
+        let (is_long, its) = (cx.background_executor().timer(MOMENT), id.clone());
+        cx.spawn(async move |this, cx| {
+            is_long.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some((id, is_long)) = &mut this.connectors.removing {
+                    *is_long |= *id == its;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let removed = remove(kept, id, was, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                let problem = removed.err().map(|why| (of, why));
+                (this.connectors.removing, this.connectors.problem) = (None, problem);
+                cx.notify();
+            });
+            let _ = cx.update(|cx| cx.set_global(ConnectorsChanged));
+        })
+        .detach();
+        cx.notify();
     }
 
     fn render_connector(
@@ -214,6 +376,17 @@ impl AgentsTab {
                 )
             }
         };
+        let removing = part.removing.as_ref().filter(|it| it.0 == *id);
+        let removing =
+            removing.map(|(_, is_long)| if *is_long { ASKING } else { "Removing it..." });
+        let problem = part.problem.as_ref().filter(|it| it.0 == *id);
+        let problem = problem.map(|(_, why)| {
+            div()
+                .debug_selector(|| "agents-connectors-problem".into())
+                .w_full()
+                .text_color(colors.notification_error)
+                .child(why.clone())
+        });
         // In a window of another machine that path would be looked for there.
         let is_here = |it: &Workspace| it.machine_name().is_none();
         let is_here = self.workspace.read_with(cx, |it, _| is_here(it));
@@ -238,9 +411,23 @@ impl AgentsTab {
                 }))
         });
         let open = open.filter(|_| !id.is_empty());
-        let head = div().flex().items_center().w_full().gap_2();
+        let remove = (!id.is_empty() && part.removing.is_none()).then(|| {
+            button("agents-connector-remove", "Remove...", cx)
+                .id(("agents-connector-remove", at))
+                .debug_selector(move || format!("agents-connector-{at}-remove"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.connectors.chosen = at;
+                    this.ask_to_remove_connector(at, window, cx);
+                }))
+        });
+        let buttons = div().flex().flex_none().ml_auto().gap_2();
+        let buttons = buttons.children(open).children(remove);
+        // The buttons go under the name where there is no room for both.
+        let head = div().flex().flex_wrap().items_center().w_full().gap_2();
         let name = div()
             .flex_1()
+            .flex_basis(px(200.0))
             .min_w_0()
             .font_weight(FontWeight::SEMIBOLD)
             .child(name);
@@ -253,8 +440,14 @@ impl AgentsTab {
             .whitespace_normal()
             .cursor_default()
             .py(px(6.0))
-            .child(head.child(name).children(open))
+            .child(head.child(name).child(buttons))
             .children(words)
+            .children(removing.map(|it| {
+                small(cx)
+                    .debug_selector(|| "agents-connector-wait".into())
+                    .child(it)
+            }))
+            .children(problem)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.connectors.chosen = at;
                 this.connectors.focus.focus(window);

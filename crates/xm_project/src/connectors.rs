@@ -551,6 +551,28 @@ impl KeptConnectors {
         self.0.remove(id).map_err(not_removed)
     }
 
+    /// Whether the connector `id` is there and is not what it `was`, of those that [`Self::all`] gave.
+    pub fn is_another(&self, id: &str, was: &Result<Connector, String>) -> bool {
+        self.all().iter().any(|(its, now)| its == id && now != was)
+    }
+
+    /// [`Self::remove`], unless it [`Self::is_another`] by now.
+    ///
+    /// # Errors
+    /// Why it is still there, for the user.
+    pub fn remove_unchanged(
+        &self,
+        id: &str,
+        was: &Result<Connector, String>,
+    ) -> Result<(), String> {
+        let _alone = writing();
+        if self.is_another(id, was) {
+            return Err("it was changed meanwhile".into());
+        }
+        let not_removed = |error| format!("it cannot be removed: {error}");
+        self.0.remove(id).map_err(not_removed)
+    }
+
     /// What is written of one, if it can be kept as `id`, or as a new one.
     fn text_of(&self, id: Option<&str>, connector: &Connector) -> Result<String, String> {
         connector.check()?;
