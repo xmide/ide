@@ -20,7 +20,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures::FutureExt;
 use futures::future::{Either, Shared, select};
@@ -36,7 +36,7 @@ use crate::{AgentKey, Agents, SessionStore};
 /// How many a chat is given at most: a model reads what all their tools are for.
 const MOST: usize = 20;
 /// How large a secret can be to be given, in bytes. A server refuses a header of more.
-const LARGEST: usize = 16 * 1024;
+pub(crate) const LARGEST_SECRET: usize = 16 * 1024;
 /// How long the keychain has for all the secrets of a chat, with the time that the user takes.
 const PATIENCE: Duration = Duration::from_mins(2);
 /// How long it may take before the chat says that it is waited for.
@@ -152,6 +152,8 @@ struct Found {
     id: String,
     /// As it was then.
     connector: Connector,
+    /// When its file was written.
+    written: Option<SystemTime>,
     server: UserServer,
     secrets: Vec<String>,
 }
@@ -214,6 +216,8 @@ impl Look {
         };
         let name = connector.name;
         Ok(Found {
+            // After it was read: if it was written again before this, no secret was read yet.
+            written: self.kept.written(&id),
             id,
             connector: as_it_is,
             server: UserServer { name, reached },
@@ -242,23 +246,36 @@ impl Look {
     }
 }
 
+/// Whether the secret `name` can be given, of a program or of an address.
+///
+/// # Errors
+/// Why not, without its value.
+pub(crate) fn check_secret(name: &str, secret: &Secret, is_program: bool) -> Result<(), String> {
+    let value = secret.expose();
+    let is_wrong = |it: char| it == '\0' || !is_program && it.is_control();
+    if value.len() > LARGEST_SECRET {
+        let most = LARGEST_SECRET / 1024;
+        return Err(format!("{name} is larger than {most} KB"));
+    }
+    if value.contains(is_wrong) {
+        return Err(format!(
+            "{name} has a line break, or another letter that it cannot have"
+        ));
+    }
+    match !is_program && name == ADDRESS_SECRET {
+        true => check_secret_address(value),
+        false => Ok(()),
+    }
+}
+
 /// Puts the secret `name` where it belongs in `server`.
 fn put(server: &mut UserServer, name: String, secret: &Secret) -> Result<(), WhyNotGiven> {
     let value = secret.expose();
     let is_program = matches!(server.reached, Reached::Program { .. });
-    let is_wrong = |it: char| it == '\0' || !is_program && it.is_control();
-    if value.len() > LARGEST {
-        let what = format!("{name} is larger than {} KB", LARGEST / 1024);
-        return Err(WhyNotGiven::Value(what));
-    }
-    if value.contains(is_wrong) {
-        let what = format!("{name} has a line break, or another letter that it cannot have");
-        return Err(WhyNotGiven::Value(what));
-    }
+    check_secret(&name, secret, is_program).map_err(WhyNotGiven::Value)?;
     match &mut server.reached {
         Reached::Program { env, .. } => env.push((name, value.into())),
         Reached::Address { url, .. } if name == ADDRESS_SECRET => {
-            check_secret_address(value).map_err(WhyNotGiven::Value)?;
             *url = value.into();
         }
         Reached::Address { headers, .. } => headers.push((name, value.into())),
@@ -322,18 +339,26 @@ impl AgentChat {
             };
             let mut filled = Vec::new();
             for one in found {
-                let (id, connector) = (one.id.clone(), one.connector.clone());
-                let server = fill(one, &late, is_waiting, cx).await;
-                filled.push((id, connector, server));
+                let its = (one.id.clone(), one.connector.clone(), one.written);
+                filled.push((its, fill(one, &late, is_waiting, cx).await));
             }
             // The user had time to change one, or to take it from the agent, and the secret can be
-            // for the address that it has now.
-            let kept = cx.background_spawn(async move { kept.all() }).await;
+            // for the address that it has now. That can be another with the file as it was, if the
+            // address is a secret too: a file that was written again is another one.
+            let is_same = cx.background_spawn(async move {
+                let all = kept.all();
+                let is_same = move |(id, connector, when): (String, Connector, _)| {
+                    when == kept.written(&id) && all.contains(&(id, Ok(connector)))
+                };
+                let looked = filled.into_iter();
+                let looked = looked.map(|(its, server)| (its.1.name.clone(), is_same(its), server));
+                looked.collect::<Vec<_>>()
+            });
             let mut servers = Vec::new();
-            for (id, connector, server) in filled {
-                let name = Some(connector.name.clone());
+            for (name, is_same, server) in is_same.await {
+                let name = Some(name);
                 let why = match server {
-                    _ if !kept.contains(&(id, Ok(connector))) => WhyNotGiven::Changed,
+                    _ if !is_same => WhyNotGiven::Changed,
                     Ok(server) => {
                         servers.push(server);
                         continue;

@@ -450,6 +450,13 @@ fn one_that_is_changed_while_the_keychain_is_asked_is_not_given(cx: &mut TestApp
     let taken_id = room.add(&taken);
     room.keep_secret(&taken_id, "TOKEN", "hush");
     let removed = room.add(&program("removed", &[]));
+    let both = Connector {
+        agents: web.agents.clone(),
+        ..address("both", None, &["X-Key"])
+    };
+    let both_id = room.add(&both);
+    room.keep_secret(&both_id, ADDRESS_SECRET, "https://a.example/mcp");
+    room.keep_secret(&both_id, "X-Key", "hush");
     room.add(&program("slow", &["SILENT"]));
     room.add(&program("same", &[]));
     let silent = memory.ignore("/SILENT");
@@ -464,13 +471,20 @@ fn one_that_is_changed_while_the_keychain_is_asked_is_not_given(cx: &mut TestApp
     };
     kept.write(&taken_id, &taken, &nobody).unwrap();
     kept.remove(&removed).unwrap();
+    // Both of its secrets are others now, and its file has the names only.
+    let between = Connector {
+        agents: [].into(),
+        ..both.clone()
+    };
+    kept.write(&both_id, &both, &between).unwrap();
+    kept.write(&both_id, &between, &both).unwrap();
     drop(silent);
     room.until(ChatState::Ready);
     assert_eq!(room.servers(), json!([declared("same", &[])]));
     let not_given = room.chat(|it| it.not_given().collect::<Vec<_>>()).unwrap();
     let changed = not_given.iter().filter(|it| it.why == WhyNotGiven::Changed);
     let names: Vec<_> = changed.map(|it| it.name.as_deref().unwrap()).collect();
-    assert_eq!(names, ["web", "taken", "removed"]);
+    assert_eq!(names, ["web", "taken", "removed", "both"]);
     remove_machine(&room.folder.0);
 }
 

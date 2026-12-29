@@ -52,6 +52,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -498,6 +499,11 @@ impl KeptConnectors {
     /// The file of one, to open it.
     pub fn file(&self, id: &str) -> PathBuf {
         self.0.file(id)
+    }
+
+    /// When the file of one was written, which can be again with the same in it.
+    pub fn written(&self, id: &str) -> Option<SystemTime> {
+        fs::symlink_metadata(self.0.file(id)).ok()?.modified().ok()
     }
 
     fn wrong(&self, id: &str, why: &str) -> String {
