@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -8,9 +9,10 @@ use xm_lsp::lsp_types::{Position, Range};
 use super::*;
 use crate::Problem;
 use crate::agent_tools::OUTSIDE;
+use crate::checks_again::CheckAgain;
 use crate::diagnostics::{Diagnostic, Published};
 use crate::language_servers::{BETWEEN_WORKS, LONGEST_WORK};
-use crate::tests::{TestFolder, expect_project_roots, open_cards, open_workspace, wait_until};
+use crate::tests::{TestFolder, expect_project_roots, open_workspace, wait_until};
 
 const NOBODY: &str = "No language server looks at it";
 const OTHERS: &str = "Files that are not open";
@@ -20,6 +22,26 @@ const NOT_YET: &str = "has said nothing yet of the text";
 const FOR_LONG: &str = "Do not wait for it";
 const OUTDATED: &str = "can be mended already";
 const NOT_CHECKED: &str = "has not run its check since";
+
+/// As [`crate::tests::open_cards`]. The files were only just made, and the watch can tell of that
+/// much later: then the server has not checked them, and says so until the clock goes on.
+fn open_cards<'a>(
+    name: &str,
+    args: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (
+    TestFolder,
+    Entity<Workspace>,
+    Entity<Editor>,
+    &'a mut VisualTestContext,
+) {
+    let (folder, workspace, editor, cx) = crate::tests::open_cards(name, args, cx);
+    workspace.update(cx, |it, _| {
+        it.file_index = None;
+        it.language_servers[0].check_again = CheckAgain::default();
+    });
+    (folder, workspace, editor, cx)
+}
 
 fn ask(
     workspace: &Entity<Workspace>,
@@ -94,8 +116,14 @@ fn wait_for_notes(
     cx: &mut VisualTestContext,
 ) {
     let of = workspace.clone();
+    // What there was in its place is printed, if it never comes.
+    let last = RefCell::new(None);
     wait_until(workspace, &format!("{expected:?}"), cx, &|cx| {
-        notes(&ask(&of, folder, path, cx).unwrap()) == expected
+        let now = notes(&ask(&of, folder, path, cx).unwrap());
+        if last.replace(Some(now.clone())).as_ref() != Some(&now) {
+            eprintln!("{path}: {now:?}");
+        }
+        now == expected
     });
 }
 
@@ -417,7 +445,7 @@ fn what_was_found_before_a_change_is_told_as_such(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_file_is_of_the_nearer_of_two_projects(cx: &mut TestAppContext) {
-    let (folder, workspace, _, cx) = open_cards("agent-nested", &["--diagnose"], cx);
+    let (folder, workspace, _, cx) = crate::tests::open_cards("agent-nested", &["--diagnose"], cx);
     let app = folder.0.canonicalize().unwrap().join("app");
     fs::create_dir(app.join("deck")).unwrap();
     for name in ["cards.toml", "c.card"] {
