@@ -1,7 +1,8 @@
 //! The page of the Agents tab with the user's connectors, which are servers of tools (MCP): all there
 //! are, whichever agents have them, in place of the chosen agent. Up and down go through them,
 //! Enter opens the form of one (`connector_tab.rs`), Backspace removes it
-//! after a question, and Escape closes the page. Tab goes to New Connector and back.
+//! after a question, and Escape closes the page. Tab goes to New Connector, to Import from a File and
+//! back. The page of that file is in `connectors/import.rs`.
 //!
 //! They are read again when the user comes back to the tab or to the window: a file that is wrong is
 //! mended by hand, and another window or another xmide can change them.
@@ -23,6 +24,7 @@ use gpui::{
 use url::{Position, Url};
 use xm_project::{Connector, KeptConnectors, Server};
 
+use self::import::FromFile;
 use super::roles::next_row;
 use super::{AgentsTab, button, column, small};
 use crate::agent_chat::{secret_names, secret_owner};
@@ -31,6 +33,8 @@ use crate::connector_tab::has_form;
 use crate::secrets::{SecretError, Secrets};
 use crate::shown_folder::{folder_name, seen, shortened};
 use crate::{Agents, SessionStore, Workspace};
+
+mod import;
 
 /// How wide the reason is at most why one cannot be used, and the names of its secrets: they are as
 /// the file has them.
@@ -76,8 +80,10 @@ impl Drop for Changing {
 
 pub(super) struct ConnectorsPart {
     pub focus: FocusHandle,
-    /// Of New Connector.
-    new: FocusHandle,
+    /// Of New Connector, and of Import from a File.
+    buttons: [FocusHandle; 2],
+    /// The file whose servers are shown in place of the list.
+    from_file: Option<FromFile>,
     pub is_open: bool,
     /// `None` until they were read.
     pub(super) kept: Option<Vec<Kept>>,
@@ -104,7 +110,8 @@ impl ConnectorsPart {
         });
         Self {
             focus,
-            new: cx.focus_handle(),
+            buttons: [cx.focus_handle(), cx.focus_handle()],
+            from_file: None,
             is_open: false,
             kept: None,
             chosen: 0,
@@ -254,6 +261,7 @@ impl AgentsTab {
         self.drop_fields();
         (self.problem, self.import) = (None, None);
         (self.connectors.is_open, self.connectors.problem) = (true, None);
+        self.connectors.from_file = None;
         self.connectors.focus.focus(window);
         self.read_connectors(cx);
     }
@@ -264,21 +272,27 @@ impl AgentsTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.connectors.from_file.is_some() {
+            return self.key_in_file(event, cx);
+        }
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let part = &mut self.connectors;
-        let is_on_new = part.new.is_focused(window);
-        // There are only the two, so backwards it is the same.
+        let [new, import] = &part.buttons;
+        let stops = [&part.focus, new, import];
+        let at = stops.iter().position(|it| it.is_focused(window));
+        let at = at.unwrap_or(0);
         if key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform {
-            let next = if is_on_new { &part.focus } else { &part.new };
-            next.focus(window);
-            if !is_on_new {
-                // It is over the first.
+            let step = if modifiers.shift { 2 } else { 1 };
+            let next = (at + step) % 3;
+            stops[next].focus(window);
+            if next > 0 {
+                // The buttons are over the first.
                 part.scroll.set_offset(point(px(0.0), px(0.0)));
             }
             cx.stop_propagation();
             return cx.notify();
         }
-        if modifiers.modified() || (is_on_new && key != "escape") {
+        if modifiers.modified() || (at > 0 && key != "escape") {
             return;
         }
         let count = part.kept.as_ref().map_or(0, Vec::len);
@@ -542,15 +556,26 @@ impl AgentsTab {
                 cx.notify();
             },
         ));
-        let new = xm_theme::button(true, cx)
-            .id("agents-connector-new")
-            .debug_selector(|| "agents-connector-new".into())
-            .track_focus(&part.new)
-            .border_2()
-            .border_color(match part.new.is_focused(window) {
+        if let Some(from) = &part.from_file {
+            let shown = self.render_from_file(from, window, cx);
+            return self.render_in_page(from.scroll(), shown, cx);
+        }
+        let with_keyboard = |button: Stateful<Div>, focus: &FocusHandle| {
+            let color = match focus.is_focused(window) {
                 true => colors.text,
                 false => gpui::transparent_black(),
-            })
+            };
+            button.track_focus(focus).border_2().border_color(color)
+        };
+        let import = button("agents-connector-import", "Import from a File...", cx);
+        let import = with_keyboard(import, &part.buttons[1]);
+        let import = import.on_click(cx.listener(|this, _, window, cx| {
+            this.ask_for_connectors(window, cx);
+        }));
+        let new = xm_theme::button(true, cx)
+            .id("agents-connector-new")
+            .debug_selector(|| "agents-connector-new".into());
+        let new = with_keyboard(new, &part.buttons[0])
             .on_click(cx.listener(|this, _, window, cx| {
                 let open = |it: &mut Workspace, cx: &mut Context<_>| {
                     it.open_connector(None, window, cx);
@@ -573,7 +598,7 @@ impl AgentsTab {
                 "Each agent also has a list of its own, which xmide does not read: what is in both \
                  can be there twice. A change here is for the chats started or opened from then on.",
             ))
-            .child(div().flex().flex_wrap().gap_2().child(new).child(close));
+            .child(div().flex().flex_wrap().gap_2().children([new, import, close]));
         let none = match &part.kept {
             None => Some("Reading them..."),
             Some(kept) if kept.is_empty() => Some("You have none yet."),
@@ -587,25 +612,37 @@ impl AgentsTab {
         let rows: Vec<_> = kept
             .map(|(at, its)| self.render_connector(at, its, window, cx))
             .collect();
+        let head = head.pb(px(14.0)).into_any_element();
+        let rows = rows.into_iter().map(IntoElement::into_any_element);
+        let none = none.map(IntoElement::into_any_element);
+        let all: Vec<_> = [head].into_iter().chain(rows).chain(none).collect();
+        self.render_in_page(&part.scroll, all, cx)
+    }
+
+    fn render_in_page<E: IntoElement>(
+        &self,
+        scroll: &ScrollHandle,
+        all: Vec<E>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("agents-connectors-page")
             .debug_selector(|| "agents-connectors-page".into())
-            .track_focus(&part.focus)
+            .track_focus(&self.connectors.focus)
             .on_key_down(cx.listener(Self::connectors_key))
             .flex_1()
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&part.scroll)
+            .track_scroll(scroll)
             .when(self.is_narrow, |page| {
-                page.border_t_1().border_color(colors.surface_border)
+                page.border_t_1()
+                    .border_color(xm_theme::colors(cx).surface_border)
             })
             .px(px(24.0))
             .pt(px(if self.is_narrow { 14.0 } else { 4.0 }))
             .pb(px(24.0))
-            .child(head.pb(px(14.0)))
-            .children(rows)
-            .children(none)
+            .children(all)
             .into_any_element()
     }
 }
