@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use gpui::{Context, EntityId, Window};
 use xm_scm::{FileState, RepositoryId};
 
-use super::{AgentsPanel, List, take_out};
+use super::{AgentsPanel, Chosen, List, take_out};
 use crate::Workspace;
 use crate::agent_chat::{EditedFile, Name};
 use crate::agent_chats::NAME_LENGTH;
@@ -86,7 +86,7 @@ impl AgentsPanel {
             return;
         };
         // The keys go on from the one whose button was pressed.
-        list.chosen = path.to_owned();
+        list.chosen = Chosen::Edited(path.to_owned());
         cx.notify();
         self.in_main_window(cx, move |it, window, cx| {
             // It is not opened over one that the user writes in.

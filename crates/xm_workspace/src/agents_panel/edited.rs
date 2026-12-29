@@ -6,6 +6,8 @@
 //! earlier one. One that is chosen leads to its last edit, in the conversation that this is in.
 //! A button, or Space, shows what changed in it as Source Control does, which is of whoever did it
 //! (`edited/beside.rs`).
+//!
+//! Under them is what the agent was given (`edited/given.rs`). Without an edit the line says that.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -20,14 +22,16 @@ use xm_theme::{OneLine, ThemeColors};
 
 use super::AgentsPanel;
 use super::children::{Whole, name_in_line};
-use super::opened::{Opened, list_height, step, under_line};
+use super::opened::{Opened, most_height, step, under_line};
 use crate::agent_chat::{Chat, EditedFile, Name};
 use crate::agent_tool_parts::shown_path;
 use crate::icon_button::{Tooltip, no_row_button, row_button};
 
 mod beside;
+mod given;
 
 use beside::Beside;
+use given::Given;
 
 const ROW_HEIGHT: Pixels = px(38.0);
 /// How wide the name of a file is at least, beside what is said of it.
@@ -38,15 +42,24 @@ const MOST_NAMES: usize = 5;
 /// What the button to what changed says: that is more than what the agent did.
 const CHANGES: &str = "Open Changes (Space): those of everybody, not only of this agent";
 
+/// The row that Enter opens.
+#[derive(PartialEq)]
+enum Chosen {
+    /// By its path: others can come before it.
+    Edited(PathBuf),
+    /// By its place among what was given: others only come after it.
+    Given(usize),
+}
+
 /// The list, while it is open.
 pub(super) struct List {
-    /// By its path: others can come before it.
-    chosen: PathBuf,
+    chosen: Chosen,
     pub(super) opened: Opened,
     /// The chat that it is of, and the subagent that is read.
     of: crate::agent_messages::Of,
     /// What others say of its files.
     beside: HashMap<PathBuf, Beside>,
+    pub(super) given: Given,
 }
 
 fn take_out(panel: &mut AgentsPanel) -> Option<Opened> {
@@ -70,18 +83,34 @@ pub(super) fn edits_in_words(edits: usize, unsure: usize) -> String {
 impl List {
     #[cfg(test)]
     pub(super) fn chosen(&self) -> &std::path::Path {
-        &self.chosen
+        match &self.chosen {
+            Chosen::Edited(path) => path,
+            Chosen::Given(at) => {
+                let row = self.given.rows.get(*at);
+                std::path::Path::new(row.map_or("", |it| &it.name))
+            }
+        }
     }
 }
 
+/// What the line says: what was edited, or else what was given.
+fn in_words(chat: &Chat) -> Option<String> {
+    chat.edited_in_words().or_else(|| chat.sent_in_words())
+}
+
 impl AgentsPanel {
+    #[cfg(test)]
+    pub(super) fn said_in_line(&self, cx: &App) -> Option<String> {
+        self.chat.read(cx).chat().and_then(in_words)
+    }
+
     fn edited_files<'a>(&self, cx: &'a App) -> &'a [EditedFile] {
         self.chat.read(cx).chat().map_or(&[], Chat::edited)
     }
 
     /// Closes the list when its line is not there any more, or is of something else.
     pub(super) fn follow_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let said = self.chat.read(cx).chat().and_then(Chat::edited_in_words);
+        let said = self.chat.read(cx).chat().and_then(in_words);
         let is_there = !self.is_tight(window) && said.is_some();
         let of = self.messages.of();
         if self
@@ -96,10 +125,10 @@ impl AgentsPanel {
         }
     }
 
-    fn open_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // None if only that there are some is known.
-        let chosen = self.edited_files(cx).first().map(|it| it.path.clone());
-        let chosen = chosen.unwrap_or_default();
+    pub(super) fn open_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.edited_files(cx).first();
+        let chosen = first.map_or(Chosen::Given(0), |it| Chosen::Edited(it.path.clone()));
+        let given = self.chat.read(cx).chat().map(Given::of);
         self.chat.update(cx, |it, cx| it.look_for_edited(cx));
         let opened = self.open_list(0, take_out, window, cx);
         let of = self.messages.of();
@@ -108,6 +137,7 @@ impl AgentsPanel {
             opened,
             of,
             beside: HashMap::new(),
+            given: given.unwrap_or_default(),
         });
         self.look_beside(cx);
     }
@@ -117,29 +147,41 @@ impl AgentsPanel {
         let Some(list) = &mut self.edited else {
             return;
         };
-        let at = files.iter().position(|it| it.path == list.chosen);
+        let at = match &list.chosen {
+            Chosen::Edited(path) => files.iter().position(|it| it.path == *path),
+            Chosen::Given(at) => Some(files.len() + at),
+        };
         match event.keystroke.key.as_str() {
             // Not one that is held since it opened the list, or closed what was over it.
             "escape" if !event.is_held => self.close_list(take_out, window, cx),
             "enter" if !event.is_held => {
-                if let Some(at) = at {
-                    let last = files[at].last;
+                let last = at.and_then(|at| files.get(at)).map(|it| it.last);
+                if let Some(last) = last {
                     self.go_to_edit(last, window, cx);
+                } else if let Chosen::Given(at) = list.chosen {
+                    self.open_given(at, window, cx);
                 }
             }
             "space" if !event.is_held => {
-                let chosen = list.chosen.clone();
-                self.show_changes(&chosen, false, cx);
+                if let Chosen::Edited(path) = &list.chosen {
+                    let path = path.clone();
+                    self.show_changes(&path, false, cx);
+                }
             }
             "escape" | "enter" | "space" => {}
             key => {
-                let Some(to) = step(key, at, files.len()) else {
+                let count = files.len() + list.given.rows.len();
+                let Some(to) = step(key, at, count) else {
                     return;
                 };
                 if let Some(file) = files.get(to) {
-                    list.chosen = file.path.clone();
+                    list.chosen = Chosen::Edited(file.path.clone());
+                    list.opened.scroll.scroll_to_item(to, ScrollStrategy::Top);
+                } else if count > 0 {
+                    let row = to - files.len();
+                    list.chosen = Chosen::Given(row);
+                    (list.given.scroll).scroll_to_item(row, ScrollStrategy::Top);
                 }
-                list.opened.scroll.scroll_to_item(to, ScrollStrategy::Top);
                 cx.notify();
             }
         }
@@ -163,28 +205,31 @@ impl AgentsPanel {
         cx.notify();
     }
 
-    /// The part of the line over the conversation that says how many there are. `None` if there are
-    /// none.
+    /// The part of the line over the conversation that says how many there are, or how many were
+    /// given. `None` if there are none.
     pub(crate) fn render_edited(
         &self,
         colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let said = self.chat.read(cx).chat()?.edited_in_words()?;
+        let chat = self.chat.read(cx).chat()?;
+        let said = in_words(chat)?;
         let hovered = colors.list_selection_background;
         // Without room it is the last words that are cut, and then the first, but never the number.
         let number_at = said.find(|it: char| it.is_ascii_digit());
         let number_at = number_at.filter(|_| said.starts_with("May")).unwrap_or(0);
         let (first, rest) = said.split_at(number_at);
         let end = [", ", " or more"].iter().find_map(|it| rest.find(it));
-        let end = match self.edited_files(cx).is_empty() {
-            true => 0,
-            false => end.unwrap_or(rest.len()),
+        let end = match rest.contains(|it: char| it.is_ascii_digit()) {
+            true => end.unwrap_or(rest.len()),
+            false => 0,
         };
         let (number, last) = rest.split_at(end);
         let mut last = div().min_w_0().one_line(last.to_owned());
         last.style().flex_shrink = Some(1000.0);
-        let whole = SharedString::from(said.clone());
+        let given = chat.sent_in_words().filter(|it| *it != said);
+        let whole = given.map_or_else(|| said.clone(), |it| format!("{said}. {it}"));
+        let whole = SharedString::from(whole);
         let line = div().min_w_0().pl_1().pr_3().py_1().flex().items_center();
         let line = line
             .hover(move |it| it.bg(hovered))
@@ -218,23 +263,33 @@ impl AgentsPanel {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let list = self.edited.as_ref()?;
-        let count = self.edited_files(cx).len();
-        let height = list_height(ROW_HEIGHT, count, window);
+        let chat = self.chat.read(cx).chat()?;
+        let count = chat.edited().len();
+        // What was given is seen under many files, and does not move when more of it comes. Of a
+        // subagent there is nothing.
+        let most = most_height(window);
+        let share = if self.is_reading() { 1.0 } else { 0.6 };
+        let height = (ROW_HEIGHT * count as f32).min(most * share);
+        let given = (given::ROW_HEIGHT * list.given.rows.len() as f32).min(most - height);
         let rows = cx.processor(|this, range, _, cx| this.render_edited_rows(range, cx));
         let rows = uniform_list("agent-edited-rows", count, rows);
-        let chat = self.chat.read(cx).chat();
-        let notes = chat.map(Chat::not_in_edited).unwrap_or_default();
-        let notes = notes.into_iter().enumerate().map(|(at, note)| {
-            let note = div()
-                .debug_selector(|| format!("agent-edited-note-{at}"))
-                .child(note);
-            note.when(at > 0, |it| it.text_color(colors.notification_warning))
-        });
+        let notes = chat
+            .not_in_edited()
+            .into_iter()
+            .enumerate()
+            .map(|(at, note)| {
+                let note = div()
+                    .debug_selector(|| format!("agent-edited-note-{at}"))
+                    .child(note);
+                note.when(at > 0, |it| it.text_color(colors.notification_warning))
+            });
         let notes = div()
             .px(px(10.0))
             .pt_1()
             .text_color(colors.text_muted)
             .children(notes);
+        let rows = rows.track_scroll(list.opened.scroll.clone()).h(height);
+        let is_edited = chat.edited_in_words().is_some();
         let popup = self
             .list_popup(
                 "agent-edited-list",
@@ -244,8 +299,8 @@ impl AgentsPanel {
                 cx,
             )
             .on_key_down(cx.listener(Self::edited_key))
-            .child(rows.track_scroll(list.opened.scroll.clone()).h(height))
-            .child(notes);
+            .when(is_edited, |it| it.child(rows).child(notes))
+            .children(self.render_given(&list.given, given, is_edited, colors, cx));
         Some(under_line(popup))
     }
 
@@ -313,7 +368,7 @@ impl AgentsPanel {
             });
             let edits = edits_in_words(file.edits, file.unsure);
             let who = (&who[..], count);
-            let beside = Whole::of_file(&whole, file, who, chats, state, self.code_font.clone());
+            let beside = Whole::of_file(&whole, file, who, chats, state, &self.code_font);
             let last = file.last;
             let top = div()
                 .flex()
@@ -350,7 +405,8 @@ impl AgentsPanel {
                 )
                 .children(by)
                 .children(also);
-            xm_theme::popup_row(chosen == Some(&file.path), cx)
+            let is_chosen = matches!(chosen, Some(Chosen::Edited(it)) if *it == file.path);
+            xm_theme::popup_row(is_chosen, cx)
                 // It is of this one, wherever the row is when the button goes up.
                 .id(SharedString::from(format!(
                     "edited-{}",
@@ -387,14 +443,29 @@ impl AgentsPanel {
 }
 
 impl Whole {
-    /// All that is said of a file.
+    /// What is said of a path in one text.
+    fn of(path: &str, state: String, code_font: &SharedString) -> Self {
+        Self {
+            name: Name {
+                text: path.to_owned().into(),
+                is_its: true,
+                nth: None,
+            },
+            over: None,
+            said: [None, None],
+            state,
+            code_font: code_font.clone(),
+        }
+    }
+
+    /// All that is said of a file that was edited.
     fn of_file(
         path: &str,
         file: &EditedFile,
         (who, count): (&[Name], usize),
         chats: &[(EntityId, Name)],
         state: Option<&str>,
-        code_font: SharedString,
+        code_font: &SharedString,
     ) -> Self {
         let name = |it: &Name| match it.nth {
             Some(nth) => format!("{} #{nth}", it.text),
@@ -416,19 +487,11 @@ impl Whole {
         let by: Vec<_> = by.into_iter().flatten().collect();
         let by = (!by.is_empty()).then(|| by.join("\n").into());
         let state = state.map(|it| format!("{it}. ")).unwrap_or_default();
+        let edits = edits_in_words(file.edits, file.unsure);
+        let state = format!("{state}{edits}. A click goes to the last one.");
         Self {
-            name: Name {
-                text: path.to_owned().into(),
-                is_its: true,
-                nth: None,
-            },
-            over: None,
             said: [by, None],
-            state: format!(
-                "{state}{}. A click goes to the last one.",
-                edits_in_words(file.edits, file.unsure)
-            ),
-            code_font,
+            ..Self::of(path, state, code_font)
         }
     }
 }

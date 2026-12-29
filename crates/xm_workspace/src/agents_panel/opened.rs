@@ -49,10 +49,14 @@ pub(super) fn under_line(list: impl IntoElement) -> Div {
     start.child(deferred(place.child(list)).with_priority(1))
 }
 
-/// How high the rows of a list are, all together.
+/// How high the rows of a list can be, all together.
+pub(super) fn most_height(window: &Window) -> Pixels {
+    HEIGHT.min(window.viewport_size().height * 0.5)
+}
+
+/// How high they are.
 pub(super) fn list_height(row: Pixels, count: usize, window: &Window) -> Pixels {
-    let most = HEIGHT.min(window.viewport_size().height * 0.5);
-    (row * count as f32).min(most)
+    (row * count as f32).min(most_height(window))
 }
 
 impl AgentsPanel {

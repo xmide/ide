@@ -48,6 +48,7 @@ mod beside;
 mod children;
 mod connectors;
 mod edited;
+mod given;
 mod leaving;
 mod listed;
 mod past;
@@ -58,6 +59,7 @@ pub(crate) use children::{DESCRIPTION_LENGTH, FAILED, Heading, NAME_LENGTH, Name
 pub(crate) use connectors::{ADDRESS_SECRET, WhyNotGiven};
 pub(crate) use connectors::{secret_names, secret_owner};
 pub(crate) use edited::EditedFile;
+pub(crate) use given::Sent;
 pub(crate) use past::{Aim, PastRow, title_of};
 
 /// How long what the agent says is taken in before others have their turn on this thread.
@@ -169,6 +171,7 @@ pub(crate) struct Chat {
     pub sign_ins: usize,
     subagents: children::Subagents,
     edited: edited::Edited,
+    given: given::Given,
     past_rows: Vec<PastRow>,
     connectors: connectors::Connectors,
     /// What makes its session, once the agent is ready. It stops with the chat.
@@ -638,6 +641,7 @@ impl AgentChat {
             sign_ins: 0,
             subagents: children::Subagents::default(),
             edited: edited::Edited::default(),
+            given: given::Given::default(),
             past_rows: Vec::new(),
             connectors: connectors::Connectors::default(),
             making: None,

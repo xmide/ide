@@ -774,6 +774,7 @@ impl Chat {
             }
         }
         let are_edited_other = self.follow_edited(changes);
+        self.follow_given(changes);
         self.take_past(changes);
         let seen = self.seen_key();
         let is_seen = |it: &Change| match it {
