@@ -75,6 +75,11 @@ fn said(tab: &Entity<AgentsTab>, room: &mut Room) -> Vec<String> {
     tab.read_with(room.cx, |it, _| {
         let rows = it.skills.rows.iter().map(|row| match row {
             SkillRow::Folder(it) | SkillRow::Note(it) => it.clone(),
+            SkillRow::More(it) => format!("- {it}"),
+            SkillRow::Key((key, value, left), seems) => {
+                assert!(left.is_none());
+                format!("{} {key} {value}", if *seems { "!" } else { "-" })
+            }
             SkillRow::Skill {
                 name,
                 what,
@@ -94,7 +99,7 @@ fn said(tab: &Entity<AgentsTab>, room: &mut Room) -> Vec<String> {
 }
 
 #[gpui::test]
-fn the_skills_are_listed_by_place(cx: &mut TestAppContext) {
+fn the_skills_are_listed_with_what_one_of_the_project_has(cx: &mut TestAppContext) {
     let files = [
         (&*format!("{MINE}/deploy/SKILL.md"), DEPLOY),
         (&format!("{MINE}/deploy/run.sh"), "x"),
@@ -117,6 +122,11 @@ fn the_skills_are_listed_by_place(cx: &mut TestAppContext) {
         "None in home/.all/skills.",
         "Of the project site, in site/.one/skills",
         &format!("deploy|Puts it there{first}"),
+        // Every key, and first what may let it do more.
+        "! allowed-tools: Bash(git *)",
+        "! hooks: {Stop: x}",
+        "- license: MIT",
+        "- Also in its folder: a\u{fffd}.md, run.sh",
         "Of the project site, in site/.all/skills",
         "plain|Alone",
     ];
@@ -127,19 +137,23 @@ fn the_skills_are_listed_by_place(cx: &mut TestAppContext) {
     assert!(room.is_drawn("agents-skills-chosen"));
     room.enter();
     assert_eq!(room.file(), Some(format!("{MINE}/deploy/SKILL.md").into()));
+    // What one has is passed over.
     room.skills_tab();
     let lit = tab.update_in(room.cx, |it, window, cx| it.lit_role(window, cx));
     assert_eq!(lit, None);
+    let whole = |room: &mut Room| tab.read_with(room.cx, |it, _| it.skills.chosen_whole().len());
+    assert_eq!(whole(&mut room), 1);
     room.cx.simulate_keystrokes("down down down down up");
+    assert_eq!(whole(&mut room), 5);
     room.enter();
     assert_eq!(room.file(), Some(format!("{SITE}/deploy/SKILL.md").into()));
-    // Found by what it is for too.
+    // Found by what it is for too, with what it has.
     room.skills_tab();
     room.cx.simulate_input("THERE dep");
     let its = said(&tab, &mut room);
     assert_eq!(
         (its.len(), &its[1]),
-        (4, &"deploy|Puts it there".to_owned())
+        (8, &"deploy|Puts it there".to_owned())
     );
     // The first of what is found is the one that Enter opens, also after another was chosen.
     room.cx.simulate_keystrokes("down");
@@ -193,14 +207,70 @@ fn what_is_no_file_is_said_and_not_opened(cx: &mut TestAppContext) {
     let none = "None. Looked in home/.one/skills, home/.all/skills.";
     let wrong = "wrong x|is not read: a link leads out of the project";
     let heading = format!("Of the project site, in {SITE}");
-    assert_eq!(
-        its,
-        ["Yours", none, &heading, wrong, "None in .all/skills."]
-    );
+    let unread = "- What it has is not shown. The agent may read it all the same.";
+    let all = [
+        "Yours",
+        none,
+        &heading,
+        wrong,
+        unread,
+        "None in .all/skills.",
+    ];
+    assert_eq!(its, all);
     room.enter();
     assert_eq!(room.file(), None);
     room.click("agents-skill-x");
     assert_eq!(room.file(), None);
+}
+
+#[gpui::test]
+fn what_is_not_listed_of_one_is_said(cx: &mut TestAppContext) {
+    let keys: String = (0..60).map(|it| format!("k{it}: {it}\n")).collect();
+    let text = format!("---\nname: big\nlong: {}\n{keys}---\n", "x".repeat(420));
+    let mut files = vec![(format!("{SITE}/big/SKILL.md"), &*text)];
+    files.extend((0..7).map(|it| (format!("{SITE}/big/{it}"), "x")));
+    let files: Vec<_> = files.iter().map(|(path, text)| (&**path, *text)).collect();
+    let mut room = Room::new("skills-big", with_skills(None), &files, cx);
+    let tab = room.skills_tab();
+    let long = |it: &AgentsTab| match &it.skills.rows[4] {
+        SkillRow::Key((_, _, left), _) => left.clone(),
+        other => panic!("{other:?}"),
+    };
+    let left = tab.read_with(room.cx, |it, _| long(it));
+    assert_eq!(left.as_deref(), Some("and 120 more characters"));
+    let its = tab.read_with(room.cx, |it, _| {
+        let more = it.skills.rows.iter().filter_map(|row| match row {
+            SkillRow::More(it) => Some(it.clone()),
+            _ => None,
+        });
+        more.collect::<Vec<_>>()
+    });
+    let whole = tab.read_with(room.cx, |it, _| it.skills.rows[4].whole());
+    let long = format!("long: {} (and 120 more characters)", "x".repeat(300));
+    assert_eq!(whole, long);
+    assert_eq!(
+        its,
+        [
+            "And 11 more.",
+            "Also in its folder: 0, 1, 2, 3, 4 and 2 more"
+        ]
+    );
+    // What lets it use tools is over all that only seems to be so, in any writing.
+    let many: String = (0..60).map(|it| format!("k{it}: dontAsk\n")).collect();
+    let text = format!("---\nname: big\n{many}Allowed_Tools: Bash\n---\n");
+    room.put(&format!("{SITE}/big/SKILL.md"), &text);
+    // The keys of what cannot be read are not known, and that is said.
+    let twice = "---\nname: twice\nmodel: a\nmodel: b\n---\n";
+    room.put(&format!("{SITE}/twice/SKILL.md"), twice);
+    next_look(room.cx);
+    let its = tab.read_with(room.cx, |it, _| {
+        let all = it.skills.rows.iter().map(SkillRow::whole);
+        all.collect::<Vec<_>>()
+    });
+    assert_eq!(its[4], "Allowed_Tools: Bash");
+    let wrong = its.iter().position(|it| it.starts_with("twice/")).unwrap();
+    assert!(its[wrong].contains("there twice"));
+    assert!(its[wrong + 1].starts_with("What it has is not shown."));
 }
 
 #[gpui::test]
@@ -215,10 +285,11 @@ fn a_folder_that_is_another_one_is_not_listed_again(cx: &mut TestAppContext) {
     let its = said(&tab, &mut room);
     let last = [
         "plain|",
+        "- No header was found in it.",
         "Of the project site, in site/.all/skills",
         "The same folder as site/.one/skills.",
     ];
-    assert_eq!(its[its.len() - 3..], last);
+    assert_eq!(its[its.len() - 4..], last);
 }
 
 #[gpui::test]

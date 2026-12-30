@@ -66,7 +66,7 @@ mod offered;
 mod opened;
 mod paid_by;
 mod past;
-mod role;
+pub(crate) mod role;
 
 use choice::{Choice, link, marked};
 

@@ -23,7 +23,7 @@ use crate::icon_button::{Tooltip, row_button};
 use crate::{AgentKey, AgentRoles, Agents, DeclaredAgent};
 
 /// What is beside the pointer at a key in the colour of a warning.
-const GUESS: &str = "By its words this may do things without asking, or start programs. xmide only \
+pub(crate) const GUESS: &str = "By its words this may do things without asking, or start programs. xmide only \
                      guesses that, and can miss others";
 
 /// What was said at the beginning of a chat with no role of the project, but something wrong there

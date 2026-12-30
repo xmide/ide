@@ -7,20 +7,20 @@ use gpui::{
     App, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, ScrollStrategy, SharedString,
     Stateful, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
-use xm_agents::SkillList;
 use xm_editor::{Editor, EditorEvent};
 use xm_theme::OneLine;
 
 use super::roles::{PLACINGS, ROW_HEIGHT, next_row};
 use super::{AgentsTab, Held, column, section, small};
-use crate::agent_skills::{SkillRow, rows_of};
+use crate::agent_skills::{FoundSkills, SkillRow, rows_of};
+use crate::agents_panel::role::GUESS;
 use crate::icon_button::Tooltip;
 use crate::shown_folder::seen;
 use crate::{DeclaredAgent, NoRoles, Workspace, recent_folder_label};
 
 pub(crate) struct SkillsPart {
     query: Entity<Editor>,
-    pub(super) held: Held<SkillList>,
+    pub(super) held: Held<FoundSkills>,
     pub(crate) rows: Vec<SkillRow>,
     /// The row that Enter opens.
     chosen: usize,
@@ -64,6 +64,15 @@ impl SkillsPart {
     pub(super) fn go_to_first(&mut self) {
         self.rows.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// The row of the chosen skill, and those of what it has.
+    fn chosen_whole(&self) -> &[SkillRow] {
+        let all = self.rows.get(self.chosen..).unwrap_or_default();
+        let is_its = |it: &SkillRow| matches!(it, SkillRow::Key(..) | SkillRow::More(_));
+        let its = all.iter().skip(1).take_while(|it| is_its(it)).count();
+        let is_one = matches!(all.first(), Some(SkillRow::Skill { .. }));
+        &all[..if is_one { 1 + its } else { 0 }]
     }
 
     /// Whether the keys go to this list.
@@ -140,8 +149,14 @@ impl AgentsTab {
             .h(px(ROW_HEIGHT))
             .w_full()
             .gap_2();
-        let whole = SharedString::from(row.whole());
+        let mut whole = row.whole();
+        if matches!(row, SkillRow::Key(_, true)) {
+            whole = format!("{whole}\n{GUESS}");
+        }
+        let whole = SharedString::from(whole);
         let line = line.tooltip(move |_, cx| cx.new(|_| Tooltip(whole.clone())).into());
+        // Under the name of the skill it is of.
+        let under = |line: Stateful<Div>| line.cursor_default().pl(px(28.0)).text_size(px(12.0));
         let text = |text: &String| div().min_w_0().one_line(text.clone());
         Some(match row {
             SkillRow::Folder(whose) => line
@@ -153,6 +168,14 @@ impl AgentsTab {
                 let line = line.cursor_default().text_color(colors.text_muted);
                 line.child(text(note))
             }
+            SkillRow::More(more) => under(line).text_color(colors.text_muted).child(text(more)),
+            SkillRow::Key((key, value, left), seems) => under(line)
+                .when(*seems, |it| it.text_color(colors.notification_warning))
+                .child(div().min_w_0().one_line(format!("{key} {value}")))
+                .children(
+                    left.as_ref()
+                        .map(|left| small(cx).flex_none().child(left.clone())),
+                ),
             SkillRow::Skill {
                 name,
                 what,
@@ -198,7 +221,9 @@ impl AgentsTab {
         let all = section(
             "Skills",
             "Instructions, often with scripts, that the agent uses by itself or when you ask. It may \
-             have more: from folders above the project, from plugins and its own.",
+             have more: from folders above the project, from plugins and its own. Others may have \
+             written those of the project, so what is in their headers is shown as it is written. \
+             Open one to read what it tells the agent.",
             cx,
         )
         .debug_selector(|| "agents-skills".into());
@@ -244,10 +269,14 @@ impl AgentsTab {
             div().text_color(warning).child(text)
         });
         // The chosen one whole, as the rows cut what they have.
+        let colors = xm_theme::colors(cx);
         let mut lines = Vec::new();
-        let chosen = self.skills.rows.get(self.skills.chosen);
-        if let Some(SkillRow::Skill { path, command, .. }) = chosen {
-            lines.push(div().child(self.skills.rows[self.skills.chosen].whole()));
+        for row in self.skills.chosen_whole() {
+            let seems = matches!(row, SkillRow::Key(_, true));
+            let line = div().child(row.whole());
+            lines.push(line.when(seems, |it| it.text_color(colors.notification_warning)));
+        }
+        if let Some(SkillRow::Skill { path, command, .. }) = self.skills.chosen_whole().first() {
             lines.extend(command.as_ref().map(|it| {
                 let asked = "in a chat to have it used, if the agent lists it there.";
                 div().child(format!("Write {it} {asked}"))

@@ -1,7 +1,11 @@
 //! The skills that a coding agent finds by itself, as they are on the disk (decision-153): which
 //! there are, and what is said of them in the Agents tab (`agents_tab/skills.rs`). They are looked
 //! for as the roles are ([`crate::AgentFiles`]). Nothing is run for it and nothing is written.
-//! It is never said that one was used.
+//!
+//! One that came with a project can have been written by somebody else, and its header can let tools
+//! run without asking. So all that it has beside its name and its description is listed, as it is
+//! written, and what is beside its file. What it means is not known here, nor what its text tells the
+//! agent: that is for the user to read. It is never said that one is safe, or that it was used.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,13 +14,24 @@ use xm_agents::{
     FolderState, Role, RoleFolder, RoleUse, RoleValue, SkillList, SkillRules, SkillUse,
 };
 
+use crate::agent_chosen_role::{is_plain, joined, told_keys};
 use crate::agent_messages::words;
 use crate::agent_roles::{AgentLook, Asked};
 use crate::agents_tab::roles::{doubt_in_words, folder_name, heading};
+use crate::role_tab::Other;
 use crate::shown_folder::seen;
 use crate::{DeclaredAgent, recent_folder_label};
 
-impl AgentLook for SkillList {
+/// The skills that a look found, with what those of the project have. That is made with the look, and
+/// not when it is drawn: headers can be long, and there can be many.
+#[derive(PartialEq)]
+pub(crate) struct FoundSkills {
+    list: SkillList,
+    /// By the path of each.
+    told: HashMap<PathBuf, Vec<SkillRow>>,
+}
+
+impl AgentLook for FoundSkills {
     fn is_declared(agent: &DeclaredAgent) -> bool {
         agent.skills.is_some()
     }
@@ -25,10 +40,24 @@ impl AgentLook for SkillList {
         let rules = asked.agent.skills.as_ref()?;
         let variable = asked.variable(rules.user_variable.as_deref());
         let (home, roots) = (asked.home(), &asked.roots);
-        Some(Self::look(rules, home, &variable, roots, before))
+        let before = before.map(|it| &it.list);
+        let list = SkillList::look(rules, home, &variable, roots, before);
+        let of_project = list.folders().iter().filter(|it| it.root.is_some());
+        let of_project = of_project.flat_map(|it| &it.roles);
+        let told = of_project.map(|it| (it.path.clone(), told_of(it, &list)));
+        Some(Self {
+            told: told.collect(),
+            list,
+        })
     }
 }
 
+/// The letters of `allowed-tools`, which has the tools that one may use without asking in the public
+/// format of skills.
+const ALLOWED: &str = "allowedtools";
+/// How many of the keys of one are listed, and how many letters of each value. A header has a few,
+/// and one can be made to have more.
+const MOST_KEYS: (usize, usize) = (50, 300);
 const NONE_NAMED: &str = "The plugin names no folder, so xmide does not look in any.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,13 +80,20 @@ pub(crate) enum SkillRow {
         /// What the user writes to have it used.
         command: Option<String>,
     },
+    /// What the skill before it has, and whether that seems to be about not asking or to start
+    /// programs.
+    Key(Other, bool),
+    /// What else is to be known of the skill before it.
+    More(String),
 }
 
 impl SkillRow {
     /// All that it says: a row is one line, and in a narrow tab not all fits.
     pub(crate) fn whole(&self) -> String {
         match self {
-            Self::Folder(it) | Self::Note(it) => it.clone(),
+            Self::Folder(it) | Self::Note(it) | Self::More(it) => it.clone(),
+            Self::Key((key, value, None), _) => format!("{key} {value}"),
+            Self::Key((key, value, Some(left)), _) => format!("{key} {value} ({left})"),
             Self::Skill {
                 name, what, note, ..
             } => {
@@ -89,6 +125,44 @@ fn note_of(its: &SkillUse, doubts: &mut Vec<String>) -> Option<String> {
             )
         }
     })
+}
+
+/// What a skill of a project has beside its name and what it is for.
+fn told_of(skill: &Role, list: &SkillList) -> Vec<SkillRow> {
+    let Some(file) = &skill.file else {
+        let unread = "What it has is not shown. The agent may read it all the same.";
+        return vec![SkillRow::More(unread.into())];
+    };
+    let is_known = |key: &str| ["name", "description"].contains(&key);
+    let told = file.fields().iter();
+    let mut told: Vec<_> = told
+        .filter(|it| !(is_known(&it.key) && is_plain(&it.value)))
+        .collect();
+    let is_allowed = |key: &str| joined(key) == ALLOWED;
+    // Over all others, or many that seem to be about not asking could leave no place for it.
+    told.sort_by_key(|it| !is_allowed(&it.key));
+    let place = |key: &str| is_allowed(key).then_some(0);
+    let (keys, more) = told_keys(told.into_iter(), MOST_KEYS, place);
+    let mut rows: Vec<_> = keys
+        .into_iter()
+        .map(|it| SkillRow::Key(it.0, it.1))
+        .collect();
+    rows.extend(more.map(SkillRow::More));
+    if file.fields().is_empty() {
+        rows.push(SkillRow::More("No header was found in it.".into()));
+    }
+    if let Some(its) = list.beside(skill).filter(|it| it.count > 0) {
+        let names: Vec<_> = its.names.iter().map(|it| words(it, 30)).collect();
+        let left = match its.count - its.names.len() {
+            0 => String::new(),
+            left => format!(" and {left} more"),
+        };
+        rows.push(SkillRow::More(format!(
+            "Also in its folder: {}{left}",
+            names.join(", ")
+        )));
+    }
+    rows
 }
 
 fn row_of(
@@ -126,10 +200,11 @@ fn row_of(
 /// The rows of those that have the words of `query`, the user's first, and why it is not known of
 /// some whether they count.
 pub(crate) fn rows_of(
-    list: &SkillList,
+    found: &FoundSkills,
     rules: &SkillRules,
     query: &str,
 ) -> (Vec<SkillRow>, Vec<String>) {
+    let list = &found.list;
     let (mut all, mut doubts) = (Vec::new(), Vec::new());
     let query = query.to_lowercase();
     let is_searched = !query.trim().is_empty();
@@ -190,6 +265,9 @@ pub(crate) fn rows_of(
                     continue;
                 }
                 its.push(row);
+                if root.is_some() {
+                    its.extend(found.told.get(&skill.path).into_iter().flatten().cloned());
+                }
             }
             if !(its.is_empty() && is_searched) {
                 rows.push(SkillRow::Folder(heading(folder)));
