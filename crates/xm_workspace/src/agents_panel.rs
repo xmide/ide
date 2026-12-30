@@ -26,7 +26,7 @@ use std::time::Instant;
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EntityInputHandler, FocusHandle,
     Focusable, KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Render, SharedString, Stateful,
-    Subscription, WeakEntity, Window, div, list, prelude::*, px,
+    Subscription, WeakEntity, Window, canvas, div, list, prelude::*, px,
 };
 use xm_agents::{Content, SessionState};
 use xm_editor::{Editor, EditorEvent, EditorOptions, MoveToBufferStart};
@@ -89,6 +89,8 @@ const PRINTED_LENGTH: usize = 300;
 const PROBLEM_LENGTH: usize = 600;
 /// How high that is at most, with what the agent said and printed: with more it scrolls.
 const PROBLEM_HEIGHT: Pixels = px(220.0);
+/// How much of what the agent does without asking is in view, at least, if the user can have read it.
+const READABLE: Pixels = px(48.0);
 
 const TEXT: Pixels = px(12.0);
 
@@ -726,6 +728,7 @@ impl AgentsPanel {
             .children(self.render_due(colors, cx))
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
+            .children(self.render_unasked(colors, cx))
             .children(connectors)
             .children(self.render_begins_from(colors, cx))
             .children(self.render_came_back(colors, cx))
@@ -826,6 +829,38 @@ impl AgentsPanel {
             }));
         let note = note.flex().flex_col().items_start();
         Some(note.child(said).child(undo))
+    }
+
+    /// What the agent does without asking, before the first message that the user sends it. No higher
+    /// than it may be, as a problem, and not where the user signs in, which needs the room.
+    fn render_unasked(&self, colors: &ThemeColors, cx: &mut App) -> Option<Stateful<Div>> {
+        let agents = Agents::global(cx);
+        let chat = self.chat.read(cx).chat()?;
+        let is_free = chat.is_to_tell_unasked() && !self.account.is_shown();
+        let said = agents.read(cx).unasked_to_tell(&chat.agent);
+        let said = said.filter(|_| is_free)?;
+        let chat = self.chat.clone();
+        // In a low panel little or nothing is left of it, which is known only here.
+        let look = canvas(
+            move |_, window, cx| {
+                if window.content_mask().bounds.size.height >= READABLE {
+                    chat.update(cx, |it, _| it.shows_unasked());
+                }
+            },
+            |_, (), _, _| {},
+        );
+        let note = div()
+            .id("agent-unasked")
+            .debug_selector(|| "agent-unasked".into())
+            .max_h(PROBLEM_HEIGHT)
+            .min_h_0()
+            .overflow_y_scroll();
+        let after = "You read this here until your first message to it, and then on its page in the \
+                     Agents screen.";
+        let after = div().pt_1().text_size(px(11.0)).child(after);
+        let note = note.px_3().pt_2().text_color(colors.text);
+        let note = note.child(look.absolute().size_0()).child(said);
+        Some(note.child(after.text_color(colors.text_muted)))
     }
 
     /// That its agent is not in the list any more.

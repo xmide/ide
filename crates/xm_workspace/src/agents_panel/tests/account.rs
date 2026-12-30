@@ -19,7 +19,7 @@ const ITSELF: &str = "agent-way-0";
 const PROGRAM: &str = "agent-way-1";
 
 /// A chat with a user who is not signed in, whose account is this file.
-fn open_signed_out<'a>(
+pub(super) fn open_signed_out<'a>(
     name: &str,
     args: &[&str],
     cx: &'a mut TestAppContext,

@@ -42,6 +42,7 @@ mod search;
 mod secret_names;
 mod session;
 mod trust;
+mod unasked;
 mod watch;
 mod window_place;
 mod worktree;
@@ -90,6 +91,7 @@ pub use session::{
     SessionWindow, SourceControlLayout, sessions_dir,
 };
 pub use trust::{RealFolder, TrustOfRun, TrustedFolders};
+pub use unasked::KnownUnasked;
 pub use watch::{FolderWatcher, take_watch_limit};
 pub use window_place::WindowPlace;
 pub use worktree::{Entry, EntryId, EntryKind, Listing, Worktree};

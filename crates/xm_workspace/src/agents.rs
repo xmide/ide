@@ -239,6 +239,9 @@ pub struct Agents {
     pub(crate) signing_in: HashSet<AgentKey>,
     /// What each said of itself last, while xmide runs.
     said: HashMap<AgentKey, Said>,
+    /// What the user was told that each does without asking, once that was looked for
+    /// (`agents/unasked.rs`).
+    pub(crate) told_unasked: HashMap<AgentKey, Option<String>>,
     own: own::OwnAgents,
 }
 

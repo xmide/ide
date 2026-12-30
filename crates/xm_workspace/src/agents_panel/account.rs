@@ -95,6 +95,11 @@ impl Account {
         self.is_open || chat.is_at_account()
     }
 
+    /// Whether it was drawn last for the chat that is seen.
+    pub(super) fn is_shown(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// How it goes, in the words of xmide.
     pub(super) fn in_words(chat: &Chat, name: &str) -> String {
         let auth = chat.auth();

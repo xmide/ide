@@ -213,6 +213,8 @@ pub(crate) struct Chat {
     /// How far it is with going on in a terminal, and what is known since it came back.
     gone: Option<there_and_back::Gone>,
     came_back: Option<there_and_back::CameBack>,
+    /// Whether the user saw in it what the agent does without asking.
+    is_unasked_shown: bool,
     /// As if more had been said in it than is kept.
     #[cfg(test)]
     pub seems_full: bool,
@@ -308,6 +310,13 @@ impl Chat {
             SessionState::Idle if self.is_choosing_again() => ChatState::Starting,
             SessionState::Idle => ChatState::Ready,
         }
+    }
+
+    /// Whether what its agent does without asking has a place in it, if the user does not know it: in
+    /// one that is new, until they write. Also while the agent starts: there is time to read then.
+    pub fn is_to_tell_unasked(&self) -> bool {
+        let is_new = matches!(self.aim, Aim::New) && !self.are_connectors_said();
+        is_new && matches!(self.state(), ChatState::Starting | ChatState::Ready)
     }
 
     /// The session, once the agent has made it and until it is over.
@@ -669,6 +678,13 @@ impl AgentChat {
         before.or(self.chat.as_ref())
     }
 
+    /// The user sees what the agent does without asking: it is known once they write.
+    pub fn shows_unasked(&mut self) {
+        if let Some(chat) = &mut self.chat {
+            chat.is_unasked_shown = true;
+        }
+    }
+
     /// The one that is opened again, or else the one there is.
     #[cfg(test)]
     pub fn coming(&self) -> Option<&Chat> {
@@ -737,6 +753,7 @@ impl AgentChat {
             begun: edit::Begun::default(),
             gone: None,
             came_back: None,
+            is_unasked_shown: false,
             #[cfg(test)]
             seems_full: false,
         });
@@ -824,7 +841,10 @@ impl AgentChat {
         let agents = Agents::global(cx);
         let (send, news) = async_channel::unbounded();
         if provider.is_none() {
-            agents.update(cx, |it, cx| it.read_provider(&chat.agent, cx));
+            agents.update(cx, |it, cx| {
+                it.read_provider(&chat.agent, cx);
+                it.read_told_unasked(&chat.agent, cx);
+            });
         }
         let spec = agents.read(cx).launch(&chat.agent, &chat.folder);
         let chosen = agents.read(cx).provider(&chat.agent);
@@ -1110,6 +1130,7 @@ impl AgentChat {
                     return false;
                 };
                 chat.is_sending = false;
+                let told_of = chat.is_unasked_shown.then(|| chat.agent.clone());
                 let Some(running) = chat.running.as_mut().filter(|_| chat.problem.is_none()) else {
                     return false;
                 };
@@ -1118,6 +1139,9 @@ impl AgentChat {
                 if sent {
                     chat.has_said_connectors();
                     chat.is_used();
+                    if let Some(agent) = told_of {
+                        Agents::global(cx).update(cx, |it, cx| it.has_told_unasked(&agent, cx));
+                    }
                     this.look_beside(cx);
                 }
                 // What the subagents ask is not refused any more.
