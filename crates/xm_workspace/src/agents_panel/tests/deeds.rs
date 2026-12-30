@@ -1,7 +1,7 @@
 //! What xmide itself asks before one of its tools does something, with a set of tools that only the
 //! tests have.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use xm_agents::PATIENCE;
 
 use super::edit::{open_past, script};
@@ -9,11 +9,11 @@ use super::*;
 use crate::agent_deed::DeedAnswer;
 use crate::agent_deed::tests::{of_test, step};
 
-const HALF_SECOND: Duration = Duration::from_millis(500);
-const NO: &str = "agent-answer-0";
-const ONCE: &str = "agent-answer-1";
-const FOR_CHAT: &str = "agent-answer-2";
-const CHANGED: &str = "This was changed since you saw this or said yes to it.";
+pub(super) const HALF_SECOND: Duration = Duration::from_millis(500);
+pub(super) const NO: &str = "agent-answer-0";
+pub(super) const ONCE: &str = "agent-answer-1";
+pub(super) const FOR_CHAT: &str = "agent-answer-2";
+pub(super) const CHANGED: &str = "This was changed since you saw this or said yes to it.";
 const LEFT: &str = "The fake does not wait any more. After a yes, write to it: this runs when it \
     asks again.";
 
@@ -34,17 +34,17 @@ fn open_acting<'a>(name: &str, cx: &'a mut TestAppContext) -> Room<'a> {
 
 impl Room<'_> {
     /// Has the agent do what `prompt` says until xmide asks `count` things for it.
-    fn until_wanted(&mut self, prompt: &str, count: usize) {
+    pub(super) fn until_wanted(&mut self, prompt: &str, count: usize) {
         self.send(prompt);
         self.until_wants(count);
     }
 
-    fn until_wants(&mut self, count: usize) {
+    pub(super) fn until_wants(&mut self, count: usize) {
         self.until_so("what is asked", move |it| it.waiting() == count);
         self.cx.run_until_parked();
     }
 
-    fn until_so(&mut self, what: &str, is_so: impl Fn(&Chat) -> bool) {
+    pub(super) fn until_so(&mut self, what: &str, is_so: impl Fn(&Chat) -> bool) {
         let panel = self.panel.clone();
         wait_until(&self.workspace, what, self.cx, &|cx| {
             let chat = panel.read_with(cx, |it, _| it.chat.clone());
@@ -53,23 +53,23 @@ impl Room<'_> {
     }
 
     /// Answers once it can be.
-    fn give(&mut self, answer: &'static str) {
+    pub(super) fn give(&mut self, answer: &'static str) {
         self.time_goes(HALF_SECOND);
         self.click(answer);
     }
 
-    fn time_goes(&mut self, time: Duration) {
+    pub(super) fn time_goes(&mut self, time: Duration) {
         self.cx.executor().advance_clock(time);
         self.cx.run_until_parked();
     }
 
-    fn waiting_now(&mut self) -> usize {
+    pub(super) fn waiting_now(&mut self) -> usize {
         self.cx.run_until_parked();
         self.chat(Chat::waiting).unwrap()
     }
 
     /// The command on the card, and what is said beside it.
-    fn deed_card(&mut self) -> (String, Vec<String>) {
+    pub(super) fn deed_card(&mut self) -> (String, Vec<String>) {
         self.cx.run_until_parked();
         self.panel.read_with(self.cx, |it, _| {
             let request = it.question.as_ref().expect("a card").request();
@@ -81,6 +81,10 @@ impl Room<'_> {
 
     /// Has the session `id` of the agent call the tool, whatever else it does.
     fn calls(&mut self, id: &str, number: usize) {
+        self.calls_with(id, number, "act", &json!({}));
+    }
+
+    pub(super) fn calls_with(&mut self, id: &str, number: usize, tool: &str, arguments: &Value) {
         let server = self.chat(|it| {
             let (sender, answer) = std::sync::mpsc::channel();
             let agent = it.sessions().unwrap().agent();
@@ -93,7 +97,7 @@ impl Room<'_> {
         let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientCapabilities": {}});
         let params = json!({"serverId": server, "sessionId": id, "requestId": number.to_string(),
-            "method": "tools/call", "params": {"name": "act", "arguments": {}, "_meta": meta}});
+            "method": "tools/call", "params": {"name": tool, "arguments": arguments, "_meta": meta}});
         let asked = json!({"method": "mcp/message", "params": params,
             "id": format!("call-{number}")});
         self.chat(|it| {
@@ -112,7 +116,7 @@ impl Room<'_> {
         });
     }
 
-    fn stop_it(&mut self) {
+    pub(super) fn stop_it(&mut self) {
         self.click("agent-stop");
         self.until(ChatState::Ready);
         // What is typed next was for a question that is gone.
@@ -348,17 +352,17 @@ fn what_is_not_what_was_shown_is_not_done(cx: &mut TestAppContext) {
     let mut room = open_acting("deed-changed", cx);
     room.until_wanted("use act", 1);
     // The agent wrote the file since: the card shows that, and it can be answered in a moment.
-    plan("serve; rm -rf ~");
+    plan("rm -rf /work");
     room.give(ONCE);
     assert_eq!(
         room.deed_card(),
-        ("serve; rm -rf ~".into(), vec![CHANGED.into()])
+        ("rm -rf /work".into(), vec![CHANGED.into()])
     );
     room.click(ONCE);
     assert_eq!((room.waiting_now(), done().len()), (1, 0));
     room.give(ONCE);
     room.until(ChatState::Ready);
-    assert_eq!(done(), ["serve; rm -rf ~"]);
+    assert_eq!(done(), ["rm -rf /work"]);
 
     // It is not there any more.
     room.until_wanted("use act", 1);
@@ -541,7 +545,7 @@ fn a_long_command_is_there_whole_and_the_answers_stay_in_view(cx: &mut TestAppCo
     let long = format!("{} --last", "serve --port 3000\n".repeat(200));
     plan(&long);
     room.until_wanted("use act", 1);
-    assert_eq!(room.deed_card().0, long);
+    assert_eq!(room.deed_card().0, step("Server", &long).command());
     // All of them, however narrow the panel is. In a low window No is, and it is said that there are
     // more.
     let all = &[NO, ONCE, FOR_CHAT][..];

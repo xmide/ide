@@ -19,6 +19,7 @@ use xm_project::may_be_secret_variable;
 
 use crate::Workspace;
 use crate::agent_request::Request;
+use crate::agent_runs::Place;
 use crate::agents::shown_name;
 
 /// The answers there are, and what each does. No is where the keys start, and what counts for longest
@@ -36,9 +37,13 @@ pub(crate) enum DeedAnswer {
     ForChat,
 }
 
-/// How the tools of a set do something. A set without it only reads.
+/// How the tools of a set do something that the user is asked about.
 #[derive(Clone, Copy)]
 pub(crate) struct Acts {
+    /// The names of those tools. The others of the set ask nobody.
+    pub tools: &'static [&'static str],
+    /// Which folders the disk is to be asked for, where they really are, before each plan.
+    pub folders: fn(&Workspace, &ToolRequest, &App) -> Vec<PathBuf>,
     /// What it would do now, or why not, in words for the agent. Nothing is done here.
     pub plan: fn(&mut Workspace, &ToolRequest, &App) -> Result<Vec<Step>, String>,
     /// Does it, and says what came out.
@@ -50,9 +55,13 @@ pub(crate) struct Acts {
 pub(crate) struct Step {
     /// What it is, in the words of xmide.
     pub kind: &'static str,
+    /// Which one it is, as two can be called the same.
+    pub place: Place,
     /// What the user calls it.
     pub name: String,
-    pub command: String,
+    pub program: String,
+    pub args: Vec<String>,
+    /// Where it really is, so that a link that leads elsewhere since makes it another.
     pub folder: PathBuf,
     /// The user is shown them, but of one that may be a secret only the name.
     pub variables: Vec<(String, String)>,
@@ -60,6 +69,13 @@ pub(crate) struct Step {
 
 /// How many variables that changed are named.
 const MOST_NAMES: usize = 5;
+
+impl Step {
+    /// Its words, so that each is seen where it ends: `a b` is not the same as `'a b'`.
+    pub fn command(&self) -> String {
+        command_of(&self.program, &self.args)
+    }
+}
 
 /// A program and its arguments as the user is shown them, and the agent.
 pub(crate) fn command_of(program: &str, args: &[String]) -> String {
@@ -115,7 +131,7 @@ impl Deed {
 
     /// Whether it is about the same as `other`, though it may do something else by now.
     pub fn is_about(&self, other: &Self) -> bool {
-        let what = |it: &Self| it.steps.last().map(|it| (it.kind, it.name.clone()));
+        let what = |it: &Self| it.steps.last().map(|it| (it.kind, it.place.clone()));
         (&self.set, &self.tool, &self.asked_in) == (&other.set, &other.tool, &other.asked_in)
             && what(self) == what(other)
     }
@@ -163,7 +179,7 @@ impl Deed {
             let (hidden, shown): (Vec<_>, Vec<_>) =
                 variables.partition(|(name, value)| may_be_secret_variable(name, value));
             quotes.push((label, step.name.clone()));
-            quotes.push(("What runs", step.command.clone()));
+            quotes.push(("What runs", step.command()));
             quotes.push(("In the folder", step.folder.display().to_string()));
             if !shown.is_empty() {
                 let lines = shown.iter();

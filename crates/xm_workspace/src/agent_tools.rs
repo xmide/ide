@@ -27,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use gpui::{App, AppContext, EntityId, Global, Task};
 use serde_json::{Map, Value, json};
 use xm_agents::{Content, Session, Sessions, Tool, ToolRequest, ToolRequestId, ToolSet, ToolsDoor};
-use xm_project::{AgentOptions, OwnFiles};
+use xm_project::{AgentOptions, OwnFiles, RealFolder};
 
 use crate::agent_deed::{Acts, Deed};
 use crate::agent_problems::{
@@ -140,9 +140,11 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
 
 const GONE: &str = "xmide does not have this tool any more.";
 
-fn acts_of(set: &str) -> Option<Acts> {
+/// How `tool` does what it does, if the user is to be asked before.
+fn acts_of(set: &str, tool: &str) -> Option<Acts> {
     let mut sets = lent_sets().into_iter();
-    sets.find(|it| it.set.name == set)?.acts
+    let acts = sets.find(|it| it.set.name == set)?.acts;
+    acts.filter(|it| it.tools.contains(&tool))
 }
 
 /// Whether an agent is lent the set `name` now, or why not, in words for the agent: it is not to try
@@ -168,11 +170,17 @@ fn is_lent(name: &str, key: &AgentKey, cx: &mut App) -> Result<(), &'static str>
     }
 }
 
-/// What an agent asked for the problems is answered once this is known: see
-/// [`Workspace::answer_agent_problems`].
-pub(crate) struct AskedProblems {
+/// What an agent asked and is answered once this is known: see [`Workspace::answer_agent_later`].
+pub(crate) struct AskedLater {
     pub id: ToolRequestId,
-    pub(crate) looked: Task<Result<Looked, String>>,
+    pub known: Task<Known>,
+}
+
+pub(crate) enum Known {
+    /// Which files the problems are of.
+    Problems(Result<Looked, String>),
+    /// Where the folders that it is about really are.
+    Folders(ToolRequest, Vec<(PathBuf, Option<PathBuf>)>),
 }
 
 impl Workspace {
@@ -185,17 +193,30 @@ impl Workspace {
     }
 
     /// Answers what the agent `key` asked of those tools in `sessions`, from what is in memory. Gives
-    /// back what the disk is asked for first, and what the user is.
+    /// back what is waited for first, and what the user is asked.
     #[must_use]
     pub(crate) fn answer_agent_tools(
         &mut self,
         key: &AgentKey,
         sessions: &mut Sessions,
         cx: &mut App,
-    ) -> (Vec<AskedProblems>, Vec<(ToolRequest, Deed)>) {
+    ) -> (Vec<AskedLater>, Vec<(ToolRequest, Deed)>) {
         let (mut later, mut deeds) = (Vec::new(), Vec::new());
         for asked in sessions.take_tool_requests() {
-            if acts_of(&asked.set).is_some() {
+            if let Some(acts) = acts_of(&asked.set, &asked.tool) {
+                let folders = (acts.folders)(self, &asked, cx);
+                if !folders.is_empty() {
+                    let id = asked.id;
+                    let known = cx.background_spawn(async move {
+                        let real = |it: PathBuf| {
+                            let real = RealFolder::of(&it).map(|it| it.path().to_owned());
+                            (it, real.ok())
+                        };
+                        Known::Folders(asked, folders.into_iter().map(real).collect())
+                    });
+                    later.push(AskedLater { id, known });
+                    continue;
+                }
                 match self.plan_deed(key, sessions, &asked, cx) {
                     Ok(deed) => deeds.push((asked, deed)),
                     Err(why) => drop(sessions.answer_tool(asked.id, Err(why))),
@@ -213,9 +234,11 @@ impl Workspace {
                 (EDITOR, PROBLEMS, Some(trusted)) => {
                     match self.look_for_problems(trusted, &asked.folder, &asked.arguments, cx) {
                         Ok(looked) => {
-                            later.push(AskedProblems {
+                            let known =
+                                cx.background_spawn(async { Known::Problems(looked.await) });
+                            later.push(AskedLater {
                                 id: asked.id,
-                                looked,
+                                known,
                             });
                             continue;
                         }
@@ -250,7 +273,7 @@ impl Workspace {
         if !trusted.is_some_and(|it| is_in(it, &asked.folder)) {
             return Err(OUTSIDE.into());
         }
-        let acts = acts_of(&asked.set).ok_or(GONE)?;
+        let acts = acts_of(&asked.set, &asked.tool).ok_or(GONE)?;
         Deed::new(asked, (acts.plan)(self, asked, cx)?)
     }
 
@@ -261,7 +284,7 @@ impl Workspace {
         deed: &Deed,
         cx: &mut App,
     ) -> Task<Result<String, String>> {
-        let acts = acts_of(&deed.set).ok_or(GONE);
+        let acts = acts_of(&deed.set, &deed.tool).ok_or(GONE);
         // It can be switched off since the yes.
         match is_lent(&deed.set, key, cx).and(acts) {
             Ok(acts) => (acts.act)(self, deed, cx),
@@ -302,19 +325,31 @@ impl Workspace {
         }))
     }
 
-    /// Answers the agent `key` with the problems, once it was `looked` which files they are of. The
-    /// user may have switched the tools off meanwhile.
-    pub(crate) fn answer_agent_problems(
+    /// Answers the agent `key` once this is `known`, or gives back what the user is asked. They may
+    /// have switched the tools off meanwhile.
+    pub(crate) fn answer_agent_later(
         &mut self,
         key: &AgentKey,
         sessions: &mut Sessions,
-        id: ToolRequestId,
-        looked: Result<Looked, String>,
+        (id, known): (ToolRequestId, Known),
         cx: &mut App,
-    ) {
-        let is_lent = is_lent(EDITOR, key, cx).map_err(str::to_owned);
-        let answer = is_lent.and(looked).map(|it| self.problems_in(&it, cx));
+    ) -> Option<(ToolRequest, Deed)> {
+        let answer = match known {
+            Known::Problems(looked) => {
+                let looked_at = is_lent(EDITOR, key, cx).map_err(str::to_owned);
+                let looked = looked_at.and(looked);
+                looked.map(|it| self.problems_in(&it, cx))
+            }
+            Known::Folders(asked, folders) => {
+                self.real_folders.extend(folders);
+                match self.plan_deed(key, sessions, &asked, cx) {
+                    Ok(deed) => return Some((asked, deed)),
+                    Err(why) => Err(why),
+                }
+            }
+        };
         sessions.answer_tool(id, answer.map(|text| vec![Content::Text(text)]));
+        None
     }
 
     /// The open files that are in `folder`, a real path, as the tool gives them.
@@ -609,9 +644,9 @@ mod tests {
     ) {
         let (later, _) = workspace.update(cx, |it, cx| it.answer_agent_tools(key, sessions, cx));
         for asked in later {
-            let looked = cx.executor().block_test(asked.looked);
+            let known = cx.executor().block_test(asked.known);
             workspace.update(cx, |it, cx| {
-                it.answer_agent_problems(key, sessions, asked.id, looked, cx);
+                it.answer_agent_later(key, sessions, (asked.id, known), cx);
             });
         }
     }
@@ -888,11 +923,11 @@ mod tests {
                 break asked;
             }
         };
-        let looked = cx.executor().block_test(later.looked);
-        assert!(looked.is_ok());
+        let known = cx.executor().block_test(later.known);
+        assert!(matches!(known, Known::Problems(Ok(_))));
         set_options(Ok(switched(false)), cx);
         workspace.update(cx, |it, cx| {
-            it.answer_agent_problems(&its, &mut sessions, later.id, looked, cx);
+            it.answer_agent_later(&its, &mut sessions, (later.id, known), cx);
         });
         let result = answer(&mut sessions, "off", cx);
         let text = result["content"][0]["text"].as_str().unwrap();

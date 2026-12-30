@@ -25,10 +25,17 @@ pub(crate) fn of_test<R>(with: impl FnOnce(&mut OfTest) -> R) -> R {
 }
 
 pub(crate) fn step(name: &str, command: &str) -> Step {
+    let mut words = command.split(' ').map(str::to_owned);
     Step {
         kind: "The run configuration",
+        place: Place {
+            owner: "acme".into(),
+            root: "/work".into(),
+            id: name.into(),
+        },
         name: name.into(),
-        command: command.into(),
+        program: words.next().unwrap(),
+        args: words.collect(),
         folder: "/work/site".into(),
         variables: Vec::new(),
     }
@@ -47,9 +54,11 @@ pub(crate) fn with_those_of_a_test(mut sets: Vec<LentSet>) -> Vec<LentSet> {
         only_reads: false,
     };
     let acts = Acts {
+        tools: &["act", "other"],
+        folders: |_, _, _| Vec::new(),
         plan: |_, _, _| of_test(|it| it.plan.clone().unwrap()),
         act: |_, deed, _| {
-            let commands: Vec<_> = deed.steps.iter().map(|it| &*it.command).collect();
+            let commands: Vec<_> = deed.steps.iter().map(Step::command).collect();
             let count = of_test(|it| {
                 it.done.push(commands.join(" && "));
                 it.done.len()
@@ -111,7 +120,7 @@ fn all_that_is_run_is_shown_with_a_sign_for_what_is_not_seen_and_no_secret() {
     let shown: Vec<_> = shown.iter().map(|(label, it)| (*label, &**it)).collect();
     let expected = [
         ("The run configuration", "Server\nxmide: safe"),
-        ("What runs", "serve \u{fffd}--port    1\u{fffd}\necho"),
+        ("What runs", "serve '\u{fffd}--port    1\u{fffd}\necho'"),
         ("In the folder", "/work/site"),
         (
             "With variables, which can change what runs",
@@ -208,7 +217,7 @@ fn each_part_makes_it_another_and_its_name_tells_what_it_is_about() {
     both.steps[0].variables[0].1 = "other".into();
     let secret = format!("The variables of what runs were changed (API_KEY) {since}");
     assert_eq!(says(&both, &many), [secret]);
-    both.steps[0].command = "ls -a".into();
+    both.steps[0].args = vec!["-a".into()];
     let secret = format!("This was changed, also its variables (API_KEY), {since}");
     assert_eq!(says(&both, &many), [secret]);
     let all = says(&many, &one).concat();
@@ -223,6 +232,21 @@ fn each_part_makes_it_another_and_its_name_tells_what_it_is_about() {
     not_it[0].set = "b".into();
     not_it[1].tool = "b".into();
     not_it[2].asked_in = "/work/b".into();
-    not_it[3].steps[0].name = "Two".into();
+    not_it[3].steps[0].place.id = "Two".into();
     assert!(not_it.iter().all(|it| !one.is_about(it) && one != *it));
+}
+
+#[test]
+fn the_words_of_a_command_are_seen_apart() {
+    let args = ["run", "", "a b", "it's", "x;rm", "$(ls)", "--port=80", "é"].map(Into::into);
+    let expected = r"'my tool' run '' 'a b' 'it'\''s' 'x;rm' '$(ls)' --port=80 é";
+    assert_eq!(command_of("my tool", &args), expected);
+    // What is one word is not the same as two, and is not shown as if it were.
+    let [mut one, mut two] = [step("One", "echo"), step("One", "echo")];
+    one.args = vec!["a b".into()];
+    two.args = vec!["a".into(), "b".into()];
+    let [one, two] = [one, two].map(|it| deed(vec![it]).unwrap());
+    assert!(one != two && one.is_about(&two));
+    let says = two.request("Fake", Some(&one), false).warnings;
+    assert!(says[0].starts_with("This was changed"));
 }

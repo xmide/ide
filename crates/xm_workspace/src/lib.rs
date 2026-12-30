@@ -1316,6 +1316,8 @@ pub struct Workspace {
     runs: Vec<running::Run>,
     /// The configurations that wait for what runs before them. See `run_before.rs`.
     run_chains: Vec<run_before::RunChain>,
+    /// Where the folders of what an agent asked to run really were when it did, if they were there.
+    real_folders: HashMap<PathBuf, Option<PathBuf>>,
     /// What they wrote as problems.
     run_problems: run_problems::RunProblems,
     runs_started: u64,
@@ -1643,6 +1645,7 @@ impl Workspace {
             run_controls,
             runs: Vec::new(),
             run_chains: Vec::new(),
+            real_folders: HashMap::new(),
             run_problems: run_problems::RunProblems::default(),
             runs_started: 0,
             test_marks: test_markers::TestMarks::default(),

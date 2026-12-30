@@ -882,15 +882,18 @@ impl AgentChat {
                     wanted = deeds;
                     for asked in later {
                         cx.spawn(async move |this, cx| {
-                            let looked = asked.looked.await;
+                            let known = asked.known.await;
                             let _ = this.update(cx, |this, cx| {
                                 let workspace = this.workspace.clone();
                                 let running = this.chat_mut(number)?.running.as_mut()?;
                                 let (agent, sessions) = (&running.agent, &mut running.sessions);
                                 let answer = |it: &mut Workspace, cx: &mut Context<Workspace>| {
-                                    it.answer_agent_problems(agent, sessions, asked.id, looked, cx);
+                                    let known = (asked.id, known);
+                                    it.answer_agent_later(agent, sessions, known, cx)
                                 };
-                                workspace.update(cx, answer).ok()
+                                let wanted = workspace.update(cx, answer).ok()?;
+                                this.ask_first(wanted.into_iter().collect(), cx);
+                                Some(())
                             });
                         })
                         .detach();
