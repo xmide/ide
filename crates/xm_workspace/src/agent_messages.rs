@@ -126,6 +126,8 @@ pub(crate) struct Messages {
     is_noted: bool,
     /// The entry that has a line over it, as what is from there on came from a terminal.
     from_terminal: Option<usize>,
+    /// The row beside which it is said what was set back, and whether that is after it.
+    set_back: Option<(usize, bool)>,
     /// How many parts were read so far.
     #[cfg(test)]
     pub(crate) read: usize,
@@ -257,6 +259,7 @@ impl Messages {
             is_placed: false,
             is_noted: false,
             from_terminal: None,
+            set_back: None,
             #[cfg(test)]
             read: 0,
             #[cfg(test)]
@@ -380,6 +383,25 @@ impl Messages {
                 if let Some(row) = self.rows.iter().position(|it| *it == (at, 0)) {
                     self.measure_again(row..row + 1, 1);
                 }
+            }
+        }
+    }
+
+    /// Where it is said from now on what was set back in this chat, if something was: over this entry,
+    /// or after all.
+    pub(crate) fn set_set_back(&mut self, over: Option<Option<usize>>) {
+        let row = over.and_then(|over| match over {
+            Some(entry) => {
+                let row = self.rows.partition_point(|it| it.0 < entry);
+                (row < self.rows.len()).then_some((row, false))
+            }
+            None => Some((self.rows.len().checked_sub(1)?, true)),
+        });
+        let before = std::mem::replace(&mut self.set_back, row);
+        if before != row {
+            let both = [before, row].into_iter().flatten().map(|it| it.0);
+            for row in both.filter(|it| *it < self.rows.len()) {
+                self.measure_again(row..row + 1, 1);
             }
         }
     }
@@ -770,7 +792,7 @@ impl AgentsPanel {
         }
     }
 
-    /// The row at this place of the list, the first with what the agent was given over it.
+    /// The row at this place of the list, with what is said over it or after it.
     pub(crate) fn render_message(
         &mut self,
         index: usize,
@@ -781,13 +803,19 @@ impl AgentsPanel {
         let its = self.messages.rows.get(index).copied();
         let is_first = its.is_some_and(|it| it.1 == 0 && Some(it.0) == self.messages.from_terminal);
         let is_noted = index == 0 && self.messages.is_noted;
-        if !is_noted && !is_first {
+        let set_back = self.messages.set_back.filter(|it| it.0 == index);
+        if !is_noted && !is_first && set_back.is_none() {
             return row;
         }
         let colors = xm_theme::colors(cx);
         let note = is_noted.then(|| self.render_connectors(&colors, cx));
         let over = is_first.then(|| self.render_from_terminal(&colors));
-        let row = div().w_full().children(over).child(row);
+        let [before, after] = [false, true].map(|is_after| {
+            let its = set_back.filter(|it| it.1 == is_after);
+            its.and_then(|_| self.render_set_back(&colors, cx))
+        });
+        let row = div().w_full().children(over).children(before).child(row);
+        let row = row.children(after);
         div()
             .w_full()
             .children(note.flatten())

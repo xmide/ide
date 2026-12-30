@@ -16,6 +16,7 @@ const EDIT: usize = 2;
 const FIRST: usize = 0;
 const NOTE: &str = "agent-begins-from";
 const OTHERS: &str = "agent-not-as-before";
+const BACK: &str = "agent-set-back";
 
 fn update(said: &Value) -> String {
     format!("update {said}\n")
@@ -59,7 +60,7 @@ pub(super) fn mode(current: &str) -> Value {
         "currentValue": current, "options": values})
 }
 
-fn model(current: &str) -> Value {
+pub(super) fn model(current: &str) -> Value {
     let values = ["Small", "Big"].map(|it| json!({"value": it, "name": it}));
     json!({"id": "model", "name": "Model", "type": "select", "currentValue": current,
         "options": values})
@@ -806,6 +807,116 @@ fn a_mode_that_the_model_changes_is_asked_for_again(cx: &mut TestAppContext) {
     let all = "Mode: Plan, Model: Big";
     assert_eq!(room.chosen_there(), (all.into(), String::new()));
     assert!(!room.is_drawn_now("agent-option-news"));
+}
+
+fn notice(title: &str) -> Value {
+    json!({"sessionUpdate": "notice", "severity": "warning", "title": title})
+}
+
+impl Room<'_> {
+    /// What is said to be as in the other chat again, and which entry that is over.
+    pub(super) fn set_back(&mut self) -> Option<(String, Option<usize>)> {
+        self.cx.run_until_parked();
+        let said = self.chat(|it| {
+            let said = super::super::edit::set_back_in_words(it)?;
+            let said: Vec<_> = said.iter().map(|it| it.0.to_string()).collect();
+            Some((said.join(" "), it.set_back()?.1))
+        });
+        let said = said.flatten();
+        assert_eq!(self.is_drawn_now(BACK), said.is_some());
+        said
+    }
+
+    /// Whether the line of that is right after the message or notice with this number.
+    fn is_after(&mut self, name: &'static str) -> bool {
+        let [line, other] = [BACK, name].map(|it| self.cx.debug_bounds(it).unwrap());
+        (line.top() - other.bottom()).abs() < px(20.0) && line.top() >= other.bottom()
+    }
+}
+
+/// The agent begins the copy with another model, and warns of that.
+#[gpui::test]
+fn what_was_set_back_is_said_after_what_the_agent_warned_of(cx: &mut TestAppContext) {
+    let options = [[mode("ask"), model("Small")], [mode("plan"), model("Big")]];
+    let options = [&options[0][..], &options[1]];
+    let mut room = open_chosen("back", options, &["--fork=warn"], cx);
+    assert_eq!(room.set_back(), None);
+    room.edit_in_new(EDIT);
+    room.until(ChatState::Ready);
+    let said = "As in the other chat again: Mode Plan, Model Big.";
+    assert_eq!(room.set_back(), Some((said.into(), None)));
+    assert!(room.is_after("agent-message-2-0"));
+    // It warns again, late: that is not the last word either.
+    room.panel.update(room.cx, |it, cx| {
+        it.chat.read(cx).have_said("a-fork", &notice("Late"));
+    });
+    room.until_chat("the notice", |it| {
+        it.session().unwrap().conversation().entries().len() == 4
+    });
+    assert_eq!(room.set_back(), Some((said.into(), None)));
+    assert!(room.is_after("agent-message-3-0"));
+    // What the user takes in place of it is not said to be so.
+    let choose = |room: &mut Room, value: &'static str| {
+        room.panel.update(room.cx, |it, cx| {
+            it.chat.update(cx, |it, cx| {
+                let chat = it.chat().unwrap();
+                let id = chat.options().unwrap().iter().nth(1).unwrap().id.clone();
+                it.set_option(chat.number, &id, value, cx);
+            });
+        });
+        room.cx.run_until_parked();
+        room.until_chat("the model", |it| {
+            let model = it.options().unwrap().iter().nth(1).unwrap();
+            model.current == value
+        });
+    };
+    choose(&mut room, "Small");
+    let mode = "As in the other chat again: Mode Plan.";
+    assert_eq!(room.set_back(), Some((mode.into(), None)));
+    choose(&mut room, "Big");
+    // Once something is sent it is over that, as it was then, whatever comes.
+    room.cx.executor().advance_clock(HALF_SECOND);
+    room.click("agent-prompt");
+    room.cx.simulate_keystrokes("cmd-a");
+    room.run(update(&notice("Later")).trim());
+    assert_eq!(room.set_back(), Some((said.into(), Some(4))));
+    assert!(room.is_after("agent-message-3-0"));
+    choose(&mut room, "Small");
+    assert_eq!(room.set_back(), Some((said.into(), Some(4))));
+}
+
+#[gpui::test]
+fn nothing_is_said_to_be_set_back_if_all_was_as_before(cx: &mut TestAppContext) {
+    let same = [mode("ask"), model("Small")];
+    let mut room = open_chosen("back-same", [&same[..], &same], &["--fork=warn"], cx);
+    room.edit_in_new(EDIT);
+    room.until(ChatState::Ready);
+    assert_eq!(room.set_back(), None);
+}
+
+#[gpui::test]
+fn what_could_not_be_set_back_is_only_said_as_such(cx: &mut TestAppContext) {
+    let [low, high] = ["Small", "Big"].map(|now| {
+        let mut effort = model(now);
+        (effort["id"], effort["name"]) = ("effort".into(), "Effort".into());
+        effort
+    });
+    let options = [
+        [mode("ask"), model("Small"), low],
+        [mode("plan"), model("Big"), high],
+    ];
+    let options = [&options[0][..], &options[1]];
+    // Each of the others changes the mode again.
+    let then = format!("--then={}", json!([mode("ask")]));
+    let mut room = open_chosen("back-other", options, &["--fork=all", &then], cx);
+    // All of the chat.
+    room.cx.executor().advance_clock(HALF_SECOND);
+    room.copy_to_new();
+    room.until(ChatState::Ready);
+    let said = "As in the other chat again: Model Big, Effort Big.";
+    assert_eq!(room.set_back(), Some((said.into(), None)));
+    let other = "Not as in the other chat: Mode is Ask here, and was Plan there.";
+    assert_eq!(room.chosen_there().1, other);
 }
 
 /// Nor is it asked for without end, and it is said until the user chooses it.

@@ -15,8 +15,8 @@ use std::rc::Rc;
 
 use gpui::Context;
 use xm_agents::{
-    Content, Conversation, EntryKind, ForkPoint, Message, MessageKind, OptionId, Picture, Session,
-    SessionOption,
+    Content, Conversation, Entry, EntryKind, ForkPoint, Message, MessageKind, OptionId, Picture,
+    Session, SessionOption,
 };
 use xm_markdown::harmless;
 use xm_project::Payer;
@@ -65,8 +65,14 @@ pub(super) struct Begun {
     tries: HashMap<OptionId, usize>,
     /// Those that are not as they were in the other chat, once all were asked for.
     others: Option<Vec<OptionId>>,
+    /// Those that the agent began it with in another way.
+    began: Option<Vec<OptionId>>,
+    /// Those of them that are as in the other chat again, as the agent has them here.
+    set_back: Vec<SessionOption>,
     /// Whether a prompt was sent in it.
     pub is_used: bool,
+    /// Which entry that is.
+    first_sent: Option<usize>,
 }
 
 /// What a chat that goes on from another is begun with, and what the user wrote and is to be edited.
@@ -306,6 +312,11 @@ impl Chat {
             now.is_none_or(|now| now.current != it.current)
         };
         let is_back = self.came_back.is_some();
+        let session = running.sessions.get(key).filter(|it| it.was_made());
+        if let Some(session) = session.filter(|_| self.begun.began.is_none()) {
+            let others = chosen.iter().filter(|it| is_other(session, it));
+            self.begun.began = Some(others.map(|it| it.id.clone()).collect());
+        }
         for option in &chosen {
             let session = running.sessions.get(key);
             let Some(session) = session.filter(|it| it.was_made() && it.failure().is_none()) else {
@@ -334,7 +345,12 @@ impl Chat {
             return;
         };
         let others = chosen.iter().filter(|it| is_other(session, it));
-        self.begun.others = Some(others.map(|it| it.id.clone()).collect());
+        let others: Vec<_> = others.map(|it| it.id.clone()).collect();
+        let began = self.begun.began.iter().flatten();
+        let again = began.filter(|it| !others.contains(it));
+        let again = again.filter_map(|it| session.options().get(it).cloned());
+        self.begun.set_back = again.collect();
+        self.begun.others = Some(others);
         // What is not as it was is said here.
         running.sessions.forget_option_news(key);
     }
@@ -354,6 +370,22 @@ impl Chat {
             .collect()
     }
 
+    /// What the agent began in another way than the other chat had it, and is as there again: the
+    /// agent may have warned of it, and nothing else says that it is not so any more. With the entry
+    /// that it is said over, the first that was sent here. Before there is one it is said after all
+    /// that there is, however late the agent says something, and only of what is so still. Then it is
+    /// of how that message was sent, and stays.
+    pub fn set_back(&self) -> Option<(Vec<&SessionOption>, Option<usize>)> {
+        let options = self.options()?;
+        let is_so = |it: &&SessionOption| {
+            let is_asked = options.asked(&it.id).is_some();
+            let now = options.get(&it.id).filter(|_| !is_asked);
+            self.begun.is_used || now.is_some_and(|now| now.current == it.current)
+        };
+        let all: Vec<_> = self.begun.set_back.iter().filter(is_so).collect();
+        (!all.is_empty()).then_some((all, self.begun.first_sent))
+    }
+
     /// What it is called: as the other one, with another number, until it has a name of its own.
     pub(super) fn name_of_edit(&self, own: Option<&Name>) -> Option<Name> {
         let name = &self.edit()?.name;
@@ -364,7 +396,18 @@ impl Chat {
     }
 
     pub(super) fn is_used(&mut self) {
-        self.begun.is_used = true;
+        if self.begun.is_used {
+            return;
+        }
+        let set_back = self
+            .set_back()
+            .map(|it| it.0.into_iter().cloned().collect());
+        let entries = self.session().map(|it| it.conversation().entries());
+        let is_sent = |it: &Entry| matches!(it.kind(), EntryKind::Message(it) if it.sent && it.kind == MessageKind::User);
+        let first = entries.and_then(|it| it.iter().rposition(is_sent));
+        // Before the first of all the agent said nothing that could be taken for how it is.
+        self.begun.set_back = set_back.filter(|_| first != Some(0)).unwrap_or_default();
+        (self.begun.is_used, self.begun.first_sent) = (true, first);
     }
 }
 
@@ -384,5 +427,14 @@ impl AgentChat {
     #[cfg(test)]
     pub fn pretend_news(&mut self) {
         self.chat.as_mut().unwrap().react();
+    }
+
+    /// Has the agent say this of a session while nothing goes on.
+    #[cfg(test)]
+    pub fn have_said(&self, session: &str, update: &serde_json::Value) {
+        let params = serde_json::json!({"sessionId": session, "update": update});
+        let said = serde_json::json!({"method": "session/update", "params": params});
+        let running = self.chat().unwrap().running.as_ref().unwrap();
+        running.sessions.agent().request("_tell", said, |_| {});
     }
 }

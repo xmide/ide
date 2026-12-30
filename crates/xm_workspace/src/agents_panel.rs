@@ -563,6 +563,8 @@ impl AgentsPanel {
                 let from = chat.new_from_terminal();
                 let from = from.filter(|_| chat.open_subagent().is_none());
                 self.messages.set_from_terminal(from);
+                let back = chat.set_back().filter(|_| chat.open_subagent().is_none());
+                self.messages.set_set_back(back.map(|it| it.1));
             }
         });
     }

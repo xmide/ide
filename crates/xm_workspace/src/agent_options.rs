@@ -335,6 +335,20 @@ pub(crate) fn not_as_before(
     said.into_iter().map(|it| it.1).collect()
 }
 
+/// What is as it was there again, though the agent began in another way: at least one.
+pub(crate) fn as_before_again(all: &[&SessionOption], before: Before) -> Vec<Said> {
+    let where_ = match before {
+        Before::OtherChat => "As in the other chat again:",
+        Before::Terminal => "As before the terminal again:",
+    };
+    let options = all.iter().enumerate().flat_map(|(at, it)| {
+        let Button { name, value, .. } = Button::of(it, false);
+        let end = if at + 1 == all.len() { "." } else { "," };
+        [name, (format!("{}{end}", value.0).into(), value.1)]
+    });
+    [ours(where_)].into_iter().chain(options).collect()
+}
+
 /// The whole of a name and of a value, beside the pointer, and the font of code.
 #[derive(Clone)]
 struct Whole([Said; 2], SharedString);

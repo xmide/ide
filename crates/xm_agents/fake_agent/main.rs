@@ -70,7 +70,8 @@
 //! - `--fork=<how>`: makes copies of them, which it keeps too, and says a cursor in a script is
 //!   the number of the lines of it that are before it. `cut`: it does so up to there. `all`: it
 //!   copies the whole, wherever it is asked to. `fail`: the copy cannot be opened. `same`: it
-//!   answers with the name of the one that was to be copied. `refuse`: it does not.
+//!   answers with the name of the one that was to be copied. `refuse`: it does not. `warn`: as with
+//!   `cut`, and the copy warns of something when it is opened.
 //! - `--named=<name>`: calls itself so in its answer to the greeting.
 //! - `--no-past`: says that it can only list them.
 //! - `--no-list`: says that it cannot list them.

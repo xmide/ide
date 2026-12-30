@@ -22,8 +22,8 @@ use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
 use crate::agent_chat::{Chat, ChatState, Edit, ToEdit};
-use crate::agent_messages::{Of, Voice};
-use crate::agent_options::{Before, Said, not_as_before};
+use crate::agent_messages::{Of, SMALL_SIZE, Voice};
+use crate::agent_options::{Before, Said, as_before_again, not_as_before};
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::files::in_open_window;
@@ -189,6 +189,28 @@ impl AgentsPanel {
         let note = note.max_h(px(154.0)).min_h_0().overflow_y_scroll();
         let note = note.px_3().pt_2().text_color(colors.text_muted);
         Some(note.child(others).child(said))
+    }
+}
+
+/// What xmide set back in a chat that goes on from another, or came back from a terminal.
+pub(super) fn set_back_in_words(chat: &Chat) -> Option<Vec<Said>> {
+    let before = match chat.is_back() {
+        true => Before::Terminal,
+        false => Before::OtherChat,
+    };
+    Some(as_before_again(&chat.set_back()?.0, before))
+}
+
+impl AgentsPanel {
+    /// The line in the conversation that says it.
+    pub(crate) fn render_set_back(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
+        let said = set_back_in_words(self.chat.read(cx).chat()?)?;
+        let line = div().debug_selector(|| "agent-set-back".into());
+        let line = line.px_3().pt_2().text_size(SMALL_SIZE);
+        Some(
+            line.text_color(colors.text_muted)
+                .child(self.sentence(said)),
+        )
     }
 }
 

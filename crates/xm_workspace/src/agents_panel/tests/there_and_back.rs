@@ -698,6 +698,8 @@ fn the_mode_is_asked_for_as_it_was(cx: &mut TestAppContext) {
     // The agent began in the other one.
     assert_eq!(now(&mut room), "plan");
     assert_eq!(room.chat(|it| it.not_as_before().len()), Some(0));
+    let said = "As before the terminal again: Mode plan.";
+    assert_eq!(room.set_back(), Some((said.into(), None)));
 }
 
 #[gpui::test]
@@ -742,14 +744,17 @@ fn a_mode_that_is_not_as_it_was_is_said(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_never_asks_less_by_itself(cx: &mut TestAppContext) {
-    use super::edit::told;
+    use super::edit::{model, told};
     let mode = |now: &str| {
         let all = ["ask", "plan", "all", "auto", "build"];
         let all = all.map(|it| json!({"value": it, "name": if it == "all" { "YOLO" } else { it }}));
         json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
             "currentValue": now, "options": all})
     };
-    let ask = format!("--options={}", json!({"configOptions": [mode("ask")]}));
+    let ask = format!(
+        "--options={}",
+        json!({"configOptions": [mode("ask"), model("Small")]})
+    );
     let (mut room, there) = open_said("less", &turn("one"), &[&ask], cx);
     let now = |room: &mut Room| {
         let now = |it: &Chat| it.options().unwrap().iter().next().unwrap().current.clone();
@@ -758,17 +763,20 @@ fn it_never_asks_less_by_itself(cx: &mut TestAppContext) {
     let others = |room: &mut Room| room.chat(|it| it.not_as_before().len()).unwrap();
     // The agent changed it here, as it does when the user takes a plan.
     room.go_by(Duration::from_secs(1));
-    room.run(&told(&[mode("plan")]));
+    room.run(&told(&[mode("plan"), model("Big")]));
     room.go(&there);
     room.end_there("0");
     assert_eq!((&*now(&mut room), others(&mut room)), ("plan", 0));
+    let again = "As before the terminal again:";
+    let said = format!("{again} Mode plan, Model Big.");
+    assert_eq!(room.set_back(), Some((said, None)));
 
     // It did all without asking, or decided itself, and comes back as one that asks: that may be of
     // the user. Of the last it is not known what it asks.
     for before in ["all", "auto", "build"] {
         room.go_by(Duration::from_secs(1));
         room.click("agent-prompt");
-        room.run(&told(&[mode(before)]));
+        room.run(&told(&[mode(before), model("Big")]));
         room.go_by(Duration::from_secs(1));
         fs::write(there.0.join("log"), "").unwrap();
         room.go(&there);
@@ -776,6 +784,9 @@ fn it_never_asks_less_by_itself(cx: &mut TestAppContext) {
         let its = (&*now(&mut room), others(&mut room));
         assert_eq!(its, ("ask", 1), "{before}");
         assert!(room.is_drawn_now("agent-not-as-before"));
+        // Only what was set back is said to be.
+        let said = format!("{again} Model Big.");
+        assert_eq!(room.set_back(), Some((said, None)));
     }
 }
 

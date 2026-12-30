@@ -264,6 +264,9 @@ impl Sessions {
         let script = copy["script"].as_str().unwrap_or_default();
         let mut lines: Vec<_> = script.lines().take(count).collect();
         lines.extend((how == "fail").then_some("fail no more"));
+        let warns =
+            r#"update {"sessionUpdate": "notice", "severity": "warning", "title": "Another"}"#;
+        lines.extend((how == "warn").then_some(warns));
         copy["script"] = lines.join("\n").into();
         copy["sessionId"] = name.clone().into();
         self.kept.push(copy);
