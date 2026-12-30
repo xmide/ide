@@ -111,7 +111,7 @@ pub(crate) fn look(
 }
 
 /// How many letters `it` has at most in what [`written`] gives.
-fn letters_of(it: char) -> usize {
+pub(crate) fn letters_of(it: char) -> usize {
     match it {
         '"' | '\\' | '\n' | '\t' => 2,
         it if is_hidden(it) => 6 * it.len_utf16(),

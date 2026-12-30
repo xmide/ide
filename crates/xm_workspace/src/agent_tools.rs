@@ -181,6 +181,8 @@ pub(crate) enum Known {
     Problems(Result<Looked, String>),
     /// Where the folders that it is about really are.
     Folders(ToolRequest, Vec<(PathBuf, Option<PathBuf>)>),
+    /// The run that this is about has ended, or was waited for long enough.
+    Run(ToolRequest),
 }
 
 impl Workspace {
@@ -247,7 +249,17 @@ impl Workspace {
                     }
                 }
                 (RUNS, _, Some(trusted)) if is_in(trusted, &asked.folder) => {
-                    self.answer_about_runs(&asked, chat, cx)
+                    match self.answer_about_runs(&asked, chat, cx) {
+                        Ok(Err(known)) => {
+                            later.push(AskedLater {
+                                id: asked.id,
+                                known,
+                            });
+                            continue;
+                        }
+                        Ok(Ok(text)) => Ok(text),
+                        Err(why) => Err(why),
+                    }
                 }
                 (RUNS, _, Some(_)) => Err(OUTSIDE.to_owned()),
                 _ => Err("xmide does not have this tool any more.".to_owned()),
@@ -333,13 +345,14 @@ impl Workspace {
         &mut self,
         key: &AgentKey,
         sessions: &mut Sessions,
+        chat: ChatId,
         (id, known): (ToolRequestId, Known),
         cx: &mut App,
     ) -> Option<(ToolRequest, Deed)> {
+        let mut lent = |set| is_lent(set, key, cx).map_err(str::to_owned);
         let answer = match known {
             Known::Problems(looked) => {
-                let looked_at = is_lent(EDITOR, key, cx).map_err(str::to_owned);
-                let looked = looked_at.and(looked);
+                let looked = lent(EDITOR).and(looked);
                 looked.map(|it| self.problems_in(&it, cx))
             }
             Known::Folders(asked, folders) => {
@@ -349,6 +362,7 @@ impl Workspace {
                     Err(why) => Err(why),
                 }
             }
+            Known::Run(asked) => lent(RUNS).and_then(|()| self.output_for(&asked, chat, cx)),
         };
         sessions.answer_tool(id, answer.map(|text| vec![Content::Text(text)]));
         None
@@ -650,7 +664,7 @@ mod tests {
         for asked in later {
             let known = cx.executor().block_test(asked.known);
             workspace.update(cx, |it, cx| {
-                it.answer_agent_later(key, sessions, (asked.id, known), cx);
+                it.answer_agent_later(key, sessions, chat, (asked.id, known), cx);
             });
         }
     }
@@ -932,7 +946,7 @@ mod tests {
         assert!(matches!(known, Known::Problems(Ok(_))));
         set_options(Ok(switched(false)), cx);
         workspace.update(cx, |it, cx| {
-            it.answer_agent_later(&its, &mut sessions, (later.id, known), cx);
+            it.answer_agent_later(&its, &mut sessions, chat, (later.id, known), cx);
         });
         let result = answer(&mut sessions, "off", cx);
         let text = result["content"][0]["text"].as_str().unwrap();

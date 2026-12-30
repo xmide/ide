@@ -19,6 +19,14 @@ fn start(id: &str) -> String {
     format!("use start_run {}", json!({"id": id}))
 }
 
+fn wait(id: &str) -> String {
+    format!("use run_output {}", json!({"id": id, "wait": true}))
+}
+
+fn output(id: &str) -> String {
+    format!("use run_output {}", json!({"id": id}))
+}
+
 fn stop(id: &str) -> String {
     format!("use stop_run {}", json!({"id": id}))
 }
@@ -214,13 +222,15 @@ fn what_can_be_run_in_the_folder_is_listed_without_its_variables(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn one_is_started_and_stopped_and_the_user_sees_whose_it_is(cx: &mut TestAppContext) {
+fn one_is_started_read_and_stopped_and_the_user_sees_whose_it_is(cx: &mut TestAppContext) {
     let file = [run("Serve", SERVE, ""), run("Mine", "echo mine", "")];
     let mut room = open_with_runs("start", &file, cx);
     add_output_panel(room.cx);
     room.start_as_user("Mine");
     let id = "User::Serve";
-    assert!(!room.uses(&stop(id)).0);
+    for prompt in [output(id), stop(id)] {
+        assert!(!room.uses(&prompt).0);
+    }
     room.until_wanted(&start(id), 1);
     assert_eq!(room.deed_card(), (format!("sh -c '{SERVE}'"), vec![]));
     assert_eq!(room.run_stands("Serve"), None);
@@ -254,17 +264,27 @@ fn one_is_started_and_stopped_and_the_user_sees_whose_it_is(cx: &mut TestAppCont
     assert_eq!(listed["configurations"][0]["for_you"], true);
 
     room.run_prints("Serve", "ready");
+    let (_, told) = room.uses(&output(id));
+    assert_eq!(
+        (&told["state"], &told["cut"]),
+        (&json!("running"), &json!(false))
+    );
+    assert!(told["output"].as_str().unwrap().ends_with("ready\n"));
     // The same again asks nobody.
     let (is_right, why) = room.uses(&start(id));
     assert!(!is_right && why.as_str().unwrap().contains("running already"));
 
     assert_eq!(room.uses(&stop(id)).1["state"], "stopping");
     room.until_status("Serve", &RunStatus::Stopped);
+    let (_, told) = room.uses(&output(id));
+    assert_eq!(told["state"], "stopped");
     // The user starts it: it is theirs now.
     room.start_as_user("Serve");
     assert_eq!(for_user(&mut room), of("Serve"));
-    let (is_right, why) = room.uses(&stop(id));
-    assert!(!is_right && why.as_str().unwrap().contains("was started for you"));
+    for prompt in [output(id), stop(id)] {
+        let (is_right, why) = room.uses(&prompt);
+        assert!(!is_right && why.as_str().unwrap().contains("was started for you"));
+    }
     let (_, listed) = room.uses("use run_configurations");
     assert_eq!(listed["configurations"][0]["for_you"], false);
     assert!(!room.uses(&start(id)).0);
@@ -300,7 +320,9 @@ fn a_value_that_changed_is_a_new_question(cx: &mut TestAppContext) {
     room.until_status("Say", &RunStatus::Exited(Some(0)));
     // The keys were for the card that was another.
     room.click("agent-prompt");
-    room.run_prints("Say", "mode four");
+    let (_, told) = room.uses(&output("User::Say"));
+    assert!(told["output"].as_str().unwrap().contains("mode four"));
+    assert_eq!(told["exit_code"], 0);
 }
 
 #[gpui::test]
@@ -316,6 +338,7 @@ fn what_follows_another_is_what_the_user_was_shown(cx: &mut TestAppContext) {
     let mut room = open_with_runs("before", &file, cx);
     let (_, told) = room.allow("User::Serve", ONCE);
     assert_eq!(told["state"], "waits for another to end");
+    assert_eq!(room.uses(&output("User::Serve")).1["state"], told["state"]);
     // The agent writes the file meanwhile: another thing under each name, and one more before.
     room.write_runs(&[
         build.clone(),
@@ -323,9 +346,16 @@ fn what_follows_another_is_what_the_user_was_shown(cx: &mut TestAppContext) {
         run("Check", "echo something else >> log", ""),
         run("Serve", "echo something else", "before = [\"More\"]"),
     ]);
+    // The end of what goes is waited for.
+    room.send(&wait("User::Serve"));
+    room.time_goes(HALF_SECOND);
+    assert_eq!(room.state(), Some(ChatState::Working));
     std::fs::write(room.work().join("go"), "").unwrap();
+    room.until(ChatState::Ready);
     room.until_status("Serve", &RunStatus::Exited(Some(0)));
-    room.run_prints("Serve", "as shown");
+    let (_, told) = room.uses(&output("User::Serve"));
+    let printed = told["output"].as_str().unwrap();
+    assert!(printed.contains("as shown") && !printed.contains("something else"));
     let log = std::fs::read_to_string(room.work().join("log")).unwrap();
     assert_eq!((&*log, room.run_stands("More")), ("as shown\n", None));
     room.write_runs(&[build, run("Serve", "echo as shown", before)]);
@@ -341,6 +371,9 @@ fn what_follows_another_is_what_the_user_was_shown(cx: &mut TestAppContext) {
     ]);
     room.allow("User::Serve", ONCE);
     room.until_status("Build", &RunStatus::Exited(Some(3)));
+    let (_, told) = room.uses(&output("User::Build"));
+    assert_eq!(told["exit_code"], 3);
+    assert!(told["output"].as_str().unwrap().contains("broken"));
 }
 
 #[gpui::test]
@@ -366,7 +399,7 @@ fn stop_and_the_end_of_the_chat_end_what_the_agent_had_started(cx: &mut TestAppC
             room.click("agent-acme-fake");
             room.until(ChatState::Ready);
             // It was not of this chat.
-            assert!(!room.uses(&stop("User::Serve")).0);
+            assert!(!room.uses(&output("User::Serve")).0);
         },
         |room| {
             room.send("exit");
@@ -418,6 +451,66 @@ fn one_that_cannot_be_started_and_one_that_asks_for_input(cx: &mut TestAppContex
     // It has no input, so it does not wait for some.
     assert!(room.allow("User::Read", ONCE).0);
     room.until_status("Read", &RunStatus::Exited(Some(0)));
+}
+
+#[gpui::test]
+fn the_end_of_the_output_has_no_value_of_a_secret(cx: &mut TestAppContext) {
+    let env = "env = { API_KEY = \"hush-hush\", PORT = \"3000\" }";
+    let script = "i=0; while [ $i -lt 3000 ]; do echo line $i; i=$((i+1)); done; \
+        printf 'key %s at %s \\\\033[1m' $API_KEY $PORT";
+    let mut room = open_with_runs("secret", &[run("Say", script, env)], cx);
+    room.allow("User::Say", ONCE);
+    room.until_status("Say", &RunStatus::Exited(Some(0)));
+    let (_, told) = room.uses(&output("User::Say"));
+    let printed = told["output"].as_str().unwrap();
+    assert!(printed.starts_with("line "), "{printed}");
+    assert!(printed.contains("line 2999\nkey [hidden] at 3000 \u{1b}[1m"));
+    assert!(printed.ends_with("Exited with code 0.\n"), "{printed}");
+    assert_eq!(told["cut"], true);
+    assert!(told.to_string().len() <= 12_000);
+    assert!(!room.copy_all().contains("\u{1b}"));
+}
+
+#[gpui::test]
+fn the_output_waits_for_the_end_but_not_for_ever(cx: &mut TestAppContext) {
+    let file = [
+        run(
+            "Wait",
+            "while [ ! -e go ]; do sleep 0.02; done; echo over",
+            "",
+        ),
+        run("Serve", SERVE, ""),
+    ];
+    let mut room = open_with_runs("wait", &file, cx);
+    room.allow("User::Wait", ONCE);
+    room.send(&wait("User::Wait"));
+    room.time_goes(HALF_SECOND);
+    assert_eq!(room.state(), Some(ChatState::Working));
+    std::fs::write(room.work().join("go"), "").unwrap();
+    room.until(ChatState::Ready);
+    let (_, told) = room.answer_of_last();
+    assert_eq!(told["exit_code"], 0);
+    assert!(told["output"].as_str().unwrap().contains("over"));
+
+    room.allow("User::Serve", ONCE);
+    room.send(&wait("User::Serve"));
+    room.until_so("the call", |it| it.state() == ChatState::Working);
+    std::thread::sleep(Duration::from_millis(100));
+    room.time_goes(Duration::from_secs(29));
+    assert_eq!(room.state(), Some(ChatState::Working));
+    room.time_goes(Duration::from_secs(2));
+    room.until(ChatState::Ready);
+    assert_eq!(room.answer_of_last().1["state"], "running");
+
+    // Switched off while it waits, it is not told.
+    room.send(&wait("User::Serve"));
+    room.time_goes(HALF_SECOND);
+    assert_eq!(room.state(), Some(ChatState::Working));
+    switch(&mut room, &[]);
+    room.time_goes(Duration::from_secs(31));
+    room.until(ChatState::Ready);
+    let (is_right, why) = room.answer_of_last();
+    assert!(!is_right && why.as_str().unwrap().contains("switched"));
 }
 
 #[gpui::test]
@@ -510,7 +603,10 @@ fn what_a_plugin_finds_is_run_in_its_root(cx: &mut TestAppContext) {
     assert_eq!(room.deed_card().1, Vec::<String>::new());
     room.give(NO);
     room.until(ChatState::Ready);
-    room.run_prints("where", &work.join("two").to_string_lossy());
+    room.run_prints("where", "Exited");
+    let (_, told) = room.uses(&output("acme:two:where"));
+    let printed = told["output"].as_str().unwrap();
+    assert!(printed.contains(&*work.join("two").to_string_lossy()));
 }
 
 #[gpui::test]
@@ -545,7 +641,9 @@ fn a_link_that_leads_elsewhere_is_a_new_question(cx: &mut TestAppContext) {
         room.agree(FOR_CHAT);
         room.until(ChatState::Ready);
         room.until_status("Where", &RunStatus::Exited(Some(0)));
-        room.run_prints("Where", &work.join(folder).to_string_lossy());
+        let (_, told) = room.uses(&output("User::Where"));
+        let real = work.join(folder).to_string_lossy().into_owned();
+        assert!(told["output"].as_str().unwrap().contains(&real));
         // The same is not asked again.
         assert!(room.uses(&start("User::Where")).0);
         room.until_status("Where", &RunStatus::Exited(Some(0)));
@@ -578,4 +676,24 @@ fn one_before_it_that_the_user_starts_again_is_theirs(cx: &mut TestAppContext) {
     std::fs::write(work.join("go"), "").unwrap();
     room.until_status("Build", &RunStatus::Exited(Some(0)));
     assert_eq!((room.run_stands("Serve"), room.toasts()), (None, vec![]));
+}
+
+#[gpui::test]
+fn an_agent_is_not_told_of_an_earlier_run_when_one_before_it_failed(cx: &mut TestAppContext) {
+    let serve = run("Serve", "echo served", "before = [\"Build\"]");
+    let mut room = open_with_runs("earlier", &[run("Build", "exit 0", ""), serve.clone()], cx);
+    let id = "User::Serve";
+    assert!(room.allow(id, ONCE).0);
+    room.until_status("Serve", &RunStatus::Exited(Some(0)));
+    room.write_runs(&[run("Build", "exit 3", ""), serve.clone()]);
+    assert!(room.allow(id, ONCE).0);
+    room.until_status("Build", &RunStatus::Exited(Some(3)));
+    let (is_right, why) = room.uses(&output(id));
+    assert!(!is_right && why.as_str().unwrap().contains("did not end well"));
+    room.click("agent-prompt");
+    let none = "[[run]]\nname = \"Build\"\nprogram = \"xm-no-such-program\"\n";
+    room.write_runs(&[none.into(), serve]);
+    let (is_right, why) = room.allow(id, ONCE);
+    let why = why.as_str().unwrap();
+    assert!(!is_right && why.contains("User::Build") && why.contains("could not be started"));
 }

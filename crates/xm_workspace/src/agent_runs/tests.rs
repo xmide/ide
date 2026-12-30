@@ -6,6 +6,20 @@ use xm_project::LocalFiles;
 use super::*;
 use crate::tests::{TestFolder, open_workspace};
 
+#[test]
+fn the_end_of_an_output_has_whole_lines_if_it_can() {
+    assert_eq!(end_of("one\ntwo\n", 20), ("one\ntwo\n", false));
+    // A line end is written as two letters.
+    assert_eq!(end_of("one\ntwo\n", 10), ("one\ntwo\n", false));
+    assert_eq!(end_of("one\ntwo\nthree\nfour", 16), ("three\nfour", true));
+    // One line that is longer than all has no start.
+    assert_eq!(end_of(&"x".repeat(30), 10), (&*"x".repeat(10), true));
+    // A character that is not seen is written with six.
+    assert_eq!(end_of("ab\u{1b}\u{1b}é", 8), ("\u{1b}é", true));
+    let rest = format!("{}\nend", "y".repeat(30));
+    assert_eq!(end_of(&rest, 20).0, format!("{}\nend", "y".repeat(15)));
+}
+
 #[gpui::test]
 fn nothing_is_offered_in_a_window_of_another_machine(cx: &mut TestAppContext) {
     let folder = TestFolder::new("agent-runs-there", &["a.txt"]);
@@ -69,6 +83,12 @@ fn what_was_said_yes_to_is_started_whatever_the_file_says_and_once(cx: &mut Test
     };
     let started = start(1, cx);
     assert!(started.as_ref().unwrap().contains("running"));
+    workspace.read_with(cx, |it, cx| {
+        let run = it.run_of(USER_RUN_OWNER, &folder, "Wait").unwrap();
+        assert_eq!(run.env(), [("MODE".to_owned(), "600".to_owned())]);
+        let printed = cx.global::<OutputChannels>().text(run.channel()).unwrap();
+        assert!(printed.contains("sleep 600"), "{printed}");
+    });
     // Two calls for one thing have the same run, but not another chat.
     assert_eq!(start(1, cx), started);
     assert_eq!(start(2, cx).unwrap_err(), GOES);

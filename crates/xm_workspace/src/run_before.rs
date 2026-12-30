@@ -126,10 +126,10 @@ impl Workspace {
         owner == USER_RUN_OWNER && self.run_chains.iter().any(is_it)
     }
 
-    /// The configurations that wait for another to end, for the agent of a chat.
-    pub(crate) fn waits_for_agent(&self) -> impl Iterator<Item = (&ForAgent, &Path, &str)> {
+    /// The configurations that wait for another to end, for the agent of a chat, and which one.
+    pub(crate) fn waits_for_agent(&self) -> impl Iterator<Item = (&ForAgent, &Path, &str, &str)> {
         self.run_chains.iter().filter_map(|it| match &it.then {
-            ThenDo::RunFor(agent, _) => Some((agent, &*it.root, &*it.target)),
+            ThenDo::RunFor(agent, _) => Some((agent, &*it.root, &*it.target, &*it.current)),
             _ => None,
         })
     }

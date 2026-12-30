@@ -25,6 +25,11 @@ const CUT_LENGTH: usize = 4;
 
 const MOST_MARKS: usize = 64;
 
+/// `text` without these values, as an error of an agent is.
+pub fn without_secrets<'a>(text: &str, values: impl Iterator<Item = &'a str>) -> String {
+    Secrets::default().with(values).hide(text)
+}
+
 /// Values to be hidden. Not printed by anything: it has no `Debug`.
 #[derive(Default)]
 pub(crate) struct Secrets {

@@ -103,6 +103,7 @@ pub use role::{
     RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval, RoleRules,
     RoleStart, RoleTemplate, RoleUse, RoleValue, RoleWriteError,
 };
+pub use secrets::without_secrets;
 pub use session::{
     Asked, Failure, Permission, PermissionId, PermissionKind, PermissionOption, Session,
     SessionState, StopReason,

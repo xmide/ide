@@ -894,7 +894,7 @@ impl AgentChat {
                                 let (agent, sessions) = (&running.agent, &mut running.sessions);
                                 let answer = |it: &mut Workspace, cx: &mut Context<Workspace>| {
                                     let known = (asked.id, known);
-                                    it.answer_agent_later(agent, sessions, known, cx)
+                                    it.answer_agent_later(agent, sessions, of, known, cx)
                                 };
                                 let wanted = workspace.update(cx, answer).ok()?;
                                 this.ask_first(wanted.into_iter().collect(), cx);

@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Context, SharedString, Task};
 use xm_run::{RunEvent, RunSpec, Running};
 
@@ -83,12 +83,25 @@ pub(crate) struct Run {
     /// name their files.
     reader: OutputReader,
     folder: PathBuf,
+    /// The names and the values of its variables.
+    env: Vec<(String, String)>,
     _news: Option<Task<()>>,
+    /// Is closed when it has ended, by dropping the other.
+    over: Receiver<()>,
+    goes: Option<Sender<()>>,
     /// Ends it with the chat of the agent it is for.
     _until: Option<Task<()>>,
 }
 
 impl Run {
+    pub(crate) fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    pub(crate) fn env(&self) -> &[(String, String)] {
+        &self.env
+    }
+
     /// The agent that had it started.
     pub(crate) fn agent(&self) -> Option<&ForAgent> {
         match &self.whose {
@@ -162,6 +175,19 @@ impl Workspace {
     /// The last run of a configuration, if it was started.
     pub(crate) fn run_of(&self, owner: &str, root: &Path, id: &str) -> Option<&Run> {
         self.runs.iter().find(|run| run.is(owner, root, id))
+    }
+
+    /// Is closed when the run of a configuration that goes has ended, or the one that it waits for.
+    pub(crate) fn end_of_run(&self, owner: &str, root: &Path, id: &str) -> Option<Receiver<()>> {
+        let id = match self.waits_to_run(owner, root, id) {
+            true => {
+                self.waits_for_agent()
+                    .find(|it| (it.1, it.2) == (root, id))?
+                    .3
+            }
+            false => id,
+        };
+        Some(self.run_of(owner, root, id)?.over.clone())
     }
 
     /// The chat of the agent that this start was for is stopped or over: it ends too, and the user
@@ -420,6 +446,7 @@ impl Workspace {
 
         let cwd = cwd.unwrap_or_else(|| root.to_path_buf());
         self.runs_started += 1;
+        let (goes, over) = async_channel::bounded(1);
         let serial = self.runs_started;
         let mut run = Run {
             state: RunState {
@@ -438,6 +465,9 @@ impl Workspace {
             midline: false,
             reader: self.output_reader(&cwd, cx),
             folder: cwd.clone(),
+            env: env.clone(),
+            over,
+            goes: Some(goes),
             _news: None,
             _until: None,
         };
@@ -470,6 +500,7 @@ impl Workspace {
             Err(error) => {
                 run.say(&format!("Could not start it: {}.", error.reason), cx);
                 run.state.status = RunStatus::Failed(error.reason);
+                run.goes = None;
                 None
             }
         };
@@ -521,6 +552,7 @@ impl Workspace {
                     ),
                 };
                 (run.state.status, again) = (status, run.again);
+                run.goes = None;
                 run.say(&line, cx);
                 cx.notify();
                 ended = Some(run.state.clone());
