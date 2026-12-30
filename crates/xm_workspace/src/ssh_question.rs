@@ -104,7 +104,8 @@ impl AskedBy {
 /// What a question says.
 pub(crate) struct Words {
     pub title: SharedString,
-    /// The folder it is about, drawn apart: its name is not xmide's to choose.
+    /// The folder it is about, or what somebody else says of it, drawn apart: those words are not
+    /// xmide's to choose.
     pub folder: Option<ShownFolder>,
     /// What a yes does cannot be undone, so that it is not drawn as the answer that is expected.
     pub is_for_good: bool,

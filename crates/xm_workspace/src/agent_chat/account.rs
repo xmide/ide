@@ -7,10 +7,12 @@
 //! sees all of it and is asked first, each time ([`ask_to_run`]), and the program runs only while
 //! the folder is trusted, as the agent does.
 
-use gpui::{AsyncApp, Context, Window};
+use std::sync::{Arc, Weak};
+
+use gpui::{AsyncApp, Context, Task, Window};
 use xm_agents::{
-    AUTH_REQUIRED, AgentSpec, Auth, AuthKind, AuthMethod, AuthWork, Content, Entry, EntryKind,
-    Failure, Message, MessageKind, Picture, QUOTA_EXCEEDED, ResponseError, SignedIn,
+    AUTH_REQUIRED, Accounts, AgentSpec, Auth, AuthKind, AuthMethod, AuthWork, Content, Entry,
+    EntryKind, Failure, Message, MessageKind, Picture, QUOTA_EXCEEDED, ResponseError, SignedIn,
 };
 use xm_ssh::QuestionKind;
 
@@ -19,9 +21,13 @@ use crate::agent_install::{Purpose, ask_to_run};
 use crate::agent_request::one_line;
 use crate::agent_terminal::{AgentProgram, shown_command, tell};
 use crate::agents::shown_name;
+use crate::agents_panel::accounts_in_words;
 use crate::shown_folder::{ShownFolder, folder_name};
-use crate::ssh_question::{AskedBy, Words, ask_in};
+use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
 use crate::{AgentKey, AgentTrust, Agents, NotificationLevel};
+
+/// What asks the user whether to sign out, and the account that it shows them, if any.
+pub(super) type AskedOut = (Task<()>, Option<Weak<Accounts>>);
 
 /// How far the login program of the agent of a chat is, if there was one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -446,26 +452,29 @@ impl AgentChat {
     pub fn ask_to_sign_out(&mut self, cx: &mut Context<Self>) {
         let can = |it: &&Chat| it.can_sign_out() && !it.is_at_account();
         // Asked once, however many times the button is pressed.
-        let Some(chat) = self
-            .chat
-            .as_ref()
-            .filter(|it| can(it) && !self.is_asked_out)
-        else {
+        let is_asked = self.asked_out.is_some();
+        let Some(chat) = self.chat.as_ref().filter(|it| can(it) && !is_asked) else {
             return;
         };
         let (number, name) = (chat.number, shown_name(&chat.name));
+        let who = chat.auth().and_then(Auth::accounts);
+        let shown = who.map(|it| ShownFolder::said(&accounts_in_words(it)));
+        let who = who.map(Arc::downgrade);
         let workspace = self.workspace.clone();
-        self.is_asked_out = true;
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
+        let asking = cx.spawn(async move |this, cx: &mut AsyncApp| {
             let answered = cx.update(|cx| {
+                let whose = match shown.is_some() {
+                    true => format!("Above is what {name} says of your account. "),
+                    false => String::new(),
+                };
                 let text = format!(
-                    "{name} is asked to do it, for all that uses its account on this computer, \
-                     also outside xmide. Chats with it, here and in other windows, may stop in \
-                     the middle of what they do, or be refused until you sign in again."
+                    "{whose}{name} is asked to do it, for all that uses its account on this \
+                     computer, also outside xmide. Chats with it, here and in other windows, may \
+                     stop in the middle of what they do, or be refused until you sign in again."
                 );
                 let words = Words {
                     title: format!("Sign out of {name}?").into(),
-                    folder: None,
+                    folder: shown,
                     is_for_good: false,
                     text: text.into(),
                 };
@@ -478,7 +487,7 @@ impl AgentChat {
                 _ => None,
             };
             let _ = this.update(cx, |this, cx| {
-                this.is_asked_out = false;
+                this.asked_out = None;
                 if answer.as_deref() != Some("yes") {
                     return;
                 }
@@ -494,14 +503,31 @@ impl AgentChat {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.asked_out = Some((asking, who));
     }
 
-    /// Who the user is signed in as may not be known any more. The Agents screen shows it no longer
-    /// then.
+    /// Who the user is signed in as may be another now, or not known any more. What showed it does
+    /// not: the Agents screen, and the question to sign out, which the user would answer for another
+    /// account. They are told of that one, unless the chat is over: it says why itself.
     pub(super) fn follow_accounts(&mut self, cx: &mut Context<Self>) {
         cx.defer(|cx| Agents::global(cx).update(cx, |it, cx| it.forget_accounts(cx)));
+        let is_gone = |it: &mut AskedOut| it.1.as_ref().is_some_and(|it| it.strong_count() == 0);
+        if self.asked_out.take_if(is_gone).is_none() {
+            return;
+        }
+        // What waited for the answer is dropped by the executor, in its turn before this.
+        cx.spawn(async |_, cx| cx.update(withdraw_unheard)).detach();
+        // The pipe of an agent that ends can close before its end is known.
+        let can = |it: &&Chat| it.can_sign_out() && it.state() != ChatState::Over;
+        if let Some(chat) = self.chat.as_ref().filter(can) {
+            let name = shown_name(&chat.name);
+            let text = format!(
+                "You were not signed out of {name}: what it says of your account is not the same \
+                 any more. Ask for it again."
+            );
+            tell(NotificationLevel::Info, text, cx);
+        }
     }
 
     /// Asks the agent of the chat whether the user is signed in, for who looks at it now.

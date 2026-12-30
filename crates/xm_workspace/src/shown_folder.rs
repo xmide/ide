@@ -2,7 +2,7 @@
 //! folder, so that its name reads as words of xmide, or takes the place of them: it is drawn
 //! apart from them, in the font of code, in three lines at most, and what is not seen in it is.
 //! A command that somebody else wrote is drawn so too, but whole: the user agrees to what they
-//! read ([`ShownFolder::command`]).
+//! read ([`ShownFolder::command`]). So is what an agent says of what is asked ([`ShownFolder::said`]).
 
 use std::path::Path;
 
@@ -112,7 +112,8 @@ pub(crate) struct ShownFolder {
     /// The three lines at most that are drawn, and all there are, beside the pointer.
     lines: Vec<SharedString>,
     whole: Vec<SharedString>,
-    is_command: bool,
+    /// Whether a line goes on under itself, as nothing of it may be cut.
+    is_wrapped: bool,
 }
 
 impl ShownFolder {
@@ -136,7 +137,7 @@ impl ShownFolder {
         Self {
             lines: shared(lines),
             whole: shared(whole),
-            is_command: false,
+            is_wrapped: false,
         }
     }
 
@@ -160,8 +161,27 @@ impl ShownFolder {
         (lines.len() <= COMMAND_LINES).then(|| Self {
             whole: lines.clone(),
             lines,
-            is_command: true,
+            is_wrapped: true,
         })
+    }
+
+    /// What somebody else says of what is asked, as an agent of the account of the user, each text on
+    /// a line of its own. It has as many lines as a command at most, and all are beside the pointer
+    /// then.
+    pub fn said(texts: &[String]) -> Self {
+        let whole = texts.iter().flat_map(|it| in_words(&seen(it)));
+        let whole = whole.map(|it| it.trim().to_owned().into());
+        let whole: Vec<SharedString> = whole.collect();
+        let mut lines = whole.clone();
+        if whole.len() > COMMAND_LINES {
+            lines.truncate(COMMAND_LINES - 1);
+            lines.push("\u{2026}".into());
+        }
+        Self {
+            is_wrapped: lines == whole,
+            lines,
+            whole,
+        }
     }
 
     pub fn render(&self, window: WindowId, cx: &App) -> Stateful<Div> {
@@ -169,9 +189,9 @@ impl ShownFolder {
         let font = EditorOptions::of_window(window, None, cx).font_family;
         // A line may be cut where a character is wider than the two letters it counts for.
         let is_ascii = self.lines.iter().all(|line| line.is_ascii());
-        let is_whole = self.is_command || (self.lines == self.whole && is_ascii);
+        let is_whole = self.is_wrapped || (self.lines == self.whole && is_ascii);
         // One of a command goes on under itself then.
-        let lines = self.lines.iter().map(|it| match self.is_command {
+        let lines = self.lines.iter().map(|it| match self.is_wrapped {
             true => div().child(it.clone()),
             false => div().one_line(it.clone()),
         });
@@ -288,6 +308,24 @@ mod tests {
         assert_eq!(shown(&most).unwrap().concat(), most);
         assert_eq!(shown(&format!("{most}x")), None);
         assert_eq!(shown(&word(1_000_000)), None);
+    }
+
+    #[test]
+    fn what_an_agent_says_is_whole_or_has_all_beside_the_pointer() {
+        let said = |texts: &[&str]| {
+            let texts: Vec<_> = texts.iter().map(ToString::to_string).collect();
+            ShownFolder::said(&texts)
+        };
+        let two = said(&["Pro a@b.c", "A\u{202e}key"]);
+        assert_eq!(two.lines(), ["Pro a@b.c", "A\u{fffd}key"]);
+        assert!(two.is_wrapped);
+        // A space where a line is broken is of neither.
+        let word = "x".repeat(LINE_WIDTH);
+        assert_eq!(said(&[&format!("{word} me")]).lines(), [&*word, "me"]);
+        let many = said(&["x".repeat(3 * LINE_WIDTH).as_str(); 4]);
+        assert_eq!(many.lines().len(), COMMAND_LINES);
+        assert_eq!(many.lines().last().unwrap(), "\u{2026}");
+        assert!(!many.is_wrapped && many.whole.len() == 12);
     }
 
     #[test]

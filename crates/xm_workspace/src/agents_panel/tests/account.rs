@@ -859,6 +859,32 @@ fn the_screen_says_which_account_it_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_question_to_sign_out_says_which_account_it_is(cx: &mut TestAppContext) {
+    let (mut room, account) = open_account("whose-out", &["--auth-status"], true, cx);
+    room.until(ChatState::Ready);
+    room.until_chat("what it says", |it| it.auth().unwrap().accounts().is_some());
+    with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
+    let (shown, text) = room.asked_over().unwrap();
+    assert_eq!(shown, "Pro \u{b7} a@b.c");
+    let said = "Above is what The fake says of your account. The fake is asked";
+    assert!(text.starts_with(said), "{text}");
+    // The same again leaves it there. Another takes it away: they would sign out of that one.
+    say_whose(r#"[{"label": "Pro", "email": "a@b.c"}]"#, &mut room);
+    assert!(room.asked_over().is_some());
+    say_whose(r#"[{"label": "Team", "email": "d@b.c"}]"#, &mut room);
+    assert!(room.asked_over().is_none());
+    let told = told(room.cx).concat();
+    assert!(
+        told.contains("not signed out") && !told.contains('@'),
+        "{told}"
+    );
+    assert!(account.exists());
+    with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
+    assert_eq!(room.asked_over().unwrap().0, "Team \u{b7} d@b.c");
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
 fn an_agent_that_ends_takes_the_account_with_it(cx: &mut TestAppContext) {
     let (mut room, account) = open_account("whose-end", &["--auth-status"], true, cx);
     let agents = room.cx.update(|_, cx| Agents::global(cx));
@@ -876,6 +902,8 @@ fn an_agent_that_ends_takes_the_account_with_it(cx: &mut TestAppContext) {
         room.until_chat("what it says", |it| it.auth().unwrap().accounts().is_some());
         assert!(whose(&mut room).is_some());
         let before = changes.get();
+        with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
+        assert!(room.asked_over().is_some());
         match is_left {
             true => with_chat(&mut room, |it, _, cx| it.leave(cx)),
             false => {
@@ -887,6 +915,8 @@ fn an_agent_that_ends_takes_the_account_with_it(cx: &mut TestAppContext) {
         assert!(changes.get() > before);
         // Whether they are signed in is said as of the last time, as before.
         assert_eq!(on_screen(&mut room), SignedIn::Yes);
+        assert!(room.asked_over().is_none());
+        assert!(!told(room.cx).concat().contains("signed out"));
     }
     fs::remove_file(&account).unwrap();
 }

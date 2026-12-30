@@ -261,8 +261,8 @@ pub(crate) struct AgentChat {
     /// Whether the user is asked something before what waited for the agent is sent
     /// (`agent_waiting.rs`).
     pub(crate) is_message_asked: bool,
-    /// Whether the user is asked whether to sign out.
-    is_asked_out: bool,
+    /// What asks the user whether to sign out.
+    asked_out: Option<account::AskedOut>,
     /// Whether the user is asked whether to delete a chat of before.
     is_past_asked: bool,
     /// Why there is no chat, if the user should know.
@@ -652,7 +652,7 @@ impl AgentChat {
             last_number: 0,
             unsent: None,
             is_message_asked: false,
-            is_asked_out: false,
+            asked_out: None,
             is_past_asked: false,
             notice: None,
             not_begun: None,
