@@ -35,7 +35,7 @@ use crate::agent_notices::Told;
 use crate::agent_plan::{PlanRow, rows_of};
 use crate::agent_text::{Part, cut};
 use crate::agent_things::{Things, address};
-use crate::agent_tool_parts::{Tool, tool_box};
+use crate::agent_tool_parts::{PartRows, Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
 use crate::shown_folder::{seen, shortened};
 
@@ -313,6 +313,7 @@ impl Messages {
             let reached = said.map(|it| self.selected_at_the_end(index, it, cx));
             let reached = reached.unwrap_or_default();
             let known = &mut self.entries[index];
+            let mut were = None;
             let first = match (entry.kind(), said) {
                 (_, Some(message)) if message.has_line => {
                     // The first says what it is.
@@ -331,6 +332,7 @@ impl Messages {
                 (EntryKind::ToolCall(call), _) => {
                     let tool = known.tool.get_or_insert_default();
                     tool.follow(call);
+                    were = Some(tool.tell_rows());
                     let count = 1 + tool.row_count();
                     known.pieces = std::iter::repeat_with(Piece::default).take(count).collect();
                     0
@@ -352,7 +354,11 @@ impl Messages {
             let changed = start + first..start + before;
             let rows = (first..now).map(|piece| (index, piece));
             self.rows.splice(changed.clone(), rows);
+            let top = were.and_then(|were| self.top_of_tool(index, &changed, &were));
             self.measure_again(changed, now - first);
+            if let Some(top) = top {
+                self.list.scroll_to(top);
+            }
             if now > before {
                 self.move_selection(index, before, reached, conversation, cx);
             }
@@ -437,6 +443,36 @@ impl Messages {
             }
         }
         self.selection = Some((ends[0], ends[1]));
+    }
+
+    /// Where the list is to be when what came out of a tool, which has the `rows` of it still, is in
+    /// others: `were` is how it was in those. `None` if it is not at the top.
+    fn top_of_tool(
+        &self,
+        entry: usize,
+        rows: &Range<usize>,
+        were: &[PartRows],
+    ) -> Option<ListOffset> {
+        let mut top = self.list.logical_scroll_top();
+        if !rows.contains(&top.item_ix) {
+            return None;
+        }
+        let height = |row| Some(self.list.bounds_for_item(row)?.size.height);
+        // The list can say that all of a row is out of view.
+        while let Some(all) = height(top.item_ix).filter(|it| *it <= top.offset_in_item)
+            && top.item_ix + 1 < rows.end
+        {
+            top.item_ix += 1;
+            top.offset_in_item -= all;
+        }
+        // The first is the line of the tool.
+        let row = (top.item_ix - rows.start).checked_sub(1)?;
+        let tool = self.entries[entry].tool.as_ref()?;
+        let (row, over) = tool.moved(were, row, top.offset_in_item)?;
+        Some(ListOffset {
+            item_ix: rows.start + 1 + row,
+            offset_in_item: over,
+        })
     }
 
     /// Tells the list that some rows are others, `count` of them. What is in view stays where

@@ -56,6 +56,9 @@ pub(crate) struct Part {
     /// In the words of xmide.
     pub note: Option<String>,
     pub lines: Vec<Line>,
+    /// The number of the first of them from where the output began, if this is all that is kept of
+    /// one: those at the start go while a command prints.
+    pub from: Option<usize>,
     /// How many lines there are, shown or not.
     pub all: usize,
     pub is_open: bool,
@@ -179,6 +182,7 @@ impl Work {
         let over = over.map(|_| before.matches('\n').count());
         let left_out = over.map_or(it.left_out, |over| Some(over + it.left_out.unwrap_or(0)));
         let part = Part {
+            from: part.is_open.then_some(left_out.unwrap_or(0)),
             not_kept: left_out.map(|lines| match lines {
                 0 => "The start of the line is not kept".into(),
                 1 => "The first line is not kept".into(),
@@ -214,7 +218,9 @@ impl Work {
             },
             ToolContent::Content(Content::Text(text)) => {
                 let text = without_escapes(text);
-                return Self::output(unfenced(&text), self.is_command, part);
+                // It can take the place of what the command printed so far.
+                let from = part.is_open.then_some(0);
+                return Self::output(unfenced(&text), self.is_command, Part { from, ..part });
             }
             ToolContent::Terminal(id) => {
                 let printed = self.printed.iter().find(|it| it.terminal == *id)?;
@@ -729,6 +735,9 @@ mod tests {
         assert_eq!((&*first, closed.lines.len(), closed.all), (" 88", FEW, 100));
         assert_eq!(not_kept, "The first 7 lines are not kept");
         assert!(closed.is_end && part(None, false).not_kept.is_none());
+        // Where they begin counts only where all of them are.
+        let from = [part(None, true).from, part(Some(7), true).from, closed.from];
+        assert_eq!(from, [Some(0), Some(7), None]);
         let not_kept = part(Some(0), true).not_kept;
         assert_eq!(not_kept.unwrap(), "The start of the line is not kept");
         assert_eq!(part(None, true).lines.len(), 100);
@@ -745,6 +754,7 @@ mod tests {
             (part.lines.len(), part.all, part.lines[0].text.as_ref()),
             (MOST, MOST, "5")
         );
+        assert_eq!(part.from, Some(5));
         let not_kept = part.not_kept.as_deref();
         assert_eq!(not_kept, Some("The first 5 lines are not kept"));
         // Something that turns.

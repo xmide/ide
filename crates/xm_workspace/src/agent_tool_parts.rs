@@ -6,18 +6,23 @@
 //!   not in view, nor of a content that is the same as before.
 //! - A part is some lines until it is opened. All its lines are in rows of [`ROW_LINES`] of the
 //!   list of messages, which draws only those near what is in view.
+//! - Of what a command printed the first lines go while it prints more. So its rows start at a
+//!   multiple of [`ROW_LINES`] from where the command began, and what is over the lines has a row
+//!   of its own: a row has the same lines until they go, and what is read stays where it is.
 //! - A click on a file or on a line of it opens the file there, and does nothing else: the path
 //!   is what the agent says, so it is only opened if it is a file.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Div, HighlightStyle, SharedString, StyledText, Task, WeakEntity, Window,
-    div, prelude::*, px,
+    AnyElement, Context, Div, HighlightStyle, Pixels, SharedString, StyledText, Task, WeakEntity,
+    Window, div, prelude::*, px,
 };
 use xm_agents::{Content, Picture, ToolCall, ToolContent, ToolKind};
 use xm_editor::same_lines;
@@ -53,11 +58,101 @@ pub(crate) struct Tool {
     /// The user opened or closed one since the parts were made.
     is_toggled: bool,
     pub parts: Vec<Part>,
+    /// How the parts were in the rows of the list when it was told of them last.
+    rows: Vec<PartRows>,
+    /// Where the lines are of the row that was drawn at the top last.
+    at_top: Rc<RefCell<LineTops>>,
     /// What the parts are of.
     made_of: Arc<[ToolContent]>,
     /// The parts are not of what there is now.
     is_stale: bool,
     pub making: Option<Task<()>>,
+}
+
+/// Where the lines of a row were drawn, which are not all equally high.
+#[derive(Default)]
+struct LineTops {
+    /// Which part it is of, and the number of its first line from where that began.
+    row: (Key, usize),
+    tops: Vec<Pixels>,
+}
+
+impl LineTops {
+    /// How high the first `count` lines of a row are, if that is this one.
+    fn height(&self, row: (Key, usize), count: usize) -> Option<Pixels> {
+        if self.row != row {
+            return None;
+        }
+        Some(*self.tops.get(count)? - *self.tops.first()?)
+    }
+}
+
+/// Which rows a part is in.
+#[derive(Clone, Copy)]
+pub(crate) struct PartRows {
+    key: Key,
+    /// See [`Part::from`].
+    from: Option<usize>,
+    lines: usize,
+}
+
+impl PartRows {
+    fn of(part: &Part) -> Self {
+        Self {
+            key: part.key,
+            from: part.from,
+            lines: part.lines.len(),
+        }
+    }
+
+    /// How many lines are missing in the first row that has some.
+    fn missing(&self) -> usize {
+        self.from.unwrap_or(0) % ROW_LINES
+    }
+
+    /// How many there are: one if it has no lines.
+    fn count(&self) -> usize {
+        let of_lines = (self.missing() + self.lines).div_ceil(ROW_LINES).max(1);
+        usize::from(self.from.is_some()) + of_lines
+    }
+
+    /// Which of the lines are in a row. `None` for the row of what is over them.
+    fn lines(&self, row: usize) -> Option<Range<usize>> {
+        let row = row.checked_sub(usize::from(self.from.is_some()))?;
+        let first = row * ROW_LINES;
+        let end = (first + ROW_LINES).saturating_sub(self.missing());
+        Some(first.saturating_sub(self.missing())..end.min(self.lines))
+    }
+
+    /// Where what was `over` out of view at the top, in a `row` of this, is in `now`. `at_top` is
+    /// how that was drawn. `None` if it is not known.
+    fn moved(
+        &self,
+        now: &Self,
+        row: usize,
+        over: Pixels,
+        at_top: &LineTops,
+    ) -> Option<(usize, Pixels)> {
+        let (from, now_from) = match (self.from, now.from) {
+            (Some(from), Some(now_from)) => (from, now_from),
+            (None, None) => return (row < now.count()).then_some((row, over)),
+            // It was opened or closed.
+            _ => return None,
+        };
+        let Some(lines) = self.lines(row) else {
+            return Some((row, over));
+        };
+        let first = from + lines.start;
+        let Some(row) = (first / ROW_LINES).checked_sub(now_from / ROW_LINES) else {
+            // It is gone: what is said of that is over the first there is.
+            return Some((0, px(0.0)));
+        };
+        let its = now.lines(row + 1).filter(|it| !it.is_empty())?;
+        // Some of the row can be gone too.
+        let gone = (now_from + its.start).saturating_sub(first);
+        let gone = at_top.height((self.key, first), gone).unwrap_or_default();
+        Some((row + 1, (over - gone).max(px(0.0))))
+    }
 }
 
 impl Tool {
@@ -74,19 +169,37 @@ impl Tool {
 
     /// How many rows the parts are in.
     pub fn row_count(&self) -> usize {
-        self.parts.iter().map(rows_of).sum()
+        self.parts.iter().map(|it| PartRows::of(it).count()).sum()
     }
 
-    /// The part that the row with this number is of, and which of its lines are in it.
-    fn row(&self, mut row: usize) -> Option<(&Part, Range<usize>)> {
-        let part = self.parts.iter().find(|part| {
-            let rows = rows_of(part);
-            let is_it = row < rows;
-            row -= if is_it { 0 } else { rows };
-            is_it
-        })?;
-        let first = row * ROW_LINES;
-        Some((part, first..(first + ROW_LINES).min(part.lines.len())))
+    /// The part that the row with this number is of, and which of its lines are in it. `None` if it
+    /// has what is over them.
+    fn row(&self, row: usize) -> Option<(&Part, Option<Range<usize>>)> {
+        let all = self.parts.iter().map(PartRows::of);
+        let (part, row) = row_in(all.clone(), row)?;
+        Some((&self.parts[part], all.clone().nth(part)?.lines(row)))
+    }
+
+    /// The list is told of the rows as they are now. Returns how they were.
+    pub(crate) fn tell_rows(&mut self) -> Vec<PartRows> {
+        let now = self.parts.iter().map(PartRows::of).collect();
+        std::mem::replace(&mut self.rows, now)
+    }
+
+    /// Where what was `over` out of view at the top, in a `row`, is now. `was` is how the rows
+    /// were.
+    pub(crate) fn moved(
+        &self,
+        was: &[PartRows],
+        row: usize,
+        over: Pixels,
+    ) -> Option<(usize, Pixels)> {
+        let (part, row) = row_in(was.iter().copied(), row)?;
+        let was = &was[part];
+        let part = self.rows.iter().position(|it| it.key == was.key)?;
+        let (row, over) = was.moved(&self.rows[part], row, over, &self.at_top.borrow())?;
+        let before: usize = self.rows[..part].iter().map(PartRows::count).sum();
+        Some((before + row, over))
     }
 
     /// The picture that the row with this number is.
@@ -107,9 +220,15 @@ impl Tool {
     }
 }
 
-/// How many rows a part is in: one if it has no lines.
-fn rows_of(part: &Part) -> usize {
-    part.lines.len().div_ceil(ROW_LINES).max(1)
+/// The number of the part that a row is of, and that of the row in it.
+fn row_in(parts: impl Iterator<Item = PartRows>, mut row: usize) -> Option<(usize, usize)> {
+    for (part, rows) in parts.enumerate() {
+        match row.checked_sub(rows.count()) {
+            Some(rest) => row = rest,
+            None => return Some((part, row)),
+        }
+    }
+    None
 }
 
 /// The box around a tool call, or the piece of it that a row has.
@@ -212,8 +331,16 @@ impl AgentsPanel {
         let picture = picture.map(|it| self.render_picture(row, &it, cx));
         let tool = self.messages.tool(entry)?;
         let (part, range) = tool.row(row.1 - 1)?;
-        let (is_first, is_last) = (range.start == 0, range.end == part.lines.len());
+        let is_last = range.as_ref().is_some_and(|it| it.end == part.lines.len());
+        let is_first = match &range {
+            Some(range) => part.from.is_none() && range.start == 0,
+            None => true,
+        };
+        let range = range.unwrap_or_default();
         let (content, key) = (part.content, part.key);
+        // Of one whose first lines can go.
+        let its_row = part.from.map(|from| (key, from + range.start));
+        let at_top = its_row.map(|row| (row, tool.at_top.clone()));
         let file = part.file.as_ref().filter(|_| is_first).map(|file| {
             let path = shown_path(&file.path, &self.folder(cx));
             let count = |sign, count: usize, color| {
@@ -290,7 +417,17 @@ impl AgentsPanel {
             .font_family(self.code_font.clone())
             .text_size(px(11.0))
             .when(!is_file, |it| it.text_color(colors.text_muted))
-            .children(drawn);
+            .children(drawn)
+            .when_some(at_top, |it, (row, at_top)| {
+                it.on_children_prepainted(move |lines, window, _| {
+                    let top = window.content_mask().bounds.top();
+                    // The last that begins over the view is the one at the top.
+                    if lines.first().is_some_and(|it| it.top() <= top) {
+                        let tops = lines.iter().map(|it| it.top()).collect();
+                        *at_top.borrow_mut() = LineTops { row, tops };
+                    }
+                })
+            });
         let not_kept = part.not_kept.clone().filter(|_| is_first);
         let ended = part.ended.clone().filter(|_| is_last);
         let ended = ended.map(|(said, is_bad)| {
@@ -484,4 +621,69 @@ fn tell(text: String, cx: &mut gpui::App) {
         Notification::new(NotificationLevel::Info, "Agents", text),
         cx,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(key: usize, from: Option<usize>, lines: usize) -> PartRows {
+        let key = (false, key);
+        PartRows { key, from, lines }
+    }
+
+    #[test]
+    fn a_row_has_the_same_lines_until_they_go() {
+        let its = rows(1, Some(95), 70);
+        assert_eq!(its.count(), 4);
+        let lines: Vec<_> = (0..4).map(|row| its.lines(row)).collect();
+        // Those from 95 to 120, to 160 and to 165.
+        assert_eq!(lines, [None, Some(0..25), Some(25..65), Some(65..70)]);
+        let shown = rows(1, None, 41);
+        assert_eq!((shown.count(), shown.lines(1)), (2, Some(40..41)));
+        assert_eq!(rows(1, None, 0).count(), 1);
+    }
+
+    #[test]
+    fn what_was_at_the_top_is_found_where_it_is_now() {
+        let was = [rows(1, None, 50), rows(2, Some(0), 200), rows(3, None, 12)];
+        let moved = |now: &[PartRows], row| {
+            // The row from line 80 on is the one that was drawn: its first lines are higher.
+            let height = |it: usize| if it < 5 { 16 * it } else { 40 + 8 * it };
+            let tops = (0..40).map(|it| px(height(it) as f32));
+            let at_top = LineTops {
+                row: (was[1].key, 80),
+                tops: tops.collect(),
+            };
+            let tool = Tool {
+                rows: now.to_vec(),
+                at_top: Rc::new(RefCell::new(at_top)),
+                ..Tool::default()
+            };
+            let place = tool.moved(&was, row, px(100.0));
+            place.map(|(row, over)| (row, f32::from(over)))
+        };
+        // The second has what is over it in row 2, and its lines in rows 3 to 7.
+        let now = [was[0], rows(2, Some(85), 200), was[2]];
+        assert_eq!(moved(&now, 1), Some((1, 100.0)));
+        assert_eq!(moved(&now, 2), Some((2, 100.0)));
+        // All of the row went, or 5 lines of 40, or none.
+        assert_eq!(moved(&now, 3), Some((2, 0.0)));
+        assert_eq!(moved(&now, 5), Some((3, 20.0)));
+        assert_eq!(moved(&now, 6), Some((4, 100.0)));
+        // The one after it.
+        assert_eq!(moved(&now, 8), Some((9, 100.0)));
+        // More of the row went than what was out of view.
+        let now = [was[0], rows(2, Some(100), 200), was[2]];
+        assert_eq!(moved(&now, 5), Some((3, 0.0)));
+        // It was closed, or says something else that is shorter, or is not there.
+        for now in [
+            rows(2, None, 12),
+            rows(2, Some(0), 12),
+            rows(4, Some(0), 200),
+        ] {
+            assert_eq!(moved(&[was[0], now], 6), None);
+        }
+        assert_eq!(moved(&[was[0]], 100), None);
+    }
 }

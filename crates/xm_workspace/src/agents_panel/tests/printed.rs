@@ -142,6 +142,176 @@ fn what_is_read_stays_where_it_is_while_a_command_prints(cx: &mut TestAppContext
     remove_machine(&room.folder.0);
 }
 
+/// The lines from one to another, each as long as `padding` makes it.
+fn numbered(lines: std::ops::Range<usize>, padding: usize) -> String {
+    let padding = "x".repeat(padding);
+    lines.map(|it| format!("{it} {padding}\n")).collect()
+}
+
+/// Opens an output of `start` lines, `padding` wide, and reads one so far from its end (`back`)
+/// while more is printed: `piece` lines at once, so many `times`. Returns how many times some lines
+/// of the row that is read went and others not.
+fn read_while_it_prints(
+    name: &str,
+    padding: usize,
+    [start, back, piece, times]: [usize; 4],
+    cx: &mut TestAppContext,
+) -> usize {
+    let mut room = open_chat(name, &[], cx);
+    room.run_now(&(runs("run") + &prints("run", &numbered(0..start, padding))));
+    // What the user asked for is over it, in some rows.
+    let tool = |room: &mut Room| {
+        let rows = |it: &AgentsPanel, _: &App| it.messages.rows().partition_point(|it| it.0 < 1);
+        room.panel.read_with(room.cx, rows)
+    };
+    let at = tool(&mut room);
+    room.look_at(at, 0.0);
+    room.click("agent-fold-top-1-0");
+    room.pass_pauses();
+    // The number of the first line there is.
+    let first = |room: &mut Room| -> usize {
+        let line = room.printed(1).0.remove(0);
+        line.split(' ').next().unwrap().parse().unwrap()
+    };
+    let place = |room: &mut Room, line: usize| {
+        let at = line - first(room);
+        let name: &str = Box::leak(format!("agent-line-1-0-{at}").into_boxed_str());
+        assert!(room.is_drawn_now(name), "{line} is not in view");
+        room.cx.debug_bounds(name).unwrap()
+    };
+    let mut went = 0;
+    for time in 0..times {
+        // Near the start of a row, and not one that goes now.
+        let printed = start + piece * time;
+        let had = first(&mut room);
+        let line = ((printed - back) / 40 * 40).max(had + 12) + 5;
+        let row = at + 2 + line / 40 - had / 40;
+        room.look_at(row, 0.0);
+        let top = place(&mut room, had.max(line / 40 * 40)).top();
+        let over = place(&mut room, line).top() - top;
+        let over = f32::from(over) + 3.0;
+        // The same place, also said as past the end of the row before.
+        room.look_at(row - 1, 0.0);
+        let list = room.panel.read_with(room.cx, |it, _| it.messages.list());
+        let height = f32::from(list.bounds_for_item(row - 1).unwrap().size.height);
+        room.look_at(row, over);
+        let before = place(&mut room, line);
+        if time % 2 == 0 {
+            room.look_at(row - 1, height + over);
+            assert_eq!(place(&mut room, line), before);
+        }
+        room.run_now(&prints("run", &numbered(printed..printed + piece, padding)));
+        let now = first(&mut room);
+        let moved = f32::from(place(&mut room, line).top() - before.top());
+        assert!(
+            moved.abs() < 1.0,
+            "{moved}: {had} was the first and {now} is"
+        );
+        went += usize::from(now > had && now > line / 40 * 40);
+    }
+    assert!(first(&mut room) > 0);
+    // The line of the tool too.
+    room.look_at(at, 3.0);
+    let printed = start + piece * times;
+    room.run_now(&prints("run", &numbered(printed..printed + 1500, padding)));
+    assert_eq!(room.top(), (at, px(3.0)));
+    remove_machine(&room.folder.0);
+    went
+}
+
+#[gpui::test]
+fn what_is_read_in_an_output_that_is_full_stays_where_it_is(cx: &mut TestAppContext) {
+    read_while_it_prints("printed-full", 80, [1500, 700, 1500, 8], cx);
+}
+
+#[gpui::test]
+fn what_is_read_stays_where_not_all_lines_that_are_kept_are_shown(cx: &mut TestAppContext) {
+    read_while_it_prints("printed-most", 0, [19_000, 900, 700, 6], cx);
+}
+
+#[gpui::test]
+fn what_is_read_stays_where_lines_before_it_in_its_row_go(cx: &mut TestAppContext) {
+    // So long that few are kept.
+    let went = read_while_it_prints("printed-long", 8000, [60, 50, 4, 20], cx);
+    assert!(went > 2, "{went}");
+}
+
+#[gpui::test]
+fn what_is_read_stays_where_the_lines_that_go_are_higher(cx: &mut TestAppContext) {
+    let mut room = open_chat("printed-heights", &[], cx);
+    // Ten long ones, ten short ones, and so on: some 20 go at once.
+    let some = |lines: std::ops::Range<usize>| -> String {
+        let words = |it: usize| "word ".repeat(if (it / 10).is_multiple_of(2) { 1400 } else { 1 });
+        lines.map(|it| format!("{it} {}\n", words(it))).collect()
+    };
+    let mut printed = 140;
+    room.run_now(&(runs("run") + &prints("run", &some(0..printed))));
+    let rows = |it: &AgentsPanel, _: &App| it.messages.rows().partition_point(|it| it.0 < 1);
+    let at = room.panel.read_with(room.cx, rows);
+    room.look_at(at, 0.0);
+    room.click("agent-fold-top-1-0");
+    room.pass_pauses();
+    let first = |room: &mut Room| -> usize {
+        let line = room.printed(1).0.remove(0);
+        line.split(' ').next().unwrap().parse().unwrap()
+    };
+    let place = |room: &mut Room, index: usize| {
+        let name: &str = Box::leak(format!("agent-line-1-0-{index}").into_boxed_str());
+        assert!(room.is_drawn_now(name), "{index} is not in view");
+        f32::from(room.cx.debug_bounds(name).unwrap().top())
+    };
+    let mut went = 0;
+    for _ in 0..20 {
+        let had = first(&mut room);
+        let (line, row) = (had + 27, at + 2 + (had + 27) / 40 - had / 40);
+        // At the top of what is in view.
+        room.look_at(row, 0.0);
+        let top = place(&mut room, (line / 40 * 40).max(had) - had);
+        let over = place(&mut room, 27) - top;
+        room.look_at(row, over + 2.0);
+        let before = place(&mut room, 27);
+        room.run_now(&prints("run", &some(printed..printed + 4)));
+        printed += 4;
+        let now = first(&mut room);
+        let moved = place(&mut room, line - now) - before;
+        assert!(
+            moved.abs() < 1.0,
+            "{moved}: {had} was the first and {now} is"
+        );
+        went += usize::from(now > had && now > line / 40 * 40);
+    }
+    assert!(went > 0);
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn what_is_read_stays_when_the_agent_says_all_of_it_at_the_end(cx: &mut TestAppContext) {
+    let mut room = open_chat("printed-said", &[], cx);
+    // One that does not say where its terminal goes, as some do.
+    let runs = runs("run").replace(r#"{"type":"terminal","terminalId":"run"}"#, "");
+    assert!(!runs.contains("terminal"), "{runs}");
+    let all = numbered(0..400, 0);
+    room.run_now(&(runs + &prints("run", &all)));
+    let rows = |it: &AgentsPanel, _: &App| it.messages.rows().partition_point(|it| it.0 < 1);
+    let at = room.panel.read_with(room.cx, rows);
+    room.look_at(at, 0.0);
+    room.click("agent-fold-top-1-0");
+    room.pass_pauses();
+    // Some way into the lines from 120 on.
+    room.look_at(at + 5, 20.0);
+    let line = "agent-line-1-0-125";
+    assert!(room.is_drawn_now(line));
+    let before = room.cx.debug_bounds(line).unwrap();
+    let text = json!({"type": "content", "content": {"type": "text", "text": all}});
+    let update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "run",
+        "status": "completed", "content": [text]});
+    room.run_now(&format!("update {update}\n"));
+    assert!(room.is_drawn_now(line));
+    assert_eq!(room.cx.debug_bounds(line).unwrap(), before);
+    assert_eq!(room.printed(1).0[125], "125 ");
+    remove_machine(&room.folder.0);
+}
+
 #[gpui::test]
 fn many_commands_that_print_at_once_are_drawn_a_few_times(cx: &mut TestAppContext) {
     let mut room = open_chat("printed-many", &[], cx);
