@@ -84,6 +84,7 @@ fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
 fn rules(user: [&[&str]; 2], variable: &str, project: [&[&str]; 2]) -> InstructionRules {
     let own = |all: &[&str]| all.iter().map(|it| it.to_string()).collect();
     InstructionRules {
+        reads_first: false,
         user: own(user[0]),
         user_fallback: own(user[1]),
         user_variable: Some(variable.into()),
@@ -124,6 +125,27 @@ fn copilot() -> InstructionRules {
         "COPILOT_HOME",
         [&all, &[]],
     )
+}
+
+/// It takes the first of three of the user, of which its variable moves one, and of six of a project.
+fn omp() -> InstructionRules {
+    let user = [
+        ".omp/agent/AGENTS.md",
+        ".agent/AGENTS.md",
+        ".agents/AGENTS.md",
+    ];
+    let project = [
+        ".omp/AGENTS.md",
+        ".claude/CLAUDE.md",
+        ".agent/AGENTS.md",
+        ".agents/AGENTS.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+    ];
+    InstructionRules {
+        reads_first: true,
+        ..rules([&user, &[]], "PI_CODING_AGENT_DIR", [&project, &[]])
+    }
 }
 
 /// The same files, by the rule of each tool as it is in its documentation.
@@ -174,7 +196,7 @@ fn which_files_count_is_by_the_rule_of_each_agent() {
         pairs(&[(own, "3"), (mine, &format!("4 not {own}"))])
     );
 
-    // Nothing is looked for where the plugin names none.
+    // Nothing is looked for where the plugin names none, and there it can be seen that it does not.
     let only = |user: bool| {
         let mut rules = claude();
         match user {
@@ -183,8 +205,46 @@ fn which_files_count_is_by_the_rule_of_each_agent() {
         }
         disk.look(&rules).places
     };
-    assert!(only(true).iter().all(|it| it.root.is_none()));
-    assert!(only(false).iter().all(|it| it.root.is_some()));
+    for of_user in [true, false] {
+        let its = only(of_user);
+        let named: Vec<_> = its.iter().map(|it| !it.files.is_empty()).collect();
+        assert_eq!(named, [of_user, !of_user]);
+        assert!(its[0].root.is_none() && its[1].root.is_some());
+    }
+}
+
+#[test]
+fn only_the_first_that_is_there_counts_where_the_agent_takes_one() {
+    let disk = Disk::new("first");
+    let said = || disk.said(&disk.look(&omp()));
+    assert!(said().is_empty());
+    disk.write("site/CLAUDE.md", "to");
+    assert_eq!(said(), pairs(&[("site/CLAUDE.md", "2")]));
+    disk.write("site/AGENTS.md", "four");
+    disk.write("site/.agent/AGENTS.md", "mid");
+    disk.write("home/.agents/AGENTS.md", "x");
+    let by = "not site/.agent/AGENTS.md";
+    assert_eq!(
+        said(),
+        pairs(&[
+            // Those of the user are a list of their own.
+            ("home/.agents/AGENTS.md", "1"),
+            ("site/.agent/AGENTS.md", "3"),
+            ("site/AGENTS.md", &format!("4 {by}")),
+            ("site/CLAUDE.md", &format!("2 {by}")),
+        ])
+    );
+    // After an empty one it is not known, but for those after one with something in it.
+    disk.write("site/.omp/AGENTS.md", "");
+    assert_eq!(
+        said()[1..],
+        pairs(&[
+            ("site/.omp/AGENTS.md", "0"),
+            ("site/.agent/AGENTS.md", "3 ? site/.omp/AGENTS.md"),
+            ("site/AGENTS.md", &format!("4 {by}")),
+            ("site/CLAUDE.md", &format!("2 {by}")),
+        ])
+    );
 }
 
 /// An empty file is one for OpenCode and none for Codex.
@@ -240,6 +300,28 @@ fn the_variable_moves_the_files_of_its_folder_and_no_other() {
             ("home/.claude/CLAUDE.md", "5 not moved/AGENTS.md")
         ])
     );
+    // Also where the agent reads all of them, or the first alone.
+    let own = [".kimi-code/AGENTS.md", ".claude/CLAUDE.md"];
+    let kimi = rules([&own, &[]], "KIMI_CODE_HOME", [&[], &[]]);
+    assert_eq!(
+        said(&kimi, moved()),
+        pairs(&[("moved/AGENTS.md", "2"), ("home/.claude/CLAUDE.md", "5")])
+    );
+    disk.write("home/.agents/AGENTS.md", "x");
+    assert_eq!(
+        said(&omp(), moved()),
+        pairs(&[
+            ("moved/AGENTS.md", "2"),
+            ("home/.agents/AGENTS.md", "1 not moved/AGENTS.md")
+        ])
+    );
+    // It is there once if the variable has the folder of one that stays.
+    let there = || Ok(Some(disk.at("home/.agents").into_os_string()));
+    let once = pairs(&[("home/.agents/AGENTS.md", "1")]);
+    assert_eq!(said(&omp(), there()), once);
+    let own = [".kimi-code/AGENTS.md", ".agents/AGENTS.md"];
+    let kimi = rules([&own, &[]], "KIMI_CODE_HOME", [&[], &[]]);
+    assert_eq!(said(&kimi, there()), once);
     let wrong = said(&codex(), Ok(Some("here".into())));
     let why = "! CODEX_HOME does not have a whole path";
     assert_eq!(wrong[1], pairs(&[("here/AGENTS.md", why)])[0]);
@@ -333,6 +415,15 @@ mod unix {
             other => panic!("{other:?}"),
         };
         assert_eq!((real(0), real(3)), (real(3), disk.at("site/AGENTS.md")));
+
+        // Where only the first is taken, one that is the same as the one that counts does too, and
+        // the same as one that is skipped is skipped.
+        let both = disk.said(&disk.look(&omp()));
+        assert_eq!(both, same);
+        disk.write("site/.agent/AGENTS.md", "mid");
+        let by = "4 not site/.agent/AGENTS.md";
+        let skipped = pairs(&[("site/AGENTS.md", by), ("site/CLAUDE.md", by)]);
+        assert_eq!(disk.said(&disk.look(&omp()))[1..], skipped);
 
         // What is no file is said to be that, wherever it is.
         fs::remove_file(disk.at("site/CLAUDE.local.md")).unwrap();

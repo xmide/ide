@@ -36,6 +36,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             env: agent.env.clone(),
             roles: agent.roles.as_ref().map(crate::agent_roles::rules),
             instructions: agent.instructions.as_ref().map(|its| InstructionRules {
+                reads_first: its.reads_first,
                 user: its.user.clone(),
                 user_fallback: its.user_fallback.clone(),
                 user_variable: its.user_variable.clone(),
@@ -150,6 +151,10 @@ mod tests {
             program = "opencode"
             args = ["acp"]
             terminal = ["bin/open", "chat"]
+
+            [contributes.agents.instructions]
+            reads = "first"
+            project = ["C.md", "D.md"]
         "#;
         cx.update(|cx| {
             xm_theme::init(cx);
@@ -216,6 +221,7 @@ mod tests {
             let all = Some(xm_workspace::EmptyTools::AllTools);
             assert_eq!(roles.keys.empty_tools, all);
             let its = claude.instructions.as_ref().unwrap();
+            assert!(!its.reads_first);
             assert_eq!(its.user, [".claude/A.md"]);
             assert_eq!(its.user_fallback, [".claude/B.md"]);
             assert_eq!(its.user_variable.as_deref(), Some("CLAUDE_HOME"));
@@ -223,6 +229,7 @@ mod tests {
             assert_eq!(its.project_fallback, ["D.md"]);
             let open = agents.agent(open).unwrap();
             assert_eq!(open.args, ["acp"]);
+            assert!(open.instructions.as_ref().unwrap().reads_first);
             assert!(open.adapter.is_none());
             let its = open.own_interface.as_ref().unwrap();
             assert_eq!(

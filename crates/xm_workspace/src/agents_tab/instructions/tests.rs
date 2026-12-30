@@ -193,8 +193,40 @@ fn what_is_no_file_of_the_project_is_said_as_that(cx: &mut TestAppContext) {
     assert_eq!(said[5], "AGENTS.md|same file as ONE.md");
 }
 
-/// It is not on the page of an agent whose plugin names none, and nothing is looked for behind
-/// another tab.
+/// The agent may have some all the same, which its plugin does not know.
+#[gpui::test]
+fn it_is_said_where_the_plugin_names_no_files(cx: &mut TestAppContext) {
+    let mut agent = with_files();
+    let its = agent.instructions.as_mut().unwrap();
+    (its.project, its.project_fallback) = Default::default();
+    let mut other = with_files();
+    other.key.id = "two".into();
+    other.instructions.as_mut().unwrap().user = Vec::new();
+    let files = [("home/.one/ONE.md", "mine"), ("site/ONE.md", "all")];
+    let mut room = Room::new("instructions-none", agent, &files, cx);
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    agents.update(room.cx, |it, cx| it.register(other.clone(), cx));
+    let tab = room.go_to_instructions();
+    let none = "The plugin names none, so xmide does not look for any.";
+    let of_site = "Of the project site:";
+    assert_eq!(
+        said(&tab, &mut room),
+        ["Yours:", ".one/ONE.md|", of_site, none]
+    );
+    tab.update(room.cx, |it, cx| {
+        it.chosen = Some(other.key.clone());
+        cx.notify();
+    });
+    next_look(room.cx);
+    assert_eq!(said(&tab, &mut room), ["Yours:", none, of_site, "ONE.md|"]);
+    // The keyboard goes over it to the file.
+    room.go_to_instructions();
+    room.enter();
+    assert_eq!(room.titles().last().unwrap(), "ONE.md");
+}
+
+/// It is not on the page of an agent whose plugin has no table of them, and nothing is looked for
+/// behind another tab.
 #[gpui::test]
 fn it_is_there_only_with_its_agent_and_followed_only_in_view(cx: &mut TestAppContext) {
     let mut without = declared();

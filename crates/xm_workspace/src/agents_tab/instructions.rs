@@ -3,7 +3,8 @@
 //!
 //! Nothing in them is looked at, and it is never said that the agent read one: only which are there,
 //! and which it skips beside another by the rule its plugin says. Of those that are not there
-//! nothing is said where there is one.
+//! nothing is said where there is one. Where the plugin names none that is said, as the agent may
+//! have some all the same.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,7 @@ use crate::{DeclaredAgent, NoRoles, Workspace, recent_folder_label};
 pub(crate) enum InstructionRow {
     /// Whose the files after it are.
     Place(String),
-    /// There is none.
+    /// There is none, or none is named.
     None(String),
     File {
         path: PathBuf,
@@ -148,6 +149,11 @@ impl AgentsTab {
                 None => "Yours".into(),
                 Some(root) => format!("Of the project {}", folder_name(root)),
             }));
+            if place.files.is_empty() {
+                let none = "The plugin names none, so xmide does not look for any.";
+                part.rows.push(InstructionRow::None(none.into()));
+                continue;
+            }
             let mut rows = place.files.iter().filter_map(|it| row_of(it, place));
             let first = rows.next().unwrap_or_else(|| {
                 let names = place.files.iter().map(|it| name_of(&it.path, place));

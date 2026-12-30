@@ -9,6 +9,7 @@
 //! what its own settings name. So of a file it can be said that it counts by the rule of the agent
 //! ([`InstructionRule`]), and never that it was used.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -18,11 +19,15 @@ use crate::role::place_of_user;
 /// Where the instructions of an agent are, as its plugin says: paths with `/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstructionRules {
+    /// Whether of `user`, and of `project`, the agent reads only the first that is there. There is no
+    /// fallback then.
+    pub reads_first: bool,
     /// Those in the user's folder: the agent reads all that are there.
     pub user: Vec<String>,
     /// Those it reads if none of `user` is there.
     pub user_fallback: Vec<String>,
-    /// The variable that has the folder of the files of `user`, if it is set.
+    /// The variable that has the folder of the first of `user`, if it is set. It moves those in that
+    /// folder and no other.
     pub user_variable: Option<String>,
     /// Those in a project, read as `user`.
     pub project: Vec<String>,
@@ -32,7 +37,8 @@ pub struct InstructionRules {
 /// What was found in a look.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstructionList {
-    /// The user's first, if the agent has any there.
+    /// The user's first. Also where the plugin names no files, as the agent may read some there all
+    /// the same.
     pub places: Vec<InstructionPlace>,
 }
 
@@ -41,8 +47,8 @@ pub struct InstructionList {
 pub struct InstructionPlace {
     /// `None` for those of the user.
     pub root: Option<PathBuf>,
-    /// All that the plugin names, also those that are not there. Another agent may read the same
-    /// one.
+    /// All that the plugin names, each once and also those that are not there; so with none it names
+    /// none. Another agent may read the same one.
     pub files: Vec<InstructionFile>,
 }
 
@@ -77,8 +83,8 @@ pub enum InstructionState {
 /// agent from an `AGENTS.md` that counts here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstructionRule {
-    /// Also for one of the fallback that is the same file as one that goes before it, as where one is
-    /// a link to the other: the agent reads it by that name.
+    /// Also for one that is the same file as one before it that does, as where one is a link to the
+    /// other: the agent reads it by that name.
     Counts,
     /// Not while this one is there.
     NotBeside(PathBuf),
@@ -113,8 +119,7 @@ impl InstructionList {
                 Err((path, why)) => (InstructionState::Wrong(why), path),
             }
         };
-        let user = (!rules.user.is_empty())
-            .then(|| InstructionPlace::new(None, &rules.user, &rules.user_fallback, of_user));
+        let user = InstructionPlace::new(None, rules, &rules.user, &rules.user_fallback, of_user);
         let of_root = |root: &PathBuf| {
             let real = root.canonicalize();
             let its = |file: &str| {
@@ -125,11 +130,14 @@ impl InstructionList {
                 };
                 (state, path)
             };
-            InstructionPlace::new(Some(root), &rules.project, &rules.project_fallback, its)
+            let (first, fallback) = (&rules.project, &rules.project_fallback);
+            InstructionPlace::new(Some(root), rules, first, fallback, its)
         };
-        let roots = roots.iter().filter(|_| !rules.project.is_empty());
         Self {
-            places: user.into_iter().chain(roots.map(of_root)).collect(),
+            places: [user]
+                .into_iter()
+                .chain(roots.iter().map(of_root))
+                .collect(),
         }
     }
 }
@@ -137,50 +145,63 @@ impl InstructionList {
 impl InstructionPlace {
     fn new(
         root: Option<&PathBuf>,
+        rules: &InstructionRules,
         first: &[String],
         fallback: &[String],
         look: impl Fn(&str) -> (InstructionState, PathBuf),
     ) -> Self {
-        let file = |name: &String, rule: &InstructionRule| {
-            let (state, path) = look(name);
-            let is_file = matches!(state, InstructionState::File { .. });
-            let rule = is_file.then(|| rule.clone());
-            InstructionFile { path, state, rule }
+        // Of each group all are read, if there is none of those before it.
+        let groups: Vec<_> = match rules.reads_first {
+            true => first.chunks(1).collect(),
+            false => vec![first, fallback],
         };
-        let first = first.iter().map(|it| file(it, &InstructionRule::Counts));
-        let mut files: Vec<_> = first.collect();
-        let find = |is_it: fn(&InstructionState) -> bool| {
-            let its = files.iter().find(|it| is_it(&it.state));
-            its.map(|it| it.path.clone())
-        };
-        let with_text = find(|it| matches!(it, InstructionState::File { size: 1.., .. }));
-        let any = || {
-            find(|it| {
-                !matches!(
-                    it,
-                    InstructionState::NotThere | InstructionState::BrokenLink
-                )
-            })
-        };
-        let rule = with_text
-            .map(InstructionRule::NotBeside)
-            .or_else(|| any().map(InstructionRule::NotKnown))
-            .unwrap_or(InstructionRule::Counts);
-        let others = fallback.iter().map(|it| {
-            let mut other = file(it, &rule);
-            let is_same = |it: &InstructionFile| it.real().is_some() && it.real() == other.real();
-            if files.iter().any(is_same) {
-                other.rule = Some(InstructionRule::Counts);
-            }
-            other
-        });
-        let others: Vec<_> = others.collect();
-        files.extend(others);
+        let mut files = Vec::new();
+        for group in groups {
+            let rule = rule_after(&files);
+            let its = group.iter().map(|name| {
+                let (state, path) = look(name);
+                let is_file = matches!(state, InstructionState::File { .. });
+                let rule = is_file.then(|| rule.clone());
+                let mut file = InstructionFile { path, state, rule };
+                let is_same =
+                    |it: &&InstructionFile| it.real().is_some() && it.real() == file.real();
+                if let Some(same) = files.iter().find(is_same) {
+                    file.rule.clone_from(&same.rule);
+                }
+                file
+            });
+            let its: Vec<_> = its.collect();
+            files.extend(its);
+        }
+        // A variable can have the folder where another of them stays: that is one file.
+        let mut seen = HashSet::new();
+        files.retain(|it: &InstructionFile| seen.insert(it.path.clone()));
         Self {
             root: root.cloned(),
             files,
         }
     }
+}
+
+/// The rule of a file that is read only if there is none of `files`.
+fn rule_after(files: &[InstructionFile]) -> InstructionRule {
+    let find = |is_it: fn(&InstructionState) -> bool| {
+        let its = files.iter().find(|it| is_it(&it.state));
+        its.map(|it| it.path.clone())
+    };
+    let with_text = find(|it| matches!(it, InstructionState::File { size: 1.., .. }));
+    let any = || {
+        find(|it| {
+            !matches!(
+                it,
+                InstructionState::NotThere | InstructionState::BrokenLink
+            )
+        })
+    };
+    with_text
+        .map(InstructionRule::NotBeside)
+        .or_else(|| any().map(InstructionRule::NotKnown))
+        .unwrap_or(InstructionRule::Counts)
 }
 
 impl InstructionFile {

@@ -615,7 +615,13 @@ program = "bin/bridge"
         let (section, _) = section.split_once("\n## ").unwrap();
         let blocks = section.split("```toml\n").skip(1);
         let blocks = blocks.map(|it| it.split_once("```").unwrap().0);
-        assert_eq!(ids(&blocks.collect::<String>()), both);
+        // Two have the same table: the one with `reads` is of another agent.
+        let (other, its): (Vec<_>, Vec<_>) = blocks.partition(|it| it.contains("\nreads = "));
+        assert_eq!(ids(&its.concat()), both);
+        let agent =
+            "capabilities = [\"process\"]\n[[contributes.agents]]\nid = \"omp\"\nname = \"O\"";
+        let other = format!("{agent}\nprogram = \"omp\"\n{}", other.concat());
+        assert_eq!(ids(&other), [("omp".to_string(), false)]);
 
         let format = include_str!("../manifest.rs");
         let (_, format) = format.split_once("//! [[contributes.agents]]").unwrap();

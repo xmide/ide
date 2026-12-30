@@ -1307,7 +1307,7 @@ are. It is a table of the agent too, here that of Claude:
 ```toml
 [contributes.agents.instructions]
 user = [".claude/CLAUDE.md"]            # in the user's folder
-user-variable = "CLAUDE_CONFIG_DIR"     # optional: if set, it is the folder of the files of user
+user-variable = "CLAUDE_CONFIG_DIR"     # optional: if set, it is the folder of the first of user
 project = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]   # in each folder of the project
 project-fallback = ["AGENTS.md", ".claude/AGENTS.md"]   # optional: all read if none of project is there
 ```
@@ -1323,11 +1323,29 @@ in `project` and the other in the fallback:
 | OpenCode | `.config/opencode/AGENTS.md` | `.claude/CLAUDE.md` | `AGENTS.md` | `CLAUDE.md` |
 | Copilot CLI | `.copilot/copilot-instructions.md` | | `.github/copilot-instructions.md`, `AGENTS.md`, `CLAUDE.md`, ... | |
 
+An agent that reads only one file of a list, the first that is there, has `reads = "first"`. This is
+OMP:
+
+```toml
+[contributes.agents.instructions]
+reads = "first"    # of user the first that is there, and of project the first that is there
+user = [".omp/agent/AGENTS.md", ".agent/AGENTS.md", ".agents/AGENTS.md"]
+user-variable = "PI_CODING_AGENT_DIR"    # moves the first, and the other two stay
+project = [".omp/AGENTS.md", ".claude/CLAUDE.md", ".agent/AGENTS.md", ".agents/AGENTS.md", "AGENTS.md", "CLAUDE.md"]
+```
+
+The order is that of the agent. There is no fallback with it: that is the next name of the list.
+Without `reads`, or with `"all"`, all of a list are read. For one of two files a fallback says the
+same, and is also known to an IDE from before `reads`. After one that is empty, or is no file, the
+page says that the next may be skipped, as agents differ in that.
+
 A file is names with `/` between them, as a folder of `roles`, and ends in `.md`. One of the user is
 in a folder, and none is called `._` and something, as those that macOS adds on some disks. Each list
-has at most 8. The files of `user` have to be in one folder for `user-variable`; one of
-`user-fallback` moves with them if it is in that folder too, and stays where it is if it is in
-another. Name also the files that other agents read: `AGENTS.md` is in the list of each.
+has at most 8. `user-variable` has the folder of the first of `user`. It moves all files of the user
+that are in that folder, those of `user-fallback` too, and those in another stay where they are, as
+the `.claude/CLAUDE.md` that Grok Build reads beside its own. So name first one that it moves; if the
+agent's order has another first and it reads only one, leave the variable out. Name also the files
+that other agents read: `AGENTS.md` is in the list of each.
 
 The IDE looks at whether the files are there and how long they are, and opens none by itself. It
 never says that one was used, as there is more that cannot be said here. Leave it out, and do not
@@ -1341,12 +1359,16 @@ name something near it in its place:
 - what the settings of the agent name, leave out or change, as `project_doc_fallback_filenames`;
 - a second variable, as `XDG_CONFIG_HOME`, which moves the folder of OpenCode as
   `OPENCODE_CONFIG_DIR` does;
-- a third choice, for when there is none of the fallback either. A fallback is not a list of which
-  the first that is there is taken: all that it names are said to be read.
+- a variable that has a folder above that of the file, as `KIRO_HOME`;
+- a third choice where all of a list are read: `reads = "first"` is for lists of which one is.
 
-A version of the IDE from before this table refuses the manifest, and names the key, so the plugin
-does not load there. The page of the agent, in Agents, lists the files that are there, and says that
-there may be more.
+If it is not known which files of the user there are, or which of a project, leave that list out: the
+page says that the plugin names none, and not that there are none.
+
+A version of the IDE from before this table, or before `reads`, refuses the manifest and names the
+key, so the plugin does not load there. One from before files of `user` in several folders refuses
+those too, if there is a variable. The page of the agent, in Agents, lists the files that are there,
+and says that there may be more.
 
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.

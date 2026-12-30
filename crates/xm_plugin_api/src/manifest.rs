@@ -206,9 +206,11 @@
 //!
 //! [contributes.agents.instructions]  # optional: the files with instructions that the agent
 //!                              # reads by itself (decision-145), each ending in .md
-//! user = [".codex/AGENTS.override.md"]  # in the user's folder: it reads all that are there
+//! reads = "all"                # optional: all that are there of each list, or only the "first"
+//! user = [".codex/AGENTS.override.md"]  # in the user's folder
 //! user-fallback = [".codex/AGENTS.md"]  # optional: read if none of user is there
-//! user-variable = "CODEX_HOME"  # optional: the variable that has the folder of user
+//! user-variable = "CODEX_HOME"  # optional: the variable that has the folder of the first of
+//!                              # user; those in another folder stay where they are
 //! project = ["AGENTS.override.md"]  # in a project, as user; one of the two is needed
 //! project-fallback = ["AGENTS.md"]  # optional
 //!

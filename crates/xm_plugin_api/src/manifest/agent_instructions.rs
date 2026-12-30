@@ -16,21 +16,35 @@ const MOST_FILES: usize = 8;
 /// The files are paths with `/`, from the user's folder or from that of a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentInstructionsContribution {
+    /// Whether of `user`, and of `project`, only the first that is there is read, in their order.
+    /// There is no fallback then.
+    pub reads_first: bool,
     /// Those of the user. The agent reads all that are there.
     pub user: Vec<String>,
     /// Those of the user that it reads, all of them too, if none of `user` is there.
     pub user_fallback: Vec<String>,
-    /// The variable of the environment of the agent that has the folder of the files of `user`, if
-    /// it is set. One of `user_fallback` moves too if it is in that folder.
+    /// The variable of the environment of the agent that has the folder of the first of `user`, if it
+    /// is set. The others of the user in that folder move too, and those in another stay.
     pub user_variable: Option<String>,
     /// Those of a project, read as `user`.
     pub project: Vec<String>,
     pub project_fallback: Vec<String>,
 }
 
+/// Which files of a list the agent reads.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reads {
+    #[default]
+    All,
+    First,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct RawInstructions {
+    #[serde(default)]
+    reads: Reads,
     #[serde(default)]
     user: Vec<String>,
     #[serde(default)]
@@ -50,6 +64,15 @@ pub(super) fn check_instructions(
         let message = "needs the files of the user, those of a project, or both";
         return Err(invalid(field("user"), message));
     }
+    let reads_first = raw.reads == Reads::First;
+    let fallbacks = [
+        ("user", &raw.user_fallback),
+        ("project", &raw.project_fallback),
+    ];
+    if let Some((list, _)) = fallbacks.iter().find(|it| reads_first && !it.1.is_empty()) {
+        let message = format!("is not for reads = \"first\": put its files at the end of {list}");
+        return Err(invalid(field(&format!("{list}-fallback")), message));
+    }
     check_files(field, "user", &raw.user, &raw.user_fallback)?;
     check_files(field, "project", &raw.project, &raw.project_fallback)?;
     for (key, files) in [("user", &raw.user), ("user-fallback", &raw.user_fallback)] {
@@ -60,14 +83,13 @@ pub(super) fn check_instructions(
     }
     if let Some(name) = &raw.user_variable {
         check_variable(field("user-variable"), name)?;
-        let folder = |it: &String| it.rsplit_once('/').map(|(folder, _)| folder.to_owned());
-        let first = raw.user.first().and_then(folder);
-        if first.is_none() || raw.user.iter().any(|it| folder(it) != first) {
-            let message = "has the folder of the files of user, which have to be in one";
+        if raw.user.is_empty() {
+            let message = "has the folder of the first file of user, and that names none";
             return Err(invalid(field("user-variable"), message));
         }
     }
     Ok(AgentInstructionsContribution {
+        reads_first,
         user: raw.user,
         user_fallback: raw.user_fallback,
         user_variable: raw.user_variable,
@@ -196,7 +218,27 @@ program = "one"
             project = [".github/copilot-instructions.md", "AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "GEMINI.md"]
             "#,
         );
-        assert_eq!(copilot.unwrap().project.len(), 5);
+        let copilot = copilot.unwrap();
+        assert!(copilot.project.len() == 5 && !copilot.reads_first);
+        let omp = parse(
+            r#"
+            reads = "first"
+            user = [".omp/agent/AGENTS.md", ".agent/AGENTS.md", ".agents/AGENTS.md"]
+            user-variable = "PI_CODING_AGENT_DIR"
+            project = [".omp/AGENTS.md", ".claude/CLAUDE.md", ".agent/AGENTS.md", ".agents/AGENTS.md", "AGENTS.md", "CLAUDE.md"]
+            "#,
+        );
+        let omp = omp.unwrap();
+        assert!(omp.reads_first && omp.user.len() == 3 && omp.project.len() == 6);
+        // Those that the variable does not move are named after one that it does.
+        let kimi = parse(
+            r#"
+            reads = "all"
+            user = [".kimi-code/AGENTS.md", ".agents/AGENTS.md"]
+            user-variable = "KIMI_CODE_HOME"
+            "#,
+        );
+        assert!(!kimi.unwrap().reads_first);
         // One of the two is enough, and without the table there are none.
         assert!(parse("project = ['AGENTS.md']").unwrap().user.is_empty());
         assert!(parse("user = ['.a/B.md']").unwrap().project.is_empty());
@@ -271,12 +313,17 @@ program = "one"
             (
                 "project = ['A.md']\nuser-variable = 'A'",
                 "user-variable",
-                "in one",
+                "names none",
             ),
             (
-                "user = ['a/A.md', 'b/A.md']\nuser-variable = 'A'",
-                "user-variable",
-                "in one",
+                "reads = 'first'\nuser = ['a/A.md']\nuser-fallback = ['a/B.md']",
+                "user-fallback",
+                "at the end of user",
+            ),
+            (
+                "reads = 'first'\nproject = ['A.md']\nproject-fallback = ['B.md']",
+                "project-fallback",
+                "at the end of project",
             ),
             (
                 "user = ['a/A.md']\nuser-variable = 'A B'",
@@ -291,5 +338,7 @@ program = "one"
         // One of a later version is named, as with every key.
         let later = parse("project = ['A.md']\nabove = true").unwrap_err();
         assert!(later.to_string().contains("above"), "{later}");
+        let other = parse("project = ['A.md']\nreads = 'last'").unwrap_err();
+        assert!(other.to_string().contains("last"), "{other}");
     }
 }
