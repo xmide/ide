@@ -202,6 +202,64 @@ fn the_folders_above_are_looked_in_up_to_that_of_the_repository() {
 }
 
 #[test]
+fn what_the_plugin_cannot_say_of_the_folders_is_said() {
+    let files = Files::new("others");
+    let there = "Puts it there";
+    let look = |rules: &SkillRules| {
+        let mut all = files.look(rules, &[("$deploy", there), ("$x", "")]);
+        (all.by_name.remove("$deploy").unwrap(), all.unread)
+    };
+    // One of the user is not said to be it: one of the project can be where nothing was looked for.
+    files.write(MINE, DEPLOY);
+    let others = "The agent has skills from other folders too, which are not looked in: any";
+    for first in [None, Some(SkillFirst::Project), Some(SkillFirst::Both)] {
+        let mut rules = rules(first);
+        rules.others = Some("any".into());
+        let (its, unread) = look(&rules);
+        assert_eq!((its.says, its.files.len()), (MAY_BE, 0));
+        assert_eq!(its.notes, [others]);
+        assert!(its.may_be_of_project());
+        assert!(unread.unwrap().starts_with("the agent has skills"));
+    }
+    // But theirs goes first with some agents. Of another command it is not known all the same.
+    let mut mine = rules(Some(SkillFirst::User));
+    mine.others = Some("any".into());
+    let (its, unread) = look(&mine);
+    assert_eq!((its.says, its.notes.len()), ("is a skill of yours", 0));
+    assert!(unread.is_some() && !its.may_be_of_project());
+    // Of two of the project both are there, if which goes first is not known.
+    files.write(PROJECT, DEPLOY);
+    files.write("work/.all/skills/z", DEPLOY);
+    let mut rules = rules(Some(SkillFirst::Project));
+    assert_eq!(look(&rules).0.files.len(), 1);
+    rules.is_order_known = false;
+    let (its, unread) = look(&rules);
+    let shown: Vec<_> = its.files.iter().map(|it| &*it.shown).collect();
+    assert_eq!(shown, [FILE, ".all/skills/z/SKILL.md"]);
+    assert_eq!(its.says, "is a skill of this project");
+    assert_eq!(its.notes[0], "Which of these the agent takes is not known");
+    assert_eq!(unread, None);
+    // Nor is one with a file known to be that file: what it has is not all that may be there.
+    rules.others = Some("any".into());
+    assert_eq!(look(&rules).0.notes[2..], [others]);
+    files.write("work/.all/skills/z", "---\nname: z\n---\n");
+    let its = look(&rules).0;
+    assert_eq!(
+        (its.says, its.files.len()),
+        ("is a skill of this project", 1)
+    );
+    assert_eq!(its.notes[1..], [others]);
+    // Once, also where a file of the project may be it and one of the user has the name.
+    files.write(PROJECT, "---\nname: de-ploy\n---\n");
+    let its = look(&rules).0;
+    assert_eq!((its.says, its.files.len()), (MAY_BE, 1));
+    assert_eq!(its.notes, [others]);
+    rules.first = Some(SkillFirst::User);
+    let its = look(&rules).0;
+    assert_eq!((its.files.len(), its.notes.len()), (1, 0));
+}
+
+#[test]
 fn one_that_cannot_be_read_may_be_it() {
     let files = Files::new("wrong");
     let (may_be, there) = ("may be a skill of this project".to_owned(), "Puts it there");

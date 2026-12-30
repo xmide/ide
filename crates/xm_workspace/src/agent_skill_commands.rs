@@ -7,7 +7,8 @@
 //! its own, or of a plugin. It is only said to be if the description is the same too. If there are
 //! two, and it is not known which goes first, or one that cannot be read may be it, that is said.
 //! One is only said to be of the user if nothing that was found in the project can be it: a wrong
-//! comfort is worse than a doubt.
+//! comfort is worse than a doubt. So it is where the agent looks in folders that the plugin cannot
+//! name.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -17,7 +18,7 @@ use xm_agents::{
 };
 
 use crate::agent_chosen_role::joined;
-use crate::agent_skills::{FoundSkills, SkillRow};
+use crate::agent_skills::{FoundSkills, SkillRow, others_in_words};
 use crate::agents_tab::roles::doubt_in_words;
 use crate::recent_folder_label;
 use crate::shown_folder::{seen, shortened};
@@ -76,6 +77,7 @@ pub(crate) fn whose_all(
     };
     let all = found.list.of_root(Some(root));
     let above = above(found, rules, root);
+    let not_named = others_in_words(rules);
     let by_name = commands.iter().filter_map(|(name, said)| {
         let written = format!("/{name}");
         let id = written.strip_prefix(before)?.strip_suffix(after)?;
@@ -95,9 +97,19 @@ pub(crate) fn whose_all(
         let is_first = rules.first == Some(SkillFirst::User) && its.clone().any(|it| is_own(&it));
         let more = match is_first {
             true => None,
-            false => elsewhere(id, its.clone().next().is_some(), found, &above),
+            false => {
+                let is_found = its.clone().next().is_some();
+                let more = elsewhere(id, is_found, found, &above);
+                more.or_else(|| not_named.clone().filter(|_| is_found))
+            }
         };
-        let its = whose(its.collect(), others.collect(), more, found, (root, said))?;
+        let mut its = whose(its.collect(), others.collect(), more, found, (root, said))?;
+        // With a file of the project too: the one that the agent takes can be another, with more in it.
+        let note = not_named
+            .iter()
+            .filter(|_| !is_first && !its.files.is_empty());
+        let note = note.filter(|it| !its.notes.contains(it)).cloned();
+        its.notes.extend(note.collect::<Vec<_>>());
         Some((name.clone(), its))
     });
     let folders = found.list.folders().iter();
@@ -108,7 +120,10 @@ pub(crate) fn whose_all(
     });
     WhoseSkills {
         by_name: by_name.collect(),
-        unread: unread.into_iter().next(),
+        unread: unread
+            .into_iter()
+            .next()
+            .or(not_named.map(|it| it.replacen("The", "the", 1))),
     }
 }
 
