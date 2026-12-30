@@ -62,6 +62,7 @@ mod listed;
 mod paid_before;
 mod paid_by;
 mod past;
+mod there_and_back;
 
 pub(crate) use account::Login;
 pub(crate) use children::{DESCRIPTION_LENGTH, FAILED, Heading, NAME_LENGTH, Name, Subagent};
@@ -77,6 +78,7 @@ pub(crate) use paid_by::{
     CHANGED, KEY_SECRET, NOT_YET, OR, check_key, given_as, key_owner, key_saved_for, offered,
 };
 pub(crate) use past::{Aim, PastRow, title_of};
+pub(crate) use there_and_back::Away;
 
 /// How long what the agent says is taken in before others have their turn on this thread.
 const TURN: Duration = Duration::from_millis(5);
@@ -109,6 +111,7 @@ pub(crate) enum ChatState {
 }
 
 /// What went wrong, or is to be known.
+#[derive(Clone)]
 pub(crate) struct Problem {
     /// In the words of xmide.
     pub text: String,
@@ -202,6 +205,8 @@ pub(crate) struct Chat {
     said_beside: HashSet<beside::Other>,
     listed: listed::Listed,
     begun: edit::Begun,
+    /// How far it is with going on in a terminal.
+    gone: Option<there_and_back::Gone>,
     /// As if more had been said in it than is kept.
     #[cfg(test)]
     pub seems_full: bool,
@@ -245,6 +250,8 @@ fn about(call: &ToolCall, hash: &RandomState) -> (u64, Option<u64>) {
 pub(crate) struct AgentChat {
     workspace: WeakEntity<Workspace>,
     chat: Option<Chat>,
+    /// The chat that went on in a terminal, while that is opened here again.
+    before: Option<Box<Chat>>,
     /// Agents that were told to end and have not yet.
     leaving: Vec<Running>,
     last_number: u64,
@@ -273,7 +280,7 @@ impl Chat {
     }
 
     pub fn state(&self) -> ChatState {
-        if self.problem.is_some() {
+        if self.problem.is_some() || self.gone.is_some() {
             return ChatState::Over;
         }
         if self.running.is_none() {
@@ -368,6 +375,11 @@ impl Chat {
     pub fn problem(&self) -> Option<Problem> {
         if let Some(problem) = &self.problem {
             return Some(problem.clone().into());
+        }
+        match self.away() {
+            Some(Away::Failed(why)) => return Some(why.clone()),
+            Some(_) => return None,
+            None => {}
         }
         if let Some(waits) = self.waits_for_keychain() {
             return Some(waits.into());
@@ -613,8 +625,11 @@ impl AgentChat {
         cx.observe_global::<AgentsAsked>(Self::look_at_trust)
             .detach();
         Self::join_all(cx);
-        cx.observe_global::<in_terminal::InTerminals>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<in_terminal::InTerminals>(|this, cx| {
+            this.look_if_over(cx);
+            cx.notify();
+        })
+        .detach();
         let agents = Agents::global(cx);
         cx.observe(&agents, |this, _, cx| {
             this.follow_agent(cx);
@@ -631,6 +646,7 @@ impl AgentChat {
         Self {
             workspace,
             chat: None,
+            before: None,
             leaving: Vec::new(),
             last_number: 0,
             unsent: None,
@@ -643,7 +659,18 @@ impl AgentChat {
         }
     }
 
+    /// The chat that is seen. While one is opened again that was in a terminal, it is as it was: until
+    /// its agent has opened it, or it is to be known what that waits for.
     pub fn chat(&self) -> Option<&Chat> {
+        let is_quiet = |it: &Chat| it.waiting() == 0 && it.problem().is_none();
+        let before = self.before.as_deref();
+        let before = before.filter(|_| self.chat.as_ref().is_none_or(is_quiet));
+        before.or(self.chat.as_ref())
+    }
+
+    /// The one that is opened again, or else the one there is.
+    #[cfg(test)]
+    pub fn coming(&self) -> Option<&Chat> {
         self.chat.as_ref()
     }
 
@@ -707,6 +734,7 @@ impl AgentChat {
             said_beside: HashSet::new(),
             listed: listed::Listed::default(),
             begun: edit::Begun::default(),
+            gone: None,
             #[cfg(test)]
             seems_full: false,
         });
@@ -776,6 +804,7 @@ impl AgentChat {
                 self.chat = None;
             }
         }
+        self.look_if_back(cx);
         cx.notify();
     }
 
@@ -997,6 +1026,8 @@ impl AgentChat {
             }
         }
         self.ask_first(wanted, cx);
+        self.open_there(cx);
+        self.look_if_back(cx);
     }
 
     /// Asks the agent for its session once it is ready, or for the list of those of before, if the
@@ -1041,6 +1072,7 @@ impl AgentChat {
                     }
                     cx.notify();
                 }
+                this.look_if_back(cx);
             });
         });
         if let Some(chat) = self.chat_mut(number) {
@@ -1192,18 +1224,13 @@ impl AgentChat {
 
     /// Leaves the chat. Its agent is told to end, and has a moment to.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
-        self.notice = self.chat().and_then(|it| it.unanswered(true));
+        self.notice = self.chat.as_ref().and_then(|it| it.unanswered(true));
         let running = self.chat.take().and_then(|it| it.running);
         if let Some(mut running) = running.filter(|it| !it.has_exited) {
-            if let Some(key) = running.key {
-                running.sessions.cancel_with_children(key);
-            }
-            running.sessions.leave_outside();
-            // Nobody answers it from now on, and it may not go at once.
-            running.sessions.take_tools_back();
-            running.sessions.agent().close();
+            running.close();
             self.leaving.push(running);
         }
+        self.before = None;
         cx.notify();
     }
 
@@ -1287,6 +1314,9 @@ impl AgentChat {
             "Agents may not work in {folder} any more, so {} was stopped.",
             chat.name
         ));
+        // It does not go to a terminal any more. One that is there is ended with its terminal.
+        chat.gone = None;
+        self.look_if_back(cx);
         cx.notify();
     }
 }
@@ -1322,7 +1352,9 @@ impl Workspace {
         let agents = chats.iter().flat_map(|it| it.read(cx).agents());
         at_once(agents, Agent::end);
         for chat in chats {
-            chat.update(cx, |it, _| (it.chat, it.leaving) = (None, Vec::new()));
+            chat.update(cx, |it, _| {
+                (it.chat, it.before, it.leaving) = (None, None, Vec::new());
+            });
         }
         if let Some(terminals) = self.terminal_panel() {
             terminals.update(cx, |it, cx| it.end_agents(cx));

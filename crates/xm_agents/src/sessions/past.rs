@@ -114,6 +114,18 @@ impl Sessions {
         self.key_of(&past.id)
     }
 
+    /// An open session, or one that is over, as one that the agent keeps: to open it another time.
+    /// `None` until the agent has made it.
+    pub fn as_past(&self, key: SessionKey) -> Option<PastSession> {
+        let session = self.get(key)?;
+        Some(PastSession {
+            id: session.name()?.clone(),
+            folder: session.folder().to_path_buf(),
+            title: session.title().map(str::to_owned),
+            updated: None,
+        })
+    }
+
     /// Whether it is open, or was and is over: until the agent ends it may still write in it.
     pub fn holds(&self, past: &PastSession) -> bool {
         let mut sessions = self.sessions.values();

@@ -697,3 +697,32 @@ fn an_agent_is_not_told_of_an_earlier_run_when_one_before_it_failed(cx: &mut Tes
     let why = why.as_str().unwrap();
     assert!(!is_right && why.contains("User::Build") && why.contains("could not be started"));
 }
+
+#[gpui::test]
+fn a_chat_stays_here_while_something_runs_for_it(cx: &mut TestAppContext) {
+    let mut room = open_with_runs("stays", &[run("Serve", SERVE, "")], cx);
+    let why = |room: &mut Room| {
+        room.panel.update(room.cx, |it, cx| {
+            it.chat.update(cx, |it, cx| it.stays_here(cx)).unwrap()
+        })
+    };
+    room.allow("User::Serve", ONCE);
+    room.until_status("Serve", &RunStatus::Running);
+    assert_eq!(room.state(), Some(ChatState::Ready));
+    assert!(why(&mut room).contains("may be at work"));
+    let work = room.work();
+    room.workspace.update(room.cx, |it, _| {
+        it.stop_run(USER_RUN_OWNER, &work, "Serve");
+    });
+    let this = room.workspace.clone();
+    wait_until(&room.workspace, "its end", room.cx, &|cx| {
+        this.read_with(cx, |it, _| {
+            !it.run_status(USER_RUN_OWNER, &work, "Serve")
+                .unwrap()
+                .is_going()
+        })
+    });
+    // Its plugin says nothing of a past chat.
+    let said = why(&mut room);
+    assert!(said.contains("how a past chat is opened there"), "{said}");
+}

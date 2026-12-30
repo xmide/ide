@@ -258,6 +258,14 @@ impl Workspace {
         Some(shown_name(&agent.name).into())
     }
 
+    /// Whether something runs for this chat, or waits to.
+    pub(crate) fn has_run_for(&self, chat: ChatId) -> bool {
+        let runs = self.all_runs().filter(|it| it.0.is_going());
+        let runs = runs.filter_map(|it| it.1);
+        let mut all = runs.chain(self.waits_for_agent().map(|it| it.0));
+        all.any(|it| it.chat == chat)
+    }
+
     fn is_for(&self, place: &Place, chat: ChatId) -> bool {
         self.agent_of(place).is_some_and(|it| it.chat == chat)
     }

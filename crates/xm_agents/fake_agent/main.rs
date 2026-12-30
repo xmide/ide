@@ -61,6 +61,7 @@
 //! - `--kept=<json>`: keeps these sessions from before, each as `session/list` says it, with the
 //!   script that it does when it is opened again as its `script`. It loads them, and with `--resume`
 //!   does not, and only resumes them. It deletes and renames them, but with `--keeps`.
+//! - `--kept-file=<path>`: the same, of those that this file has when the agent starts.
 //! - `--change=<how>`: what it does when it is asked to delete or rename one. `never`: nothing.
 //!   `crash`: it exits with code 3. `close`: it closes its output, and exits once its input is
 //!   closed. `late`: it refuses once it is asked to open one.
@@ -201,6 +202,12 @@ impl Agent {
     }
 
     /// The value of the argument that starts with `name`, as `--version=`.
+    fn keeps(&self) -> bool {
+        ["--kept=", "--kept-file="]
+            .iter()
+            .any(|it| self.value(it).is_some())
+    }
+
     fn value(&self, name: &str) -> Option<&str> {
         self.arguments.iter().find_map(|it| it.strip_prefix(name))
     }
@@ -534,7 +541,7 @@ impl Agent {
             return print(&vec![b'x'; MAX_LINE_SIZE + 1]);
         }
         let mut can = json!({"list": {}, "close": {}});
-        if self.value("--kept=").is_some() && !self.told("--no-past") {
+        if self.keeps() && !self.told("--no-past") {
             for name in ["delete", "title"] {
                 can[name] = json!({});
             }
@@ -663,7 +670,13 @@ fn main() {
         serde_json::from_str(value).expect("the argument is JSON")
     };
     let (offered, then) = (json("--options="), json("--then="));
-    let kept = json("--kept=");
+    let kept = match agent.value("--kept-file=") {
+        Some(file) => {
+            let file = fs::read(file).expect("the file is there");
+            serde_json::from_slice(&file).expect("the file is JSON")
+        }
+        None => json("--kept="),
+    };
     (agent.sessions.offered, agent.sessions.then) = (offered, then);
     agent.sessions.starts_programs = agent.told("--programs");
     agent.sessions.starts_while = agent.value("--programs-while=").map(String::from);

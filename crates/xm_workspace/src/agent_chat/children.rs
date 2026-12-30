@@ -13,7 +13,7 @@ use xm_agents::{
 };
 use xm_icons::Icon;
 
-use super::{AgentChat, Aim, Chat, ChatState, Content, EntryKind, Problem};
+use super::{AgentChat, Aim, Away, Chat, ChatState, Content, EntryKind, Problem};
 use crate::agent_messages::words;
 use crate::agent_plan::Progress;
 
@@ -259,6 +259,10 @@ impl Chat {
         let answer = self.session().and_then(Session::last_answer);
         let has_failed = answer.is_some_and(Result::is_err);
         match self.state() {
+            _ if matches!(self.away(), Some(Away::There | Away::Ending)) => {
+                ("In a terminal", Icon::Terminal)
+            }
+            _ if matches!(self.away(), Some(Away::Opening)) => ("Starting", Icon::Ellipsis),
             ChatState::Over => ("Ended", Icon::Square),
             state if is_asked || state == ChatState::Asking => ("Needs you", Icon::TriangleAlert),
             ChatState::Working => ("Running", Icon::Play),

@@ -82,6 +82,10 @@ impl InTerminal {
         Self::tell_lists(cx);
     }
 
+    pub fn ended(&self) -> Option<Ended> {
+        self.ended.get()
+    }
+
     /// Shows its terminal, in whichever window that is.
     pub fn show(self: &Rc<Self>, cx: &mut App) {
         let its = self.clone();
@@ -92,6 +96,15 @@ impl InTerminal {
             });
         })
         .detach();
+    }
+
+    /// Closes its terminal, or has it not opened if that is on its way.
+    pub fn close(self: &Rc<Self>, cx: &mut App) {
+        let panel = self.workspace.read_with(cx, |it, _| it.terminal_panel());
+        let panel = panel.ok().flatten();
+        if !panel.is_some_and(|it| it.update(cx, |it, cx| it.close_chat(self, cx))) {
+            self.over(Ended::Closed, cx);
+        }
     }
 
     /// Has the lists drawn again: one may be free now.

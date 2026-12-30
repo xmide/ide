@@ -57,6 +57,7 @@ use crate::{
 };
 
 mod account;
+mod away;
 mod children;
 mod choice;
 mod edit;
@@ -604,7 +605,18 @@ impl AgentsPanel {
             return div();
         };
         let agents = Agents::global(cx);
-        let terminal = terminal_button(agents.read(cx), &agent, self.workspace.clone(), cx);
+        let is_away = self
+            .chat
+            .read(cx)
+            .chat()
+            .is_some_and(|it| it.away().is_some());
+        let has_answer = self.chat.read(cx).chat().is_some_and(Chat::has_answer);
+        let terminal = match has_answer {
+            false => terminal_button(agents.read(cx), &agent, self.workspace.clone(), cx),
+            // Over a subagent it would seem to be about that.
+            true if self.is_reading() => None,
+            true => self.render_go_there(cx),
+        };
         // With several it is in the line over this.
         let chats = self.workspace.upgrade();
         let chats = chats.and_then(|it| it.read(cx).agent_chats.clone());
@@ -619,7 +631,7 @@ impl AgentsPanel {
             .py(px(6.0))
             .child(render_icon(icon.as_ref(), &name, px(16.0), colors.text, cx))
             .child(div().flex_1().min_w_0().one_line(name.clone()))
-            .children(self.render_account_button(cx))
+            .children((!is_away).then(|| self.render_account_button(cx)).flatten())
             .children(terminal)
             .children(new)
             // Over a subagent it would seem to close only that.
@@ -671,6 +683,9 @@ impl AgentsPanel {
             return root.children(account).child(reading);
         }
         // After that they are where the conversation starts.
+        if let Some(away) = self.render_away(colors, cx) {
+            return root.children(self.render_problem(colors, cx)).child(away);
+        }
         let is_said = self
             .chat
             .read(cx)
@@ -1052,6 +1067,8 @@ impl Focusable for AgentsPanel {
         match self.chat.read(cx).chat() {
             Some(chat) if chat.waiting() > 0 => self.question_focus.clone(),
             Some(chat) if chat.is_listing() => self.past.focus.clone(),
+            // The box is not there.
+            Some(chat) if chat.away().is_some() => self.focus_handle.clone(),
             Some(_) => self.prompt.focus_handle(cx),
             None => self.focus_handle.clone(),
         }

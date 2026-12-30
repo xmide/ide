@@ -332,6 +332,12 @@ impl TerminalPanel {
         place.inspect(|at| self.select(*at, cx)).is_some()
     }
 
+    /// Closes the terminal with this chat. Whether there was one.
+    pub(crate) fn close_chat(&mut self, chat: &Rc<InTerminal>, cx: &mut Context<Self>) -> bool {
+        let place = self.place_of(chat);
+        place.inspect(|at| self.close(*at, cx)).is_some()
+    }
+
     /// Shows the terminal at `index` in the list.
     pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.sessions.len() {

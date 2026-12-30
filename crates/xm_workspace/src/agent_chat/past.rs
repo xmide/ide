@@ -362,8 +362,9 @@ impl AgentChat {
     }
 
     /// What is done here with one that this agent keeps, if something.
-    pub(super) fn uses(&self, agent: &AgentKey, past: &PastSession, cx: &App) -> Option<InUse> {
-        let chat = self.chat();
+    pub fn uses(&self, agent: &AgentKey, past: &PastSession, cx: &App) -> Option<InUse> {
+        // Not one that is only seen until this is open.
+        let chat = self.chat.as_ref();
         let chat = chat.filter(|it| Agents::may_share_chats(&it.agent, agent, cx));
         let used = chat.and_then(|it| match it.has_open(past) {
             true if it.agent == *agent => Some(OPEN),
@@ -381,7 +382,7 @@ impl AgentChat {
             let it = it.read(cx);
             let is_there =
                 |it: &Chat| it.agent == *agent && it.folder == past.folder() && it.has_open(past);
-            it.workspace == self.workspace && it.chat().is_some_and(is_there)
+            it.workspace == self.workspace && it.chat.as_ref().is_some_and(is_there)
         })
     }
 

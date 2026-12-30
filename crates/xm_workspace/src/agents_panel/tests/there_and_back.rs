@@ -1,0 +1,522 @@
+//! A chat goes on in a terminal and comes back (`agent_chat/there_and_back.rs`). What the agent keeps
+//! of it is in a file, which the test writes as the other program would have.
+
+use std::cell::Cell;
+use std::fs;
+use std::rc::Rc;
+
+use serde_json::json;
+
+use super::install::with_terminals;
+use super::*;
+use crate::agent_chat::Away;
+use crate::agents::tests::write_program;
+
+const THERE: &str = "agent-go-there";
+const SHOW: &str = "agent-show-there";
+const BACK: &str = "agent-take-back";
+const AGAIN: &str = "agent-open-again";
+
+/// Says in `log` how it was started, and whether the agent of the chat still runs. It ends with what
+/// is written to it as its status.
+const INTERFACE: &str = r#"
+    dir="${0%/*}"
+    kill -0 $(cat "$dir/agent") 2>/dev/null && echo early >> "$dir/log"
+    echo "$*" >> "$dir/log"
+    echo $$ > "$dir/process"
+    echo "hello from it"
+    read status
+    exit $status"#;
+
+/// Two entries: what the user said, and an answer.
+pub(super) fn turn(said: &str) -> String {
+    let piece = |of: &str, id: &str, text: &str| {
+        let content = json!({"type": "text", "text": text});
+        let said = json!({"sessionUpdate": format!("{of}_message_chunk"), "messageId": id,
+            "content": content});
+        format!("update {said}\n")
+    };
+    piece("user", &format!("u-{said}"), said) + &piece("agent", &format!("a-{said}"), "done")
+}
+
+/// A chat that can go there, in which this was said, and the folder of its program.
+pub(super) fn open_with<'a>(
+    name: &str,
+    said: &str,
+    args: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Room<'a>, TestFolder) {
+    let there = TestFolder::new(&format!("there-{name}-programs"), &["log", "agent"]);
+    write_program(&there.0.join("own"), INTERFACE);
+    let file = there.0.join("kept");
+    let mut its = agent("fake", args);
+    its.args.push(format!("--kept-file={}", file.display()));
+    its.own_interface = Some(DeclaredInterface {
+        program: Some(there.0.join("own").display().to_string()),
+        args: vec!["new".into()],
+        resume: Some(vec!["--chat={id}".into()]),
+    });
+    let path = std::env::var("PATH").unwrap();
+    fs::write(&file, "[]").unwrap();
+    let mut room = open_with_agents(&format!("there-{name}"), cx, |it, cx| {
+        it.pretend(its, found(), &path, cx);
+    });
+    room.keep(&there, said);
+    room.go_by(Duration::from_millis(500));
+    with_terminals("/bin/cat".into(), &mut room);
+    room.trust();
+    (room, there)
+}
+
+/// The same with the chat open, which the agent kept from before.
+pub(super) fn open_said<'a>(
+    name: &str,
+    said: &str,
+    args: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Room<'a>, TestFolder) {
+    let (mut room, there) = open_with(name, said, args, cx);
+    room.click("agent-past-acme-fake");
+    room.until_past(1);
+    room.go_by(Duration::from_secs(1));
+    room.click("agent-past-0");
+    room.until(ChatState::Ready);
+    (room, there)
+}
+
+fn log(there: &TestFolder) -> Vec<String> {
+    let log = fs::read_to_string(there.0.join("log")).unwrap();
+    log.lines().map(str::to_owned).collect()
+}
+
+fn process_in(there: &TestFolder) -> u32 {
+    let process = fs::read_to_string(there.0.join("process")).unwrap();
+    process.trim().parse().unwrap()
+}
+
+impl Room<'_> {
+    /// Has the agent keep this chat, with this in it.
+    pub(super) fn keep(&self, there: &TestFolder, script: &str) {
+        let all = json!([{"sessionId": "a", "title": "One", "cwd": self.work(), "script": script,
+            "updatedAt": "2020-01-02T03:04:05Z"}]);
+        fs::write(there.0.join("kept"), all.to_string()).unwrap();
+    }
+
+    /// Presses the button of the chat. What is asked.
+    pub(super) fn ask_to_go(&mut self) -> Option<String> {
+        self.go_by(Duration::from_secs(1));
+        self.click(THERE);
+        self.asked_over().map(|it| it.1)
+    }
+
+    /// Goes there, and waits until the program says something.
+    pub(super) fn go(&mut self, there: &TestFolder) {
+        let process = self.process();
+        fs::write(there.0.join("agent"), process.to_string()).unwrap();
+        assert!(self.ask_to_go().is_some());
+        self.answer("ssh-yes");
+        self.until_runs(there, 1);
+    }
+
+    fn until_runs(&mut self, there: &TestFolder, times: usize) {
+        wait_until(&self.workspace, "the program", self.cx, &|_| {
+            log(there).len() == times
+        });
+        self.until_chat("it is there", |it| matches!(it.away(), Some(Away::There)));
+        self.until_printed("hello from it");
+    }
+
+    /// Ends the program with this status, and waits until the chat is back.
+    pub(super) fn end_there(&mut self, status: &str) {
+        self.type_in_terminal(&format!("{status} enter"));
+        self.until_back();
+    }
+
+    pub(super) fn until_back(&mut self) {
+        self.until_chat("it is back", |it| {
+            it.away().is_none() && it.state() == ChatState::Ready
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Has the time go by until the chat was tried to be opened as often as it is.
+    fn until_not_opened(&mut self) {
+        for _ in 0..500 {
+            let is_so = |it: &Chat| matches!(it.away(), Some(Away::Failed(_)));
+            if self.chat(is_so) == Some(true) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            self.go_by(Duration::from_millis(200));
+        }
+        panic!("it is still tried");
+    }
+
+    fn close_terminal(&mut self) {
+        let panel = self
+            .workspace
+            .read_with(self.cx, |it, _| it.terminal_panel());
+        panel.unwrap().update(self.cx, |it, cx| it.close(0, cx));
+    }
+
+    fn away_in_line(&mut self) -> &'static str {
+        self.chat(Chat::own_state).unwrap().0
+    }
+
+    fn untrust(&mut self) {
+        let work = self.work();
+        self.cx
+            .update(|_, cx| crate::agent_trust::stop_trusting(work, cx));
+    }
+}
+
+#[gpui::test]
+fn a_chat_goes_on_there_and_comes_back_when_the_program_ends(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("ends", &turn("one"), &["--stay", "--tools"], cx);
+    let asked = room.ask_to_go().unwrap();
+    assert!(asked.contains("not given the tools of xmide"), "{asked}");
+    assert!(asked.contains("Its mode may be another"), "{asked}");
+    room.answer("ssh-no");
+    assert_eq!(room.state(), Some(ChatState::Ready));
+
+    room.click("agent-prompt");
+    room.cx.simulate_input("not sent");
+    let said = room.copy_all();
+    room.go(&there);
+    // By force, as it did not end when it was told to; and only then the other one was started.
+    assert_eq!(log(&there), ["--chat=a"]);
+    assert_eq!(room.terminal(TerminalPanel::agents_at_work), Some(1));
+
+    // It is there to be read, and nothing else can be done with it.
+    assert_eq!(room.copy_all(), said);
+    assert_eq!(
+        (room.problem(), room.away_in_line()),
+        (String::new(), "In a terminal")
+    );
+    for name in [
+        "agent-prompt",
+        "agent-send",
+        "agent-options",
+        THERE,
+        "agent-account",
+    ] {
+        assert!(!room.is_drawn_now(name), "{name}");
+    }
+    assert_eq!(room.chat(Chat::can_copy), Some(false));
+    assert_eq!(room.chat(|it| it.place_to_edit(0).is_some()), Some(false));
+    let sent = room.panel.update(room.cx, |it, cx| {
+        let text = vec![Content::Text("no".into())];
+        it.chat.update(cx, |it, cx| it.send(text, cx))
+    });
+    assert!(!room.cx.executor().block_test(sent));
+
+    room.keep(&there, &(turn("one") + &turn("two")));
+    room.end_there("0");
+    assert!(room.copy_all().contains("two"));
+    assert_eq!(room.written(), "not sent");
+    // It takes a prompt as before.
+    room.go_by(Duration::from_secs(1));
+    room.click("agent-prompt");
+    room.cx.simulate_keystrokes("enter");
+    room.until(ChatState::Ready);
+    assert_eq!(room.written(), "");
+}
+
+#[gpui::test]
+fn it_comes_back_once_its_tab_is_closed_or_the_user_takes_it(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("closed", &turn("one"), &[], cx);
+    room.go(&there);
+    // The program is gone before the agent is started again.
+    let is_early = Rc::new(Cell::new(false));
+    let early = is_early.clone();
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    let programs = there.0.join("process");
+    let watch = move |room: &mut Room| {
+        let (early, programs) = (early.clone(), programs.clone());
+        room.cx.update(|_, cx| {
+            let told = move |chat: Entity<AgentChat>, cx: &mut App| {
+                let is_opened = chat.read(cx).chat().is_some_and(|it| it.away().is_none());
+                let process = fs::read_to_string(&programs).unwrap();
+                let process = process.trim().parse().unwrap();
+                early.set(early.get() || is_opened && is_there(process));
+            };
+            cx.observe(&chat, told).detach();
+        });
+    };
+    watch(&mut room);
+    room.close_terminal();
+    room.until_back();
+    assert!(!is_early.get());
+
+    fs::write(there.0.join("log"), "").unwrap();
+    room.go(&there);
+    let process = process_in(&there);
+    // The tab is shown, from wherever the user is.
+    room.workspace.update(room.cx, |it, cx| {
+        it.terminal_panel()
+            .unwrap()
+            .update(cx, TerminalPanel::new_terminal);
+        it.toggle_bottom_dock(cx);
+    });
+    assert_eq!(room.terminal(|it| it.active()), Some(2));
+    room.click(SHOW);
+    assert_eq!(room.terminal(|it| it.active()), Some(1));
+    assert!(
+        room.workspace
+            .read_with(room.cx, |it, _| it.bottom_dock.is_visible())
+    );
+
+    room.click(BACK);
+    let (_, asked) = room.asked_over().unwrap();
+    assert!(asked.contains("may be lost"), "{asked}");
+    room.answer("ssh-no");
+    assert!(is_there(process));
+    room.go_by(Duration::from_secs(1));
+    room.click(BACK);
+    room.answer("ssh-yes");
+    room.until_back();
+    assert!(!is_there(process) && !is_early.get());
+    // Those that are not of the chat stay.
+    assert_eq!(room.terminal(|it| it.titles().len()), Some(2));
+}
+
+#[gpui::test]
+fn one_that_fails_once_is_tried_again(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("twice", &turn("one"), &[], cx);
+    room.go(&there);
+    room.keep(&there, "fail it is still written");
+    room.type_in_terminal("0 enter");
+    // The first time, for which no time has to go by here.
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(20));
+        room.cx.run_until_parked();
+    }
+    assert_eq!(
+        (room.state(), room.problem()),
+        (Some(ChatState::Over), String::new())
+    );
+    room.keep(&there, &turn("one"));
+    room.go_by(Duration::from_secs(4));
+    room.until_back();
+}
+
+#[gpui::test]
+fn one_that_cannot_be_opened_again_stays_and_says_why(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("fails", &turn("one"), &[], cx);
+    room.go(&there);
+    let said = room.copy_all();
+    room.keep(&there, "fail it is torn");
+    room.type_in_terminal("0 enter");
+    room.until_not_opened();
+    assert_eq!(room.problem(), "The fake did not open this chat.");
+    assert!(room.said().contains("it is torn"), "{}", room.said());
+    assert_eq!(room.copy_all(), said);
+    assert!(!room.is_drawn_now("agent-prompt"));
+
+    room.keep(&there, &turn("one"));
+    room.go_by(Duration::from_secs(4));
+    room.click(AGAIN);
+    room.until_back();
+    assert_eq!(room.copy_all(), said);
+}
+
+#[gpui::test]
+fn it_is_not_offered_while_something_goes_on_or_could_be_lost(cx: &mut TestAppContext) {
+    let (mut room, there) = open_with("why", "", &["--tools"], cx);
+    let why = |room: &mut Room| {
+        room.panel.update(room.cx, |it, cx| {
+            it.chat.update(cx, |it, cx| it.stays_here(cx)).unwrap()
+        })
+    };
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    // A fresh one is offered until there is something to go on with.
+    assert!(room.is_drawn_now("agent-terminal-acme-fake") && !room.is_drawn_now(THERE));
+    assert!(why(&mut room).contains("has not answered"));
+    room.send("say yes\nhold");
+    room.until_chat("an answer", Chat::has_answer);
+    assert!(!room.is_drawn_now("agent-terminal-acme-fake") && room.is_drawn_now(THERE));
+    let said = why(&mut room);
+    assert!(said.contains("may be at work"), "{said}");
+    // A click says it, and nothing is asked.
+    room.told();
+    room.click(THERE);
+    assert!(room.told().contains("may be at work") && room.asked_over().is_none());
+    room.click("agent-stop");
+    room.until(ChatState::Ready);
+    assert!(room.ask_to_go().is_some());
+
+    // It is looked at again when the user says yes.
+    let sent = room.panel.update(room.cx, |it, cx| {
+        let text = vec![Content::Text("say more\nhold".into())];
+        it.chat.update(cx, |it, cx| it.send(text, cx))
+    });
+    sent.detach();
+    room.until(ChatState::Working);
+    room.told();
+    room.answer("ssh-yes");
+    assert!(room.told().contains("may be at work"));
+    assert_eq!(room.state(), Some(ChatState::Working));
+    room.leave_anyway();
+    assert!(log(&there).is_empty());
+}
+
+#[gpui::test]
+fn it_is_not_offered_while_a_subagent_is_at_work(cx: &mut TestAppContext) {
+    let (mut room, _there) = open_said("subagent", &turn("one"), &[], cx);
+    let mut child = json!({"sessionUpdate": "subagent_update", "sessionId": "helper",
+        "state": {"state": "running"}});
+    room.run(&format!("update {child}"));
+    let why = |room: &mut Room| {
+        room.panel.update(room.cx, |it, cx| {
+            it.chat.update(cx, |it, cx| it.stays_here(cx))
+        })
+    };
+    assert!(why(&mut room).unwrap().contains("may be at work"));
+    child["state"]["state"] = "idle".into();
+    room.run(&format!("update {child}"));
+    assert_eq!(why(&mut room), None);
+}
+
+#[gpui::test]
+fn it_ends_with_the_trust_and_with_the_window(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("trust", &turn("one"), &[], cx);
+    room.go(&there);
+    let process = process_in(&there);
+    room.untrust();
+    room.until_gone(process);
+    room.until_chat("why not", |it| matches!(it.away(), Some(Away::Failed(_))));
+    let why = room.problem();
+    assert!(
+        why.contains("/work any more, so The fake was stopped"),
+        "{why}"
+    );
+    // The user is asked for it only when they want it back.
+    assert!(room.asked_over().is_none());
+    // That the folder is not trusted is told over the button.
+    room.told();
+    room.click(AGAIN);
+    assert!(room.asked_over().is_some());
+    room.answer("ssh-no");
+    assert!(
+        room.problem().contains("did not let agents work"),
+        "{}",
+        room.problem()
+    );
+    room.go_by(Duration::from_secs(1));
+    room.click(AGAIN);
+    room.answer("ssh-yes");
+    room.until_back();
+
+    // The window is closed, and nothing is opened by that.
+    fs::write(there.0.join("log"), "").unwrap();
+    room.go(&there);
+    let process = process_in(&there);
+    // As when xmide quits, where the chat may hear of it before it is ended itself.
+    let panel = room
+        .workspace
+        .read_with(room.cx, |it, _| it.terminal_panel());
+    panel.unwrap().update(room.cx, |it, cx| it.end_agents(cx));
+    room.until_gone(process);
+    room.go_by(Duration::from_secs(20));
+    assert!(room.chat(|it| it.away().is_some()).unwrap());
+    room.workspace.update(room.cx, |it, cx| it.end_agents(cx));
+    room.go_by(Duration::from_secs(20));
+    assert_eq!(room.state(), None);
+}
+
+#[gpui::test]
+fn a_chat_that_is_left_leaves_its_terminal(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("left", &turn("one"), &[], cx);
+    room.go(&there);
+    let process = process_in(&there);
+    room.click("agent-leave");
+    // Nothing is lost by that, so nothing is asked.
+    assert_eq!((room.state(), room.asked_over()), (None, None));
+    room.click("agent-past-acme-fake");
+    room.until_past(1);
+    assert!(is_there(process));
+    assert_eq!(room.states_of(0).0, "In a terminal");
+    room.type_in_terminal("0 enter");
+    room.until_gone(process);
+    room.cx.run_until_parked();
+    assert_eq!(room.chat(Chat::is_listing), Some(true));
+}
+
+#[gpui::test]
+fn a_chat_goes_back_to_its_account_and_not_to_a_key(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("paid", &turn("one"), &[], cx);
+    room.go(&there);
+    let id = room.providers().add(&super::paid_by::work()).unwrap();
+    room.choose_provider(Some(&id));
+    room.end_there("0");
+    let paid = room.chat(Chat::paid_by).unwrap();
+    assert_eq!(paid.as_deref(), Some("Its own sign-in, for this chat"));
+}
+
+#[gpui::test]
+fn nothing_is_opened_there_if_the_chat_is_left_first(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("early", &turn("one"), &["--stay"], cx);
+    assert!(room.ask_to_go().is_some());
+    room.answer("ssh-yes");
+    assert_eq!(room.away_in_line(), "In a terminal");
+    // Nothing can be sent to it while it ends.
+    assert!(is_there(room.process()));
+    assert_eq!(room.state(), Some(ChatState::Over));
+    room.click("agent-leave");
+    assert_eq!((room.state(), room.asked_over()), (None, None));
+    room.until_left();
+
+    // Nor if its folder is not trusted by then, and the chat says so.
+    room.click("agent-past-acme-fake");
+    room.until_past(1);
+    room.go_by(Duration::from_secs(1));
+    room.click("agent-past-0");
+    room.until(ChatState::Ready);
+    let process = room.process();
+    assert!(room.ask_to_go().is_some());
+    room.answer("ssh-yes");
+    room.untrust();
+    room.until_gone(process);
+    room.until_chat("why", |it| it.away().is_none());
+    assert!(room.problem().contains("any more, so The fake was stopped"));
+    room.go_by(Duration::from_secs(10));
+    assert!(log(&there).is_empty());
+    assert_eq!(room.terminal(TerminalPanel::agents_at_work).unwrap_or(0), 0);
+}
+
+#[gpui::test]
+fn it_is_there_to_be_read_until_it_is_open_again(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("read", &turn("one"), &[], cx);
+    room.go(&there);
+    let said = room.copy_all();
+    // The agent says some of it, and then nothing more.
+    room.keep(&there, &(turn("other") + "hold"));
+    room.type_in_terminal("0 enter");
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    wait_until(&room.workspace, "a part of it", room.cx, &|cx| {
+        let is_loading = |it: &AgentChat| it.coming().is_some_and(|it| it.session().is_some());
+        chat.read_with(cx, |it, _| is_loading(it))
+    });
+    room.cx.run_until_parked();
+    assert_eq!(room.copy_all(), said);
+    assert!(room.is_drawn_now("agent-away") && !room.is_drawn_now("agent-prompt"));
+    assert!(!room.is_drawn_now(AGAIN) && room.away_in_line() == "Starting");
+    // It is open, for the lists of others and for the terminal, and is not opened twice.
+    let past = room.chat(|it| it.as_past().unwrap()).unwrap();
+    let key = agent("fake", &[]).key;
+    let is_used =
+        |room: &mut Room| chat.read_with(room.cx, |it, cx| it.uses(&key, &past, cx).is_some());
+    assert!(is_used(&mut room));
+    chat.update(room.cx, AgentChat::open_again);
+    assert!(is_used(&mut room));
+    // That it takes long is said.
+    room.go_by(Duration::from_secs(60));
+    assert!(
+        room.problem().contains("still opening this chat"),
+        "{}",
+        room.problem()
+    );
+    room.click("agent-leave");
+    assert_eq!(room.state(), None);
+}

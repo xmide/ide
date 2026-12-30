@@ -133,7 +133,7 @@ impl Workspace {
     }
 
     /// The same in this `folder`, with the past `chat` if there is one. The task ends when it is
-    /// there or is not opened.
+    /// there or is not opened, with whether it is.
     pub(crate) fn start_interface(
         &mut self,
         key: &AgentKey,
@@ -142,17 +142,17 @@ impl Workspace {
         chat: Option<Rc<InTerminal>>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
+    ) -> Task<bool> {
         let asked = self.ask_agent_trust(&folder, cx);
         let key = key.clone();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(AgentTrust::Yes(folder)) = asked.recv().await else {
-                return;
+                return false;
             };
             // As it is now: the user may have taken long to answer. What they typed on its page is
             // looked for first.
             let Ok(looked) = cx.update(|_, cx| look(Some(key.clone()), cx)) else {
-                return;
+                return false;
             };
             looked.await;
             let found = cx.update(|_, cx| {
@@ -166,14 +166,14 @@ impl Workspace {
                 (name, agents.icon(&key).cloned(), interface)
             });
             let Ok((name, icon, interface)) = found else {
-                return;
+                return false;
             };
             let (its, looked_in) = match interface {
                 Ok(it) => (it.clone(), it),
                 Err(why) => {
                     let text = format!("{name} cannot be opened in a terminal: {why}.");
                     let _ = cx.update(|_, cx| tell(NotificationLevel::Error, text, cx));
-                    return;
+                    return false;
                 }
             };
             let path = cx.background_spawn(async move {
@@ -184,15 +184,20 @@ impl Workspace {
             let path = path.await;
             // The user may have taken it back meanwhile.
             let Ok(trust) = this.read_with(cx, |it, cx| it.agent_trust(&folder, cx)) else {
-                return;
+                return false;
             };
             let trust = trust.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let shown = this.update_in(cx, |this, window, cx| {
                 let Some(program) = path else {
                     let program = seen(&its.program.display().to_string());
                     let text = format!("{name} cannot be opened: {program} is not found.");
-                    return tell(NotificationLevel::Error, text, cx);
+                    tell(NotificationLevel::Error, text, cx);
+                    return false;
                 };
+                // The user may have taken the chat back.
+                if chat.as_ref().is_some_and(|it| it.ended().is_some()) {
+                    return false;
+                }
                 let (args, env) = (its.args, its.env);
                 let agent = AgentProgram {
                     key,
@@ -206,10 +211,13 @@ impl Workspace {
                 };
                 if trust != AgentTrust::Yes(agent.folder.clone()) {
                     let text = agent.not_trusted("not opened");
-                    return tell(NotificationLevel::Info, text, cx);
+                    tell(NotificationLevel::Info, text, cx);
+                    return false;
                 }
                 this.show_agent_terminal(agent, terminal, window, cx);
+                true
             });
+            shown.unwrap_or(false)
         })
     }
 

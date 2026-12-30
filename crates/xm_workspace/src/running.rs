@@ -172,6 +172,11 @@ impl Workspace {
         Some(&run.state.status)
     }
 
+    /// How each run goes, and the agent that it is for.
+    pub(crate) fn all_runs(&self) -> impl Iterator<Item = (&RunStatus, Option<&ForAgent>)> {
+        self.runs.iter().map(|it| (&it.state.status, it.agent()))
+    }
+
     /// The last run of a configuration, if it was started.
     pub(crate) fn run_of(&self, owner: &str, root: &Path, id: &str) -> Option<&Run> {
         self.runs.iter().find(|run| run.is(owner, root, id))
