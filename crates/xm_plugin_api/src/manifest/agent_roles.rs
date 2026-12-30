@@ -19,7 +19,7 @@ const LONGEST_NEW: usize = 200;
 /// How long a key, an ending or a colour may be.
 const LONGEST_WORD: usize = 60;
 /// How many folders of a project may be named: each is looked at in every one the user has.
-const MOST_FOLDERS: usize = 8;
+pub(super) const MOST_FOLDERS: usize = 8;
 
 /// How an agent has its roles, each a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +153,7 @@ pub(super) fn check_roles(
         return Err(invalid(field("user"), message));
     }
     if let Some(folder) = &raw.user {
-        check_folder(field("user"), folder)?;
+        check_role_folder(field("user"), folder)?;
     }
     if let Some(name) = &raw.user_variable {
         check_variable(field("user-variable"), name)?;
@@ -166,7 +166,7 @@ pub(super) fn check_roles(
         let message = format!("must be at most {MOST_FOLDERS} folders");
         return Err(invalid(field("project"), message));
     }
-    check_list(&field("project"), &raw.project, check_folder)?;
+    check_list(&field("project"), &raw.project, check_role_folder)?;
 
     let path_separator = raw.path_separator.unwrap_or_else(|| "/".into());
     let is_mark = |it: char| it.is_ascii_punctuation();
@@ -314,13 +314,22 @@ pub(super) fn check_list(
     Ok(())
 }
 
-/// `folder` must be a path of plain names that ends in one agents have for this, so that no
-/// manifest can name another: neither `../.ssh` nor `.ssh` alone.
-fn check_folder(field: String, folder: &str) -> Result<(), ManifestError> {
+fn check_role_folder(field: String, folder: &str) -> Result<(), ManifestError> {
+    check_folder(field, folder, &["agents", "agent"])
+}
+
+/// `folder` must be a path of plain names that ends in one of `called`, which agents have for this,
+/// so that no manifest can name another: neither `../.ssh` nor `.ssh` alone.
+pub(super) fn check_folder(
+    field: String,
+    folder: &str,
+    called: &[&str],
+) -> Result<(), ManifestError> {
     check_plain_path(&field, folder)?;
-    let names: Vec<&str> = folder.split('/').collect();
-    if names.len() < 2 || !matches!(names.last(), Some(&("agents" | "agent"))) {
-        let message = format!("{folder:?} must be a folder called agents or agent, in another one");
+    let last = folder.rsplit_once('/').map(|it| it.1);
+    if !last.is_some_and(|it| called.contains(&it)) {
+        let called = called.join(" or ");
+        let message = format!("{folder:?} must be a folder called {called}, in another one");
         return Err(invalid(field, message));
     }
     Ok(())

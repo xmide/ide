@@ -219,6 +219,18 @@
 //! project = ["AGENTS.override.md"]  # in a project, as user; one of the two is needed
 //! project-fallback = ["AGENTS.md"]  # optional
 //!
+//! [contributes.agents.skills]  # optional: where the agent looks for skills (decision-153), each a
+//!                              # folder with a SKILL.md
+//! user = [".claude/skills"]    # in the user's folder: names with /, and the last one is skills
+//! user-variable = "CLAUDE_CONFIG_DIR"  # optional: the variable that has the folder of the first
+//!                              # of user; those in another folder stay where they are
+//! project = [".claude/skills"]  # in a project; one of the two is needed. In each list the first
+//!                              # goes first
+//! id = "name"                  # as of a role; the "path" is the name of the folder
+//! first = "user"               # optional: which counts when both have it: "user", "project", or
+//!                              # "both" if the agent has the two. Without it that is not known
+//! command = "/{id}"            # optional: what the user writes in a chat to have one used
+//!
 //! [contributes.decorations]    # optional, once: the files whose text the plugin decorates
 //!                              # in the text editor (decision-33), by language, by name or both
 //! languages = ["rust"]         # ids of languages, of this plugin or of any other
@@ -329,6 +341,7 @@ use serde::Deserialize;
 
 mod agent_instructions;
 mod agent_roles;
+mod agent_skills;
 mod agents;
 mod suggestions;
 
@@ -337,6 +350,7 @@ pub use agent_roles::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,
     AgentRoleOwner, AgentRolesContribution,
 };
+pub use agent_skills::{AgentSkillsContribution, AgentSkillsFirst};
 pub use agents::{AgentAdapterContribution, AgentContribution};
 pub use suggestions::SuggestionsContribution;
 

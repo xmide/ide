@@ -1392,6 +1392,38 @@ key, so the plugin does not load there. One from before files of `user` in sever
 those too, if there is a variable. The page of the agent, in Agents, lists the files that are there,
 and says that there may be more.
 
+An agent can have skills: folders with a `SKILL.md` and what that needs beside it, which it uses by
+itself or when it is asked to. Say where they are, and the page of the agent lists them:
+
+```toml
+[contributes.agents.skills]
+user = [".claude/skills"]               # in the user's folder
+user-variable = "CLAUDE_CONFIG_DIR"     # optional: if set, it is the folder of the first of user
+project = [".claude/skills"]            # in each folder of the project
+id = "name"                             # what the agent knows one by: or "path", or "name-or-path"
+first = "user"                          # optional: or "project", or "both"
+command = "/{id}"                       # optional: what is written in a chat to have one used
+```
+
+One of `user` and `project` is needed. A folder is written as those of `roles`, its last name is
+`skills`, and it is in another one. Each list has at most 8, and of two skills with the same id the
+one of the folder named before goes first. `user-variable` moves the folders of the user that are
+beside the first, as with `instructions`. The path of a skill is the name of its folder.
+
+`first` is for the same id in the user's and in the project's: which of the two the agent takes, or
+`"both"` if it has both. Agents differ in that, so leave it out if it is not known, or if the order
+goes across the two lists: the page then says that it is not known. `command` starts with `/`, has
+`{id}` once, and is at most 60 letters and marks without spaces. It is only shown.
+
+The IDE reads the `SKILL.md` that is in a folder of a named one, and no deeper, and runs nothing. In
+a project it follows no link out of it. Of a skill of the project the page shows all that is in the
+header, as that can let tools run without asking, and what is beside the file. It says that there may
+be more, so do not name something near it for what cannot be said here: folders above the project,
+those of plugins or of the settings of the agent, and commands that are single files.
+
+A version of the IDE from before this table refuses the manifest and names the key, so the plugin
+does not load there.
+
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.
 

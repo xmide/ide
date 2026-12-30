@@ -9,6 +9,7 @@ use super::agent_instructions::{
     AgentInstructionsContribution, RawInstructions, check_instructions,
 };
 use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
+use super::agent_skills::{AgentSkillsContribution, RawSkills, check_skills};
 use super::{
     Capability, ManifestError, check_icon, check_install, check_local_id, check_program,
     check_seen, check_title, invalid, program_path,
@@ -39,6 +40,8 @@ pub struct AgentContribution {
     pub roles: Option<AgentRolesContribution>,
     /// The files with instructions that it reads by itself, if its plugin names them.
     pub instructions: Option<AgentInstructionsContribution>,
+    /// Where its skills are, if it has them and its plugin says it.
+    pub skills: Option<AgentSkillsContribution>,
     /// Whether it can sign in by itself to the service of a connector with an address. `None` if its
     /// plugin does not say.
     pub connector_sign_in: Option<bool>,
@@ -122,6 +125,7 @@ pub(super) struct RawAgent {
     env: Option<BTreeMap<String, String>>,
     roles: Option<RawRoles>,
     instructions: Option<RawInstructions>,
+    skills: Option<RawSkills>,
     #[serde(rename = "connector-sign-in")]
     connector_sign_in: Option<bool>,
     install: Option<String>,
@@ -203,6 +207,11 @@ fn check_agent(
         check_instructions(&field, its)
     });
     let instructions = instructions.transpose()?;
+    let skills = agent.skills.map(|its| {
+        let field = |key: &str| field(&format!("skills.{key}"));
+        check_skills(&field, its)
+    });
+    let skills = skills.transpose()?;
     let adapter = agent.adapter.map(|adapter| {
         let field = |key: &str| field(&format!("adapter.{key}"));
         check_adapter(&field, adapter)
@@ -238,6 +247,7 @@ fn check_agent(
         env,
         roles,
         instructions,
+        skills,
         connector_sign_in: agent.connector_sign_in,
         install: agent.install,
         adapter,
