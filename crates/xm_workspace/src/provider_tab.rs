@@ -1,9 +1,10 @@
-//! The form of a new provider of models that the user has a key of (decision-150), in a tab of its
-//! own. The list of them is in `agents_tab/providers.rs`; how it is saved and gone through in
-//! `kept_form.rs`.
+//! The form of a provider of models that the user has a key of (decision-150), in a tab of its own: a
+//! new one, or one that is there. The list of them is in `agents_tab/providers.rs`; how it is saved
+//! and gone through in `kept_form.rs`.
 //!
-//! The key is typed as dots and never shown again. xmide sends it to nobody but the agent, so nothing
-//! here says that it works.
+//! The key is typed as dots and never shown again: it is replaced, or goes with the provider. xmide
+//! sends it to nobody but the agent, so nothing here says that it works. Which agents use it is only
+//! shown: that is chosen where the agent is.
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, Subscription, WeakEntity,
@@ -12,15 +13,16 @@ use gpui::{
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
 
-use crate::Workspace;
 use crate::agent_chat::{KEY_SECRET, check_key};
 use crate::agent_messages::words;
-use crate::agents_tab::providers::{ProvidersChanged, what_it_is};
+use crate::agents_tab::providers::{ProvidersChanged, used_by, used_in_words, what_it_is};
 use crate::agents_tab::{column, section, small};
+use crate::connector_tab::and;
 use crate::kept_form::{KeptForm, Sheet};
 use crate::kept_secrets::Kept;
-use crate::secret_field::{KEPT, SecretField, SecretTyped};
+use crate::secret_field::{KEPT, REPLACED, SecretField, SecretTyped};
 use crate::secrets::Secret;
+use crate::{Agents, Workspace};
 
 /// Those that the user can have a key of: what is read for each, its interface, its address as the
 /// agents want it, and how it wants the key.
@@ -49,12 +51,13 @@ pub(crate) struct Typed {
 
 pub(crate) struct ProviderTab {
     sheet: Sheet<KeptProviders>,
+    agents: Entity<Agents>,
     typed: Typed,
     given: Typed,
     name: Entity<Editor>,
     /// Where the key is typed: of a new one, or in place of the one that is kept.
     key: Option<Entity<SecretField>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Focusable for ProviderTab {
@@ -70,6 +73,7 @@ impl ProviderTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let agents = Agents::global(cx);
         let name = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder("Work");
@@ -84,11 +88,13 @@ impl ProviderTab {
         };
         let subscriptions = [
             cx.subscribe(&name, edited),
+            cx.observe(&agents, |_, _, cx| cx.notify()),
             cx.observe_global::<ProvidersChanged>(<Self as KeptForm>::read),
         ];
         let typed = kept.as_ref().map(|it| Self::typed_of(&it.1));
         let mut this = Self {
             sheet: Sheet::new(workspace, kept, window, cx),
+            agents,
             typed: Typed::default(),
             given: Typed::default(),
             name,
@@ -113,6 +119,12 @@ impl ProviderTab {
     fn has_key(&self) -> bool {
         let kept = self.sheet.kept.as_ref();
         kept.is_some_and(|it| !it.1.half_saved)
+    }
+
+    /// The agents that use it, by their names.
+    fn users(&self, cx: &App) -> Vec<String> {
+        let kept = self.sheet.kept.as_ref();
+        kept.map_or(Vec::new(), |it| used_by(&it.0, self.agents.read(cx)))
     }
 
     fn render_name(&mut self, cx: &mut Context<Self>) -> Div {
@@ -154,12 +166,39 @@ impl ProviderTab {
         let what = "You get it where you have your account with them. It is kept in the system's \
                     keychain and in no file, and is not shown again. After an update of xmide the \
                     system can ask you to allow it again.";
-        let state = self.has_key().then_some(KEPT);
+        let (has_key, how) = (self.has_key(), (false, Some(2)));
+        let state = has_key.then_some(match &self.key {
+            None => KEPT,
+            Some(_) => REPLACED,
+        });
         let field = self.key.clone().map(|it| {
             let stop = (it.focus_handle(cx), Some(2));
             self.sheet.draws.stops.push(stop);
             let field = div().w_full().child(it);
             field.debug_selector(|| "provider-key".into())
+        });
+        let button = has_key.then(|| match &self.key {
+            None => self.press(
+                "provider-key-replace",
+                "Replace...",
+                how,
+                cx,
+                |this, window, cx| {
+                    if !this.sheet.is_busy {
+                        let field = this.ask_for_key(cx).focus_handle(cx);
+                        field.focus(window);
+                    }
+                },
+            ),
+            Some(_) => {
+                let label = "Keep It as It Was";
+                self.press("provider-key-keep", label, how, cx, |this, _, cx| {
+                    if !this.sheet.is_busy {
+                        this.key = None;
+                        this.changed(cx);
+                    }
+                })
+            }
         });
         let known = [
             "The agent that uses it can read it, and so can all that the agent runs: commands, \
@@ -171,6 +210,7 @@ impl ProviderTab {
         section("Key", what, cx)
             .children(state.map(|it| small(cx).child(it)))
             .children(field)
+            .child(div().flex().children(button))
             .child(column(3.0).children(known))
     }
 }
@@ -278,16 +318,33 @@ impl KeptForm for ProviderTab {
         )
     }
 
-    fn said(&self, _: &App) -> Vec<String> {
-        vec!["xmide does not try whether the key works.".into()]
+    fn said(&self, cx: &App) -> Vec<String> {
+        let not_tried = "xmide does not try whether the key works.".to_owned();
+        let kept = self.sheet.kept.as_ref();
+        let ways = kept.map(|it| it.1.ways.iter().map(what_it_is).collect::<Vec<_>>());
+        // It is given to nobody then, or is not what is here any more.
+        let is_given = self.has_key() && self.sheet.news.is_none();
+        match &self.users(cx)[..] {
+            all if all.is_empty() || !is_given => vec![not_tried],
+            all => vec![format!(
+                "New chats of {} use this key, and all that is said in them goes to: {}. {not_tried}",
+                and(all),
+                ways.unwrap_or_default().join("; ")
+            )],
+        }
     }
 
     fn sections(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        vec![
+        let mut all = vec![
             self.render_name(cx),
             self.render_service(cx),
             self.render_key(cx),
-        ]
+        ];
+        if let Some((id, _)) = &self.sheet.kept {
+            let used = used_in_words(id, self.agents.read(cx));
+            all.push(section("Agents", "", cx).child(format!("{used}.")));
+        }
+        all
     }
 }
 
@@ -297,14 +354,24 @@ impl Render for ProviderTab {
     }
 }
 
+/// Whether there is a form for it. One without a key is changed in its file.
+pub(crate) fn has_form(provider: &ModelProvider) -> bool {
+    provider.key.is_some()
+}
+
 impl Workspace {
-    /// Opens the form of a new provider.
-    pub(crate) fn open_new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = cx.weak_entity();
+    /// Opens the form of a provider, or goes to it if it is open; of a new one without `kept`.
+    pub(crate) fn open_provider(
+        &mut self,
+        kept: Option<Kept<KeptProviders>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (workspace, id) = (cx.weak_entity(), kept.as_ref().map(|it| it.0.clone()));
         let make = |window: &mut Window, cx: &mut Context<_>| {
-            ProviderTab::new(workspace, None, window, cx)
+            ProviderTab::new(workspace, kept, window, cx)
         };
-        self.open_kept_form(None, Self::provider_tabs, make, window, cx);
+        self.open_kept_form(id.as_deref(), Self::provider_tabs, make, window, cx);
     }
 
     fn provider_tabs(&mut self) -> &mut Vec<WeakEntity<ProviderTab>> {

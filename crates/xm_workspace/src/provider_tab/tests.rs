@@ -1,3 +1,4 @@
+use futures::FutureExt as _;
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
@@ -6,6 +7,8 @@ use crate::agents::tests::remove_machine;
 use crate::agents_tab::connectors::tests::Page;
 use crate::agents_tab::providers::tests::provider;
 use crate::agents_tab::tests::{click, write};
+use crate::kept_form::News;
+use crate::kept_secrets::Store as _;
 use crate::secrets::Secrets;
 
 const NAME: &str = "provider-name";
@@ -13,6 +16,14 @@ const SAVE: &str = "provider-save";
 const KEY: &str = "provider-key";
 
 impl Page<'_> {
+    /// Opens the form of the first in the list.
+    fn edit_provider(&mut self) -> Entity<ProviderTab> {
+        self.cx.dispatch_action(crate::OpenModelProviders);
+        self.cx.run_until_parked();
+        click("agents-provider-0-edit", self.cx);
+        self.provider_form()
+    }
+
     fn new_provider(&mut self) -> Entity<ProviderTab> {
         self.cx.dispatch_action(crate::OpenModelProviders);
         self.cx.run_until_parked();
@@ -118,6 +129,187 @@ fn a_new_one_is_kept_with_its_key_in_the_keychain_alone(cx: &mut TestAppContext)
     let (_, home) = page.providers().all().remove(1);
     assert_eq!(home, Ok(provider("Home")));
     assert_eq!(page.providers().all().len(), 2);
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn the_key_is_replaced_and_the_rest_is_changed_without_it(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-replace", &[], cx);
+    let id = page.add(&provider("Work"));
+    page.choose(Some(&id));
+    let form = page.edit_provider();
+    assert_eq!(form, page.edit_provider(), "it is open already");
+    let said = form.read_with(page.cx, |it, cx| it.said(cx));
+    let expected = "New chats of one use this key, and all that is said in them goes to: Anthropic, \
+                    at api.anthropic.com. xmide does not try whether the key works.";
+    assert_eq!(said, [expected]);
+    write(NAME, "Firm", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(page.first_provider(), (id.clone(), provider("Firm")));
+    // Neither to show it nor to call it something else is the keychain asked.
+    assert!(page.memory.asked().is_empty());
+
+    // It can be left as it was, or be left empty.
+    click("provider-key-replace", page.cx);
+    page.cx.simulate_input("other");
+    assert!(state(&form, page.cx).1);
+    click("provider-key-keep", page.cx);
+    assert!(!state(&form, page.cx).1);
+    click("provider-key-replace", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    assert_eq!(page.key_of(&id).as_deref(), Some("hush"));
+    click("provider-key-replace", page.cx);
+    page.cx.simulate_input("other");
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    assert_eq!(page.key_of(&id).as_deref(), Some("other"));
+    assert_eq!(page.first_provider(), (id, provider("Firm")));
+    // One without a key is changed in its file.
+    page.add(&ModelProvider {
+        key: None,
+        ..provider("Mine")
+    });
+    page.cx.dispatch_action(crate::OpenModelProviders);
+    page.cx.run_until_parked();
+    let [one, other] = ["agents-provider-0-edit", "agents-provider-1-edit"];
+    assert!(page.is_drawn(one) && !page.is_drawn(other));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn no_agent_has_it_while_its_key_is_changed(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-between", &[], cx);
+    let id = page.add(&provider("Work"));
+    let form = page.edit_provider();
+    let half = ModelProvider {
+        half_saved: true,
+        ..provider("Work")
+    };
+    let silent = page.memory.ignore("/key");
+    click("provider-key-replace", page.cx);
+    page.cx.simulate_input("other");
+    let saved = form.update(page.cx, |it, cx| it.save(cx));
+    page.cx.run_until_parked();
+    assert_eq!(page.first_provider().1, half);
+    // Nothing more is typed, and another window neither saves nor removes it.
+    page.type_key("x");
+    form.read_with(page.cx, |it, cx| {
+        let key = it.key.as_ref().unwrap().read(cx).secret();
+        assert_eq!(key.expose(), "other");
+    });
+    let files = page.providers();
+    let again = page.cx.update(|_, cx| {
+        let was = (id.clone(), half.clone());
+        cx.spawn(async move |cx| {
+            crate::kept_secrets::keep(files, Some(was), provider("Mine"), Vec::new(), cx).await
+        })
+    });
+    let again = page.cx.executor().block_test(again);
+    assert!(again.unwrap_err().0.contains("in another window"));
+    drop(silent);
+    page.cx.run_until_parked();
+    assert_eq!(saved.now_or_never(), Some(Ok(())));
+    assert_eq!(page.first_provider().1, provider("Work"));
+    assert_eq!(page.key_of(&id).as_deref(), Some("other"));
+
+    // The keychain says no: the file is as it was, with the key of before.
+    page.memory.refuse("/key", "write password failed: -128");
+    click("provider-key-replace", page.cx);
+    page.cx.simulate_input("third");
+    click(SAVE, page.cx);
+    let why = "Not saved: the key was not kept. The system's keychain did not allow it.";
+    assert_eq!(state(&form, page.cx), (why.into(), true));
+    assert_eq!(page.first_provider().1, provider("Work"));
+    // A new one is not there then.
+    let new = page.new_provider();
+    click("provider-service-0", page.cx);
+    write(NAME, "Home", page.cx);
+    page.type_key("hush");
+    click(SAVE, page.cx);
+    assert_eq!(state(&new, page.cx), (why.into(), true));
+    assert_eq!(page.providers().all().len(), 1);
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_whose_save_did_not_end_wants_its_key_again(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-half", &[], cx);
+    let half = ModelProvider {
+        half_saved: true,
+        ..provider("Work")
+    };
+    let id = page.add(&half);
+    page.choose(Some(&id));
+    let form = page.edit_provider();
+    let says_who_uses_it = |page: &mut Page| {
+        form.read_with(page.cx, |it, cx| {
+            it.said(cx)[0].contains("New chats of one")
+        })
+    };
+    assert!(!says_who_uses_it(&mut page));
+    assert!(page.is_drawn("agents-provider-0-half-saved"));
+    assert!(page.is_drawn("provider-half-saved") && page.is_drawn(KEY));
+    write(NAME, "Firm", page.cx);
+    click(SAVE, page.cx);
+    let why = "Not saved: type or paste its key.";
+    assert_eq!(state(&form, page.cx).0, why);
+    assert_eq!(page.first_provider().1, half);
+    page.type_key("other");
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    assert_eq!(page.first_provider().1, provider("Firm"));
+    assert_eq!(page.key_of(&id).as_deref(), Some("other"));
+    assert!(says_who_uses_it(&mut page));
+    std::fs::remove_file(page.providers().file(&id)).unwrap();
+    page.cx.update(|_, cx| KeptProviders::tell_changed(cx));
+    page.cx.run_until_parked();
+    assert!(page.is_drawn("provider-news") && !says_who_uses_it(&mut page));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_key_never_goes_with_an_address_that_was_not_seen(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-address", &[], cx);
+    let id = page.add(&provider("Work"));
+    let form = page.edit_provider();
+    click("provider-key-replace", page.cx);
+    page.cx.simulate_input("other");
+    // By hand, while the key is typed: that is told before anything is written.
+    let mut moved = provider("Work");
+    moved.ways = [(ApiKind::Anthropic, "https://a.example".into())].into();
+    page.providers()
+        .write(&id, &provider("Work"), &moved)
+        .unwrap();
+    page.memory.take_asked();
+    click(SAVE, page.cx);
+    let (why, _) = state(&form, page.cx);
+    assert!(why.contains("it was changed meanwhile"), "{why}");
+    assert!(page.memory.asked().is_empty());
+    page.cx.update(|_, cx| KeptProviders::tell_changed(cx));
+    page.cx.run_until_parked();
+    form.read_with(page.cx, |it, _| {
+        assert!(matches!(it.sheet.news, Some(News::Changed(_))));
+    });
+    click("provider-load", page.cx);
+    // The address is the one of the file, and the key of before is still for it alone.
+    form.read_with(page.cx, |it, _| assert!(it.key.is_none()));
+    assert_eq!(page.key_of(&id).as_deref(), Some("hush"));
+
+    // While the keychain is asked: what somebody else wrote is not written over.
+    let silent = page.memory.ignore("/key");
+    click("provider-key-replace", page.cx);
+    page.cx.simulate_input("other");
+    click(SAVE, page.cx);
+    let half = page.first_provider().1;
+    assert!(half.half_saved);
+    page.providers()
+        .write(&id, &half, &provider("Work"))
+        .unwrap();
+    drop(silent);
+    page.cx.run_until_parked();
+    let (why, _) = state(&form, page.cx);
+    assert!(why.contains("it was changed meanwhile"), "{why}");
     remove_machine(&page.folder);
 }
 

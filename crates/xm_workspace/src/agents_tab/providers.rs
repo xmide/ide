@@ -1,7 +1,7 @@
 //! The page of the Agents tab with the providers of models that the user has a key of (decision-150),
 //! as `agents_tab/kept_list.rs` shows them: what each is called, whose key it is and which agents use
-//! it. Which one an agent uses is kept with the agent, and only shown here. The form of a new one
-//! is in `provider_tab.rs`.
+//! it. Which one an agent uses is kept with the agent, and only shown here. The form of one is in
+//! `provider_tab.rs`.
 //!
 //! Nothing here says that a key works: xmide sends it to nobody but the agent.
 
@@ -20,6 +20,7 @@ use crate::agent_chat::{KEY_SECRET, key_owner};
 use crate::agents::shown_name;
 use crate::connector_tab::and;
 use crate::kept_secrets::Store;
+use crate::provider_tab::has_form;
 use crate::secrets::{SecretError, SecretOwner};
 use crate::shown_folder::seen;
 use crate::{Agents, Workspace};
@@ -157,7 +158,15 @@ impl Listed for KeptProviders {
         &mut tab.providers.list
     }
 
-    fn edit(_: &mut AgentsTab, _: usize, _: &mut Window, _: &mut Context<AgentsTab>) {}
+    fn edit(tab: &mut AgentsTab, at: usize, window: &mut Window, cx: &mut Context<AgentsTab>) {
+        let kept = Self::list(tab).kept.as_ref().and_then(|it| it.get(at));
+        if let Some((id, Ok(it))) = kept.cloned().filter(|it| it.1.as_ref().is_ok_and(has_form)) {
+            let open = |workspace: &mut Workspace, cx: &mut Context<_>| {
+                workspace.open_provider(Some((id, it)), window, cx);
+            };
+            let _ = tab.workspace.update(cx, open);
+        }
+    }
 
     fn question(tab: &AgentsTab, (id, its): &Kept<Self>, cx: &App) -> (String, String) {
         let question = match its {
@@ -225,7 +234,8 @@ impl AgentsTab {
             let words = all.map(|text| small(cx).w_full().child(text));
             (seen(&it.name), words.chain(half_saved).collect())
         });
-        self.render_kept::<KeptProviders>(at, said.unwrap_or_default(), false, window, cx)
+        let has_form = its.as_ref().is_ok_and(has_form);
+        self.render_kept::<KeptProviders>(at, said.unwrap_or_default(), has_form, window, cx)
     }
 
     /// That agents have a provider which is not there, as when it was removed.
@@ -266,7 +276,7 @@ impl AgentsTab {
         let new = Self::with_keyboard(new, &self.providers.new, window, cx);
         let new = new.on_click(cx.listener(|this, _, window, cx| {
             let open = |it: &mut Workspace, cx: &mut Context<_>| {
-                it.open_new_provider(window, cx);
+                it.open_provider(None, window, cx);
             };
             let _ = this.workspace.update(cx, open);
         }));
