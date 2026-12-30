@@ -16,7 +16,7 @@ use gpui::{AppContext, AsyncApp, Context, WeakEntity};
 use xm_agents::{
     AUTH_REQUIRED, Failure, KeyHeader, Provider, ProviderKind, ResponseError, Session,
 };
-use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider, Payer};
+use xm_project::{AcceptedProvider, ApiKind, KeptProviders, KeySent, ModelProvider, Payer};
 
 use super::connectors::{PATIENCE, check_secret, read_secret};
 use super::{AgentChat, Chat, ChatState, Problem};
@@ -69,6 +69,8 @@ enum NoKey {
     File(String),
     /// No agent can be given one like this: what is wrong with it.
     Provider(String),
+    /// The user did not say yes to it as it is now, with whether they did to what it was.
+    NotAccepted(bool),
     Secret(SecretError),
     NoAnswer,
     /// The user changed it, or chose another, while the keychain was asked.
@@ -84,6 +86,13 @@ impl fmt::Display for NoKey {
                  tab.",
             ),
             Self::File(why) | Self::Provider(why) => write!(f, "{why}."),
+            Self::NotAccepted(was) => {
+                let why = match was {
+                    true => CHANGED,
+                    false => NOT_YET,
+                };
+                write!(f, "{why} See Who Pays on its page, in the Agents tab.")
+            }
             Self::Secret(why) => write!(f, "{why}"),
             Self::NoAnswer => write!(f, "The system's keychain did not answer."),
             Self::Changed => write!(f, "It was changed or removed meanwhile."),
@@ -91,9 +100,29 @@ impl fmt::Display for NoKey {
     }
 }
 
-/// The only address of `provider` that an agent takes, as the protocol names it. The older interface
-/// of `OpenAI` is for none.
-fn way(provider: &ModelProvider) -> Result<(ProviderKind, &str), NoKey> {
+/// Of a provider that the user said yes to.
+pub(crate) const CHANGED: &str = "Its key or its address was changed since you said yes.";
+pub(crate) const NOT_YET: &str = "You did not say yet that this agent may use it.";
+
+/// The only address of `provider` that an agent takes, as the protocol names it, and how its key is
+/// sent there. The older interface of `OpenAI` is for none.
+///
+/// # Errors
+/// Why no agent can be given it, for the user.
+pub(crate) fn given_as(
+    provider: &ModelProvider,
+) -> Result<(ProviderKind, &str, KeyHeader), &'static str> {
+    if provider.half_saved {
+        return Err(
+            "It is being saved, or a save of it did not end: then type its key again, in Model \
+             Providers",
+        );
+    }
+    let header = match provider.key {
+        Some(KeySent::XApiKey) => KeyHeader::ApiKey,
+        Some(KeySent::Bearer) => KeyHeader::Bearer,
+        None => return Err("It has no key, and xmide cannot give an agent one like that yet"),
+    };
     let ways = provider.ways.iter().filter_map(|(kind, address)| {
         let kind = match kind {
             ApiKind::Anthropic => ProviderKind::Anthropic,
@@ -103,18 +132,29 @@ fn way(provider: &ModelProvider) -> Result<(ProviderKind, &str), NoKey> {
         Some((kind, address.as_str()))
     });
     match ways.collect::<Vec<_>>()[..] {
-        [way] => Ok(way),
+        [(kind, address)] => Ok((kind, address, header)),
         [] => Err("It has no address of a kind that agents take"),
         _ => Err("It has several addresses, and xmide cannot choose one yet"),
     }
-    .map_err(|why| NoKey::Provider(why.into()))
 }
 
-/// Reads the provider `id` and its key. Tells `chat`, the one with this number, what it is called
-/// and that the keychain is waited for.
+/// What the user says yes to with `provider`: where the key goes, and which one it is.
+///
+/// # Errors
+/// As of [`given_as`].
+pub(crate) fn offered(provider: &ModelProvider) -> Result<AcceptedProvider, &'static str> {
+    given_as(provider).map(|(_, address, _)| AcceptedProvider {
+        address: address.to_owned(),
+        key_saved: provider.key_saved.clone(),
+    })
+}
+
+/// Reads the provider `id` and its key, if it is what the user `accepted`. Tells `chat`, the one with
+/// this number, what it is called and that the keychain is waited for.
 async fn read(
     kept: KeptProviders,
     id: String,
+    accepted: Option<AcceptedProvider>,
     chat: (&WeakEntity<AgentChat>, u64),
     cx: &mut AsyncApp,
 ) -> Result<Provider, NoKey> {
@@ -145,16 +185,11 @@ async fn read(
     if provider.half_saved {
         return Err(NoKey::HalfSaved);
     }
-    let (kind, address) = way(provider)?;
+    let (kind, address, header) = given_as(provider).map_err(|why| NoKey::Provider(why.into()))?;
     tell(cx, &|it| it.address = address.to_owned());
-    let header = match provider.key {
-        Some(KeySent::XApiKey) => KeyHeader::ApiKey,
-        Some(KeySent::Bearer) => KeyHeader::Bearer,
-        None => {
-            let none = "It has no key, and xmide cannot give an agent one like that yet";
-            return Err(NoKey::Provider(none.into()));
-        }
-    };
+    if accepted != offered(provider).ok() {
+        return Err(NoKey::NotAccepted(accepted.is_some()));
+    }
     let late = cx.background_executor().timer(PATIENCE).shared();
     let is_waiting = |cx: &mut AsyncApp| tell(cx, &|it| it.is_waited_for = true);
     let secret = read_secret(&owner, KEY_SECRET, &late, is_waiting, cx).await;
@@ -293,9 +328,10 @@ impl AgentChat {
             return;
         };
         let (number, folder, id) = (chat.number, chat.folder.clone(), id.clone());
+        let accepted = Agents::global(cx).read(cx).accepted(&chat.agent).cloned();
         chat.making = Some(cx.spawn(async move |this, cx| {
             let read = match kept {
-                Some(kept) => read(kept, id.clone(), (&this, number), cx).await,
+                Some(kept) => read(kept, id.clone(), accepted, (&this, number), cx).await,
                 None => Err(NoKey::File("there is no folder of providers".into())),
             };
             // After it: the keychain may have asked the user something, for minutes.
@@ -318,6 +354,7 @@ impl AgentChat {
                     ));
                     return;
                 }
+                agents.update(cx, |it, cx| it.read_provider(&chat.agent, cx));
                 let is_same = agents.read(cx).provider(&chat.agent) == Some(&*id);
                 match read.and_then(|it| is_same.then_some(it).ok_or(NoKey::Changed)) {
                     Ok(provider) => this.run(Some(provider), cx),

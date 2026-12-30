@@ -33,7 +33,7 @@ use xm_agents::{
     look_for,
 };
 use xm_process::find_program;
-use xm_project::{AgentOptions, KeptAgentOptions};
+use xm_project::{AcceptedProvider, AgentOptions, KeptAgentOptions};
 
 use crate::agent_install::Installing;
 use crate::{OwnerIcon, SessionStore};
@@ -488,6 +488,37 @@ impl Agents {
     pub(crate) fn provider(&self, key: &AgentKey) -> Option<&str> {
         let options = self.options(key)?.as_ref().ok()?;
         options.provider.as_deref()
+    }
+
+    /// What of that they said yes to.
+    pub(crate) fn accepted(&self, key: &AgentKey) -> Option<&AcceptedProvider> {
+        self.options(key)?.as_ref().ok()?.accepted.as_ref()
+    }
+
+    /// Reads again what the user chose to pay with, for a chat that starts: another copy of the IDE
+    /// may have written it since. What else it wrote is not taken, as it may be of a program that was
+    /// not looked for.
+    pub(crate) fn read_provider(&mut self, key: &AgentKey, cx: &mut Context<Self>) {
+        // What cannot be read is told already, and read again when it is looked for.
+        if !matches!(self.options(key), Some(Ok(_))) {
+            return;
+        }
+        let options = match (key.is_own(), kept_options(cx)) {
+            (true, _) => self.read_own_options(key, cx),
+            (false, Ok(kept)) => {
+                let options = kept.read(&key.owner, &key.id);
+                options.inspect_err(|why| self.cannot_be_read(key, why, cx))
+            }
+            (false, Err(why)) => Err(why),
+        };
+        let entry = self.entries.iter_mut().find(|it| it.agent.key == *key);
+        let its = entry.and_then(|it| it.options.as_mut()?.as_mut().ok());
+        if let (Ok(now), Some(its)) = (options, its)
+            && (&its.provider, &its.accepted) != (&now.provider, &now.accepted)
+        {
+            (its.provider, its.accepted) = (now.provider, now.accepted);
+            cx.notify();
+        }
     }
 
     /// Has `change` change what the user changed of an agent, for what is started from now on.

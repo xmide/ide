@@ -46,7 +46,7 @@ mod watch;
 mod window_place;
 mod worktree;
 
-pub use agent_options::{AgentOptions, KeptAgentOptions};
+pub use agent_options::{AcceptedProvider, AgentOptions, KeptAgentOptions};
 pub use breakpoints::{
     Breakpoint, BreakpointId, BreakpointShown, BreakpointState, Breakpoints, DebugSessionId,
     SavedBreakpoint,

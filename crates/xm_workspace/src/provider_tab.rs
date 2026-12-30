@@ -292,6 +292,7 @@ impl KeptForm for ProviderTab {
                     name,
                     key: Some(sent),
                     half_saved: false,
+                    key_saved: None,
                     ways: [(kind, address.to_owned())].into(),
                 }
             }
@@ -306,7 +307,7 @@ impl KeptForm for ProviderTab {
         };
         let key = typed.secret();
         check_key(&one, &key)?;
-        Ok((one, vec![(KEY_SECRET.into(), key)]))
+        Ok((one.with_new_key(), vec![(KEY_SECRET.into(), key)]))
     }
 
     fn half_saved(&self) -> Option<String> {

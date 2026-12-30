@@ -71,6 +71,8 @@ pub(crate) use connectors::{
 pub(crate) use edit::{Edit, ToEdit};
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
+#[cfg(test)]
+pub(crate) use paid_by::offered;
 pub(crate) use paid_by::{KEY_SECRET, check_key, key_owner};
 pub(crate) use past::{Aim, PastRow, title_of};
 
@@ -773,8 +775,12 @@ impl AgentChat {
         };
         let agents = Agents::global(cx);
         let (send, news) = async_channel::unbounded();
+        let is_asked = matches!(chat.paid_by, PaidBy::Account);
+        if is_asked {
+            agents.update(cx, |it, cx| it.read_provider(&chat.agent, cx));
+        }
         let spec = agents.read(cx).launch(&chat.agent, &chat.folder);
-        if matches!(chat.paid_by, PaidBy::Account) {
+        if is_asked {
             chat.paid_by = PaidBy::of(agents.read(cx).provider(&chat.agent));
         }
         if chat.has_key() && provider.is_none() && spec.is_ok() {

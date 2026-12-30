@@ -61,6 +61,9 @@ pub struct AgentOptions {
     /// That is paid by use, so nothing but a choice of the user is ever written here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// What the user said yes to when they chose that. It is asked again once it is another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<AcceptedProvider>,
     /// All that is added to its environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
@@ -70,11 +73,24 @@ pub struct AgentOptions {
     pub tools: BTreeMap<String, bool>,
 }
 
+/// A provider as it was when the user said that an agent may use it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedProvider {
+    pub address: String,
+    /// Which key it was: [`crate::ModelProvider::key_saved`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_saved: Option<String>,
+}
+
 impl AgentOptions {
-    /// Whether an agent is started with these as with `other`. The tools are not told it then.
+    /// Whether an agent is started with these as with `other`. The tools are not told it then. Nor is
+    /// who pays: what the agent says of itself, and of its own account, is the same with a key.
     pub fn starts_as(&self, other: &Self) -> bool {
         let start = |it: &Self| Self {
             tools: BTreeMap::new(),
+            provider: None,
+            accepted: None,
             ..it.clone()
         };
         start(self) == start(other)
@@ -164,6 +180,13 @@ mod tests {
     use super::*;
     use crate::history::PART;
 
+    fn accepted() -> AcceptedProvider {
+        AcceptedProvider {
+            address: "https://a.example".into(),
+            key_saved: Some("1".into()),
+        }
+    }
+
     #[test]
     fn what_was_changed_of_an_agent_is_kept_for_it_alone_until_it_is_put_back() {
         let folder = std::env::temp_dir().join(format!("xm-agent-options-{}", std::process::id()));
@@ -179,6 +202,7 @@ mod tests {
             args: Some(Vec::new()),
             given_to: Some("one".into()),
             provider: Some("019b-1".into()),
+            accepted: Some(accepted()),
             env: Some([("LOG".into(), "a = \"b\"\n".into())].into()),
             tools: [("a-set".into(), false), ("b-set".into(), true)].into(),
         };
@@ -223,13 +247,15 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_is_started_the_same_with_other_tools() {
+    fn an_agent_is_started_the_same_with_other_tools_and_with_a_key() {
         let started = AgentOptions {
             args: Some(Vec::new()),
             ..AgentOptions::default()
         };
         let mut other = started.clone();
         other.tools.insert("a-set".into(), false);
+        other.provider = Some("019b-1".into());
+        other.accepted = Some(accepted());
         assert!(started.starts_as(&other) && other.starts_as(&started));
         other.args = None;
         assert!(!started.starts_as(&other));

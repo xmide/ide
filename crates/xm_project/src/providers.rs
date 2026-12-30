@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::connectors::web_address;
-use crate::kept_files::{KeptFiles, not_written, text_of, writing};
+use crate::kept_files::{KeptFiles, not_written, one_more, text_of, writing};
 
 /// In characters.
 const NAME_LENGTH: usize = 40;
@@ -41,6 +41,10 @@ pub struct ModelProvider {
     /// them did not end. No agent is given it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half_saved: bool,
+    /// Another with each key that is saved, as the key itself is in no file: who said yes to one is
+    /// asked about the next. See [`Self::with_new_key`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_saved: Option<String>,
     /// The address of each kind that it has.
     pub ways: BTreeMap<ApiKind, String>,
 }
@@ -67,6 +71,15 @@ pub enum ApiKind {
 }
 
 impl ModelProvider {
+    /// The same with a key that is saved now.
+    #[must_use]
+    pub fn with_new_key(self) -> Self {
+        Self {
+            key_saved: Some(one_more()),
+            ..self
+        }
+    }
+
     /// Whether it can be kept and given to an agent.
     ///
     /// # Errors

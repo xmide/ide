@@ -8,7 +8,7 @@
 //! ([`xm_project::KeptOwnAgents`]), and its own file again just before a change.
 
 use gpui::{App, AppContext, Context, SharedString, Task};
-use xm_project::{KeptOwnAgents, MadeFrom, OwnAgent};
+use xm_project::{AgentOptions, KeptOwnAgents, MadeFrom, OwnAgent};
 
 use super::{AgentKey, Agents, DeclaredAgent, Entry, GONE, kept_options};
 use crate::SessionStore;
@@ -361,7 +361,7 @@ impl Agents {
     ) -> Result<AgentKey, String> {
         let name = &self.agent(key).ok_or(GONE)?.name;
         let name = shortened(&shown_name(name), NAME_LENGTH - 10);
-        let (made_from, options) = match key.is_own() {
+        let (made_from, mut options) = match key.is_own() {
             true => {
                 let own = kept(cx)?.read(&key.id)?;
                 (own.made_from, own.options)
@@ -374,6 +374,8 @@ impl Agents {
                 (Some(from), kept_options(cx)?.read(&key.owner, &key.id)?)
             }
         };
+        // Whoever pays for it is asked for this one too.
+        options.accepted = None;
         let own = OwnAgent {
             name: format!("{name} copy"),
             made_from,
@@ -437,6 +439,34 @@ impl Agents {
         }
     }
 
+    fn read_one(&mut self, key: &AgentKey, cx: &mut Context<Self>) -> Result<OwnAgent, String> {
+        kept(cx)?.read(&key.id).inspect_err(|why| {
+            // It is not known any more what the user lets it do.
+            let mut all = self.own.all.iter_mut().flatten();
+            if let Some(own) = all.find(|it| it.key == *key) {
+                own.agent = Err(why.clone());
+            }
+            self.own_changed(cx);
+        })
+    }
+
+    /// What is written now of one of the user's own. Who pays for it is taken as it is there, for
+    /// whoever settles them later: see [`Self::read_provider`].
+    pub(super) fn read_own_options(
+        &mut self,
+        key: &AgentKey,
+        cx: &mut Context<Self>,
+    ) -> Result<AgentOptions, String> {
+        let now = self.read_one(key, cx)?.options;
+        let mut all = self.own.all.iter_mut().flatten();
+        let own = all.find(|it| it.key == *key);
+        if let Some(Ok(its)) = own.map(|it| &mut it.agent) {
+            its.options.provider.clone_from(&now.provider);
+            its.options.accepted.clone_from(&now.accepted);
+        }
+        Ok(now)
+    }
+
     /// Has `change` change one of the user's own, as it is written at this moment.
     pub(super) fn change_own(
         &mut self,
@@ -444,21 +474,13 @@ impl Agents {
         change: impl FnOnce(&mut OwnAgent) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let kept = kept(cx)?;
-        let mut agent = kept.read(&key.id).inspect_err(|why| {
-            // It is not known any more what the user lets it do.
-            let mut all = self.own.all.iter_mut().flatten();
-            if let Some(own) = all.find(|it| it.key == *key) {
-                own.agent = Err(why.clone());
-            }
-            self.own_changed(cx);
-        })?;
+        let mut agent = self.read_one(key, cx)?;
         // Another kind since it was read: what is asked is of what it was, and one of this kind
         // may not have it. It is not written, and the agent cannot be used from now on.
         let is_same_kind = agent.made_from.is_none() == key.is_custom();
         if is_same_kind {
             change(&mut agent)?;
-            kept.write(&key.id, &agent).map_err(not_written)?;
+            kept(cx)?.write(&key.id, &agent).map_err(not_written)?;
         }
         let mut all = self.own.all.iter_mut().flatten();
         if let Some(own) = all.find(|it| it.key == *key) {
@@ -497,6 +519,7 @@ mod tests {
 
     use gpui::{Entity, TestAppContext};
     use xm_agents::{AgentSpec, SignedIn};
+    use xm_project::AcceptedProvider;
 
     use super::super::tests::{
         agent, agents_of, key, machine, remove_machine, times_asked, wait_for_the_look,
@@ -574,7 +597,26 @@ mod tests {
         let agents = agents(&folder, &["one", "two"], vec![one()], cx);
         let first = one().key;
         change(&agents, &first, Part::Env, "LOG=1", cx).unwrap();
+        let paid = |_: &_, options: &mut AgentOptions| {
+            options.provider = Some("work".into());
+            options.accepted = Some(AcceptedProvider {
+                address: "https://a.example".into(),
+                key_saved: None,
+            });
+            Ok(())
+        };
+        let changed = agents.update(cx, |it, cx| it.change_options(&first, paid, cx));
+        changed.unwrap();
         let copy = agents.update(cx, |it, cx| it.duplicate(&first, cx).unwrap());
+        // The user said yes to the first alone, and also a copy of a copy is asked for.
+        let again = agents.update(cx, |it, cx| it.duplicate(&copy, cx).unwrap());
+        agents.update(cx, |it, cx| {
+            assert!(it.accepted(&first).is_some());
+            for key in [&copy, &again] {
+                assert_eq!((it.provider(key), it.accepted(key)), (Some("work"), None));
+            }
+            it.remove_own(&again, cx).unwrap();
+        });
         wait_for_the_look(&agents, cx);
         assert_eq!(names(&agents, cx), ["one", "one copy"]);
         change(&agents, &copy, Part::Env, "LOG=2", cx).unwrap();

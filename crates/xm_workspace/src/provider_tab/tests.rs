@@ -98,10 +98,12 @@ fn a_new_one_is_kept_with_its_key_in_the_keychain_alone(cx: &mut TestAppContext)
     assert_eq!(title(&mut page), "Provider: Work");
 
     let (id, kept) = page.first_provider();
+    assert!(kept.key_saved.is_some());
     let expected = ModelProvider {
         name: "Work".into(),
         key: Some(KeySent::Bearer),
         half_saved: false,
+        key_saved: kept.key_saved.clone(),
         ways: [(ApiKind::OpenaiResponses, "https://api.openai.com/v1".into())].into(),
     };
     assert_eq!(kept, expected);
@@ -127,7 +129,9 @@ fn a_new_one_is_kept_with_its_key_in_the_keychain_alone(cx: &mut TestAppContext)
     click(SAVE, page.cx);
     assert_eq!(state(&other, page.cx), (String::new(), false));
     let (_, home) = page.providers().all().remove(1);
-    assert_eq!(home, Ok(provider("Home")));
+    let home = home.unwrap();
+    assert!(home.key_saved.is_some() && home.key_saved != kept.key_saved);
+    assert_eq!((&*home.name, home.ways), ("Home", provider("Home").ways));
     assert_eq!(page.providers().all().len(), 2);
     remove_machine(&page.folder);
 }
@@ -164,7 +168,16 @@ fn the_key_is_replaced_and_the_rest_is_changed_without_it(cx: &mut TestAppContex
     click(SAVE, page.cx);
     assert_eq!(state(&form, page.cx), (String::new(), false));
     assert_eq!(page.key_of(&id).as_deref(), Some("other"));
-    assert_eq!(page.first_provider(), (id, provider("Firm")));
+    // Who said yes to the key of before is asked about this one, whatever it is called.
+    let mark = page.first_provider().1.key_saved;
+    assert!(mark.is_some());
+    write(NAME, "House", page.cx);
+    click(SAVE, page.cx);
+    let expected = ModelProvider {
+        key_saved: mark,
+        ..provider("House")
+    };
+    assert_eq!(page.first_provider(), (id, expected));
     // One without a key is changed in its file.
     page.add(&ModelProvider {
         key: None,
@@ -182,16 +195,18 @@ fn no_agent_has_it_while_its_key_is_changed(cx: &mut TestAppContext) {
     let mut page = Page::new("provider-between", &[], cx);
     let id = page.add(&provider("Work"));
     let form = page.edit_provider();
-    let half = ModelProvider {
-        half_saved: true,
-        ..provider("Work")
-    };
     let silent = page.memory.ignore("/key");
     click("provider-key-replace", page.cx);
     page.cx.simulate_input("other");
     let saved = form.update(page.cx, |it, cx| it.save(cx));
     page.cx.run_until_parked();
-    assert_eq!(page.first_provider().1, half);
+    let half = page.first_provider().1;
+    // From now on, and not only once the keychain has it.
+    assert!(half.half_saved && half.key_saved.is_some());
+    let now = ModelProvider {
+        half_saved: false,
+        ..half.clone()
+    };
     // Nothing more is typed, and another window neither saves nor removes it.
     page.type_key("x");
     form.read_with(page.cx, |it, cx| {
@@ -210,7 +225,7 @@ fn no_agent_has_it_while_its_key_is_changed(cx: &mut TestAppContext) {
     drop(silent);
     page.cx.run_until_parked();
     assert_eq!(saved.now_or_never(), Some(Ok(())));
-    assert_eq!(page.first_provider().1, provider("Work"));
+    assert_eq!(page.first_provider().1, now);
     assert_eq!(page.key_of(&id).as_deref(), Some("other"));
 
     // The keychain says no: the file is as it was, with the key of before.
@@ -220,7 +235,7 @@ fn no_agent_has_it_while_its_key_is_changed(cx: &mut TestAppContext) {
     click(SAVE, page.cx);
     let why = "Not saved: the key was not kept. The system's keychain did not allow it.";
     assert_eq!(state(&form, page.cx), (why.into(), true));
-    assert_eq!(page.first_provider().1, provider("Work"));
+    assert_eq!(page.first_provider().1, now);
     // A new one is not there then.
     let new = page.new_provider();
     click("provider-service-0", page.cx);
@@ -258,7 +273,8 @@ fn one_whose_save_did_not_end_wants_its_key_again(cx: &mut TestAppContext) {
     page.type_key("other");
     click(SAVE, page.cx);
     assert_eq!(state(&form, page.cx), (String::new(), false));
-    assert_eq!(page.first_provider().1, provider("Firm"));
+    let kept = page.first_provider().1;
+    assert!(kept.name == "Firm" && !kept.half_saved && kept.key_saved.is_some());
     assert_eq!(page.key_of(&id).as_deref(), Some("other"));
     assert!(says_who_uses_it(&mut page));
     std::fs::remove_file(page.providers().file(&id)).unwrap();
@@ -331,7 +347,7 @@ fn one_is_made_with_the_keyboard_alone(cx: &mut TestAppContext) {
     page.press("enter");
     assert_eq!(state(&form, page.cx), (String::new(), false));
     let (id, kept) = page.first_provider();
-    assert_eq!(kept, provider("Work"));
+    assert_eq!((&*kept.name, kept.ways), ("Work", provider("Work").ways));
     assert_eq!(page.key_of(&id).as_deref(), Some("hush"));
     remove_machine(&page.folder);
 }

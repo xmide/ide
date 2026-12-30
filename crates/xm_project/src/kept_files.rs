@@ -22,6 +22,15 @@ pub(crate) const LARGEST: usize = 64 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct KeptFiles(PathBuf);
 
+/// What no other is or was called on this machine. Those of later come after it.
+pub(crate) fn one_more() -> String {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap_or_default().as_millis();
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    format!("{now:012x}-{:x}-{made:04x}", std::process::id())
+}
+
 impl KeptFiles {
     /// Those in the folder `name` of `sessions`.
     pub fn new(sessions: &Path, name: &str) -> Self {
@@ -86,11 +95,7 @@ impl KeptFiles {
 
     /// Keeps one more, and gives its id, which no other has or had.
     pub fn add(&self, text: &str) -> io::Result<String> {
-        static ADDED: AtomicU32 = AtomicU32::new(0);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_millis();
-        let added = ADDED.fetch_add(1, Ordering::Relaxed);
-        let id = format!("{now:012x}-{:x}-{added:04x}", std::process::id());
+        let id = one_more();
         self.write(&id, text)?;
         Ok(id)
     }

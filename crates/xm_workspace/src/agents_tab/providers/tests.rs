@@ -7,6 +7,7 @@ use super::super::connectors::tests::Page;
 use super::super::tests::click;
 use super::*;
 use crate::AgentKey;
+use crate::agent_chat::offered;
 use crate::agents::tests::remove_machine;
 use crate::kept_secrets::MOMENT;
 use crate::secrets::{Secret, Secrets};
@@ -18,6 +19,7 @@ pub(crate) fn provider(name: &str) -> ModelProvider {
         name: name.into(),
         key: Some(KeySent::XApiKey),
         half_saved: false,
+        key_saved: None,
         ways: [(ApiKind::Anthropic, "https://api.anthropic.com".into())].into(),
     }
 }
@@ -38,18 +40,19 @@ impl Page<'_> {
         id
     }
 
-    /// Has the agent of this machine use it.
+    /// Has the agent of this machine use it, as the user says yes to it now.
     pub(crate) fn choose(&mut self, id: Option<&str>) {
         let key = AgentKey {
             owner: "acme".into(),
             id: "one".into(),
         };
         let agents = self.agents();
+        let accepted = id.and_then(|id| offered(&self.providers().read(id).ok()?).ok());
         agents.update(self.cx, |it, cx| {
             let changed = it.change_options(
                 &key,
                 |_, it| {
-                    it.provider = id.map(Into::into);
+                    (it.provider, it.accepted) = (id.map(Into::into), accepted);
                     Ok(())
                 },
                 cx,

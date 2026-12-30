@@ -29,6 +29,7 @@ fn provider(name: &str, key: Option<KeySent>, ways: &[(ApiKind, &str)]) -> Model
         name: name.into(),
         key,
         half_saved: false,
+        key_saved: None,
         ways: ways.collect(),
     }
 }
@@ -255,4 +256,19 @@ fn one_that_is_half_saved_says_so_in_its_file() {
     assert_eq!(kept.read(&id), Ok(half.clone()));
     kept.write(&id, &half, &work()).unwrap();
     assert!(!text().contains("half_saved"));
+}
+
+#[test]
+fn each_key_that_is_saved_has_a_mark_of_its_own() {
+    let (_temp, kept) = Temp::new("mark");
+    let one = work().with_new_key();
+    let other = one.clone().with_new_key();
+    assert!(one.key_saved.is_some() && one != other);
+    let is_same = |it: ModelProvider| ModelProvider {
+        key_saved: None,
+        ..it
+    };
+    assert_eq!(is_same(other), work());
+    let id = kept.add(&one).unwrap();
+    assert_eq!(kept.read(&id), Ok(one));
 }

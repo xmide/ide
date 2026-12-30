@@ -1,15 +1,21 @@
 //! What the agent of a chat is paid by (`agent_chat/paid_by.rs`). The keychain is one in memory, no
 //! key is real, and nothing is sent anywhere: the fake agent only keeps what it is told.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::mpsc::channel;
 
 use serde_json::{Value, json};
 use xm_agents::{ProviderKind, SignedIn};
-use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
+use xm_project::{
+    AcceptedProvider, ApiKind, KeptAgentOptions, KeptOwnAgents, KeptProviders, KeySent,
+    ModelProvider,
+};
 
 use super::connectors::open_with;
 use super::*;
-use crate::agent_chat::{KEY_SECRET, key_owner};
+use crate::agent_chat::{KEY_SECRET, key_owner, offered};
+use crate::agents::tests::wait_for_the_look;
 use crate::secrets::{Secret, Secrets, tests::Memory};
 use crate::tests::says_what_it_does;
 
@@ -26,6 +32,7 @@ pub(super) fn work() -> ModelProvider {
         name: "Work".into(),
         key: Some(KeySent::XApiKey),
         half_saved: false,
+        key_saved: None,
         ways: [(ApiKind::Anthropic, ADDRESS.into())].into(),
     }
 }
@@ -58,8 +65,17 @@ impl Room<'_> {
         assert_eq!(self.cx.executor().block_test(kept), Ok(()));
     }
 
+    /// What the user says yes to with it, as it is now.
+    pub(super) fn accepted(&self, id: &str) -> Option<AcceptedProvider> {
+        offered(&self.providers().read(id).ok()?).ok()
+    }
+
     pub(super) fn choose_provider(&mut self, id: Option<&str>) {
-        change_options("fake", self, |it| it.provider = id.map(Into::into));
+        let accepted = id.and_then(|id| self.accepted(id));
+        change_options("fake", self, |it| {
+            it.provider = id.map(Into::into);
+            it.accepted = accepted;
+        });
     }
 
     pub(super) fn ask_agent(&mut self, method: &'static str) -> Value {
@@ -262,6 +278,144 @@ fn without_the_key_no_agent_is_started(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_key_that_the_user_did_not_say_yes_to_as_it_is_now_is_not_given(cx: &mut TestAppContext) {
+    let (mut room, memory, id) = open_paid("not-yet", &[], cx);
+    let was = "The fake was not started, as it cannot be given its key Work.";
+    let see = "See Who Pays on its page, in the Agents tab.";
+    let start = |room: &mut Room| {
+        if room.state().is_some() {
+            room.leave_anyway();
+        }
+        memory.take_asked();
+        room.click("agent-acme-fake");
+        let why = room.is_not_started();
+        assert!(memory.take_asked().is_empty());
+        why
+    };
+    // As in an agent that was copied.
+    change_options("fake", &mut room, |it| it.accepted = None);
+    let not_yet = "You did not say yet that this agent may use it.";
+    assert_eq!(start(&mut room), format!("{was} {not_yet} {see}"));
+    // The same address with another key.
+    room.choose_provider(Some(&id));
+    let kept = room.providers();
+    let of_now = work().with_new_key();
+    kept.write(&id, &work(), &of_now).unwrap();
+    let changed = "Its key or its address was changed since you said yes.";
+    assert_eq!(start(&mut room), format!("{was} {changed} {see}"));
+    // Another address with the same key.
+    room.choose_provider(Some(&id));
+    let other = ModelProvider {
+        ways: [(ApiKind::Anthropic, "https://b.example".into())].into(),
+        ..of_now.clone()
+    };
+    kept.write(&id, &of_now, &other).unwrap();
+    assert_eq!(start(&mut room), format!("{was} {changed} {see}"));
+    // It is tried again once they said yes, which counts also for another name of it.
+    room.choose_provider(Some(&id));
+    let named = ModelProvider {
+        name: "Firm".into(),
+        ..other.clone()
+    };
+    kept.write(&id, &other, &named).unwrap();
+    room.choose("agent-key-again");
+    room.until(ChatState::Ready);
+    assert_eq!(room.paid_by().as_deref(), Some("Key: Firm"));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn who_pays_is_what_another_xmide_wrote_last(cx: &mut TestAppContext) {
+    let (mut room, _, id) = open_paid("other-xmide", &[], cx);
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    let key = agent("fake", &[]).key;
+    let files = KeptAgentOptions::new(&room.sessions.0);
+    let with_key = files.read("acme", "fake").unwrap();
+    let mut other = with_key.clone();
+    (other.provider, other.accepted) = (None, None);
+    // What else it wrote is not of what was looked for here.
+    other.args = Some(vec!["--signed-out".into()]);
+    files.write("acme", "fake", &other).unwrap();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    assert_eq!(room.asked_of_providers(), json!([]));
+    assert_eq!(room.paid_by(), None);
+    let chosen = agents.read_with(room.cx, |it, _| it.provider(&key).map(str::to_owned));
+    assert_eq!(chosen, None);
+
+    files.write("acme", "fake", &with_key).unwrap();
+    room.leave_anyway();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    assert_eq!(room.asked_of_providers(), given("hush"));
+    // What the agent takes is known, and is so still with another choice.
+    let takes = |room: &mut Room| {
+        let takes = |it: &Agents, _: &_| it.takes_providers(&key).map(<[_]>::to_vec);
+        agents.read_with(room.cx, takes)
+    };
+    assert_eq!(takes(&mut room), Some(vec![ProviderKind::Anthropic]));
+    room.choose_provider(None);
+    assert_eq!(takes(&mut room), Some(vec![ProviderKind::Anthropic]));
+
+    // One of the user's own, whose file is another.
+    let copy = agents.update(room.cx, |it, cx| {
+        let copy = it.duplicate(&key, cx).unwrap();
+        let give = |_: &DeclaredAgent, options: &mut AgentOptions| {
+            options.args = Some(vec![TAKES.into()]);
+            Ok(())
+        };
+        it.change_options(&copy, give, cx).unwrap();
+        copy
+    });
+    let own = KeptOwnAgents::new(&room.sessions.0);
+    let mut its = own.read(&copy.id).unwrap();
+    its.options.provider = Some(id.clone());
+    own.write(&copy.id, &its).unwrap();
+    let accepted = |room: &mut Room| {
+        agents.update(room.cx, |it, cx| {
+            it.read_provider(&copy, cx);
+            (
+                it.provider(&copy).map(str::to_owned),
+                it.accepted(&copy).cloned(),
+            )
+        })
+    };
+    assert_eq!(accepted(&mut room), (Some(id.clone()), None));
+    its.options.accepted = room.accepted(&id);
+    own.write(&copy.id, &its).unwrap();
+    let told = Rc::new(Cell::new(0));
+    let count = told.clone();
+    let _told = room
+        .cx
+        .update(|_, cx| cx.observe(&agents, move |_, _| count.set(count.get() + 1)));
+    assert_eq!(
+        accepted(&mut room),
+        (Some(id.clone()), its.options.accepted.clone())
+    );
+    assert_eq!(told.get(), 1);
+    // Also once another plugin brings an agent, which has all of them declared again.
+    agents.update(room.cx, |it, cx| it.register(agent("other", &[]), cx));
+    let now = agents.read_with(room.cx, |it, _| it.accepted(&copy).cloned());
+    assert_eq!((now.is_some(), now), (true, its.options.accepted));
+    assert_eq!(accepted(&mut room).0, Some(id));
+    // The rows to click on are where they were.
+    let removed = agents.update(room.cx, |it, cx| it.remove_own(&copy, cx));
+    removed.unwrap();
+    wait_for_the_look(&agents, room.cx);
+
+    // Nobody knows who is to pay if it cannot be read.
+    let folder = room.sessions.0.join("agents");
+    files.write("acme", "fake", &with_key).unwrap();
+    let file = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+    std::fs::write(file.path(), "wrong").unwrap();
+    room.leave_anyway();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Over);
+    assert_eq!(room.chat(|it| it.process_id()).unwrap(), None);
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
 fn an_agent_that_does_not_take_the_key_makes_no_session(cx: &mut TestAppContext) {
     let (mut room, _, _) = open_paid("refuses", &["--provider=refuse"], cx);
     let mut said = |args: &[&str]| {
@@ -341,8 +495,10 @@ fn what_changes_while_the_keychain_is_asked_starts_nothing(cx: &mut TestAppConte
         ways: [(ApiKind::Anthropic, "https://b.example".into())].into(),
         ..work()
     };
-    // What it is, that it was written again with the same, and that another or none is chosen.
-    for change in 0..4 {
+    // What it is, that it was written again with the same, and that another or none is chosen, here
+    // or by another xmide.
+    let files = KeptAgentOptions::new(&room.sessions.0);
+    for change in 0..5 {
         let silent = memory.ignore("/key");
         memory.take_asked();
         room.click("agent-acme-fake");
@@ -355,6 +511,9 @@ fn what_changes_while_the_keychain_is_asked_starts_nothing(cx: &mut TestAppConte
                 kept.write(&id, &other, &other).unwrap();
             }
             2 => room.choose_provider(Some("another")),
+            3 => files
+                .write("acme", "fake", &AgentOptions::default())
+                .unwrap(),
             _ => room.choose_provider(None),
         }
         drop(silent);

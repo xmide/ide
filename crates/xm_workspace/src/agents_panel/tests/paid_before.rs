@@ -78,6 +78,7 @@ fn one_is_opened_with_another_account_only_if_the_user_says_so(cx: &mut TestAppC
         ..work()
     };
     room.providers().write(&id, &work(), &moved).unwrap();
+    room.choose_provider(Some(&id));
     room.list();
     let asked = room.asked_for_first().unwrap();
     assert!(
