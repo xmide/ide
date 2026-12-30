@@ -70,6 +70,10 @@ impl Room<'_> {
     fn sign_in_in(&mut self, panel: &Entity<AgentsPanel>) {
         let chat = panel.read_with(self.cx, |it, _| it.chat.clone());
         chat.update_in(self.cx, |it, window, cx| it.sign_in("browser", window, cx));
+        // It is asked first where the user is signed in already.
+        if self.asked_over().is_some() {
+            self.answer("ssh-yes");
+        }
     }
 
     /// The prompt is refused.

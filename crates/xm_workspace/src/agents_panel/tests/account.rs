@@ -175,6 +175,151 @@ fn the_agent_signs_the_user_in(cx: &mut TestAppContext) {
     fs::remove_file(&account).unwrap();
 }
 
+/// Whether it is drawn now, and what it says.
+fn replaced(room: &mut Room) -> Option<String> {
+    let is_drawn = room.is_drawn_now("agent-login-replaced");
+    let said = room.chat(Chat::login_replaced_in_words).flatten();
+    assert_eq!(is_drawn, said.is_some());
+    said
+}
+
+#[gpui::test]
+fn who_is_signed_in_is_asked_before_another_login_takes_the_place(cx: &mut TestAppContext) {
+    // It answers with an error, so what it was asked is seen.
+    let args = ["--auth-status", "--authenticate=refuse"];
+    let (mut room, account) = open_account("replaced", &args, true, cx);
+    room.until(ChatState::Ready);
+    room.click("agent-account");
+    room.until_chat("what it says", |it| {
+        it.auth().unwrap().said() == SignedIn::Yes
+    });
+    let line = "Signing in again can replace the login that The fake has, also outside xmide.";
+    assert_eq!(replaced(&mut room).as_deref(), Some(line));
+    let is_asked_to = |room: &mut Room| {
+        room.lasts(Duration::from_millis(100));
+        room.chat(|it| it.auth().unwrap().failure().is_some())
+            .unwrap()
+    };
+    room.choose(ITSELF);
+    let (way, asked) = room.asked_over().unwrap();
+    assert!(!way.is_empty() && asked.starts_with(line), "{way} {asked}");
+    room.cx.executor().advance_clock(HALF_SECOND);
+    room.cx.simulate_keystrokes("enter y space");
+    assert!(room.asked_over().is_some());
+    room.answer("ssh-no");
+    assert!(!is_asked_to(&mut room));
+    room.choose(ITSELF);
+    room.answer("ssh-yes");
+    room.until_chat("the no", |it| it.auth().unwrap().failure().is_some());
+
+    // Before its program is run they are asked once, with this too.
+    room.choose(PROGRAM);
+    let (_, asked) = room.asked_over().unwrap();
+    assert!(
+        asked.contains("This is the program of The fake") && asked.ends_with(line),
+        "{asked}"
+    );
+    room.answer("ssh-no");
+    assert_eq!(room.asked_over(), None);
+
+    // A yes that comes when the chat is another does nothing in that.
+    room.choose(ITSELF);
+    with_chat(&mut room, |it, _, cx| it.start_again(cx));
+    room.until(ChatState::Ready);
+    room.answer("ssh-yes");
+    assert!(!is_asked_to(&mut room));
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn the_first_sign_in_is_not_longer_and_one_that_may_not_be_the_first_says_so(
+    cx: &mut TestAppContext,
+) {
+    // The agent refused the session, and nothing is said of a login that is not there.
+    let (mut room, account) = open_signed_out("first", &["--late-refusal"], cx);
+    room.until(ChatState::Ready);
+    room.click("agent-account");
+    // It does not know `auth/status`.
+    let line = "Signing in can replace a login that The fake may have, also outside xmide.";
+    assert_eq!(replaced(&mut room).as_deref(), Some(line));
+    room.choose(PROGRAM);
+    let (_, asked) = room.asked_over().unwrap();
+    assert!(asked.ends_with(line), "{asked}");
+    room.answer("ssh-no");
+    room.click("agent-prompt");
+    room.send("say hello");
+    room.until_chat("the no", |it| it.auth().unwrap().said() == SignedIn::No);
+    assert_eq!((replaced(&mut room), room.ways()), (None, Some(2)));
+    room.choose(PROGRAM);
+    let (_, asked) = room.asked_over().unwrap();
+    assert!(!asked.contains("replace"), "{asked}");
+    room.answer("ssh-no");
+    room.choose(ITSELF);
+    assert_eq!(room.asked_over(), None);
+    room.until_chat("the account", |it| {
+        it.auth().unwrap().said() == SignedIn::Yes
+    });
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn a_login_by_the_program_counts_before_the_agent_knows_it(cx: &mut TestAppContext) {
+    let (mut room, account) = open_signed_out("replaced-done", &["--late-refusal"], cx);
+    room.until(ChatState::Ready);
+    room.click("agent-prompt");
+    room.run("say hello");
+    // Something is said, so that the chat is not started again by itself.
+    fs::write(&account, "").unwrap();
+    room.run("say hello");
+    fs::remove_file(&account).unwrap();
+    room.log_in("o k enter");
+    room.until_login(Login::Done);
+    assert!(replaced(&mut room).unwrap().starts_with("Signing in again"));
+    room.choose(ITSELF);
+    assert!(room.asked_over().is_some());
+    room.answer("ssh-no");
+    assert_eq!(room.chat(Chat::login), Some(Login::Done));
+    // A yes after the agent has ended signs nobody in, and that login is still told.
+    room.choose(ITSELF);
+    with_chat(&mut room, |it, _, _| it.end());
+    room.until_chat("the end", |it| it.ways_in().len() == 1);
+    room.answer("ssh-yes");
+    assert_eq!(room.chat(Chat::login), Some(Login::Done));
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
+fn it_is_in_view_in_a_low_and_narrow_window(cx: &mut TestAppContext) {
+    let (mut room, account) = open_signed_out("replaced-low", &["--late-refusal"], cx);
+    room.until(ChatState::Ready);
+    room.workspace.update(room.cx, |it, cx| {
+        it.secondary_dock.resize(px(220.0));
+        cx.notify();
+    });
+    room.click("agent-account");
+    for height in [420.0, 700.0] {
+        room.cx.simulate_resize(gpui::size(px(1000.0), px(height)));
+        room.cx.run_until_parked();
+        let mut bounds = |name| room.cx.debug_bounds(name).unwrap();
+        let (line, block) = (
+            bounds("agent-login-replaced"),
+            bounds("agent-account-block"),
+        );
+        let (way, prompt) = (bounds(ITSELF), bounds("agent-prompt"));
+        assert!(line.top() >= block.top() && line.bottom() <= block.bottom());
+        assert!(block.bottom() <= prompt.top() && prompt.bottom() <= px(height));
+        assert!(
+            height < 700.0 || way.bottom() < line.top(),
+            "{way:?} {line:?}"
+        );
+    }
+    // It may be the first, which is not made longer.
+    room.choose(ITSELF);
+    assert_eq!(room.asked_over(), None);
+    room.until_chat("the account", |it| it.sign_ins == 1);
+    fs::remove_file(&account).unwrap();
+}
+
 #[gpui::test]
 fn what_the_agent_asks_while_it_signs_in_is_answered_over_the_prompt(cx: &mut TestAppContext) {
     let (mut room, account) = open_signed_out("sign-in-asks", &["--authenticate=ask"], cx);
@@ -217,6 +362,7 @@ fn what_the_agent_asks_while_it_signs_in_is_answered_over_the_prompt(cx: &mut Te
     // Nothing is asked for an agent that may not work there any more.
     room.click("agent-account");
     room.choose(ITSELF);
+    room.answer("ssh-yes");
     room.until_one_waits();
     let folder = room.work();
     room.cx
@@ -256,6 +402,9 @@ fn a_form_asked_while_signing_in_is_filled_in_and_leaves_the_keyboard_to_nothing
     room.until(ChatState::Over);
     let start_to_fill = |room: &mut Room| {
         room.choose(ITSELF);
+        if room.signed_in() == SignedIn::Yes {
+            room.answer("ssh-yes");
+        }
         room.until_one_waits();
         room.choose("agent-field-0");
         room.cx.simulate_input("red");
@@ -298,6 +447,8 @@ fn a_form_asked_while_signing_in_is_filled_in_and_leaves_the_keyboard_to_nothing
 
     room.click("agent-account");
     start_to_fill(&mut room);
+    // There is no way to choose now, so nothing is said of them.
+    assert!(!room.is_drawn_now("agent-login-replaced"));
     // At once, and not when the agent has ended.
     let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
     chat.update(room.cx, |it, cx| {

@@ -14,11 +14,12 @@ use xm_agents::{
 };
 use xm_ssh::QuestionKind;
 
-use super::{AgentChat, Chat, ChatState};
+use super::{AgentChat, Chat, ChatState, NAME_LENGTH};
 use crate::agent_install::{Purpose, ask_to_run};
+use crate::agent_request::one_line;
 use crate::agent_terminal::{AgentProgram, shown_command, tell};
 use crate::agents::shown_name;
-use crate::shown_folder::folder_name;
+use crate::shown_folder::{ShownFolder, folder_name};
 use crate::ssh_question::{AskedBy, Words, ask_in};
 use crate::{AgentKey, AgentTrust, Agents, NotificationLevel};
 
@@ -50,6 +51,33 @@ impl Chat {
     /// Whether the user is being signed in or out.
     pub fn is_at_account(&self) -> bool {
         self.login == Login::Going || self.auth().is_some_and(|it| it.work().is_some())
+    }
+
+    /// Whether the user has a login with the agent. `None` if that is not known.
+    fn has_login(&self) -> Option<bool> {
+        match self.auth()?.said() {
+            // Its program said so, and the agent does not know it yet.
+            _ if self.login == Login::Done => Some(true),
+            SignedIn::Yes => Some(true),
+            SignedIn::No => Some(false),
+            SignedIn::NotNeeded | SignedIn::Unknown => None,
+        }
+    }
+
+    /// That signing in can take the place of a login that is there, or may be. The protocol does not
+    /// say what a way to sign in does with that one, and an agent can keep a single one for all that
+    /// use it on this computer.
+    pub fn login_replaced_in_words(&self) -> Option<String> {
+        let name = shown_name(&self.name);
+        match self.has_login() {
+            Some(true) => Some(format!(
+                "Signing in again can replace the login that {name} has, also outside xmide."
+            )),
+            Some(false) => None,
+            None => Some(format!(
+                "Signing in can replace a login that {name} may have, also outside xmide."
+            )),
+        }
     }
 
     pub fn can_sign_out(&self) -> bool {
@@ -174,22 +202,37 @@ fn is_for_it(error: &ResponseError) -> bool {
 }
 
 impl AgentChat {
-    /// Signs the user in by one of the ways of the agent, by what it calls it.
+    /// Signs the user in by one of the ways of the agent, by what it calls it. If they are signed in
+    /// they are asked first: before its program is run they are in any case.
     pub fn sign_in(&mut self, method: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.chat.as_mut().filter(|it| !it.is_at_account()) else {
             return;
         };
         let way = chat.ways_in().into_iter().find(|it| it.id == method);
-        let kind = way.map(|it| it.kind.clone());
-        let (Some(kind), Some(running)) = (kind, &mut chat.running) else {
+        let Some(way) = way.cloned() else {
+            return;
+        };
+        let replaced = chat.login_replaced_in_words();
+        let AuthKind::Terminal { args, env } = way.kind else {
+            let number = chat.number;
+            let Some(replaced) = replaced.filter(|_| chat.has_login() == Some(true)) else {
+                return self.start_sign_in(number, method, cx);
+            };
+            let words = Words {
+                title: format!("Sign in to {} again?", shown_name(&chat.name)).into(),
+                folder: ShownFolder::command(&one_line(&way.name, NAME_LENGTH).0),
+                is_for_good: true,
+                text: format!("{replaced} xmide cannot bring that one back.").into(),
+            };
+            let buttons = ["Keep the Login", "Sign In"];
+            return self.ask_of_past(words, buttons, cx, move |this, cx| {
+                this.start_sign_in(number, &way.id, cx);
+            });
+        };
+        let Some(running) = &chat.running else {
             return;
         };
         cx.notify();
-        let AuthKind::Terminal { args, env } = kind else {
-            chat.login = Login::None;
-            running.sessions.sign_in(method);
-            return;
-        };
         let (key, name, agents) = (
             chat.agent.clone(),
             shown_name(&chat.name),
@@ -205,21 +248,36 @@ impl AgentChat {
         chat.login = Login::Going;
         let mut spec = running.spec.clone();
         spec.args.extend(args);
-        self.run_login(key, name, spec, env, window, cx);
+        self.run_login((key, name, replaced), spec, env, window, cx);
+    }
+
+    /// The agent signs the user in itself. They may have said yes to that long after they were asked.
+    fn start_sign_in(&mut self, number: u64, method: &str, cx: &mut Context<Self>) {
+        let mut chat = self.chat_mut(number).filter(|it| !it.is_at_account());
+        let running = chat.as_mut().and_then(|it| it.running.as_mut());
+        if !running.is_some_and(|it| it.sessions.sign_in(method)) {
+            let text = "You were not signed in: that chat is over, or is at it already.";
+            tell(NotificationLevel::Info, text.into(), cx);
+        } else if let Some(chat) = chat {
+            chat.login = Login::None;
+        }
+        cx.notify();
     }
 
     /// Asks the user whether the program of the agent, as `spec` has it and with the variables
     /// it adds, is to be run in a terminal, and runs it there.
     fn run_login(
         &mut self,
-        key: AgentKey,
-        name: String,
+        (key, name, replaced): (AgentKey, String, Option<String>),
         spec: AgentSpec,
         added: Vec<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (line, text) = login_in_words(&name, &spec, &added);
+        let (line, mut text) = login_in_words(&name, &spec, &added);
+        if let Some(replaced) = replaced {
+            text += &format!("\n\n{replaced}");
+        }
         let started = self.chat.as_ref().and_then(|it| it.running.as_ref());
         let started = started.map(|it| it.spec.clone());
         let agents = Agents::global(cx);

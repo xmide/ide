@@ -178,6 +178,13 @@ impl AgentsPanel {
         };
         let ways: Vec<AuthMethod> = all.iter().take(WAYS).map(|it| (*it).clone()).collect();
         let more = all.len() - ways.len();
+        // In view however many they are.
+        let replaced = chat.login_replaced_in_words().filter(|_| !ways.is_empty());
+        let replaced = replaced.map(|it| {
+            let line = div().debug_selector(|| "agent-login-replaced".into());
+            let line = line.border_t_1().border_color(colors.surface_border);
+            line.flex_none().px_2().py_1().child(it)
+        });
         let ids = ways.iter().map(|it| it.id.clone()).collect();
         let said = chat.auth().map(Auth::said).unwrap_or_default();
         let shown = (number, chat.login(), said, ids);
@@ -240,6 +247,20 @@ impl AgentsPanel {
             .map(|(at, it)| self.render_way(number, at, it, colors, cx))
             .collect();
         let block = div()
+            .id("agent-account-ways")
+            .max_h(px(260.0))
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(!is_asked, |it| it.p_2())
+            .child(said)
+            .children(failure)
+            .children(offered)
+            .children(ways)
+            .children((more > 0).then(|| format!("{more} more are not shown.")));
+        let block = div()
             .id("agent-account-block")
             .debug_selector(|| "agent-account-block".into())
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -252,26 +273,19 @@ impl AgentsPanel {
             }))
             .mx_3()
             .mt_2()
-            .max_h(px(260.0))
             .map(|it| match is_going {
                 true => it.flex_none(),
                 false => it.min_h_0(),
             })
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_1()
             .when(!is_asked, |it| {
-                it.p_2()
-                    .rounded(xm_theme::CONTROL_RADIUS)
+                it.rounded(xm_theme::CONTROL_RADIUS)
                     .border_1()
                     .border_color(colors.surface_border)
             })
-            .child(said)
-            .children(failure)
-            .children(offered)
-            .children(ways)
-            .children((more > 0).then(|| format!("{more} more are not shown.")));
+            .child(block)
+            .children(replaced);
         Some(block)
     }
 
