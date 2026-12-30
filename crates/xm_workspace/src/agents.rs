@@ -87,6 +87,8 @@ pub struct DeclaredInterface {
     /// A path, or a name looked up in `PATH`. `None` if it is the agent's own command.
     pub program: Option<String>,
     pub args: Vec<String>,
+    /// In place of `args`, what opens a past chat there, with `{id}` for the agent's name for it.
+    pub resume: Option<Vec<String>>,
 }
 
 /// How far an agent is from being started, the nearest first.

@@ -341,13 +341,20 @@ impl AgentsTab {
         let what = "The agent's own interface, in the folder of the project. It gets the variables \
                     you added or changed. The arguments, and the variables of the plugin, are for \
                     talking to xmide: it does not get them.";
-        let line = div()
-            .debug_selector(|| "agent-interface".into())
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(5.0))
-            .bg(xm_theme::colors(cx).input_background)
-            .child(its.shown());
+        let line = |name: &'static str, its: &OwnInterface| {
+            div()
+                .debug_selector(move || name.into())
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(5.0))
+                .bg(xm_theme::colors(cx).input_background)
+                .child(its.shown())
+        };
+        let past = agents.past_interface(&agent.key, "{id}").ok().map(|its| {
+            let what = "A past chat is opened with this, where {id} is the agent's name for it:";
+            let line = line("agent-interface-past", &its);
+            column(4.0).child(small(cx).child(what)).child(line)
+        });
         let given = (!its.given.is_empty()).then(|| {
             let names = its.given.iter().map(|it| seen(it)).collect::<Vec<_>>();
             small(cx).child(format!("With your {}.", names.join(", ")))
@@ -358,7 +365,8 @@ impl AgentsTab {
             let line = small(cx).debug_selector(|| "agent-interface-own".into());
             line.child(own)
         });
-        let line = column(4.0).child(line).children(given).children(own);
+        let line = column(4.0).child(line("agent-interface", &its));
+        let line = line.children(given).children(own).children(past);
         Some(section(title, what, cx).child(line))
     }
 }
@@ -427,11 +435,13 @@ mod tests {
         one.own_interface = Some(DeclaredInterface {
             program: None,
             args: vec!["a  $(echo b) \"c\"".into(), "*".into()],
+            resume: None,
         });
         let mut two = agent("acme", "two");
         two.own_interface = Some(DeclaredInterface {
             program: Some("two-ui".into()),
             args: Vec::new(),
+            resume: Some(vec!["--chat={id}".into()]),
         });
         let mut none = agent("acme", "none");
         none.own_interface = None;
@@ -572,6 +582,10 @@ mod tests {
         wait_for_the_look(&room.agents.clone(), room.cx);
         room.click("agents-row-acme-none");
         assert!(room.cx.debug_bounds("agent-open-terminal").is_none());
+        // How a past chat is opened is there only for one whose plugin says it.
+        write_program(&room.folder.join("two-ui"), AGENT);
+        room.click("agents-row-acme-two");
+        assert!(room.cx.debug_bounds("agent-interface-past").is_some());
         room.click("agents-row-acme-one");
         room.agents.clone().update(room.cx, |it, cx| {
             let give = |_: &DeclaredAgent, it: &mut xm_project::AgentOptions| {

@@ -84,6 +84,7 @@ fn agent(id: &str, args: &[&str]) -> DeclaredAgent {
         own_interface: Some(DeclaredInterface {
             program: Some("cat".into()),
             args: Vec::new(),
+            resume: None,
         }),
     }
 }

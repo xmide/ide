@@ -171,6 +171,9 @@
 //!                              # line of at most 200 characters
 //! terminal = ["opencode"]      # optional: the command of its own interface, if it is not the
 //!                              # program alone; [] if it has none (decision-132)
+//! terminal-resume = ["--session", "{id}"]  # optional: in place of the arguments of terminal,
+//!                              # what opens a past chat there; {id} is the agent's name for it
+//!                              # (decision-152)
 //! connector-sign-in = false    # optional: whether it can sign in by itself to the service of a
 //!                              # connector (decision-148); without it that is not known
 //!

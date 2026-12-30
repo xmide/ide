@@ -196,6 +196,28 @@ impl Agents {
         })
     }
 
+    /// The same with the past chat that the agent calls `id` in it, which can be `{id}` to show how it
+    /// is.
+    ///
+    /// # Errors
+    /// As [`Self::own_interface`], and when its plugin does not say how.
+    pub(crate) fn past_interface(
+        &self,
+        key: &AgentKey,
+        id: &str,
+    ) -> Result<OwnInterface, NoLaunch> {
+        let mut its = self.own_interface(key)?;
+        let agent = self.agent(key).ok_or(NoLaunch::Gone)?;
+        let resume = agent
+            .own_interface
+            .as_ref()
+            .and_then(|it| it.resume.as_ref());
+        let none = "its plugin does not say how a past chat is opened there";
+        let resume = resume.ok_or_else(|| NoLaunch::Options(none.into()))?;
+        its.args = resume.iter().map(|it| it.replace("{id}", id)).collect();
+        Ok(its)
+    }
+
     fn known(&self, key: &AgentKey) -> Result<Known<'_>, NoLaunch> {
         let agent = self.agent(key).ok_or(NoLaunch::Gone)?;
         let options = self.options(key).ok_or(NoLaunch::NotLooked)?;
@@ -500,6 +522,7 @@ mod tests {
         two.own_interface = Some(DeclaredInterface {
             program: Some("two-ui".into()),
             args: vec!["chat".into()],
+            resume: Some(vec!["--chat={id}".into(), "a b".into()]),
         });
         let mut none = agent("acme", "none");
         (none.program, none.own_interface) = ("two".into(), None);
@@ -556,6 +579,12 @@ mod tests {
             let two = it.own_interface(&key("acme", "two")).unwrap();
             assert_eq!(two.program, Path::new("two-ui"));
             assert_eq!(two.args, ["chat"]);
+            // The same with a past chat, but for the arguments.
+            let past = it.past_interface(&key("acme", "two"), "x-1").unwrap();
+            assert_eq!(past.args, ["--chat=x-1", "a b"]);
+            assert_eq!((past.program, past.env), (two.program, two.env));
+            let why = it.past_interface(&one, "x-1").unwrap_err().to_string();
+            assert!(why.contains("does not say how"), "{why}");
             let why = |id| it.own_interface(&key("acme", id)).unwrap_err().to_string();
             assert!(why("none").contains("no interface of its own"));
             assert_eq!(why("absent"), "absent is not found");

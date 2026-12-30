@@ -57,6 +57,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 DeclaredInterface {
                     program: program.map(|it| it.to_string_lossy().into_owned()),
                     args: its.args.clone(),
+                    resume: its.resume.clone(),
                 }
             }),
         }
@@ -152,6 +153,7 @@ mod tests {
             program = "opencode"
             args = ["acp"]
             terminal = ["bin/open", "chat"]
+            terminal-resume = ["chat", "{id}"]
             connector-sign-in = false
 
             [contributes.agents.instructions]
@@ -236,6 +238,7 @@ mod tests {
             assert!(open.instructions.as_ref().unwrap().reads_first);
             assert!(open.adapter.is_none());
             let its = open.own_interface.as_ref().unwrap();
+            assert_eq!(its.resume.as_ref().unwrap(), &["chat", "{id}"]);
             assert_eq!(
                 its.program.as_deref(),
                 Some("/plugins/acme.agents/bin/open")

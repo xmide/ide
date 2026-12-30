@@ -57,6 +57,9 @@ pub struct AgentInterfaceContribution {
     /// when the user chose another for it.
     pub program: Option<String>,
     pub args: Vec<String>,
+    /// In place of `args`, what opens a past chat there: one of them has [`Self::CHAT`]. `None` if its
+    /// plugin does not say.
+    pub resume: Option<Vec<String>>,
 }
 
 /// The program that speaks the Agent Client Protocol for an agent, and runs the agent's own
@@ -86,6 +89,9 @@ impl AgentContribution {
 }
 
 impl AgentInterfaceContribution {
+    /// Stands for the agent's name for the chat, in the argument that has it.
+    pub const CHAT: &str = "{id}";
+
     /// The program, if it is not the agent's command, for a plugin installed in `folder`; see
     /// [`super::LanguageServerContribution::program_path`].
     #[must_use]
@@ -121,6 +127,8 @@ pub(super) struct RawAgent {
     install: Option<String>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
+    #[serde(rename = "terminal-resume")]
+    terminal_resume: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -200,7 +208,7 @@ fn check_agent(
         check_adapter(&field, adapter)
     });
     let adapter = adapter.transpose()?;
-    let own_interface = match agent.terminal {
+    let mut own_interface = match agent.terminal {
         Some(command) => check_interface(&field("terminal"), command, &agent.program)?,
         // The command alone. One that speaks the protocol with no arguments and no adapter does
         // nothing else.
@@ -209,6 +217,17 @@ fn check_agent(
             is_there.then(AgentInterfaceContribution::default)
         }
     };
+    if let Some(args) = agent.terminal_resume {
+        let field = field("terminal-resume");
+        check_resume(&field, &args)?;
+        let none = || {
+            invalid(
+                field,
+                "there is no interface in a terminal to open a chat in",
+            )
+        };
+        own_interface.as_mut().ok_or_else(none)?.resume = Some(args);
+    }
     Ok(AgentContribution {
         id: agent.id,
         name: agent.name,
@@ -244,7 +263,30 @@ fn check_interface(
     Ok(Some(AgentInterfaceContribution {
         program: (program != own).then_some(program),
         args: args.collect(),
+        resume: None,
     }))
+}
+
+/// `args`, the list at `field`, have one place for the name of a chat. No other is known, so that
+/// one of a newer IDE is refused and not given to the program as it is.
+fn check_resume(field: &str, args: &[String]) -> Result<(), ManifestError> {
+    const CHAT: &str = AgentInterfaceContribution::CHAT;
+    let mut places = 0;
+    for (at, arg) in args.iter().enumerate() {
+        let field = format!("{field}[{at}]");
+        check_seen(&field, arg)?;
+        places += arg.matches(CHAT).count();
+        if arg.replace(CHAT, "").contains(['{', '}']) {
+            let message =
+                format!("{arg:?} has a brace that is not of {CHAT}, the only place there is");
+            return Err(invalid(field, message));
+        }
+    }
+    if places != 1 {
+        let message = format!("{CHAT}, where the name of the chat goes, must be there once");
+        return Err(invalid(field, message));
+    }
+    Ok(())
 }
 
 fn check_adapter(
@@ -431,6 +473,50 @@ program = "bin/bridge"
     }
 
     #[test]
+    fn an_agent_can_say_what_opens_a_past_chat_in_its_own_interface() {
+        let codex = "program = \"codex\"\n";
+        let of = |lines: &str| {
+            let text = changed(codex, &format!("{codex}{lines}\n"));
+            let its = |it: Manifest| it.agents[1].own_interface.clone();
+            Manifest::parse(&text).map(its)
+        };
+        let resume = |args: &str| of(&format!("terminal-resume = {args}"));
+        // With the command alone, and beside another command, whose arguments stay.
+        let its = resume("['resume', '{id}']").unwrap().unwrap();
+        assert_eq!((its.program, its.args), (None, vec![]));
+        assert_eq!(its.resume.unwrap(), ["resume", "{id}"]);
+        let its = of("terminal = ['ui', 'chat']\nterminal-resume = ['--chat={id}', '']");
+        let its = its.unwrap().unwrap();
+        assert_eq!(
+            (its.program.unwrap(), its.args),
+            ("ui".into(), vec!["chat".into()])
+        );
+        assert_eq!(its.resume.unwrap(), ["--chat={id}", ""]);
+
+        for (args, field) in [
+            ("[]", "terminal-resume"),
+            ("['resume']", "terminal-resume"),
+            ("['{id}', '{id}']", "terminal-resume"),
+            ("['{id}{id}']", "terminal-resume"),
+            ("['{id}', '{folder}']", "terminal-resume[1]"),
+            ("['{ id }']", "terminal-resume[0]"),
+            ("['{{id}}']", "terminal-resume[0]"),
+            ("['{id}', 'a\u{202e}b']", "terminal-resume[1]"),
+            ("['{id}', \"a\\nb\"]", "terminal-resume[1]"),
+        ] {
+            let error = resume(args).unwrap_err().to_string();
+            assert!(error.contains(field), "{args}: {error}");
+        }
+        assert!(resume("'{id}'").is_err());
+        // One with no interface has nothing to open it in.
+        let none = of("terminal = []\nterminal-resume = ['{id}']").unwrap_err();
+        assert!(none.to_string().contains("no interface"), "{none}");
+        let bridge = "program = \"bin/bridge\"\n";
+        let text = changed(bridge, &format!("{bridge}terminal-resume = ['{{id}}']\n"));
+        assert!(Manifest::parse(&text).is_err());
+    }
+
+    #[test]
     fn an_agent_can_say_what_opens_its_own_interface() {
         let bridge = "program = \"bin/bridge\"\n";
         let interface = |terminal: &str| {
@@ -445,6 +531,7 @@ program = "bin/bridge"
         // Its own command, which the user can have chosen another for.
         let own = interface("['bin/bridge', 'chat']").unwrap().unwrap();
         assert_eq!((own.program, own.args), (None, vec!["chat".into()]));
+        assert_eq!(own.resume, None);
 
         // One with arguments can have none.
         let args = "args = [\"acp\"]\n";

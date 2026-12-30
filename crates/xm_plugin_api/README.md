@@ -1189,6 +1189,7 @@ args = ["acp"]               # optional: what makes it speak the protocol
 env = { NAME = "value" }     # optional: added to its environment when it does
 install = "npm install -g opencode-ai" # optional: the command that gets the program
 terminal = ["opencode"]      # optional: the command of its own interface; see below
+terminal-resume = ["--session", "{id}"] # optional: what opens a past chat there; see below
 connector-sign-in = false    # optional: whether it can sign in to a connector's service; see below
 ```
 
@@ -1204,6 +1205,16 @@ When the first of the list is the same as `program` it is the command of the use
 chose another in the IDE. `args` and `env`, those of the adapter too, are not given to it. No shell
 reads the list. The page of the agent shows it, and only that page: a terminal can be opened from
 other places without it. A character that is not seen is refused.
+
+`terminal-resume` lets the user open a past chat there, from the list of past chats (decision-152).
+It is the arguments in place of those of `terminal`, for the same program, with `{id}` in one of
+them, alone or in a part of it (`["resume", "{id}"]`, `["--resume={id}"]`). There the IDE puts the
+name that the agent gave the chat over the protocol: ASCII letters, digits, `-` and `_`, the first a
+letter or a digit. A chat with another name is not opened there. Each entry is one argument, and no
+shell reads them. Give the key only if the interface knows a chat by that same name: some have others
+there, or begin a new chat without a word. If a server of the agent goes on after its terminal, add
+what makes it end with that, as the chat may be opened in the IDE again. Without the key the user is
+not offered it. A version of the IDE from before this key refuses the manifest and names it.
 
 The user can give an agent connectors (MCP servers, decision-148). A service at an address can want
 the user to sign in, and it is the agent that does that, or cannot. `connector-sign-in` says which,
