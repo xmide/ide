@@ -150,7 +150,7 @@ pub(crate) fn given_as(provider: &ModelProvider) -> Result<(Ways<'_>, KeyHeader)
 }
 
 /// Between the addresses of a provider that has several. No address has a space.
-const OR: &str = " or ";
+pub(crate) const OR: &str = " or ";
 
 /// What the user says yes to with `provider`: where the key goes, and which one it is. Of several
 /// addresses all, as which one an agent takes is known for sure only when it is given the key.

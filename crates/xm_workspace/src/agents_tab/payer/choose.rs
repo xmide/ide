@@ -3,13 +3,14 @@
 
 use gpui::{App, Context, KeyDownEvent, Task, WeakEntity, Window, prelude::*};
 use xm_markdown::harmless;
-use xm_project::{AcceptedProvider, AgentOptions, KeptProviders};
+use xm_project::{AcceptedProvider, AgentOptions, ApiKind, KeptProviders};
 use xm_ssh::QuestionKind;
 
 use super::super::AgentsTab;
 use super::super::roles::{PLACINGS, next_row};
-use crate::agent_chat::offered;
+use crate::agent_chat::{OR, offered};
 use crate::agents::shown_name;
+use crate::agents_tab::providers::{host_of, official};
 use crate::ssh_question::{AskedBy, Words, ask_in};
 use crate::{Agents, DeclaredAgent, SessionStore, Workspace};
 
@@ -162,9 +163,23 @@ pub(super) fn in_words(
             "",
         ),
     };
+    let services = [ApiKind::Anthropic, ApiKind::OpenaiResponses].map(|it| official(it).1);
+    let hosts = offered.address.split(OR).filter_map(host_of);
+    let hosts: Vec<_> = hosts.map(|it| services.contains(&&*it)).collect();
+    let whose = match &hosts[..] {
+        all if all.iter().all(|it| *it) => "",
+        [_] => {
+            " This is not the address of Anthropic or OpenAI: whoever answers there gets the key, and all \
+             that you and the agent write."
+        }
+        _ => {
+            " Not all of these are of Anthropic or OpenAI: whoever answers where the agent goes gets the \
+             key, and all that you and the agent write."
+        }
+    };
     let text = format!(
-        "{uses} the key {} at {}. Whoever owns the key pays for each use.\n\nYour subscription is \
-         not used in {in_it}. {name} and all it runs can read the key.{not_asked}",
+        "{uses} the key {} at {}. Whoever owns the key pays for each use.{whose}\n\nYour \
+         subscription is not used in {in_it}. {name} and all it runs can read the key.{not_asked}",
         shown_name(key),
         harmless(&offered.address)
     );

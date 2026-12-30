@@ -16,6 +16,8 @@ use crate::agents::tests::{agent, key, remove_machine, wait_for_the_look};
 use crate::{CloseActiveTab, Workspace};
 
 const ADDRESS: &str = "https://a.example/v1";
+const STRANGER: &str = " This is not the address of Anthropic or OpenAI: whoever answers there gets the key, \
+                        and all that you and the agent write.";
 const WRONG: &str = "agents-payer-wrong";
 const PROBLEM: &str = "agents-payer-problem";
 const NOT_KNOWN: &str = "agents-payer-not-known";
@@ -194,7 +196,7 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
         words.text.to_string(),
         format!(
             "New chats with {one} use the key {key} at {ADDRESS}. Whoever owns the key pays for each \
-             use.\n\nYour subscription is not used in them. {one} and all it runs can read \
+             use.{STRANGER}\n\nYour subscription is not used in them. {one} and all it runs can read \
              the key."
         )
     );
@@ -204,10 +206,37 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
         words.text.to_string(),
         format!(
             "Your next chat with {one} uses the key {key} at {ADDRESS}. Whoever owns the key pays for \
-             each use.\n\nYour subscription is not used in it. {one} and all it runs can read the \
+             each use.{STRANGER}\n\nYour subscription is not used in it. {one} and all it runs can read the \
              key. You are not asked again for this key when you choose it for a chat with this agent."
         )
     );
+    // Of the service itself there is nothing to say, unless there is another beside it.
+    let own = "https://api.anthropic.com";
+    for (address, is_said) in [
+        (own.to_owned(), false),
+        (format!("{own} or https://api.openai.com/v1"), false),
+        ("https://api.anthropic.com.evil.example".into(), true),
+        ("https://api.anthropic.com:8443".into(), true),
+    ] {
+        let offered = AcceptedProvider {
+            address: address.clone(),
+            key_saved: None,
+        };
+        let text = in_words(&one, "Work", &offered, false).text;
+        assert!(text.contains(&*address), "{text}");
+        assert_eq!(text.contains(STRANGER), is_said, "{text}");
+        let two = AcceptedProvider {
+            address: format!("{own} or {address}"),
+            key_saved: None,
+        };
+        let text = in_words(&one, "Work", &two, false).text;
+        let is_one = text.contains(" Not all of these are of Anthropic or OpenAI: whoever");
+        assert_eq!(
+            (is_one, text.contains(STRANGER)),
+            (is_said, false),
+            "{text}"
+        );
+    }
     remove_machine(&page.folder);
 }
 

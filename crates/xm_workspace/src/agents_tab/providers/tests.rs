@@ -125,8 +125,9 @@ fn each_is_told_by_whose_it_is_and_who_uses_it(cx: &mut TestAppContext) {
     let told = ways.map(|(kind, address)| what_it_is((&kind, &address.to_owned())));
     let expected = [
         "Anthropic, at api.anthropic.com",
-        "OpenAI, at localhost:8080",
-        "OpenAI, the older interface, which no agent takes from xmide, at a.example",
+        "An address of your own for agents that work with OpenAI, at localhost:8080",
+        "An address of your own for agents that work with OpenAI, the older interface, which no agent \
+         takes from xmide, at a.example",
     ];
     assert_eq!(told, expected);
 

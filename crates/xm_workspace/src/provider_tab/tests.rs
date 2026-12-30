@@ -14,6 +14,9 @@ use crate::secrets::Secrets;
 const NAME: &str = "provider-name";
 const SAVE: &str = "provider-save";
 const KEY: &str = "provider-key";
+const ADDRESS: &str = "provider-address-0";
+const OTHER: &str = "provider-address-1";
+const STRANGER: &str = "provider-somebody-else";
 
 impl Page<'_> {
     /// Opens the form of the first in the list.
@@ -301,7 +304,7 @@ fn a_key_never_goes_with_an_address_that_was_not_seen(cx: &mut TestAppContext) {
     let mut page = Page::new("provider-address", &[], cx);
     let id = page.add(&provider("Work"));
     let form = page.edit_provider();
-    assert!(!page.is_drawn("provider-somebody-else"));
+    assert!(!page.is_drawn(STRANGER) && !page.is_drawn(ADDRESS));
     click("provider-key-replace", page.cx);
     page.cx.simulate_input("other");
     // By hand, while the key is typed: that is told before anything is written.
@@ -322,7 +325,7 @@ fn a_key_never_goes_with_an_address_that_was_not_seen(cx: &mut TestAppContext) {
     });
     click("provider-load", page.cx);
     // Nobody types a key for it without being told.
-    assert!(page.is_drawn("provider-somebody-else"));
+    assert!(page.is_drawn(STRANGER) && page.is_drawn(ADDRESS));
     // The address is the one of the file, and the key of before is not for it.
     form.read_with(page.cx, |it, _| assert!(it.key.is_none()));
     assert_eq!(page.key_of(&id), None);
@@ -356,7 +359,7 @@ fn one_is_made_with_the_keyboard_alone(cx: &mut TestAppContext) {
     page.cx.simulate_input("Work");
     page.cx.simulate_keystrokes("tab");
     page.press("enter");
-    page.cx.simulate_keystrokes("tab tab");
+    page.cx.simulate_keystrokes("tab tab tab");
     page.cx.simulate_input("hush");
     page.cx.simulate_keystrokes("tab");
     page.press("enter");
@@ -364,5 +367,191 @@ fn one_is_made_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let (id, kept) = page.first_provider();
     assert_eq!((&*kept.name, kept.ways), ("Work", provider("Work").ways));
     assert_eq!(page.key_of(&id).as_deref(), Some("hush"));
+    remove_machine(&page.folder);
+}
+
+/// Has `text` in a field, in place of what it had.
+fn put(field: &'static str, text: &str, page: &mut Page) {
+    click(field, page.cx);
+    page.cx.simulate_keystrokes("cmd-a");
+    match text {
+        "" => page.cx.simulate_keystrokes("backspace"),
+        text => page.cx.simulate_input(text),
+    }
+    page.cx.run_until_parked();
+}
+
+/// What is said of an address that is not of the service.
+fn stranger(kind: ApiKind, address: &str) -> Option<String> {
+    of_somebody_else((&kind, &address.to_owned()))
+}
+
+#[gpui::test]
+fn one_of_an_address_of_ones_own_says_who_gets_the_key(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-own", &[], cx);
+    let form = page.new_provider();
+    click("provider-service-0", page.cx);
+    assert!(!page.is_drawn(ADDRESS));
+    click("provider-service-2", page.cx);
+    write(NAME, "Firm", page.cx);
+    page.type_key("hush-of-the-firm");
+    let refused = |address: &str, why: &str, page: &mut Page| {
+        put(ADDRESS, address, page);
+        click(SAVE, page.cx);
+        let (said, _) = state(&form, page.cx);
+        assert!(said.contains(why), "{said}");
+        assert!(page.providers().all().is_empty() && page.memory.asked().is_empty());
+    };
+    refused("", "it has no address", &mut page);
+    assert!(!page.is_drawn(STRANGER));
+    refused(
+        "http://a.example",
+        "a key is only sent to https://",
+        &mut page,
+    );
+    refused("https://me:w@a.example", "a user or a password", &mut page);
+    refused("https://a.example?key=1", "a ? or a #", &mut page);
+    refused("https://\u{430}.example", "taken for others", &mut page);
+    refused("https://a.example/sk-1", "a key in it", &mut page);
+    refused(
+        "https://a.example/hush-of-the-firm",
+        "the key is in its address",
+        &mut page,
+    );
+    put(ADDRESS, " http://localhost:4000 ", &mut page);
+    assert!(page.is_drawn(STRANGER));
+    put(OTHER, "https://a.example/v1", &mut page);
+    click("provider-sent-x-api-key", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    let (id, kept) = page.first_provider();
+    let ways = [
+        (ApiKind::Anthropic, "http://localhost:4000".to_owned()),
+        (ApiKind::OpenaiResponses, "https://a.example/v1".to_owned()),
+    ];
+    assert_eq!((kept.ways, kept.key), (ways.into(), Some(KeySent::XApiKey)));
+    assert_eq!(page.key_of(&id).as_deref(), Some("hush-of-the-firm"));
+
+    let (anthropic, openai) = (ApiKind::Anthropic, ApiKind::OpenaiResponses);
+    for (kind, address) in [
+        (anthropic, "https://api.anthropic.com/"),
+        (openai, "https://api.openai.com/v2"),
+        (openai, "not one yet"),
+    ] {
+        assert_eq!(stranger(kind, address), None);
+    }
+    assert_eq!(
+        stranger(anthropic, "https://gw.example:8443/hush").unwrap(),
+        "This is not the address of Anthropic, which is api.anthropic.com. Whoever answers \
+         at gw.example:8443 gets your key, and all that you and the agent write. If you do not know who \
+         that is, type no key here."
+    );
+    let here = stranger(anthropic, "http://localhost:4000").unwrap();
+    assert!(here.contains("any program that got there first"), "{here}");
+    let looks = stranger(openai, "https://xn--pi-7kc.openai.com").unwrap();
+    assert!(looks.contains("letters that can be taken for others"));
+    assert!(stranger(openai, "https://api.anthropic.com").is_some());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_key_never_goes_along_to_another_address(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-moved", &[], cx);
+    let older = (ApiKind::OpenaiChat, "https://c.example".to_owned());
+    let of = |address: &str| {
+        let own = (ApiKind::Anthropic, address.to_owned());
+        [own, older.clone()].into()
+    };
+    let firm = ModelProvider {
+        key: Some(KeySent::Bearer),
+        ways: of("https://a.example"),
+        ..provider("Firm")
+    };
+    let id = page.add(&firm);
+    page.choose(Some(&id));
+    let form = page.edit_provider();
+    let is_asked = |page: &mut Page| form.read_with(page.cx, |it, _| it.key.is_some());
+    let counts = |page: &mut Page| form.read_with(page.cx, |it, _| it.has_key());
+    assert!(page.is_drawn(STRANGER) && !is_asked(&mut page));
+    // How it is sent makes no difference for where it goes.
+    click("provider-sent-x-api-key", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    let sent = ModelProvider {
+        key: Some(KeySent::XApiKey),
+        ..firm
+    };
+    assert_eq!(page.first_provider().1, sent);
+    assert!(page.memory.asked().is_empty());
+
+    for (field, text) in [
+        (ADDRESS, "https://b.example"),
+        (ADDRESS, "https://a.example/v1"),
+        (ADDRESS, ""),
+        (OTHER, "https://a.example"),
+    ] {
+        put(field, text, &mut page);
+        assert!(is_asked(&mut page) && !counts(&mut page));
+        click(SAVE, page.cx);
+        let why = "Not saved: The key that is kept is for the address of before: type it again for \
+                   this one.";
+        assert_eq!(state(&form, page.cx), (why.into(), true));
+        // Nothing is written, and nobody looks at the key.
+        assert_eq!(page.first_provider().1, sent);
+        assert!(page.memory.asked().is_empty());
+        put(ADDRESS, "https://a.example", &mut page);
+        put(OTHER, "", &mut page);
+        // As it was: the key that is kept is right again.
+        assert!(counts(&mut page) && !state(&form, page.cx).1);
+        click("provider-key-keep", page.cx);
+        assert!(!is_asked(&mut page));
+    }
+
+    put(ADDRESS, "https://b.example", &mut page);
+    page.type_key("other");
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    let now = page.first_provider().1;
+    assert_eq!(now.ways, of("https://b.example"));
+    assert!(!now.half_saved && now.key_saved.is_some());
+    assert_eq!(page.key_of(&id).as_deref(), Some("other"));
+    let said = form.read_with(page.cx, |it, cx| it.said(cx).remove(0));
+    assert!(said.contains("do not start until you choose this key again"));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_key_of_before_stays_when_only_the_name_is_changed(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-of-before", &[], cx);
+    // Of the service, and at an address that somebody wrote in the file, each with the text of then.
+    for (nth, address) in ["https://api.anthropic.com", "https://a.example"]
+        .into_iter()
+        .enumerate()
+    {
+        let of = |name: &str| {
+            format!(
+                "name = \"{name}\"\nkey = \"x-api-key\"\nkey_saved = \"mark\"\n\n[ways]\n\
+                 anthropic = \"{address}\"\n"
+            )
+        };
+        let id = page.add(&provider("Work"));
+        let file = page.providers().file(&id);
+        std::fs::write(&file, of("Work")).unwrap();
+        let entry = format!("xmide://provider/{id}/key");
+        let whole =
+            format!("xmide 1 {{\"mark\":\"mark\",\"ways\":{{\"anthropic\":\"{address}\"}}}}\nhush");
+        page.memory.whole(&entry, Some(&whole));
+        page.cx.update(|_, cx| KeptProviders::tell_changed(cx));
+        let form = page.edit_provider();
+        assert_eq!(page.is_drawn(ADDRESS), nth == 1);
+        form.read_with(page.cx, |it, _| assert!(it.has_key() && it.key.is_none()));
+        write(NAME, "Firm", page.cx);
+        click(SAVE, page.cx);
+        assert_eq!(state(&form, page.cx), (String::new(), false));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), of("Firm"));
+        assert_eq!(page.memory.whole(&entry, None), whole);
+        assert!(page.memory.asked().is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
     remove_machine(&page.folder);
 }

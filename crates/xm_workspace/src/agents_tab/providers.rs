@@ -47,16 +47,33 @@ impl ProvidersPart {
     }
 }
 
+/// Whose this interface is, and where that service has it.
+pub(crate) fn official(kind: ApiKind) -> (&'static str, &'static str) {
+    match kind {
+        ApiKind::Anthropic => ("Anthropic", "api.anthropic.com"),
+        ApiKind::OpenaiResponses | ApiKind::OpenaiChat => ("OpenAI", "api.openai.com"),
+    }
+}
+
+/// Who gets what is sent to `address`, with the port if it says one.
+pub(crate) fn host_of(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    Some(url[Position::BeforeHost..Position::AfterPort].to_owned())
+}
+
 /// Whose the interface at `address` is, and where that is.
 pub(crate) fn what_it_is((kind, address): (&ApiKind, &String)) -> String {
-    let whose = match kind {
-        ApiKind::Anthropic => "Anthropic",
-        ApiKind::OpenaiResponses => "OpenAI",
-        ApiKind::OpenaiChat => "OpenAI, the older interface, which no agent takes from xmide",
+    let ((whose, own), host) = (official(*kind), host_of(address).unwrap_or_default());
+    let older = match kind {
+        ApiKind::OpenaiChat => ", the older interface, which no agent takes from xmide",
+        _ => "",
     };
-    let url = Url::parse(address).ok();
-    let host = url.map(|it| it[Position::BeforeHost..Position::AfterPort].to_owned());
-    format!("{whose}, at {}", host.unwrap_or_default())
+    match host == own {
+        true => format!("{whose}{older}, at {host}"),
+        false => {
+            format!("An address of your own for agents that work with {whose}{older}, at {host}")
+        }
+    }
 }
 
 /// The agents that the user chose the provider `id` for, by their names.
@@ -295,8 +312,9 @@ impl AgentsTab {
         let head = column(10.0)
             .child(title)
             .child(
-                "A key of Anthropic or OpenAI, for agents to use in place of their own sign-in. Its \
-                 owner pays for each use, whatever subscription there is.",
+                "A key of Anthropic or OpenAI, or of a gateway or server of your own, for agents to \
+                 use in place of their own sign-in. Its owner pays for each use, whatever \
+                 subscription there is.",
             )
             .child(small(cx).child(
                 "You choose one on the page of each agent, under Who Pays. An agent that you choose \

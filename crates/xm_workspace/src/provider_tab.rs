@@ -2,22 +2,29 @@
 //! new one, or one that is there. The list of them is in `agents_tab/providers.rs`; how it is saved
 //! and gone through in `kept_form.rs`.
 //!
+//! The address is that of Anthropic or OpenAI, or one of the user's own: the gateway of a firm, or a
+//! server on this computer, with one for each interface that it has. The key goes with it: whoever
+//! changes the address types the key again, or the old one would go to the new address.
+//!
 //! The key is typed as dots and never shown again: it is replaced, or goes with the provider. xmide
 //! sends it to nobody but the agent, so nothing here says that it works. Which agents use it is only
 //! shown: that is chosen where the agent is.
+
+use std::collections::BTreeMap;
 
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, Subscription, WeakEntity,
     Window, div, prelude::*, px,
 };
-use url::Url;
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
 
 use crate::agent_chat::{KEY_SECRET, check_key, offered};
 use crate::agent_messages::words;
 use crate::agents::shown_name;
-use crate::agents_tab::providers::{ProvidersChanged, used_in_words, what_it_is};
+use crate::agents_tab::providers::{
+    ProvidersChanged, host_of, official, used_in_words, what_it_is,
+};
 use crate::agents_tab::{column, section, small};
 use crate::connector_tab::and;
 use crate::kept_form::{KeptForm, Sheet};
@@ -43,19 +50,39 @@ const SERVICES: [(&str, ApiKind, &str, KeySent); 2] = [
     ),
 ];
 
-/// What to know of an address that is not of the service whose interface it has: only somebody who
-/// wrote the file put it there, and the form cannot change it.
+/// The addresses of one's own: for which interface, what is read over the field, and what is in it
+/// while it is empty.
+const OWN: [(ApiKind, &str, &str); 2] = [
+    (
+        ApiKind::Anthropic,
+        "For agents that work with Anthropic, as Claude",
+        "https://gateway.example",
+    ),
+    (
+        ApiKind::OpenaiResponses,
+        "For agents that work with OpenAI, as Codex",
+        "https://gateway.example/v1",
+    ),
+];
+
+/// What to know of an address that is not of the service whose interface it has.
 fn of_somebody_else((kind, address): (&ApiKind, &String)) -> Option<String> {
-    let (whose, own) = match kind {
-        ApiKind::Anthropic => ("Anthropic", "api.anthropic.com"),
-        ApiKind::OpenaiResponses | ApiKind::OpenaiChat => ("OpenAI", "api.openai.com"),
+    let ((whose, own), host) = (official(*kind), host_of(address)?);
+    // Its letters can look like those of another name, and are not shown as they are.
+    let looks = match host.split('.').any(|it| it.starts_with("xn--")) {
+        true => " Its name has letters that can be taken for others.",
+        false => "",
     };
-    let url = Url::parse(address).ok()?;
-    (url.host_str() != Some(own)).then(|| {
+    let here = match address.get(..5) {
+        Some(it) if it.eq_ignore_ascii_case("http:") => {
+            " On this computer that is any program that got there first."
+        }
+        _ => "",
+    };
+    (host != own).then(|| {
         format!(
-            "This is not the address of {whose}, which is {own}: whoever has it gets the key. If you \
-             did not write it in the file yourself, type no key here. Remove this provider, and make \
-             a new one."
+            "This is not the address of {whose}, which is {own}. Whoever answers at {host} gets your key, and \
+             all that you and the agent write.{looks}{here} If you do not know who that is, type no key here."
         )
     })
 }
@@ -64,8 +91,51 @@ fn of_somebody_else((kind, address): (&ApiKind, &String)) -> Option<String> {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Typed {
     name: String,
-    /// Of a new one: which of [`SERVICES`]. None at first, or a key would go where it is not of.
-    service: Option<usize>,
+    /// None at first of a new one, or a key would go where it is not of.
+    whose: Option<Whose>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Whose {
+    /// Which of [`SERVICES`].
+    Service(usize),
+    /// At the addresses in the fields, as many as [`OWN`], and how the key is sent there.
+    Own([String; 2], KeySent),
+}
+
+impl Whose {
+    fn of(one: &ModelProvider) -> Self {
+        let is_it = |(_, kind, address, sent): &(_, _, &str, _)| {
+            let ways = [(*kind, (*address).to_owned())];
+            one.ways == ways.into() && one.key == Some(*sent)
+        };
+        SERVICES.iter().position(is_it).map_or_else(
+            || {
+                let its =
+                    |(kind, ..): (ApiKind, _, _)| one.ways.get(&kind).cloned().unwrap_or_default();
+                Self::Own(OWN.map(its), one.key.unwrap_or(KeySent::Bearer))
+            },
+            Self::Service,
+        )
+    }
+
+    fn ways(&self) -> BTreeMap<ApiKind, String> {
+        match self {
+            Self::Service(nth) => [(SERVICES[*nth].1, SERVICES[*nth].2.to_owned())].into(),
+            Self::Own(all, _) => {
+                let all = OWN.iter().zip(all).map(|(it, typed)| (it.0, typed.trim()));
+                let all = all.filter(|it| !it.1.is_empty());
+                all.map(|(kind, typed)| (kind, typed.to_owned())).collect()
+            }
+        }
+    }
+
+    fn sent(&self) -> KeySent {
+        match self {
+            Self::Service(nth) => SERVICES[*nth].3,
+            Self::Own(_, sent) => *sent,
+        }
+    }
 }
 
 pub(crate) struct ProviderTab {
@@ -74,9 +144,11 @@ pub(crate) struct ProviderTab {
     typed: Typed,
     given: Typed,
     name: Entity<Editor>,
+    /// As many as [`OWN`].
+    addresses: [Entity<Editor>; 2],
     /// Where the key is typed: of a new one, or in place of the one that is kept.
     key: Option<Entity<SecretField>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for ProviderTab {
@@ -93,23 +165,28 @@ impl ProviderTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let agents = Agents::global(cx);
-        let name = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder("Work");
-            editor
-        });
-        let edited = |this: &mut Self, name: Entity<Editor>, event: &_, cx: &mut Context<Self>| {
-            if matches!(event, EditorEvent::Edited) {
-                this.typed.name = name.read(cx).document().read(cx).buffer().text();
-                this.changed(cx);
-                this.name_tab(cx);
-            }
-        };
-        let subscriptions = [
-            cx.subscribe(&name, edited),
+        let mut subscriptions = vec![
             cx.observe(&agents, |_, _, cx| cx.notify()),
             cx.observe_global::<ProvidersChanged>(<Self as KeptForm>::read),
         ];
+        let mut field = |placeholder: &'static str, nth: Option<usize>| {
+            let editor = cx.new(|cx| {
+                let mut editor = Editor::single_line(window, cx);
+                editor.set_placeholder(placeholder);
+                editor
+            });
+            subscriptions.push(
+                cx.subscribe(&editor, move |this: &mut Self, editor, event, cx| {
+                    if matches!(event, EditorEvent::Edited) {
+                        let text = editor.read(cx).document().read(cx).buffer().text();
+                        this.edited(nth, text, cx);
+                    }
+                }),
+            );
+            editor
+        };
+        let name = field("Work", None);
+        let addresses = [0, 1].map(|nth| field(OWN[nth].2, Some(nth)));
         let typed = kept.as_ref().map(|it| Self::typed_of(&it.1));
         let mut this = Self {
             sheet: Sheet::new(workspace, kept, window, cx),
@@ -117,13 +194,47 @@ impl ProviderTab {
             typed: Typed::default(),
             given: Typed::default(),
             name,
+            addresses,
             key: None,
             _subscriptions: subscriptions,
         };
-        this.show_secrets(cx);
         this.show(typed.unwrap_or_default(), cx);
         this.read(cx);
         this
+    }
+
+    /// The name has this `text` now, or the address `nth`.
+    fn edited(&mut self, nth: Option<usize>, text: String, cx: &mut Context<Self>) {
+        match (nth, &mut self.typed.whose) {
+            (None, _) => self.typed.name = text,
+            (Some(nth), Some(Whose::Own(all, _))) => all[nth] = text,
+            _ => return,
+        }
+        if self.key.is_none() && !self.has_key() {
+            self.ask_for_key(cx);
+        }
+        self.changed(cx);
+        self.name_tab(cx);
+    }
+
+    /// The addresses that it is to have.
+    fn ways(&self) -> BTreeMap<ApiKind, String> {
+        let mut ways = self
+            .typed
+            .whose
+            .as_ref()
+            .map_or_else(BTreeMap::new, Whose::ways);
+        // There is no field for this one, as no agent takes it: only the file has it.
+        let kept = self.sheet.kept.as_ref();
+        let older = kept.and_then(|it| it.1.ways.get(&ApiKind::OpenaiChat));
+        ways.extend(older.map(|it| (ApiKind::OpenaiChat, it.clone())));
+        ways
+    }
+
+    /// Whether the key that is kept is for other addresses than those.
+    fn is_moved(&self) -> bool {
+        let kept = self.sheet.kept.as_ref();
+        kept.is_some_and(|it| it.1.ways != self.ways())
     }
 
     /// Has a field for the key.
@@ -134,18 +245,18 @@ impl ProviderTab {
         self.key.insert(field)
     }
 
-    /// Whether there is a key of it that counts, as far as is known.
+    /// Whether there is a key of it that counts, as far as is known, and is for its addresses.
     fn has_key(&self) -> bool {
         let kept = self.sheet.kept.as_ref();
-        kept.is_some_and(|it| !it.1.half_saved)
+        kept.is_some_and(|it| !it.1.half_saved) && !self.is_moved()
     }
 
     /// The agents that it was chosen for, by their names: those that get it, and those that the user is
     /// to say yes for once more.
     fn users(&self, cx: &App) -> [Vec<String>; 2] {
         // It is given to nobody then, or is not what is here any more.
-        let is_given = self.has_key() && self.sheet.news.is_none();
-        let kept = self.sheet.kept.as_ref().filter(|_| is_given);
+        let is_given = |it: &&Kept<KeptProviders>| !it.1.half_saved && self.sheet.news.is_none();
+        let kept = self.sheet.kept.as_ref().filter(is_given);
         let Some((id, offered)) = kept.and_then(|it| Some((&it.0, offered(&it.1).ok()?))) else {
             return Default::default();
         };
@@ -166,43 +277,131 @@ impl ProviderTab {
         section("Name", what, cx).child(field.child(self.name.clone()))
     }
 
-    /// Whose key it is. Of one that is kept it stays, as the key is of that one alone.
+    /// Whose key it is. Of one that is kept it stays, but for the addresses of the user's own.
     fn render_service(&mut self, cx: &mut Context<Self>) -> Div {
         let title = "Whose Key It Is";
-        if let Some((_, kept)) = &self.sheet.kept {
-            let what = "A key is of one of the two, so this stays what it is. For the other, make a \
-                        new provider.";
-            let ways = kept.ways.iter().map(|it| div().child(what_it_is(it)));
-            let others = kept.ways.iter().filter_map(of_somebody_else);
-            let others = others.map(|it| Self::warning("provider-somebody-else", it, cx));
-            return section(title, what, cx).children(ways).children(others);
+        let is_own = matches!(self.typed.whose, Some(Whose::Own(..)));
+        if self.sheet.kept.is_some() {
+            let what = match is_own {
+                true => {
+                    "It is of an address of your own. If you change that, you type the key again."
+                }
+                false => "This stays what it is. For another address, make a new provider.",
+            };
+            let ways = self.ways();
+            let ways = ways
+                .iter()
+                .filter(|it| !is_own || *it.0 == ApiKind::OpenaiChat);
+            let ways: Vec<_> = ways.map(|it| div().child(what_it_is(it))).collect();
+            let page = section(title, what, cx).children(ways);
+            return page.children(is_own.then(|| self.render_own(cx)));
         }
-        let what = "An agent is given the key for their address and for no other. Not every agent \
+        let what = "An agent is given the key for this address and for no other. Not every agent \
                     takes keys of both, or any: who made it says which.";
+        let all = ["Anthropic", "OpenAI", "Another Address"]
+            .into_iter()
+            .enumerate();
         let mut buttons = Vec::new();
-        for (nth, (label, ..)) in SERVICES.into_iter().enumerate() {
-            let how = (self.typed.service == Some(nth), Some(1));
+        for (nth, label) in all {
+            let whose = match nth {
+                2 => Whose::Own(<[String; 2]>::default(), KeySent::Bearer),
+                _ => Whose::Service(nth),
+            };
+            let is_it = match &self.typed.whose {
+                Some(Whose::Service(its)) => *its == nth,
+                Some(Whose::Own(..)) => nth == 2,
+                None => false,
+            };
             let id = format!("provider-service-{nth}");
+            let how = (is_it, Some(1));
             buttons.push(self.press(&id, label, how, cx, move |this, _, cx| {
-                if !this.sheet.is_busy {
-                    this.typed.service = Some(nth);
+                if !this.sheet.is_busy && !is_it {
+                    this.typed.whose = Some(whose.clone());
+                    this.show_addresses(cx);
                     this.changed(cx);
                 }
             }));
         }
         let buttons = div().flex().flex_wrap().gap(px(6.0)).children(buttons);
-        section(title, what, cx).child(buttons)
+        let page = section(title, what, cx).child(buttons);
+        page.children(is_own.then(|| self.render_own(cx)))
+    }
+
+    /// The fields for the addresses of the user's own, and how the key is sent there.
+    fn render_own(&mut self, cx: &mut Context<Self>) -> Div {
+        let (ways, sent) = match &self.typed.whose {
+            Some(whose) => (whose.ways(), whose.sent()),
+            None => return div(),
+        };
+        let what = "The gateway of a firm, or a server on this computer: who runs it says the address. \
+                    One is enough. An agent is given the one that it works with. It begins with \
+                    https://, or with http:// on this computer.";
+        let mut page = column(8.0).child(small(cx).child(what));
+        for (nth, (kind, label, _)) in OWN.into_iter().enumerate() {
+            let editor = self.addresses[nth].clone();
+            self.sheet
+                .draws
+                .stops
+                .push((editor.focus_handle(cx), Some(1)));
+            let field = xm_theme::field(cx).w_full().child(editor);
+            let field = field.debug_selector(move || format!("provider-address-{nth}"));
+            let other = ways.get_key_value(&kind).and_then(of_somebody_else);
+            let other = other.map(|it| Self::warning("provider-somebody-else", it, cx));
+            page = page.child(column(4.0).child(label).child(field).children(other));
+        }
+        let all = [
+            ("Authorization: Bearer", KeySent::Bearer),
+            ("x-api-key", KeySent::XApiKey),
+        ];
+        let buttons = all.map(|(label, how)| {
+            let id = format!("provider-sent-{label}");
+            self.press(
+                &id,
+                label,
+                (sent == how, Some(1)),
+                cx,
+                move |this, _, cx| {
+                    let is_busy = this.sheet.is_busy;
+                    if let Some(Whose::Own(_, sent)) =
+                        this.typed.whose.as_mut().filter(|_| !is_busy)
+                    {
+                        *sent = how;
+                        this.changed(cx);
+                    }
+                },
+            )
+        });
+        let buttons = div().flex().flex_wrap().gap(px(6.0)).children(buttons);
+        // By what the programs for Claude and Codex do (decision-150).
+        let on = "If the address sends the agent on to another one, a key that is sent as x-api-key can go \
+                  along.";
+        let sent = column(4.0).child("The key is sent as").child(buttons);
+        page.child(sent.child(small(cx).child(on)))
+    }
+
+    /// Has what is typed in the fields of the addresses.
+    fn show_addresses(&mut self, cx: &mut Context<Self>) {
+        let all = match &self.typed.whose {
+            Some(Whose::Own(all, _)) => all.clone(),
+            _ => Default::default(),
+        };
+        for (editor, text) in self.addresses.iter().zip(all) {
+            let document = editor.read(cx).document().clone();
+            document.update(cx, |document, cx| document.reload(&text, cx));
+        }
     }
 
     fn render_key(&mut self, cx: &mut Context<Self>) -> Div {
-        let what = "You get it where you have your account with them. It is kept in the system's \
+        let what = "You get it from whoever has the address. It is kept in the system's \
                     keychain and in no file, and is not shown again. After an update of xmide the \
                     system can ask you to allow it again.";
         let (has_key, how) = (self.has_key(), (false, Some(2)));
-        let state = has_key.then_some(match &self.key {
-            None => KEPT,
-            Some(_) => REPLACED,
-        });
+        let state = match &self.key {
+            _ if self.is_moved() => Some(MOVED),
+            _ if !has_key => None,
+            None => Some(KEPT),
+            Some(_) => Some(REPLACED),
+        };
         let field = self.key.clone().map(|it| {
             let stop = (it.focus_handle(cx), Some(2));
             self.sheet.draws.stops.push(stop);
@@ -274,7 +473,7 @@ impl KeptForm for ProviderTab {
     fn typed_of(one: &ModelProvider) -> Typed {
         Typed {
             name: one.name.clone(),
-            service: None,
+            whose: Some(Whose::of(one)),
         }
     }
 
@@ -288,6 +487,8 @@ impl KeptForm for ProviderTab {
         document.update(cx, |document, cx| {
             document.reload(&self.typed.name, cx);
         });
+        self.show_addresses(cx);
+        self.show_secrets(cx);
         self.changed(cx);
     }
 
@@ -311,29 +512,22 @@ impl KeptForm for ProviderTab {
 
     fn made(&mut self, cx: &App) -> Result<(ModelProvider, Vec<(String, Secret)>), String> {
         let name = self.typed.name.trim().to_owned();
-        let one = match &self.sheet.kept {
-            Some((_, was)) => ModelProvider {
-                name,
-                half_saved: false,
-                ..was.clone()
-            },
-            None => {
-                let service = self.typed.service.map(|it| SERVICES[it]);
-                let (_, kind, address, sent) = service.ok_or("choose whose key it is")?;
-                ModelProvider {
-                    name,
-                    key: Some(sent),
-                    half_saved: false,
-                    key_saved: None,
-                    ways: [(kind, address.to_owned())].into(),
-                }
-            }
+        let whose = self.typed.whose.as_ref();
+        let sent = whose.ok_or("choose whose key it is")?.sent();
+        let kept = self.sheet.kept.as_ref();
+        let one = ModelProvider {
+            name,
+            key: Some(sent),
+            half_saved: false,
+            key_saved: kept.and_then(|it| it.1.key_saved.clone()),
+            ways: self.ways(),
         };
         one.check()?;
         let typed = self.key.as_ref().map(|it| it.read(cx));
         let Some(typed) = typed.filter(|it| !it.is_empty()) else {
             return match self.has_key() {
                 true => Ok((one, Vec::new())),
+                false if self.is_moved() => Err(MOVED.trim_end_matches('.').into()),
                 false => Err("type or paste its key".into()),
             };
         };
@@ -394,6 +588,10 @@ impl Render for ProviderTab {
         self.render_all(window, cx)
     }
 }
+
+/// Of a key that is kept, once an address is another.
+const MOVED: &str =
+    "The key that is kept is for the address of before: type it again for this one.";
 
 /// Whether there is a form for it. One without a key is changed in its file.
 pub(crate) fn has_form(provider: &ModelProvider) -> bool {
