@@ -40,7 +40,7 @@ mod import;
 pub(crate) mod instructions;
 mod kept_list;
 mod own;
-mod payer;
+pub(crate) mod payer;
 pub(crate) mod providers;
 pub(crate) mod roles;
 mod tools;

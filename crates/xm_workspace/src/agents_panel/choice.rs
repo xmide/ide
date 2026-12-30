@@ -2,7 +2,7 @@
 //! and what goes with each, and Enter does what a click on it does.
 //!
 //! What is under each other is reached with Up and Down, and the terminal of an agent, which is
-//! at the end of its line, with Right. The chosen one is known by what it is and not by its
+//! at the end of its line, with Right, as is who pays, beside the chats of before. The chosen one is known by what it is and not by its
 //! place: agents are found late, and come between the others.
 //!
 //! An agent is a program that is started: an Enter that is held starts none, nor does one that
@@ -18,6 +18,7 @@ use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
 use super::offered::{NOT_YET, Offered};
+use super::paid_by::{Payer, Payers};
 use crate::agent_chat::Aim;
 use crate::{AgentKey, Agents, NoLaunch, Workspace};
 
@@ -29,6 +30,10 @@ pub(super) enum Choice {
     /// With what is to be there, and the line that gets it.
     Install(AgentKey, String, String),
     Past(AgentKey),
+    /// Shows who can pay for the next chat with it, or hides them.
+    Payers(AgentKey),
+    /// This provider pays for the next chat, or the account of the agent.
+    PaidBy(AgentKey, Option<String>),
     Others,
     Look,
 }
@@ -39,6 +44,7 @@ impl Choice {
             Self::Agent(it) | Self::Terminal(it) | Self::Install(it, ..) | Self::Past(it) => {
                 Some(it)
             }
+            Self::Payers(it) | Self::PaidBy(it, _) => Some(it),
             Self::Others | Self::Look => None,
         }
     }
@@ -64,6 +70,7 @@ impl Choices {
     pub fn update(
         &mut self,
         offered: &Offered,
+        payers: &Payers,
         agents: &Agents,
         folder: Option<String>,
         now: Instant,
@@ -80,11 +87,17 @@ impl Choices {
                     .map(|line| Choice::Install(key.clone(), program.clone(), line)),
                 _ => None,
             };
-            let past = is_there.then(|| Choice::Past(key.clone()));
-            let line = start.into_iter().chain(terminal).collect();
-            let under = install.into_iter().chain(past).map(|it| vec![it]);
-            self.lines.push(line);
-            self.lines.extend(under);
+            self.lines.push(start.into_iter().chain(terminal).collect());
+            self.lines.push(install.into_iter().collect());
+            if is_there {
+                let its = payers.of(key, agents);
+                let line = (!its.is_empty()).then(|| Choice::Payers(key.clone()));
+                let past = [Choice::Past(key.clone())].into_iter();
+                self.lines.push(past.chain(line).collect());
+                let shown = its.into_iter().filter(|_| payers.is_shown(key));
+                let choice = |it: Payer| vec![Choice::PaidBy(key.clone(), it.0)];
+                self.lines.extend(shown.map(choice));
+            }
         }
         let is_nothing = offered.is_nothing(agents);
         if is_nothing || offered.others_in_words().is_some() {
@@ -220,11 +233,18 @@ impl AgentsPanel {
     }
 
     /// What a click on it does.
-    fn do_chosen(&mut self, chosen: Choice, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn do_chosen(
+        &mut self,
+        chosen: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let workspace = self.workspace.clone();
         match chosen {
             Choice::Agent(key) => self.start(key, Aim::New, window, cx),
             Choice::Past(key) => self.start(key, Aim::Past, window, cx),
+            Choice::Payers(key) => self.show_payers(key, cx),
+            Choice::PaidBy(key, id) => self.choose_payer(key, id, cx),
             Choice::Terminal(key) => window.defer(cx, move |window, cx| {
                 let _ = workspace.update(cx, |it, cx| {
                     it.open_agent_interface(&key, None, window, cx);

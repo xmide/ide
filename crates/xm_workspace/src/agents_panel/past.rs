@@ -214,7 +214,8 @@ impl AgentsPanel {
             }))
             .child("Past Chats");
         // Beside the words is a new chat.
-        div().pl(px(24.0)).flex().child(link)
+        let line = div().pl(px(24.0)).flex().flex_wrap().gap_x_4();
+        line.child(link)
     }
 
     /// Has the keyboard in the list while that is in the place of the prompt, and not after.

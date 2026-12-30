@@ -10,7 +10,6 @@
 //! the place of the box.
 
 use gpui::{App, Context, Div, FocusHandle, Focusable, Window, div, prelude::*, px};
-use xm_agents::ProviderKind;
 use xm_markdown::harmless;
 use xm_project::KeptProviders;
 
@@ -21,6 +20,8 @@ use crate::go_to_file::check_box;
 use crate::{AgentKey, DeclaredAgent};
 
 mod choose;
+
+pub(crate) use choose::ask_for_key;
 
 pub(super) struct PayerPart {
     /// The row that Enter chooses.
@@ -96,13 +97,9 @@ impl AgentsTab {
             };
             let read = its.as_ref().map_err(Clone::clone);
             let offered = read.and_then(|it| offered(it).map_err(Into::into));
-            let is_taken = |it: &(ProviderKind, _, _)| {
-                let kinds = agents.takes_providers(key);
-                kinds.is_none_or(|all| all.contains(&it.0))
-            };
             let why = match &offered {
                 Err(why) => Some(format!("{why}.")),
-                Ok(_) if given.as_ref().is_some_and(is_taken) => None,
+                Ok(_) if its.as_ref().is_ok_and(|it| agents.may_take(key, it)) => None,
                 Ok(_) => Some("The agent says that it takes no key of this kind.".into()),
             };
             let wrong = match (&why, accepted) {

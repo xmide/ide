@@ -259,6 +259,9 @@ pub(crate) struct AgentChat {
     is_past_asked: bool,
     /// Why there is no chat, if the user should know.
     pub notice: Option<String>,
+    /// What the user said for a chat alone that is not there, as agents may not work in the folder:
+    /// it is still for the next one with that agent.
+    pub not_begun: Option<(AgentKey, Option<String>)>,
     /// The version of the index of the project that this window told of last.
     pub(crate) files_version: u64,
 }
@@ -635,6 +638,7 @@ impl AgentChat {
             is_asked_out: false,
             is_past_asked: false,
             notice: None,
+            not_begun: None,
             files_version: 0,
         }
     }
@@ -760,10 +764,15 @@ impl AgentChat {
                 self.run(None, cx);
             }
             AgentTrust::No | AgentTrust::NotAsked => {
+                // What pays for one of before, or for a copy, is nothing for a new one.
+                let is_chosen = matches!(chat.aim, Aim::New | Aim::Past);
+                let said = chat.paid_by.said().filter(|_| is_chosen);
+                let not_begun = said.map(|it| (chat.agent.clone(), it.map(str::to_owned)));
                 self.notice = (trust == AgentTrust::No).then(|| {
                     let name = folder_name(&chat.folder);
                     format!("You did not let agents work in {name}. Choose one to be asked again.")
                 });
+                self.not_begun = not_begun;
                 self.chat = None;
             }
         }

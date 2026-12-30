@@ -42,6 +42,7 @@ mod over_window;
 mod paid_before;
 mod paid_by;
 mod paid_choice;
+mod paid_for_one;
 mod past;
 mod pictures;
 mod plans;

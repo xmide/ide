@@ -1,7 +1,7 @@
 //! Choosing who pays for the chats of an agent. A key is paid by use, so it is asked about, for each
 //! agent, and only a click says yes. The agent's own account comes back at once.
 
-use gpui::{App, Context, KeyDownEvent, Window, prelude::*};
+use gpui::{App, Context, KeyDownEvent, Task, WeakEntity, Window, prelude::*};
 use xm_markdown::harmless;
 use xm_project::{AcceptedProvider, AgentOptions, KeptProviders};
 use xm_ssh::QuestionKind;
@@ -11,7 +11,7 @@ use super::super::roles::{PLACINGS, next_row};
 use crate::agent_chat::offered;
 use crate::agents::shown_name;
 use crate::ssh_question::{AskedBy, Words, ask_in};
-use crate::{Agents, DeclaredAgent, SessionStore};
+use crate::{Agents, DeclaredAgent, SessionStore, Workspace};
 
 impl AgentsTab {
     /// Has the chosen agent paid by this from now on: a key only once the user said yes.
@@ -40,37 +40,16 @@ impl AgentsTab {
             self.payer.problem = chosen.err().map(|why| (agent.key, why));
             return cx.notify();
         };
-        let Some(sessions) = cx.try_global::<SessionStore>() else {
-            return;
-        };
-        let kept = KeptProviders::new(&sessions.0);
         self.payer.is_asked = true;
-        let workspace = self.workspace.clone();
+        let asked = ask_for_key(&agent, id.clone(), false, self.workspace.clone(), cx);
         cx.spawn(async move |this, cx| {
-            let its = id.clone();
-            // As it is now, and not when the page read it.
-            let its = cx.background_spawn(async move {
-                let provider = kept.read(&its)?;
-                Ok((offered(&provider)?, provider.name))
-            });
-            let chosen = match its.await {
-                Ok((offered, key)) => {
-                    let words = in_words(&agent, &key, &offered);
-                    let buttons = ["Do Not Use It", "Use This Key"];
-                    let kind = QuestionKind::YesOrNo;
-                    let asked = cx.update(|cx| {
-                        let workspace = workspace.upgrade()?;
-                        Some(ask_in(&workspace, words, kind, buttons, AskedBy::Xmide, cx))
-                    });
-                    let answer = match asked {
-                        Ok(Some(answer)) => answer.recv().await.ok().flatten(),
-                        _ => None,
-                    };
-                    // Also if the tab was closed meanwhile.
-                    let yes = answer.filter(|it| it == "yes").map(|_| (id, offered));
-                    let chosen = yes.map(|it| cx.update(|cx| choose(Some(it), cx)));
-                    chosen.and_then(Result::ok).unwrap_or(Ok(()))
+            let chosen = match asked.await {
+                // Also if the tab was closed meanwhile.
+                Ok(Some(offered)) => {
+                    let chosen = cx.update(|cx| choose(Some((id, offered)), cx));
+                    chosen.unwrap_or(Ok(()))
                 }
+                Ok(None) => Ok(()),
                 Err(why) => Err(why),
             };
             let _ = this.update(cx, |this, cx| {
@@ -123,17 +102,74 @@ impl AgentsTab {
     }
 }
 
+/// Asks the user whether `agent` may use the key of the provider `id`, for one chat or for all. Gives
+/// back what they said yes to, if they did.
+///
+/// # Errors
+/// Why it cannot be used, for the user.
+pub(crate) fn ask_for_key(
+    agent: &DeclaredAgent,
+    id: String,
+    is_for_one: bool,
+    workspace: WeakEntity<Workspace>,
+    cx: &App,
+) -> Task<Result<Option<AcceptedProvider>, String>> {
+    let kept = cx.try_global::<SessionStore>();
+    let Some(kept) = kept.map(|it| KeptProviders::new(&it.0)) else {
+        return Task::ready(Ok(None));
+    };
+    let agent = shown_name(&agent.name);
+    cx.spawn(async move |cx| {
+        // As it is now, and not when it was read to be shown.
+        let its = cx.background_spawn(async move {
+            let provider = kept.read(&id)?;
+            Ok::<_, String>((offered(&provider)?, provider.name))
+        });
+        let (offered, key) = its.await?;
+        let words = in_words(&agent, &key, &offered, is_for_one);
+        let buttons = ["Do Not Use It", "Use This Key"];
+        let kind = QuestionKind::YesOrNo;
+        let asked = cx.update(|cx| {
+            let workspace = workspace.upgrade()?;
+            Some(ask_in(&workspace, words, kind, buttons, AskedBy::Xmide, cx))
+        });
+        let answer = match asked {
+            Ok(Some(answer)) => answer.recv().await.ok().flatten(),
+            _ => None,
+        };
+        Ok(answer.filter(|it| it == "yes").map(|_| offered))
+    })
+}
+
 /// The question whether the key may be used.
-pub(super) fn in_words(agent: &DeclaredAgent, key: &str, offered: &AcceptedProvider) -> Words {
-    let name = shown_name(&agent.name);
-    let key = shown_name(key);
+pub(super) fn in_words(
+    name: &str,
+    key: &str,
+    offered: &AcceptedProvider,
+    is_for_one: bool,
+) -> Words {
+    let (title, uses, in_it, not_asked) = match is_for_one {
+        true => (
+            "Pay this chat with a key?",
+            format!("Your next chat with {name} uses"),
+            "it",
+            " You are not asked again for this key when you choose it for a chat with this agent.",
+        ),
+        false => (
+            "Pay the chats of this agent with a key?",
+            format!("New chats with {name} use"),
+            "them",
+            "",
+        ),
+    };
     let text = format!(
-        "New chats with {name} use the key {key} at {}. Whoever owns the key pays for each \
-         use.\n\nYour subscription is not used in them. {name} and all it runs can read the key.",
+        "{uses} the key {} at {}. Whoever owns the key pays for each use.\n\nYour subscription is \
+         not used in {in_it}. {name} and all it runs can read the key.{not_asked}",
+        shown_name(key),
         harmless(&offered.address)
     );
     Words {
-        title: "Pay the chats of this agent with a key?".into(),
+        title: title.into(),
         folder: None,
         // It costs money: not the answer that is expected.
         is_for_good: true,

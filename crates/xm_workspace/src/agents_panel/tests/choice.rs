@@ -10,7 +10,7 @@ const HALF_SECOND: Duration = Duration::from_millis(500);
 
 impl Room<'_> {
     /// What is chosen, in a word and the id of its agent.
-    fn choice(&mut self) -> String {
+    pub(super) fn choice(&mut self) -> String {
         self.cx.run_until_parked();
         self.panel.read_with(self.cx, |it, _| {
             let (what, key) = match it.choices.chosen() {
@@ -19,6 +19,9 @@ impl Room<'_> {
                 Some(Choice::Look) => return "look".into(),
                 Some(Choice::Agent(key)) => ("agent", key),
                 Some(Choice::Past(key)) => ("past", key),
+                Some(Choice::Payers(key)) => ("payers", key),
+                Some(Choice::PaidBy(key, None)) => ("own", key),
+                Some(Choice::PaidBy(key, Some(_))) => ("key", key),
                 Some(Choice::Terminal(key)) => ("terminal", key),
                 Some(Choice::Install(key, ..)) => ("install", key),
             };
@@ -26,7 +29,7 @@ impl Room<'_> {
         })
     }
 
-    fn after(&mut self, keys: &str) -> String {
+    pub(super) fn after(&mut self, keys: &str) -> String {
         self.cx.simulate_keystrokes(keys);
         self.choice()
     }

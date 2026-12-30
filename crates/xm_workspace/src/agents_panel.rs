@@ -48,6 +48,7 @@ use crate::agent_question::Question;
 use crate::agent_terminal::terminal_button;
 use crate::agent_unsaved::BeforePrompt;
 use crate::agent_waiting::Waiting;
+use crate::agents_tab::providers::ProvidersChanged;
 use crate::icon_button::row_button;
 use crate::owner_icons::render_icon;
 use crate::shown_folder::{folder_name, shortened};
@@ -106,6 +107,7 @@ pub struct AgentsPanel {
     edited: Option<edited::List>,
     past: past::Past,
     paid_by: paid_by::Choice,
+    payers: paid_by::Payers,
     role: role::ChosenRole,
     pub(crate) focus_handle: FocusHandle,
     /// What the agent asks, as it is drawn, and how many were so far.
@@ -126,7 +128,7 @@ pub struct AgentsPanel {
     pub(crate) enter_last: Option<Instant>,
     /// The font of code, as of this draw.
     pub(crate) code_font: SharedString,
-    _changed: [Subscription; 7],
+    _changed: [Subscription; 8],
 }
 
 impl AgentsPanel {
@@ -185,7 +187,7 @@ impl AgentsPanel {
                 it.enter_down = it.enter_down.filter(|_| is_enter);
             });
         });
-        Self {
+        let mut this = Self {
             workspace,
             messages: Messages::new(cx),
             focus_handle: cx.focus_handle(),
@@ -204,6 +206,8 @@ impl AgentsPanel {
                     this.follow_waiting(cx);
                     this.follow_role(cx);
                     this.follow_edit(cx);
+                    this.payers
+                        .put_back(this.chat.update(cx, |it, _| it.not_begun.take()));
                     // Before what that puts in the box, which the box has only later.
                     let this = cx.weak_entity();
                     cx.defer(move |cx| {
@@ -213,6 +217,7 @@ impl AgentsPanel {
                 }),
                 cx.observe(&agents, |_, _, cx| cx.notify()),
                 cx.observe_global::<SourceControl>(Self::look_beside),
+                cx.observe_global::<ProvidersChanged>(Self::read_payers),
                 // It may be higher now.
                 cx.observe(&prompt, |_, _, cx| cx.notify()),
                 cx.subscribe(&prompt, |this, _, event, cx| {
@@ -240,8 +245,11 @@ impl AgentsPanel {
             edited: None,
             past: past::Past::new(cx),
             paid_by: paid_by::Choice::default(),
+            payers: paid_by::Payers::default(),
             role: role::ChosenRole::default(),
-        }
+        };
+        this.read_payers(cx);
+        this
     }
 
     /// Sends `text`, which is written there, with the files and pictures that go with it.
@@ -282,7 +290,11 @@ impl AgentsPanel {
             Aim::New => Choice::Agent(agent.clone()),
             _ => Choice::Past(agent.clone()),
         });
-        self.begin(window, cx, |chat, cx| chat.start(agent, aim, cx));
+        let payer = self.payers.take_next(&agent);
+        self.begin(window, cx, |chat, cx| match payer {
+            Some(it) => chat.start_paid_by(agent, aim, it.as_deref(), cx),
+            None => chat.start(agent, aim, cx),
+        });
     }
 
     fn begin(
@@ -357,7 +369,7 @@ impl AgentsPanel {
         });
         let now = cx.background_executor().now();
         self.choices
-            .update(&self.offered, agents, folder.clone(), now);
+            .update(&self.offered, &self.payers, agents, folder.clone(), now);
         let rows = self.offered.rows.iter().filter_map(|(key, missing)| {
             let (agent, missing) = (agents.agent(key)?, missing.clone());
             let installed = agents.installed(&agent.key);
@@ -507,13 +519,20 @@ impl AgentsPanel {
             .text_color(color)
             .child(line)
             .children(missing)
-            .children(is_there.then(|| self.render_past_link(&agent.key, cx)))
+            .children(is_there.then(|| {
+                let payer = self.render_payer_link(&agent.key, agents, cx);
+                self.render_past_link(&agent.key, cx).children(payer)
+            }))
+            .children(self.render_payers(&agent.key, agents, colors, cx))
             .when(is_there, |it| {
                 let hovered = colors.list_selection_background;
                 it.cursor_pointer()
                     .hover(move |it| it.bg(hovered))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.start(key.clone(), Aim::New, window, cx);
+                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                        // The second one can be for who pays, which was here until the first.
+                        if click.click_count() == 1 {
+                            this.start(key.clone(), Aim::New, window, cx);
+                        }
                     }))
             })
     }

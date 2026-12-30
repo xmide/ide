@@ -33,8 +33,9 @@ use xm_agents::{
     look_for,
 };
 use xm_process::find_program;
-use xm_project::{AcceptedProvider, AgentOptions, KeptAgentOptions};
+use xm_project::{AcceptedProvider, AgentOptions, KeptAgentOptions, ModelProvider};
 
+use crate::agent_chat::given_as;
 use crate::agent_install::Installing;
 use crate::{OwnerIcon, SessionStore};
 
@@ -447,6 +448,12 @@ impl Agents {
     /// takes no provider.
     pub(crate) fn takes_providers(&self, key: &AgentKey) -> Option<&[ProviderKind]> {
         self.said.get(key)?.takes_providers.as_deref()
+    }
+
+    /// Whether it takes this one, as far as that is known.
+    pub(crate) fn may_take(&self, key: &AgentKey, provider: &ModelProvider) -> bool {
+        let kinds = self.takes_providers(key);
+        given_as(provider).is_ok_and(|it| kinds.is_none_or(|all| all.contains(&it.0)))
     }
 
     /// Keeps it: see [`Self::set_takes_tools`].

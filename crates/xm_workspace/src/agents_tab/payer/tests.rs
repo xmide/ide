@@ -2,6 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use gpui::{KeyDownEvent, TestAppContext};
+use xm_agents::ProviderKind;
 use xm_project::{
     AcceptedProvider, AgentOptions, ApiKind, KeptAgentOptions, KeySent, ModelProvider,
 };
@@ -185,11 +186,10 @@ fn a_key_is_chosen_by_a_click_that_says_yes_and_goes_at_once(cx: &mut TestAppCon
 #[gpui::test]
 fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) {
     let (page, ids) = open("words", &[named("Wo\u{202e}rk", &[ApiKind::Anthropic])], cx);
-    let mut one = agent("acme", "one");
-    one.name = "O\u{202e}ne".into();
-    let words = in_words(&one, "Wo\u{202e}rk", &accepted(&page, &ids[0]).unwrap());
-    let key = shown_name("Wo\u{202e}rk");
     let one = shown_name("O\u{202e}ne");
+    let accepted = accepted(&page, &ids[0]).unwrap();
+    let words = in_words(&one, "Wo\u{202e}rk", &accepted, false);
+    let key = shown_name("Wo\u{202e}rk");
     assert_eq!(
         words.text.to_string(),
         format!(
@@ -198,6 +198,15 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
         )
     );
     assert!(words.is_for_good && !words.text.contains('\u{202e}'));
+    let words = in_words(&one, "Wo\u{202e}rk", &accepted, true);
+    assert_eq!(
+        words.text.to_string(),
+        format!(
+            "Your next chat with {one} uses the key {key} at {ADDRESS}. Whoever owns the key pays for \
+             each use.\n\nYour subscription is not used in it. {one} and all it runs can read the \
+             key. You are not asked again for this key when you choose it for a chat with this agent."
+        )
+    );
     remove_machine(&page.folder);
 }
 
