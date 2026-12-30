@@ -81,7 +81,7 @@ pub use commands::{AgentCommand, AgentCommands};
 pub use content::{Content, Picture};
 pub use conversation::{
     Compaction, CompactionStatus, Conversation, Entry, EntryKind, Message, MessageId, MessageKind,
-    Notice, PlanItem, PlanPriority, PlanStatus, SessionMessage, Severity,
+    Notice, PlanItem, PlanPriority, PlanStatus, SessionMessage, Severity, Since,
 };
 pub use elicitation::{Elicitation, ElicitationAnswer, ElicitationId, Wanted};
 pub use form::{Choice, Field, FieldKind, Filled, Form, Format, Limits, Pattern, Real, Written};

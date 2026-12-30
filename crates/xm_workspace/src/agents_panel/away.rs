@@ -1,13 +1,15 @@
 //! A chat that goes on in a terminal (`agent_chat/there_and_back.rs`): the button for it in the head
 //! of the chat, and what is in the place of the box meanwhile. What was written in that stays there.
 
-use gpui::{App, Context, Div, Focusable, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Focusable, Stateful, Window, div, prelude::*, px};
 use xm_icons::Icon;
 use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
 use crate::Workspace;
 use crate::agent_chat::{Away, Chat};
+use crate::agent_messages::SMALL_SIZE;
+use crate::agent_options::{Before, Said, not_as_before};
 use crate::agent_terminal::tell;
 use crate::agents::{Agents, shown_name};
 use crate::icon_button::row_button;
@@ -79,12 +81,44 @@ impl AgentsPanel {
         Some(root.when(has_buttons, |it| it.child(buttons)))
     }
 
-    /// How it ended in the terminal, once the chat is back.
-    pub(super) fn render_came_back(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
-        let said: SharedString = self.chat.read(cx).chat()?.came_back_in_words()?.into();
-        let note = div().debug_selector(|| "agent-came-back".into());
-        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
-        Some(note.child(said))
+    /// What is to be known of a chat that is back: how it ended there, what is missing and what is not
+    /// as it was.
+    pub(super) fn render_came_back(&self, colors: &ThemeColors, cx: &App) -> Option<Stateful<Div>> {
+        let chat = self.chat.read(cx).chat().filter(|it| it.is_back())?;
+        let said = chat.came_back_in_words();
+        let others = not_as_before(&chat.not_as_before(), Before::Terminal);
+        if said.is_empty() && others.is_empty() {
+            return None;
+        }
+        let others = others.into_iter().map(|it: Vec<Said>| self.sentence(it));
+        let others = div()
+            .debug_selector(|| "agent-not-as-before".into())
+            .text_color(colors.notification_warning)
+            .children(others);
+        let note = div().id("agent-came-back");
+        let note = note.debug_selector(|| "agent-came-back".into());
+        // As what is said of a chat that goes on from a message.
+        let note = note.max_h(px(154.0)).min_h_0().overflow_y_scroll();
+        let note = note.px_3().pt_2().text_color(colors.text_muted);
+        let said = said.into_iter().map(|it| div().child(it));
+        Some(note.child(others).children(said))
+    }
+
+    /// What is over the first message that came from the terminal.
+    pub(crate) fn render_from_terminal(&self, colors: &ThemeColors) -> Div {
+        let line = || div().flex_1().h(px(1.0)).bg(colors.border);
+        div()
+            .debug_selector(|| "agent-from-terminal".into())
+            .px_3()
+            .pt_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(SMALL_SIZE)
+            .text_color(colors.text_muted)
+            .child(line())
+            .child("From the terminal")
+            .child(line())
     }
 }
 

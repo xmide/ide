@@ -9,12 +9,15 @@
 //!   ([`AgentChat::chat`]). So nothing is lost here if it cannot be opened.
 //! - It comes back by itself, so nothing is asked then: not where the folder is not trusted any more,
 //!   and it stays with the account of the agent, also if a key was chosen for that since.
+//! - What the user said is compared, and what is new and what is missing is said. The agent is asked for
+//!   the mode and the other options as they were here (`edit.rs`), but not for what seems to ask less
+//!   than it does now: that is said.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, Task};
-use xm_agents::{EntryKind, MessageKind, PastSession};
+use xm_agents::{EntryKind, MessageKind, PastSession, SessionOption, Since};
 
 use super::in_terminal::{Ended, in_main_window, not_there, why_not};
 use super::{AgentChat, Aim, Chat, ChatState, InTerminal, Problem, Running, deeds};
@@ -366,9 +369,16 @@ impl AgentChat {
         };
         cx.notify();
         let Some(why) = why else {
-            let ended = before.gone.and_then(|it| it.its.ended());
             if let Some(chat) = &mut self.chat {
-                chat.came_back = Some(CameBack { ended });
+                let sessions = chat.session().zip(before.session());
+                let since = sessions
+                    .and_then(|(it, before)| it.conversation().since(before.conversation()));
+                chat.came_back = Some(CameBack {
+                    ended: before.gone.as_ref().and_then(|it| it.its.ended()),
+                    options: before.chosen().unwrap_or_default(),
+                    since,
+                });
+                chat.choose_again();
             }
             return;
         };
@@ -396,20 +406,56 @@ impl AgentChat {
 /// What is known of a chat that came back from a terminal.
 pub(super) struct CameBack {
     ended: Option<Ended>,
+    /// What was chosen before.
+    options: Vec<SessionOption>,
+    since: Option<Since>,
 }
 
 impl Chat {
-    /// How the program in the terminal ended, if not as it should, until something is sent here.
-    pub fn came_back_in_words(&self) -> Option<String> {
-        let back = self.came_back.as_ref().filter(|_| !self.begun.is_used)?;
-        let agent = shown_name(&self.name);
-        let how = match back.ended? {
-            Ended::Itself(None) => "did not start in the terminal, or was ended by force".into(),
-            Ended::Itself(Some(code)) if code != 0 => {
-                format!("ended in the terminal with the status {code}")
-            }
-            _ => return None,
+    pub(super) fn chosen_before_terminal(&self) -> Option<&[SessionOption]> {
+        self.came_back.as_ref().map(|it| &it.options[..])
+    }
+
+    pub fn is_back(&self) -> bool {
+        self.came_back.is_some()
+    }
+
+    /// The entry where what came from the terminal begins.
+    pub fn new_from_terminal(&self) -> Option<usize> {
+        self.came_back.as_ref()?.since?.new
+    }
+
+    /// What is to be known of it since it came back, until something is sent here: how the program
+    /// ended, if not as it should, and what is missing.
+    pub fn came_back_in_words(&self) -> Vec<String> {
+        let back = self.came_back.as_ref().filter(|_| !self.begun.is_used);
+        let Some(back) = back else {
+            return Vec::new();
         };
-        Some(format!("{agent} {how}. Its tab has what it said."))
+        let agent = shown_name(&self.name);
+        let how = match back.ended {
+            Some(Ended::Itself(None)) => {
+                Some("did not start in the terminal, or was ended by force".to_owned())
+            }
+            Some(Ended::Itself(Some(code))) if code != 0 => {
+                Some(format!("ended in the terminal with the status {code}"))
+            }
+            _ => None,
+        };
+        let how = how.map(|it| format!("{agent} {it}. Its tab has what it said."));
+        let since = back.since.unwrap_or_default();
+        let missing = match since.missing {
+            0 => None,
+            1 => Some("1 of your messages is not in it any more.".into()),
+            many => Some(format!("{many} of your messages are not in it any more.")),
+        };
+        let is_same = back.since.is_some() && missing.is_none() && !since.has_more;
+        // Of one that did not even run it is no news.
+        let same = (is_same && how.is_none()).then(|| {
+            "Nothing was added to this chat. If you began another in the terminal, it is in Past \
+             Chats."
+                .to_owned()
+        });
+        how.into_iter().chain(missing).chain(same).collect()
     }
 }

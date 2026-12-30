@@ -124,6 +124,8 @@ pub(crate) struct Messages {
     is_placed: bool,
     /// Whether the first row has over it what the agent was given (`agent_chat/connectors.rs`).
     is_noted: bool,
+    /// The entry that has a line over it, as what is from there on came from a terminal.
+    from_terminal: Option<usize>,
     /// How many parts were read so far.
     #[cfg(test)]
     pub(crate) read: usize,
@@ -254,6 +256,7 @@ impl Messages {
             things: Things::default(),
             is_placed: false,
             is_noted: false,
+            from_terminal: None,
             #[cfg(test)]
             read: 0,
             #[cfg(test)]
@@ -360,6 +363,18 @@ impl Messages {
     pub(crate) fn set_noted(&mut self, is_noted: bool) {
         if std::mem::replace(&mut self.is_noted, is_noted) != is_noted && !self.rows.is_empty() {
             self.measure_again(0..1, 1);
+        }
+    }
+
+    /// The entry that has the other line over it from now on.
+    pub(crate) fn set_from_terminal(&mut self, entry: Option<usize>) {
+        let before = std::mem::replace(&mut self.from_terminal, entry);
+        if before != entry {
+            for at in [before, entry].into_iter().flatten() {
+                if let Some(row) = self.rows.iter().position(|it| *it == (at, 0)) {
+                    self.measure_again(row..row + 1, 1);
+                }
+            }
         }
     }
 
@@ -727,12 +742,21 @@ impl AgentsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = self.render_message_row(index, window, cx);
-        if index > 0 || !self.messages.is_noted {
+        let its = self.messages.rows.get(index).copied();
+        let is_first = its.is_some_and(|it| it.1 == 0 && Some(it.0) == self.messages.from_terminal);
+        let is_noted = index == 0 && self.messages.is_noted;
+        if !is_noted && !is_first {
             return row;
         }
         let colors = xm_theme::colors(cx);
-        let note = self.render_connectors(&colors, cx);
-        div().w_full().children(note).child(row).into_any_element()
+        let note = is_noted.then(|| self.render_connectors(&colors, cx));
+        let over = is_first.then(|| self.render_from_terminal(&colors));
+        let row = div().w_full().children(over).child(row);
+        div()
+            .w_full()
+            .children(note.flatten())
+            .child(row)
+            .into_any_element()
     }
 
     /// As wide as the list.

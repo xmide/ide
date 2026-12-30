@@ -48,7 +48,7 @@ pub(super) fn script(more: &str) -> String {
     all.concat() + more
 }
 
-fn mode(current: &str) -> Value {
+pub(super) fn mode(current: &str) -> Value {
     let values = [
         ("ask", "Ask"),
         ("plan", "Plan"),
@@ -65,7 +65,7 @@ fn model(current: &str) -> Value {
         "options": values})
 }
 
-fn told(options: &[Value]) -> String {
+pub(super) fn told(options: &[Value]) -> String {
     update(&json!({"sessionUpdate": "config_option_update", "configOptions": options}))
 }
 
@@ -201,7 +201,10 @@ impl Room<'_> {
         self.cx.run_until_parked();
         self.panel.read_with(self.cx, |it, cx| {
             let others = it.chat.read(cx).chat().unwrap().not_as_before();
-            let others = crate::agent_options::not_as_before(&others);
+            let others = crate::agent_options::not_as_before(
+                &others,
+                crate::agent_options::Before::OtherChat,
+            );
             let others = others.iter().flatten().map(|it| it.0.to_string());
             let others = others.collect::<Vec<_>>().join(" ");
             (it.selectors.read().join(", "), others)

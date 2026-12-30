@@ -263,21 +263,42 @@ fn in_words(agent: &str, news: &OptionNews, is_switch: bool) -> Vec<Said> {
     }
 }
 
+/// Whether it seems that the agent asks less with `one` than with `other`.
+pub(crate) fn asks_less(one: &SessionOption, other: &SessionOption) -> bool {
+    let [one, other] = [one, other].map(|it| Button::of(it, false).is_unasked);
+    one && !other
+}
+
+/// What a chat is compared with.
+#[derive(Clone, Copy)]
+pub(crate) enum Before {
+    OtherChat,
+    /// The same chat, before it went to a terminal.
+    Terminal,
+}
+
 /// What is not as it was in the chat that another goes on from, one sentence for each: how it was,
 /// and is. Those that may not ask any more are the first: there may be no room for all.
-pub(crate) fn not_as_before(all: &[(&SessionOption, Option<&SessionOption>)]) -> Vec<Vec<Said>> {
+pub(crate) fn not_as_before(
+    all: &[(&SessionOption, Option<&SessionOption>)],
+    before: Before,
+) -> Vec<Vec<Said>> {
+    let (where_, was_there) = match before {
+        Before::OtherChat => ("Not as in the other chat:", "there."),
+        Before::Terminal => ("Not as before the terminal:", "then."),
+    };
     let said = all.iter().map(|(was, now)| {
         let was = Button::of(was, false);
         let now = now.map(|it| Button::of(it, false));
         let asks = !now
             .as_ref()
             .is_some_and(|it| it.is_unasked && !was.is_unasked);
-        let mut said = vec![ours("Not as in the other chat:"), was.name];
+        let mut said = vec![ours(where_), was.name];
         match now {
             None => said.extend([ours("was"), was.value, ours("there, and is not here.")]),
             Some(now) => {
                 said.extend([ours("is"), now.value, ours("here, and was"), was.value]);
-                said.push(ours("there."));
+                said.push(ours(was_there));
                 if !asks {
                     said.push(ours(
                         "By its words it may do things here without asking you. xmide only guesses \

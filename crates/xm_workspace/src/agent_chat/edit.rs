@@ -25,6 +25,7 @@ use super::children::NAME_LENGTH;
 use super::paid_before::can_pay_again;
 use super::{AgentChat, Aim, Chat, ChatState, Name};
 use crate::AgentKey;
+use crate::agent_options::asks_less;
 use crate::agents::shown_name;
 use crate::ssh_question::Words;
 
@@ -134,6 +135,17 @@ impl Chat {
         self.edit().is_some() && (!self.begun.is_used || self.is_fresh())
     }
 
+    /// What was chosen in the chat that it goes on from, or in the same before it was in a terminal.
+    fn chosen_before(&self) -> Option<&[SessionOption]> {
+        let edit = self.edit().map(|it| &it.options[..]);
+        edit.or_else(|| self.chosen_before_terminal())
+    }
+
+    /// Whether nothing was sent since it was begun as another was, or came back.
+    pub fn is_unused_since(&self) -> bool {
+        self.chosen_before().is_some() && !self.begun.is_used
+    }
+
     /// Whether a chat can go on from this entry, a message of the user in place of which another is
     /// sent; and from where, but for the first. Only where the agent showed that it can copy up to a
     /// message: else the first would be the only one, and nobody would know why. It looks at the
@@ -205,11 +217,8 @@ impl Chat {
         self.begun_with(Some(point), Default::default())
     }
 
-    fn begun_with(
-        &self,
-        point: Option<ForkPoint>,
-        written: (String, Vec<Picture>),
-    ) -> Option<ToEdit> {
+    /// All its options, as they are or are about to be.
+    pub(super) fn chosen(&self) -> Option<Vec<SessionOption>> {
         let options = self.session()?.options();
         let chosen = |it: &SessionOption| {
             let mut it = it.clone();
@@ -218,12 +227,20 @@ impl Chat {
             }
             it
         };
+        Some(options.iter().map(chosen).collect())
+    }
+
+    fn begun_with(
+        &self,
+        point: Option<ForkPoint>,
+        written: (String, Vec<Picture>),
+    ) -> Option<ToEdit> {
         Some(ToEdit {
             agent: self.agent.clone(),
             edit: Edit {
                 point,
                 name: self.own_name(NAME_LENGTH),
-                options: options.iter().map(chosen).collect(),
+                options: self.chosen()?,
                 payer: self.payer(),
             },
             written,
@@ -269,15 +286,16 @@ impl Chat {
 
     /// Whether the agent is still to be asked for what was chosen in the other chat.
     pub(super) fn is_choosing_again(&self) -> bool {
-        self.edit().is_some() && self.begun.others.is_none()
+        self.chosen_before().is_some() && self.begun.others.is_none()
     }
 
     /// Asks for the next that is not as it was in the other chat, in the order of the agent, one
     /// after the other: what can be chosen of one can hang on another.
     pub(super) fn choose_again(&mut self) {
-        let edit = self.edit().filter(|_| self.is_choosing_again()).cloned();
+        let chosen = self.chosen_before().filter(|_| self.is_choosing_again());
+        let chosen = chosen.map(<[_]>::to_vec);
         let running = self.running.as_mut();
-        let Some((edit, running)) = edit.zip(running) else {
+        let Some((chosen, running)) = chosen.zip(running) else {
             return;
         };
         let Some(key) = running.key else {
@@ -287,13 +305,19 @@ impl Chat {
             let now = session.options().get(&it.id);
             now.is_none_or(|now| now.current != it.current)
         };
-        for option in &edit.options {
+        let is_back = self.came_back.is_some();
+        for option in &chosen {
             let session = running.sessions.get(key);
             let Some(session) = session.filter(|it| it.was_made() && it.failure().is_none()) else {
                 return;
             };
             if session.options().asked(&option.id).is_some() {
                 return;
+            }
+            // The user may have chosen in the terminal that it asks: only they take that back.
+            let now = session.options().get(&option.id);
+            if is_back && now.is_some_and(|now| asks_less(option, now)) {
+                continue;
             }
             let tries = self.begun.tries.entry(option.id.clone()).or_default();
             if is_other(session, option) && *tries < TRIES {
@@ -309,7 +333,7 @@ impl Chat {
         let Some(session) = running.sessions.get(key).filter(|it| it.was_made()) else {
             return;
         };
-        let others = edit.options.iter().filter(|it| is_other(session, it));
+        let others = chosen.iter().filter(|it| is_other(session, it));
         self.begun.others = Some(others.map(|it| it.id.clone()).collect());
         // What is not as it was is said here.
         running.sessions.forget_option_news(key);
@@ -318,11 +342,12 @@ impl Chat {
     /// What is not as it was in the other chat, though the agent was asked for it: how it was there,
     /// and is here if there is such a thing.
     pub fn not_as_before(&self) -> Vec<(&SessionOption, Option<&SessionOption>)> {
-        let parts = self.begins_from().zip(self.begun.others.as_ref());
-        let Some(((edit, others), options)) = parts.zip(self.options()) else {
+        let chosen = self.chosen_before().filter(|_| !self.begun.is_used);
+        let parts = chosen.zip(self.begun.others.as_ref());
+        let Some(((chosen, others), options)) = parts.zip(self.options()) else {
             return Vec::new();
         };
-        let was = edit.options.iter().filter(|it| others.contains(&it.id));
+        let was = chosen.iter().filter(|it| others.contains(&it.id));
         was.map(|was| (was, options.get(&was.id)))
             // The user chose it since.
             .filter(|(was, now)| now.is_none_or(|now| now.current != was.current))

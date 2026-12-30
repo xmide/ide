@@ -549,6 +549,9 @@ impl AgentsPanel {
                     && chat.open_subagent().is_none()
                     && chat.has_connectors_to_say();
                 self.messages.set_noted(is_noted);
+                let from = chat.new_from_terminal();
+                let from = from.filter(|_| chat.open_subagent().is_none());
+                self.messages.set_from_terminal(from);
             }
         });
     }

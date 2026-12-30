@@ -23,7 +23,7 @@ use xm_theme::ThemeColors;
 use super::AgentsPanel;
 use crate::agent_chat::{Chat, ChatState, Edit, ToEdit};
 use crate::agent_messages::{Of, Voice};
-use crate::agent_options::{Said, not_as_before};
+use crate::agent_options::{Before, Said, not_as_before};
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::files::in_open_window;
@@ -142,11 +142,11 @@ impl AgentsPanel {
         .detach();
     }
 
-    /// Once a chat that goes on from a message takes a prompt, Enter sends nothing for a moment: it
+    /// Once a chat that goes on from a message, or that came back from a terminal, takes a prompt, Enter sends nothing for a moment: it
     /// may say only now that it is not all as in the other one.
     pub(super) fn follow_edit(&mut self, cx: &Context<Self>) {
         let chat = self.chat.read(cx).chat();
-        let chat = chat.filter(|it| it.begins_from().is_some() && it.state() == ChatState::Ready);
+        let chat = chat.filter(|it| it.is_unused_since() && it.state() == ChatState::Ready);
         let ready = chat.map(|it| it.number);
         if ready.is_some() && self.edits.ready != ready {
             self.waiting.came_back = Some(cx.background_executor().now());
@@ -177,7 +177,7 @@ impl AgentsPanel {
             true => COPIED.to_owned(),
             false => format!("{begins} Files are not put back: they are as {agent} left them."),
         };
-        let others = not_as_before(&chat.not_as_before());
+        let others = not_as_before(&chat.not_as_before(), Before::OtherChat);
         let others = others.into_iter().map(|it: Vec<Said>| self.sentence(it));
         let others = div()
             .debug_selector(|| "agent-not-as-before".into())

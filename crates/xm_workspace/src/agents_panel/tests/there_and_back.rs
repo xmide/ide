@@ -213,8 +213,9 @@ fn a_chat_goes_on_there_and_comes_back_when_the_program_ends(cx: &mut TestAppCon
     room.keep(&there, &(turn("one") + &turn("two")));
     room.end_there("0");
     assert!(room.copy_all().contains("two"));
+    assert!(room.is_drawn_now("agent-from-terminal"));
     assert_eq!(room.written(), "not sent");
-    assert_eq!(room.chat(Chat::came_back_in_words), Some(None));
+    assert_eq!(room.chat(Chat::came_back_in_words), Some(Vec::new()));
     // It takes a prompt as before.
     room.go_by(Duration::from_secs(1));
     room.click("agent-prompt");
@@ -286,7 +287,7 @@ fn a_program_that_fails_is_said_and_enter_there_goes_on_with_the_chat(cx: &mut T
     let (mut room, there) = open_said("status", &turn("one"), &["--stay"], cx);
     room.go(&there);
     room.end_there("7");
-    let said = room.chat(Chat::came_back_in_words).unwrap().unwrap();
+    let said = room.chat(Chat::came_back_in_words).unwrap().concat();
     assert!(said.contains("with the status 7"), "{said}");
     assert!(room.is_drawn_now("agent-came-back"));
 
@@ -306,9 +307,11 @@ fn a_program_that_fails_is_said_and_enter_there_goes_on_with_the_chat(cx: &mut T
     assert_eq!(log(&there), ["--chat=a", "--chat=a"]);
     assert_eq!(room.terminal(|it| it.titles().len()), Some(1));
     room.end_there("0");
-    assert_eq!(room.chat(Chat::came_back_in_words), Some(None));
+    let said = room.chat(Chat::came_back_in_words).unwrap().concat();
+    assert!(said.starts_with("Nothing was added"), "{said}");
 
     // Not while the agent works: Enter says why.
+    room.go_by(Duration::from_secs(1));
     room.click("agent-prompt");
     room.send("hold");
     room.until(ChatState::Working);
@@ -572,4 +575,134 @@ fn it_is_there_to_be_read_until_it_is_open_again(cx: &mut TestAppContext) {
     );
     room.click("agent-leave");
     assert_eq!(room.state(), None);
+}
+
+#[gpui::test]
+fn what_is_new_and_what_is_missing_is_said(cx: &mut TestAppContext) {
+    let said = [turn("one"), turn("two"), turn("three")].concat();
+    let (mut room, there) = open_said("since", &said, &[], cx);
+    let after = |room: &mut Room, now: &[&str]| {
+        fs::write(there.0.join("log"), "").unwrap();
+        room.go(&there);
+        room.keep(&there, &now.iter().map(|it| turn(it)).collect::<String>());
+        room.end_there("0");
+        let from = room.chat(Chat::new_from_terminal).unwrap();
+        (from, room.chat(Chat::came_back_in_words).unwrap().concat())
+    };
+    let (from, said) = after(&mut room, &["one", "two", "three"]);
+    assert!(
+        from.is_none() && said.starts_with("Nothing was added"),
+        "{said}"
+    );
+    assert!(!room.is_drawn_now("agent-from-terminal"));
+    let (from, said) = after(&mut room, &["one", "two", "three", "four", "five"]);
+    assert_eq!((from, &*said), (Some(6), ""));
+    let (from, said) = after(&mut room, &["one", "six"]);
+    let missing = "4 of your messages are not in it any more.";
+    assert_eq!((from, &*said), (Some(2), missing));
+    assert!(room.is_drawn_now("agent-from-terminal") && room.is_drawn_now("agent-came-back"));
+    // It stays where it is, and what is said goes with the next prompt.
+    room.go_by(Duration::from_secs(1));
+    room.click("agent-prompt");
+    room.run("say seven");
+    assert!(!room.is_drawn_now("agent-came-back"));
+    assert!(room.is_drawn_now("agent-from-terminal"));
+}
+
+#[gpui::test]
+fn the_mode_is_asked_for_as_it_was(cx: &mut TestAppContext) {
+    let mode = |now: &str, all: &[&str]| {
+        let all = all.iter().map(|it| json!({"value": it, "name": it}));
+        json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": now, "options": all.collect::<Vec<_>>()})
+    };
+    let both = json!({"configOptions": [mode("ask", &["ask", "plan"])]});
+    let args = format!("--options={both}");
+    let (mut room, there) = open_said("mode", &turn("one"), &[&args], cx);
+    let id = room.chat(|it| it.options().unwrap().iter().next().unwrap().id.clone());
+    let id = id.unwrap();
+    let now = |room: &mut Room| {
+        room.chat(|it| it.options().unwrap().get(&id).unwrap().current.clone())
+            .unwrap()
+    };
+    let number = room.number();
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    chat.update(room.cx, |it, cx| it.set_option(number, &id, "plan", cx));
+    room.until_chat("the mode", |it| {
+        it.options().unwrap().get(&id).unwrap().current == "plan"
+    });
+    room.go(&there);
+    room.end_there("0");
+    // The agent began in the other one.
+    assert_eq!(now(&mut room), "plan");
+    assert_eq!(room.chat(|it| it.not_as_before().len()), Some(0));
+}
+
+#[gpui::test]
+fn a_mode_that_is_not_as_it_was_is_said(cx: &mut TestAppContext) {
+    use super::edit::{mode, told};
+    let args = [
+        &*format!("--options={}", json!({"configOptions": [mode("ask")]})),
+        "--set=refuse",
+    ];
+    let (mut room, there) = open_said("other", &turn("one"), &args, cx);
+    // The agent took another by itself.
+    room.go_by(Duration::from_secs(1));
+    room.run(&told(&[mode("auto")]));
+    room.go(&there);
+    room.keep(&there, &turn("one"));
+    room.end_there("0");
+    let others = room.chat(|it| {
+        let others = crate::agent_options::not_as_before(
+            &it.not_as_before(),
+            crate::agent_options::Before::Terminal,
+        );
+        let words = |it: Vec<crate::agent_options::Said>| {
+            it.iter()
+                .map(|it| it.0.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        others.into_iter().map(words).collect::<Vec<_>>()
+    });
+    let others = others.unwrap().concat();
+    assert!(
+        others.starts_with("Not as before the terminal: Mode is"),
+        "{others}"
+    );
+    assert!(room.is_drawn_now("agent-not-as-before"));
+    // Until something is sent.
+    room.go_by(Duration::from_secs(1));
+    room.click("agent-prompt");
+    room.run("say on");
+    assert!(!room.is_drawn_now("agent-came-back"));
+}
+
+#[gpui::test]
+fn it_never_asks_less_by_itself(cx: &mut TestAppContext) {
+    use super::edit::{mode, told};
+    let ask = format!("--options={}", json!({"configOptions": [mode("ask")]}));
+    let (mut room, there) = open_said("less", &turn("one"), &[&ask], cx);
+    let now = |room: &mut Room| {
+        let now = |it: &Chat| it.options().unwrap().iter().next().unwrap().current.clone();
+        room.chat(now).unwrap()
+    };
+    let others = |room: &mut Room| room.chat(|it| it.not_as_before().len()).unwrap();
+    // The agent changed it here, as it does when the user takes a plan.
+    room.go_by(Duration::from_secs(1));
+    room.run(&told(&[mode("plan")]));
+    room.go(&there);
+    room.end_there("0");
+    assert_eq!((&*now(&mut room), others(&mut room)), ("plan", 0));
+
+    // It did all without asking, and comes back as one that asks: that may be of the user.
+    room.go_by(Duration::from_secs(1));
+    room.click("agent-prompt");
+    room.run(&told(&[mode("all")]));
+    room.go_by(Duration::from_secs(1));
+    fs::write(there.0.join("log"), "").unwrap();
+    room.go(&there);
+    room.end_there("0");
+    assert_eq!((&*now(&mut room), others(&mut room)), ("ask", 1));
+    assert!(room.is_drawn_now("agent-not-as-before"));
 }

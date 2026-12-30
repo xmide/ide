@@ -41,6 +41,7 @@ mod notices;
 mod session_message;
 
 pub(crate) use cursors::Said;
+pub use cursors::Since;
 pub use notices::{Compaction, CompactionStatus, Notice, Severity};
 pub use session_message::SessionMessage;
 

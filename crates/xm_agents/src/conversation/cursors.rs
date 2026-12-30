@@ -50,7 +50,106 @@ impl Said {
     }
 }
 
+/// What is another in a conversation than when it was known before, as far as that can be told by what
+/// the user said ([`Conversation::since`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Since {
+    /// How many of the messages of the user are not in it any more.
+    pub missing: usize,
+    /// Whether there may be messages of the user that were not, or that say more than they did.
+    pub has_more: bool,
+    /// The first of those that are after all that is known, if one of them was answered.
+    pub new: Option<usize>,
+}
+
+/// More than this is not compared: how many messages of the one, times those of the other.
+const MOST_COMPARED: usize = 4_000_000;
+
+/// Which of `before` are in `now`, in the same order, and where: as many as there can be.
+fn found(before: &[&str], now: &[&str]) -> Option<Vec<Option<usize>>> {
+    let pairs = before.iter().zip(now);
+    let same = pairs.take_while(|(one, other)| is_like(one, other)).count();
+    let mut found: Vec<_> = (0..same).map(Some).collect();
+    let (before, now) = (&before[same..], &now[same..]);
+    if before.len() * now.len() > MOST_COMPARED {
+        return None;
+    }
+    // How many are there of those from the one, and from the other.
+    let width = now.len() + 1;
+    let mut count = vec![0_u32; (before.len() + 1) * width];
+    for (one, said) in before.iter().enumerate().rev() {
+        for (other, its) in now.iter().enumerate().rev() {
+            let with = u32::from(is_like(said, its)) * (count[(one + 1) * width + other + 1] + 1);
+            let without = count[(one + 1) * width + other].max(count[one * width + other + 1]);
+            count[one * width + other] = with.max(without);
+        }
+    }
+    let mut other = 0;
+    for (one, said) in before.iter().enumerate() {
+        // Without it as many of the others are there: it is said to be the one that is not. If not,
+        // the first that is like it leaves the most for those after it.
+        let at = match count[(one + 1) * width + other] == count[one * width + other] {
+            true => None,
+            false => (other..now.len()).find(|at| is_like(said, now[*at])),
+        };
+        found.push(at.map(|it| same + it));
+        other = at.map_or(other, |it| it + 1);
+    }
+    Some(found)
+}
+
 impl Conversation {
+    /// What is another here than `before`, when the agent said the same session. `None` if there is
+    /// too much to tell it. What the agent said is not compared, as it can say it in other pieces.
+    ///
+    /// An agent may leave out what it did not answer, and commands: that is not said to be missing.
+    /// It may also write something as if the user had, as Claude Code does where a turn was stopped:
+    /// that is not answered. A message that starts as another is taken for it, as links and pictures can
+    /// be said in another way.
+    pub fn since(&self, before: &Self) -> Option<Since> {
+        let said = |of: &Self| -> Vec<_> {
+            let all = (0..of.entries.len()).filter_map(|at| Some((at, of.said(at)?)));
+            all.filter(|(_, (text, _))| !text.is_empty()).collect()
+        };
+        fn texts(all: &[(usize, (String, bool))]) -> Vec<&str> {
+            all.iter().map(|(_, (text, _))| &**text).collect()
+        }
+        if self.full || before.full {
+            return None;
+        }
+        let (was, now) = (said(before), said(self));
+        let found = found(&texts(&was), &texts(&now))?;
+        let missing = was.iter().zip(&found);
+        let missing = missing.filter(|((_, (_, is_kept)), it)| *is_kept && it.is_none());
+        let last = found.iter().rposition(Option::is_some);
+        let (after, new) = last.map_or((0, 0), |it| (it + 1, found[it].unwrap_or(0) + 1));
+        // The agent may say commands in other words than the user, if it was not taken back to before
+        // them.
+        let commands = match was[after..].iter().any(|(_, (_, is_kept))| *is_kept) {
+            true => 0,
+            false => was[after..]
+                .iter()
+                .filter(|it| it.1.0.starts_with('/'))
+                .count(),
+        };
+        let new = &now[(new + commands).min(now.len())..];
+        let is_answered = |entry: usize| {
+            let mut next = self.entries[entry + 1..].iter();
+            let its =
+                next.find(|it| matches!(it.kind, EntryKind::Message(_) | EntryKind::ToolCall(_)));
+            its.is_some_and(|it| !is_of_user(&it.kind))
+        };
+        let is_new = new.iter().any(|it| is_answered(it.0));
+        // It is taken for the same, and may be another that only begins so.
+        let mut taken = was.iter().zip(&found);
+        let is_longer = taken.any(|(it, at)| at.is_some_and(|at| now[at].1.0 != it.1.0));
+        Some(Since {
+            missing: missing.count(),
+            has_more: is_longer || now.len() > found.iter().flatten().count(),
+            new: new.first().filter(|_| is_new).map(|it| it.0),
+        })
+    }
+
     /// What the agent says of a cursor. One whose place is not known here is left out, as the
     /// protocol wants no guess.
     pub(super) fn cursor(&mut self, mut said: Value) {
@@ -326,6 +425,85 @@ mod tests {
             }
         }
         assert!(offered > 1000 && right > 10_000, "{offered} {right}");
+    }
+
+    #[test]
+    fn it_is_told_what_is_new_and_what_is_missing() {
+        let of = sent(&[
+            ("a", true),
+            ("b", true),
+            ("c", true),
+            ("/d", true),
+            ("e", false),
+        ]);
+        let since = |said: &[&str]| {
+            let since = loaded(said).since(&of).unwrap();
+            // Each message has two entries.
+            (since.missing, since.has_more, since.new.map(|it| it / 2))
+        };
+        assert_eq!(since(&["a", "b", "c", "/d", "e"]), (0, false, None));
+        // One that only begins as another is no news, but nobody says that nothing is.
+        assert_eq!(since(&["a", "b", "c and d", "/d", "e"]), (0, true, None));
+        // What the agent may leave out is not missing, nor is what it says in its own words new.
+        assert_eq!(since(&["a", "b", "c"]), (0, false, None));
+        assert_eq!(since(&["a", "b", "c", "<d>"]), (0, true, None));
+        assert_eq!(since(&["a", "b", "c", "<d>", "f"]), (0, true, Some(4)));
+        assert_eq!(since(&["a", "b", "c", "/d", "e", "f"]), (0, true, Some(5)));
+        assert_eq!(
+            since(&["a", "b", "c", "/d", "e", "c", "f"]),
+            (0, true, Some(5))
+        );
+        // Taken back there, with something else in its place or not.
+        assert_eq!(since(&["a"]), (2, false, None));
+        assert_eq!(since(&["a", "x", "y", "z"]), (2, true, Some(1)));
+        assert_eq!(since(&["a", "x", "b", "c", "/d", "e"]), (0, true, None));
+        assert_eq!(since(&["c"]), (2, false, None));
+        assert_eq!(since(&[]), (3, false, None));
+        // What nobody answered is as good as a word of the agent.
+        let mut stopped = loaded(&["a", "b", "c", "/d", "e"]);
+        stopped.apply(piece("user_message", "u9", "[Stopped]"));
+        let since = stopped.since(&of).unwrap();
+        assert_eq!((since.has_more, since.new), (true, None));
+        stopped.apply(piece("user_message", "u10", "f"));
+        stopped.apply(piece("agent_message", "m10", "yes"));
+        assert_eq!(stopped.since(&of).unwrap().new, Some(10));
+        // Nor is one without words, as a picture, looked for.
+        let none = sent(&[("", true)]);
+        assert_eq!(loaded(&[]).since(&none).unwrap(), Since::default());
+    }
+
+    /// Of every two that are as short as this.
+    #[test]
+    fn as_many_as_there_can_be_are_found() {
+        let all: Vec<Vec<&str>> = (0..=4)
+            .flat_map(|count| {
+                (0..3_usize.pow(count)).map(move |number| {
+                    let one = |at| ["a", "b", "c"][number / 3_usize.pow(at) % 3];
+                    (0..count).map(one).collect()
+                })
+            })
+            .collect();
+        let is_in = |part: &[&str], of: &[&str]| {
+            let mut of = of.iter();
+            part.iter().all(|it| of.any(|its| its == it))
+        };
+        for before in &all {
+            let parts: Vec<Vec<_>> = (0..1_u32 << before.len())
+                .map(|bits| {
+                    let its = (0..before.len()).filter(|at| bits & (1 << at) != 0);
+                    its.map(|at| before[at]).collect()
+                })
+                .collect();
+            for now in &all {
+                let found = found(before, now).unwrap();
+                let places: Vec<_> = found.iter().flatten().collect();
+                assert!(places.is_sorted_by(|one, other| one < other));
+                let mut both = before.iter().zip(&found);
+                assert!(both.all(|(it, at)| at.is_none_or(|at| now[at] == *it)));
+                let most = parts.iter().filter(|it| is_in(it, now)).map(Vec::len).max();
+                assert_eq!(places.len(), most.unwrap(), "{before:?} {now:?}");
+            }
+        }
     }
 
     #[test]
