@@ -71,7 +71,7 @@ impl Room<'_> {
     }
 
     /// Another window with the same folder.
-    fn other_window(&mut self) -> gpui::WeakEntity<Workspace> {
+    pub(super) fn other_window(&mut self) -> gpui::WeakEntity<Workspace> {
         let folder = self.folder.0.join("work");
         let (other, cx) = self.cx.add_window_view(Workspace::new);
         other.update_in(cx, |it, window, cx| {

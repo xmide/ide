@@ -173,6 +173,10 @@ fn a_key_is_chosen_by_a_click_that_says_yes_and_goes_at_once(cx: &mut TestAppCon
     assert!(!is_asked(&mut page));
     assert_eq!(chosen(&page), (None, None));
     assert_eq!(states(&mut page), ["on", "off"]);
+    // The chats that it paid go on with it.
+    let kept = KeptAgentOptions::new(&page.folder.join("sessions"));
+    let before = kept.read("acme", "one").unwrap();
+    assert_eq!(before.accepted_of(&ids[0]).cloned(), yes.1);
     // Nobody looked at the key.
     assert!(page.memory.take_asked().is_empty());
     remove_machine(&page.folder);

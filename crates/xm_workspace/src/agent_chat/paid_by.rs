@@ -20,11 +20,11 @@ use xm_agents::{
 use xm_project::{AcceptedProvider, ApiKind, KeptProviders, KeySent, ModelProvider, Payer};
 
 use super::connectors::{PATIENCE, check_secret, read_secret};
-use super::{AgentChat, Chat, ChatState, Problem};
+use super::{AgentChat, Aim, Chat, ChatState, Problem};
 use crate::agents::shown_name;
 use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner};
 use crate::shown_folder::folder_name;
-use crate::{AgentTrust, Agents, SessionStore};
+use crate::{AgentKey, AgentTrust, Agents, SessionStore};
 
 /// What the key of a provider is called in the keychain.
 pub(crate) const KEY_SECRET: &str = "key";
@@ -50,6 +50,7 @@ pub(super) enum PaidBy {
     Account,
     /// The same though one is chosen: the user said so, for this chat.
     AccountHere,
+    /// Of the provider that is chosen for the agent, or for this chat alone.
     Key(Key),
 }
 
@@ -57,6 +58,8 @@ pub(super) enum PaidBy {
 pub(super) struct Key {
     /// Of the provider.
     pub id: String,
+    /// It is for this chat, whatever is chosen for its agent.
+    is_here: bool,
     /// What the user calls that and its address, once its file was read.
     name: Option<String>,
     address: String,
@@ -332,14 +335,20 @@ impl AgentChat {
         let Some(chat) = &mut self.chat else {
             return;
         };
-        let PaidBy::Key(Key { id, .. }) = &chat.paid_by else {
+        let PaidBy::Key(Key { id, is_here, .. }) = &chat.paid_by else {
             return;
         };
         let (number, folder, id) = (chat.number, chat.folder.clone(), id.clone());
-        let accepted = Agents::global(cx).read(cx).accepted(&chat.agent).cloned();
+        let (is_here, agent) = (*is_here, chat.agent.clone());
+        // One for a single chat is none for the others.
+        let accepted = move |agents: &Agents, id: &str| match is_here {
+            true => agents.accepted_of(&agent, id).cloned(),
+            false => agents.accepted(&agent).cloned(),
+        };
+        let was = accepted(Agents::global(cx).read(cx), &id);
         chat.making = Some(cx.spawn(async move |this, cx| {
             let read = match kept {
-                Some(kept) => read(kept, id.clone(), accepted, (&this, number), cx).await,
+                Some(kept) => read(kept, id.clone(), was.clone(), (&this, number), cx).await,
                 None => Err(NoKey::File("there is no folder of providers".into())),
             };
             // After it: the keychain may have asked the user something, for minutes.
@@ -363,7 +372,9 @@ impl AgentChat {
                     return;
                 }
                 agents.update(cx, |it, cx| it.read_provider(&chat.agent, cx));
-                let is_same = agents.read(cx).provider(&chat.agent) == Some(&*id);
+                let agents = agents.read(cx);
+                let is_same = (is_here || agents.provider(&chat.agent) == Some(&*id))
+                    && accepted(agents, &id) == was;
                 match read.and_then(|it| is_same.then_some(it).ok_or(NoKey::Changed)) {
                     Ok(provider) => this.run(Some(provider), cx),
                     Err(why) => chat.has_no_key(&why),
@@ -378,10 +389,28 @@ impl AgentChat {
     pub fn use_own_sign_in(&mut self, cx: &mut Context<Self>) {
         let before = self.last_number;
         self.try_again(cx);
-        // Its agent is started later, once the folder was looked at.
-        let is_new = |it: &&mut Chat| it.number > before;
-        if let Some(chat) = self.chat.as_mut().filter(is_new) {
-            chat.paid_by = PaidBy::AccountHere;
+        self.pay_since(before, None);
+    }
+
+    /// As [`Self::start`], for a chat that is paid by this provider, or by the account of its agent,
+    /// whatever is chosen for that.
+    pub fn start_paid_by(
+        &mut self,
+        agent: AgentKey,
+        aim: Aim,
+        provider: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.last_number;
+        self.start(agent, aim, cx);
+        self.pay_since(before, provider);
+    }
+
+    /// The same of the chat that was started after the one with this number, if one was. Its agent is
+    /// started later, once the folder was looked at.
+    fn pay_since(&mut self, before: u64, provider: Option<&str>) {
+        if let Some(chat) = self.chat.as_mut().filter(|it| it.number > before) {
+            chat.paid_by = PaidBy::here(provider);
         }
     }
 
@@ -406,11 +435,32 @@ impl Chat {
 }
 
 impl PaidBy {
+    /// Of one chat, as the user said for that.
+    pub fn here(provider: Option<&str>) -> Self {
+        match Self::of(provider) {
+            Self::Key(key) => Self::Key(Key {
+                is_here: true,
+                ..key
+            }),
+            _ => Self::AccountHere,
+        }
+    }
+
+    /// What the user said for the chat alone, if they did.
+    pub fn said(&self) -> Option<Option<&str>> {
+        match self {
+            Self::AccountHere => Some(None),
+            Self::Key(key) if key.is_here => Some(Some(&key.id)),
+            Self::Account | Self::Key(_) => None,
+        }
+    }
+
     /// What a chat is paid by with an agent that has this provider, if the user did not say it.
     pub fn of(provider: Option<&str>) -> Self {
         provider.map_or(Self::Account, |id| {
             Self::Key(Key {
                 id: id.to_owned(),
+                is_here: false,
                 name: None,
                 address: String::new(),
                 is_waited_for: false,

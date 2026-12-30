@@ -786,6 +786,9 @@ mod tests {
             room.cx.run_until_parked();
             if room.is_asked() {
                 room.answer("ssh-no");
+                // Or the no would count for all the steps after it.
+                room.stop_trusting();
+                room.cx.run_until_parked();
                 continue;
             }
             assert_eq!(room.at_work(), 0, "after {steps} steps");

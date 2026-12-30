@@ -239,7 +239,8 @@ impl AgentsTab {
         });
         let what = format!(
             "How new chats with {name} are paid. A chat that runs keeps what it started with, a key \
-             too, until it ends."
+             too, until it ends. A past chat is opened with what paid it, also with a key that is \
+             not chosen here any more: remove that in Model Providers if it is not to pay again."
         );
         let page = section("Who Pays", what, cx).debug_selector(|| "agents-payer".into());
         let rows: Vec<_> = rows

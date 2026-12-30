@@ -499,6 +499,11 @@ impl Agents {
         self.options(key)?.as_ref().ok()?.accepted.as_ref()
     }
 
+    /// The same of this provider for a single chat.
+    pub(crate) fn accepted_of(&self, key: &AgentKey, id: &str) -> Option<&AcceptedProvider> {
+        self.options(key)?.as_ref().ok()?.accepted_of(id)
+    }
+
     /// Reads again what the user chose to pay with, for a chat that starts: another copy of the IDE
     /// may have written it since. What else it wrote is not taken, as it may be of a program that was
     /// not looked for.
@@ -518,9 +523,8 @@ impl Agents {
         let entry = self.entries.iter_mut().find(|it| it.agent.key == *key);
         let its = entry.and_then(|it| it.options.as_mut()?.as_mut().ok());
         if let (Ok(now), Some(its)) = (options, its)
-            && (&its.provider, &its.accepted) != (&now.provider, &now.accepted)
+            && its.take_payers_of(&now)
         {
-            (its.provider, its.accepted) = (now.provider, now.accepted);
             cx.notify();
         }
     }

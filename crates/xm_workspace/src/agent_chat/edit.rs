@@ -6,8 +6,8 @@
 //!   connectors of now. Nothing is done to the other chat, which goes on.
 //! - An agent can begin it in another mode than the other had, as it is another process. So it is
 //!   asked for all that was chosen there before the chat takes a prompt, and what it is not is said.
-//! - What was said goes with the copy to whoever is paid in the new chat. If that is another than in
-//!   the first one the user is asked before it is made (`paid_before.rs`).
+//! - What was said goes with the copy to whoever is paid in the new chat: the same as in the first
+//!   one, if they can be. Else the user is asked before it is made (`paid_before.rs`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -22,6 +22,7 @@ use xm_markdown::harmless;
 use xm_project::Payer;
 
 use super::children::NAME_LENGTH;
+use super::paid_before::can_pay_again;
 use super::{AgentChat, Aim, Chat, ChatState, Name};
 use crate::AgentKey;
 use crate::agents::shown_name;
@@ -346,7 +347,11 @@ impl AgentChat {
     /// Goes on from a message of another chat, of which this is the one with that number.
     pub fn start_edit(&mut self, mut it: ToEdit, nth: usize, cx: &mut Context<Self>) {
         it.edit.name.nth = Some(nth);
-        self.start(it.agent, Aim::Edit(Rc::new(it.edit)), cx);
+        let (payer, aim) = (it.edit.payer.clone(), Aim::Edit(Rc::new(it.edit)));
+        match can_pay_again(&it.agent, payer.as_ref(), cx) {
+            true => self.start_paid_by(it.agent, aim, payer.as_ref().map(|it| &*it.provider), cx),
+            false => self.start(it.agent, aim, cx),
+        }
         self.unsent = Some(it.written);
     }
 

@@ -1,5 +1,7 @@
 //! What the chats of before were paid by. One that is opened again is sent whole to whoever is paid
-//! now, so if that is another than before the user is asked first (decision-150). That a chat is paid
+//! then. So it is paid as before if it can be, whatever is chosen for its agent now: another agent
+//! process is started for it, as one has one key. If that key is gone, or is another, or if the user
+//! chose who pays where they opened the list, they are asked first (decision-150). That a chat is paid
 //! by a key is written as soon as its agent has made it (`xm_project::PaidChats`), for its subagents
 //! too, which an agent may list as chats of their own.
 //!
@@ -10,11 +12,11 @@ use xm_agents::PastSession;
 use xm_markdown::harmless;
 use xm_project::{KeptProviders, PaidChats, Payer};
 
-use super::{AgentChat, Aim, Chat};
+use super::{AgentChat, Aim, Chat, offered};
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::ssh_question::Words;
-use crate::{NotificationLevel, SessionStore};
+use crate::{AgentKey, Agents, NotificationLevel, SessionStore};
 
 /// Where what is said goes, for the user.
 fn in_words(payer: Option<&Payer>, agent: &str, cx: &App) -> String {
@@ -28,6 +30,21 @@ fn in_words(payer: Option<&Payer>, agent: &str, cx: &App) -> String {
         Some(provider) => format!("{address}, paid by the key {}", shown_name(&provider.name)),
         None => format!("{address}, paid by a key that is not there any more"),
     }
+}
+
+/// Whether a chat with `agent` can be paid by this again and nothing is to be asked: by its own
+/// account, or by a key that is as it was when the user said yes to it, at the address of then.
+pub(super) fn can_pay_again(agent: &AgentKey, was: Option<&Payer>, cx: &mut App) -> bool {
+    let Some(was) = was else {
+        return true;
+    };
+    let sessions = cx.try_global::<SessionStore>();
+    let provider = sessions.and_then(|it| KeptProviders::new(&it.0).read(&was.provider).ok());
+    let now = provider.and_then(|it| offered(&it).ok());
+    let accepted = Agents::global(cx)
+        .read(cx)
+        .accepted_of(agent, &was.provider);
+    now.is_some_and(|it| it.address == was.address && accepted == Some(&it))
 }
 
 /// The question whether to open a chat that `was` paid by something else than the one it is opened in.
@@ -94,7 +111,7 @@ impl AgentChat {
             if let Err(error) = written.await {
                 let text = format!(
                     "It could not be written that this chat with {name} is paid by a key: {error}. \
-                     If you open it again with another account, you will not be asked."
+                     If you open it again it goes to the agent's own account, and you are not asked."
                 );
                 let _ = cx.update(|cx| tell(NotificationLevel::Warning, text, cx));
             }
@@ -111,6 +128,13 @@ impl AgentChat {
         let was = kept.map_or(Ok(None), |it| PaidChats::new(&it.0).read(past.id()));
         if was.as_ref() == Ok(&chat.payer()) {
             return self.go_on(Aim::Open(past), cx);
+        }
+        if let Ok(was) = &was
+            && chat.paid_by.said().is_none()
+            && can_pay_again(&chat.agent, was.as_ref(), cx)
+        {
+            let (agent, provider) = (chat.agent.clone(), was.as_ref().map(|it| &*it.provider));
+            return self.start_paid_by(agent, Aim::Open(past), provider, cx);
         }
         let (number, words) = (chat.number, open_in_words(chat, was, cx));
         self.ask_of_past(words, ["Do Not Open", "Open It"], cx, move |this, cx| {

@@ -30,7 +30,7 @@ impl AgentsTab {
         let key = agent.key.clone();
         let choose = move |chosen: Option<(String, AcceptedProvider)>, cx: &mut App| {
             let change = |_: &DeclaredAgent, options: &mut AgentOptions| {
-                (options.provider, options.accepted) = chosen.unzip();
+                options.use_provider(chosen);
                 Ok(())
             };
             Agents::global(cx).update(cx, |it, cx| it.change_options(&key, change, cx))

@@ -159,13 +159,16 @@ impl Running {
 }
 
 impl Chat {
-    /// Whether it is this one. Also while the folder is looked at, before the agent is asked to open
-    /// it.
+    /// Whether it is this one. Also before the agent is asked to open it: while the folder is looked
+    /// at, or its key is waited for, which can take minutes and is before there is an agent.
     fn has_open(&self, past: &PastSession) -> bool {
         let is_next = matches!(&self.aim, Aim::Open(its) if its.is(past));
-        self.running.as_ref().is_some_and(|it| {
-            is_next && it.key.is_none() && !it.has_exited || it.uses(past) == Some(OPEN)
-        })
+        match &self.running {
+            Some(it) => {
+                is_next && it.key.is_none() && !it.has_exited || it.uses(past) == Some(OPEN)
+            }
+            None => is_next && self.problem.is_none(),
+        }
     }
 
     /// Whether the chats of before are listed, or are about to be, in the place of a conversation.

@@ -74,8 +74,9 @@ impl Room<'_> {
     pub(super) fn choose_provider(&mut self, id: Option<&str>) {
         let accepted = id.and_then(|id| self.accepted(id));
         change_options("fake", self, |it| {
+            // As the page does.
+            it.use_provider(id.map(Into::into).zip(accepted));
             it.provider = id.map(Into::into);
-            it.accepted = accepted;
         });
     }
 

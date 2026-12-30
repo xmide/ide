@@ -718,8 +718,8 @@ impl AgentChat {
     /// The same agent again, in a new conversation. One of before is in its list, which is of the
     /// agent that runs: that is asked for again. If the agent is gone the chat stays and says so.
     ///
-    /// What it is paid by is what is chosen for the agent now. After the user signed in to its own
-    /// account in a chat that was to use that, it is so again.
+    /// What it is paid by is what is chosen for the agent now. What the user said for the chat alone
+    /// counts again if nothing was said in it, or if they signed in to its own account for that.
     pub fn start_again(&mut self, cx: &mut Context<Self>) {
         let agents = Agents::global(cx);
         if let Some(chat) = &self.chat {
@@ -732,10 +732,14 @@ impl AgentChat {
                 true => Aim::Past,
                 false => Aim::New,
             };
+            // A list has nothing that was said.
+            let is_same = chat.aim == Aim::Past || aim != Aim::Past && chat.is_fresh();
             let is_own = matches!(chat.paid_by, PaidBy::AccountHere) && chat.login == Login::Done;
-            self.start(chat.agent.clone(), aim, cx);
-            if let Some(chat) = self.chat.as_mut().filter(|_| is_own) {
-                chat.paid_by = PaidBy::AccountHere;
+            let said = chat.paid_by.said().filter(|_| is_same || is_own);
+            let (agent, said) = (chat.agent.clone(), said.map(|it| it.map(str::to_owned)));
+            match said {
+                Some(provider) => self.start_paid_by(agent, aim, provider.as_deref(), cx),
+                None => self.start(agent, aim, cx),
             }
         }
     }
@@ -779,13 +783,20 @@ impl AgentChat {
         };
         let agents = Agents::global(cx);
         let (send, news) = async_channel::unbounded();
-        let is_asked = matches!(chat.paid_by, PaidBy::Account);
-        if is_asked {
+        if provider.is_none() {
             agents.update(cx, |it, cx| it.read_provider(&chat.agent, cx));
         }
         let spec = agents.read(cx).launch(&chat.agent, &chat.folder);
-        if is_asked {
-            chat.paid_by = PaidBy::of(agents.read(cx).provider(&chat.agent));
+        let chosen = agents.read(cx).provider(&chat.agent);
+        // Its own account is worth no word where it is what is chosen anyway. In the list it is, as
+        // those of before are opened with it then.
+        let is_said = chosen.is_some() || chat.aim == Aim::Past;
+        if match chat.paid_by {
+            PaidBy::Account => true,
+            PaidBy::AccountHere => !is_said,
+            PaidBy::Key(_) => false,
+        } {
+            chat.paid_by = PaidBy::of(chosen);
         }
         if chat.has_key() && provider.is_none() && spec.is_ok() {
             return self.look_for_key(cx);
@@ -1007,8 +1018,12 @@ impl AgentChat {
                     running.key = running.ask_for(&chat.aim, &folder, servers, cx);
                     // After it, as an agent may do one thing after the other.
                     running.sessions.ask_provider_kinds();
-                    if let (None, Aim::Edit(edit)) = (running.key, &chat.aim) {
-                        let (what, how_it_is) = edit.copy_in_words();
+                    let cannot = match &chat.aim {
+                        Aim::Edit(edit) => Some(edit.copy_in_words()),
+                        Aim::Open(_) => Some(("open the chat", "It is as it was.")),
+                        Aim::New | Aim::Past => None,
+                    };
+                    if let Some((what, how_it_is)) = cannot.filter(|_| running.key.is_none()) {
                         let problem = format!("{} cannot {what} any more. {how_it_is}", chat.name);
                         chat.problem = Some(problem);
                     }

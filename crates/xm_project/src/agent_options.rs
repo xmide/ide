@@ -64,6 +64,10 @@ pub struct AgentOptions {
     /// What the user said yes to when they chose that. It is asked again once it is another.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accepted: Option<AcceptedProvider>,
+    /// The same by the id of a provider, for single chats: those that the user chose it for, and those
+    /// of before if it was the one that the agent used then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accepted_before: BTreeMap<String, AcceptedProvider>,
     /// All that is added to its environment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
@@ -84,6 +88,46 @@ pub struct AcceptedProvider {
 }
 
 impl AgentOptions {
+    /// Has the agent use another provider from now on, that the user said yes to, or its own account.
+    /// The yes of the one before stays for its chats.
+    pub fn use_provider(&mut self, chosen: Option<(String, AcceptedProvider)>) {
+        let (provider, accepted) = chosen.unzip();
+        let before = std::mem::replace(&mut self.provider, provider);
+        let was = std::mem::replace(&mut self.accepted, accepted);
+        if let Some((id, was)) = before.zip(was) {
+            // One for a single chat came later.
+            self.accepted_before.entry(id).or_insert(was);
+        }
+        if let Some(id) = &self.provider {
+            self.accepted_before.remove(id);
+        }
+    }
+
+    /// The user said yes to this provider for a single chat, which is none for all that are new.
+    pub fn accept(&mut self, id: String, accepted: AcceptedProvider) {
+        self.accepted_before.insert(id, accepted);
+    }
+
+    /// What the user said yes to last of the provider `id`, for all chats or for a single one.
+    pub fn accepted_of(&self, id: &str) -> Option<&AcceptedProvider> {
+        let of_all = self.accepted.as_ref();
+        let of_all = of_all.filter(|_| self.provider.as_deref() == Some(id));
+        self.accepted_before.get(id).or(of_all)
+    }
+
+    /// Takes over what pays, and what the user said yes to, of `other`. Whether that was another.
+    pub fn take_payers_of(&mut self, other: &Self) -> bool {
+        let now = Self {
+            provider: other.provider.clone(),
+            accepted: other.accepted.clone(),
+            accepted_before: other.accepted_before.clone(),
+            ..self.clone()
+        };
+        let is_another = now != *self;
+        *self = now;
+        is_another
+    }
+
     /// Whether an agent is started with these as with `other`. The tools are not told it then. Nor is
     /// who pays: what the agent says of itself, and of its own account, is the same with a key.
     pub fn starts_as(&self, other: &Self) -> bool {
@@ -91,6 +135,7 @@ impl AgentOptions {
             tools: BTreeMap::new(),
             provider: None,
             accepted: None,
+            accepted_before: BTreeMap::new(),
             ..it.clone()
         };
         start(self) == start(other)
@@ -203,6 +248,7 @@ mod tests {
             given_to: Some("one".into()),
             provider: Some("019b-1".into()),
             accepted: Some(accepted()),
+            accepted_before: [("019b-2".into(), accepted())].into(),
             env: Some([("LOG".into(), "a = \"b\"\n".into())].into()),
             tools: [("a-set".into(), false), ("b-set".into(), true)].into(),
         };
@@ -247,6 +293,52 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_is_kept_for_each_provider() {
+        let mut options = AgentOptions::default();
+        let of = |mark: &str| AcceptedProvider {
+            key_saved: Some(mark.into()),
+            ..accepted()
+        };
+        options.accept("a".into(), of("1"));
+        assert_eq!(
+            (options.provider.as_ref(), options.accepted.as_ref()),
+            (None, None)
+        );
+        assert_eq!(options.accepted_of("a"), Some(&of("1")));
+        options.use_provider(Some(("a".into(), of("2"))));
+        assert_eq!(options.accepted_of("a"), Some(&of("2")));
+        // One chat is not all.
+        options.accept("a".into(), of("3"));
+        assert_eq!(options.accepted, Some(of("2")));
+        assert_eq!(options.accepted_of("a"), Some(&of("3")));
+        assert_eq!(options.accepted_of("b"), None);
+        options.use_provider(Some(("b".into(), of("1"))));
+        options.use_provider(None);
+        assert_eq!(
+            (options.provider.as_ref(), options.accepted.as_ref()),
+            (None, None)
+        );
+        assert_eq!(options.accepted_of("a"), Some(&of("3")));
+        assert_eq!(options.accepted_of("b"), Some(&of("1")));
+        options.use_provider(Some(("a".into(), of("4"))));
+        assert_eq!(options.accepted_of("a"), Some(&of("4")));
+        // Chosen and never asked about, as in a copy.
+        (options.provider, options.accepted) = (Some("c".into()), None);
+        assert_eq!(options.accepted_of("c"), None);
+
+        // Those that were written before there was more than one.
+        let text =
+            "provider = \"a\"\n[accepted]\naddress = \"https://a.example\"\nkey_saved = \"1\"\n";
+        let options: AgentOptions = toml::from_str(text).unwrap();
+        assert_eq!(options.accepted_of("a"), Some(&of("1")));
+        assert!(options.accepted_before.is_empty());
+        assert_eq!(
+            toml::to_string(&options).unwrap(),
+            text.replace("\n[", "\n\n[")
+        );
+    }
+
+    #[test]
     fn an_agent_is_started_the_same_with_other_tools_and_with_a_key() {
         let started = AgentOptions {
             args: Some(Vec::new()),
@@ -256,6 +348,7 @@ mod tests {
         other.tools.insert("a-set".into(), false);
         other.provider = Some("019b-1".into());
         other.accepted = Some(accepted());
+        other.accept("019b-2".into(), accepted());
         assert!(started.starts_as(&other) && other.starts_as(&started));
         other.args = None;
         assert!(!started.starts_as(&other));

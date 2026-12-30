@@ -3,8 +3,9 @@
 
 use serde_json::{Value, json};
 use xm_agents::{Content, EntryKind, MessageKind};
+use xm_project::{PaidChats, Payer};
 
-use super::paid_by::open_paid;
+use super::paid_by::{ADDRESS, open_paid};
 use super::past::{LINK, keeping};
 use super::*;
 use crate::CopyAgentChat;
@@ -521,12 +522,19 @@ fn a_mode_that_is_not_as_before_is_said_above_all_one_that_does_not_ask(cx: &mut
 fn a_copy_that_another_account_pays_is_made_only_if_the_user_says_so(cx: &mut TestAppContext) {
     let kept = keeping("paid-edit", &[("a", json!("Fix it"), &script(""))]);
     let (mut room, _, id) = open_paid("edit", &[&kept, "--fork=cut"], cx);
-    room.choose_provider(None);
+    let paid = Payer {
+        provider: id.clone(),
+        address: ADDRESS.into(),
+    };
+    let chats = PaidChats::new(&room.sessions.0);
+    chats.write("a", Some(&paid)).unwrap();
     room.click(LINK);
     room.until_past(1);
     room.click("agent-past-0");
     room.until(ChatState::Ready);
-    room.choose_provider(Some(&id));
+    // The key may not pay for it any more.
+    room.choose_provider(None);
+    change_options("fake", &mut room, |it| it.accepted_before.clear());
 
     // The first message is of the user, and all that goes.
     let first = room.edit_in_new(FIRST);
@@ -543,8 +551,8 @@ fn a_copy_that_another_account_pays_is_made_only_if_the_user_says_so(cx: &mut Te
     let first = room.edit_in_new(EDIT);
     room.until(ChatState::Over);
     let (_, asked) = room.asked_over().unwrap();
-    let was = "went to your own account with The fake.";
-    let now = "to https://a.example/v1, paid by the key Work.";
+    let was = "went to https://a.example/v1, paid by the key Work.";
+    let now = "to your own account with The fake.";
     assert!(asked.contains(was) && asked.ends_with(now), "{asked}");
     room.answer("ssh-no");
     room.lasts(Duration::from_millis(300));
@@ -560,16 +568,18 @@ fn a_copy_that_another_account_pays_is_made_only_if_the_user_says_so(cx: &mut Te
     assert_eq!(room.said_lines(), ["> first", "one"]);
     assert_eq!(room.written(), "second\u{fffd} @a.txt");
 
-    // With the same nothing is asked.
+    // With the same nothing is asked, whatever is chosen for the agent.
     room.panel = first;
+    room.choose_provider(Some(&id));
     room.choose_provider(None);
     show_first(&mut room);
     room.edit_in_new(EDIT);
     room.until(ChatState::Ready);
     assert_eq!(room.asked_over(), None);
+    assert_eq!(room.paid_by().as_deref(), Some("Key: Work"));
 
     // Of the whole too, and nothing is in the box to speak of.
-    room.choose_provider(Some(&id));
+    change_options("fake", &mut room, |it| it.accepted_before.clear());
     show_first(&mut room);
     room.cx.dispatch_action(CopyAgentChat);
     room.panel = room.panels().pop().unwrap();

@@ -386,6 +386,7 @@ impl Agents {
         };
         // Whoever pays for it is asked for this one too.
         options.accepted = None;
+        options.accepted_before.clear();
         let own = OwnAgent {
             name: format!("{name} copy"),
             made_from,
@@ -471,8 +472,7 @@ impl Agents {
         let mut all = self.own.all.iter_mut().flatten();
         let own = all.find(|it| it.key == *key);
         if let Some(Ok(its)) = own.map(|it| &mut it.agent) {
-            its.options.provider.clone_from(&now.provider);
-            its.options.accepted.clone_from(&now.accepted);
+            its.options.take_payers_of(&now);
         }
         Ok(now)
     }
@@ -613,6 +613,7 @@ mod tests {
                 address: "https://a.example".into(),
                 key_saved: None,
             });
+            options.accepted_before = [("home".into(), options.accepted.clone().unwrap())].into();
             Ok(())
         };
         let changed = agents.update(cx, |it, cx| it.change_options(&first, paid, cx));
@@ -624,6 +625,7 @@ mod tests {
             assert!(it.accepted(&first).is_some());
             for key in [&copy, &again] {
                 assert_eq!((it.provider(key), it.accepted(key)), (Some("work"), None));
+                assert_eq!(it.accepted_of(key, "home"), None);
             }
             it.remove_own(&again, cx).unwrap();
         });
