@@ -271,11 +271,20 @@ fn a_plugin_that_runs_programs_is_installed_only_if_the_user_allows_it(cx: &mut 
     }
     wait_for("the plugin", cx, |cx| active(cx) == 1);
 
-    // The same again asks nothing; one that wants more asks for that alone.
+    // One that wants the same asks nothing; one that wants more asks for that alone.
+    let manifest = source.join(MANIFEST_FILE);
+    let newer = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, newer.replace("\"0.1.0\"", "\"0.2.0\"")).unwrap();
     install(cx);
     wait_for("the second install", cx, |cx| notifications(cx).len() == 3);
     assert!(!cx.has_pending_prompt());
-    wait_for("the new plugin", cx, |cx| active(cx) == 1);
+    // Told once it is in its folder: the one before can still be there then, and goes later.
+    wait_for("the new plugin", cx, |cx| {
+        cx.update(|cx| {
+            let active = cx.global::<Plugins>().active().first();
+            active.is_some_and(|it| it.manifest.version == "0.2.0")
+        })
+    });
     write("\"process\", \"network\", \"text\"");
     install(cx);
     wait_for("the question", cx, |cx| cx.has_pending_prompt());
