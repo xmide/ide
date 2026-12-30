@@ -13,7 +13,7 @@
 //! The key itself is never here: `key` says how it is sent, and that it is in the keychain of the
 //! system, under the id of the provider, which is the name of its file. Without `key` there is none,
 //! as with a model on this computer. One provider can have several ways, as a gateway has one address
-//! for each kind of agent and one key for all.
+//! for each kind of agent and one key for all. `model` is only for agents that have to be told one.
 //!
 //! Which agents use it is not here either: that is kept with the agent.
 
@@ -29,6 +29,7 @@ use crate::kept_files::{KeptFiles, not_written, one_more, text_of, writing};
 
 /// In characters.
 const NAME_LENGTH: usize = 40;
+const MODEL_LENGTH: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +46,9 @@ pub struct ModelProvider {
     /// asked about the next. See [`Self::with_new_key`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_saved: Option<String>,
+    /// The model that an agent is told to use there, if it has to be told one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The address of each kind that it has.
     pub ways: BTreeMap<ApiKind, String>,
 }
@@ -97,9 +101,23 @@ impl ModelProvider {
         if self.ways.is_empty() {
             return Err("it has no address".into());
         }
+        if let Some(model) = &self.model {
+            let is_plain = model.chars().all(|it| it.is_ascii_graphic());
+            if model.is_empty() || model.len() > MODEL_LENGTH || !is_plain || is_key(model) {
+                return Err(format!(
+                    "its model is to be one word of at most {MODEL_LENGTH} plain letters, as who has \
+                     the address calls it"
+                ));
+            }
+        }
         let mut addresses = self.ways.values();
         addresses.try_for_each(|it| check_address(it, self.key.is_some()))
     }
+}
+
+fn is_key(text: &str) -> bool {
+    text.get(..3)
+        .is_some_and(|it| it.eq_ignore_ascii_case("sk-"))
 }
 
 fn check_address(text: &str, has_key: bool) -> Result<(), String> {
@@ -127,7 +145,6 @@ fn check_address(text: &str, has_key: bool) -> Result<(), String> {
                 .into(),
         );
     }
-    let is_key = |it: &str| it.get(..3).is_some_and(|it| it.eq_ignore_ascii_case("sk-"));
     if text.split('/').any(is_key) {
         return Err("its address has a key in it, for all to read: a key is given apart".into());
     }

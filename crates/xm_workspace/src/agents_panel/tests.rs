@@ -43,6 +43,7 @@ mod paid_before;
 mod paid_by;
 mod paid_choice;
 mod paid_for_one;
+mod paid_in_variables;
 mod past;
 mod pictures;
 mod plans;

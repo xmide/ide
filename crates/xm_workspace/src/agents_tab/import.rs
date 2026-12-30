@@ -627,8 +627,8 @@ fn notes(agent: &Importable) -> Vec<Note> {
         note("variables", false, says, &variables)
     });
     let secrets = (!agent.secrets.is_empty()).then(|| {
-        let says = "Variables that are not copied, as they look like secrets. It may not work \
-                    without them. They go to the system's keychain, which xmide cannot use yet:";
+        let says = "Variables that are not copied, as they look like secrets: a key of Anthropic or \
+                    OpenAI goes in Model Providers. It may not work without them:";
         note("secrets", false, says, &agent.secrets)
     });
     let unknown = not_taken(&agent.unknown);

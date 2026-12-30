@@ -105,6 +105,8 @@
 //! - `_providers`: with what it was asked about its providers, each with how many sessions there
 //!   were by then.
 //! - `_quote_provider`: with an error that has the headers of its provider in it.
+//! - `_variables`: with what a program that it starts has of the variables `names`, in their order.
+//!   With `quote` it prints that, and answers with an error that has it.
 //! - `_outcomes`: with all that the client answered to what scripts asked, in order.
 //!
 //! Any other it answers as a method that is not known.
@@ -480,6 +482,18 @@ impl Agent {
             Some("_quote_provider") => {
                 quote_provider(id, self.given().unwrap_or(&Value::Null));
             }
+            Some("_variables") => {
+                let names = params["names"].as_array().expect("names").iter();
+                let values: Vec<_> = names
+                    .map(|it| variable_of_a_program(it.as_str().expect("a name")))
+                    .collect();
+                if params["quote"] == true {
+                    eprintln!("given {}", json!(values));
+                    refuse(id, -32603, &format!("no {}", json!(values)));
+                } else {
+                    respond(id, json!(values));
+                }
+            }
             Some("_outcomes") => respond(id, self.sessions.outcomes()),
             Some("_echo") => respond(id, params.clone()),
             Some("_start") => {
@@ -638,6 +652,14 @@ fn ignore_interrupt() {
 
 #[cfg(not(unix))]
 fn ignore_interrupt() {}
+
+/// What the agent has is not all: what it runs has it too, or not.
+fn variable_of_a_program(name: &str) -> Option<String> {
+    let printed = Command::new("printenv").arg(name).output();
+    let printed = printed.expect("it runs").stdout;
+    let printed = String::from_utf8(printed).expect("text");
+    printed.strip_suffix('\n').map(str::to_owned)
+}
 
 /// Longer than any test waits, and not for ever: one that fails ends nothing.
 fn stay() -> ! {

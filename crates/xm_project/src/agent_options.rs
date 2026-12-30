@@ -85,6 +85,19 @@ pub struct AcceptedProvider {
     /// Which key it was: [`crate::ModelProvider::key_saved`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_saved: Option<String>,
+    /// They were told that the agent gets the key in a variable, and that nobody sees whether it is
+    /// used as it is told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_variables: bool,
+}
+
+impl AcceptedProvider {
+    /// Whether the yes to this is one to `now` too. One to a key in variables counts through the
+    /// protocol, where less can go wrong, and not the reverse.
+    pub fn allows(&self, now: &Self) -> bool {
+        let is_told = self.in_variables || !now.in_variables;
+        is_told && (&self.address, &self.key_saved) == (&now.address, &now.key_saved)
+    }
 }
 
 impl AgentOptions {
@@ -229,6 +242,30 @@ mod tests {
         AcceptedProvider {
             address: "https://a.example".into(),
             key_saved: Some("1".into()),
+            in_variables: false,
+        }
+    }
+
+    #[test]
+    fn a_yes_does_not_count_for_more_than_was_said() {
+        let its = accepted();
+        let in_variables = AcceptedProvider {
+            in_variables: true,
+            ..accepted()
+        };
+        assert!(its.allows(&its) && in_variables.allows(&in_variables));
+        assert!(in_variables.allows(&its) && !its.allows(&in_variables));
+        for yes in [its, in_variables] {
+            let mut other = accepted();
+            other.address.push('/');
+            assert!(!yes.allows(&other));
+            let mut other = accepted();
+            other.key_saved = None;
+            assert!(!yes.allows(&other));
+            // One from before has no word of it, and is of the protocol.
+            let text = toml::to_string(&yes).unwrap();
+            assert_eq!(text.contains("in_variables"), yes.in_variables, "{text}");
+            assert_eq!(toml::from_str(&text), Ok(yes));
         }
     }
 

@@ -20,6 +20,7 @@ pub(crate) fn provider(name: &str) -> ModelProvider {
         key: Some(KeySent::XApiKey),
         half_saved: false,
         key_saved: None,
+        model: None,
         ways: [(ApiKind::Anthropic, "https://api.anthropic.com".into())].into(),
     }
 }
@@ -49,7 +50,7 @@ impl Page<'_> {
             id: "one".into(),
         };
         let agents = self.agents();
-        let accepted = id.and_then(|id| offered(&self.providers().read(id).ok()?).ok());
+        let accepted = id.and_then(|id| offered(&self.providers().read(id).ok()?, false).ok());
         agents.update(self.cx, |it, cx| {
             let changed = it.change_options(
                 &key,
@@ -126,8 +127,8 @@ fn each_is_told_by_whose_it_is_and_who_uses_it(cx: &mut TestAppContext) {
     let expected = [
         "Anthropic, at api.anthropic.com",
         "An address of your own for agents that work with OpenAI, at localhost:8080",
-        "An address of your own for agents that work with OpenAI, the older interface, which no agent \
-         takes from xmide, at a.example",
+        "An address of your own for agents that work with OpenAI, by its older interface \
+         (Chat Completions), at a.example",
     ];
     assert_eq!(told, expected);
 

@@ -612,6 +612,7 @@ mod tests {
         let paid = |_: &_, options: &mut AgentOptions| {
             options.provider = Some("work".into());
             options.accepted = Some(AcceptedProvider {
+                in_variables: false,
                 address: "https://a.example".into(),
                 key_saved: None,
             });

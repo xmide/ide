@@ -30,6 +30,7 @@ fn provider(name: &str, key: Option<KeySent>, ways: &[(ApiKind, &str)]) -> Model
         key,
         half_saved: false,
         key_saved: None,
+        model: None,
         ways: ways.collect(),
     }
 }
@@ -282,4 +283,33 @@ fn each_key_that_is_saved_has_a_mark_of_its_own() {
     assert_eq!(is_same(other), work());
     let id = kept.add(&one).unwrap();
     assert_eq!(kept.read(&id), Ok(one));
+}
+
+#[test]
+fn a_model_is_kept_as_it_is_called_and_is_no_key() {
+    let (_temp, kept) = Temp::new("model");
+    let with = |model: &str| ModelProvider {
+        model: Some(model.into()),
+        ..work()
+    };
+    for model in [
+        "",
+        "two words",
+        "a\nb",
+        "caf\u{e9}",
+        "SK-hush",
+        &"a".repeat(201),
+    ] {
+        let why = kept.add(&with(model)).unwrap_err();
+        assert!(why.starts_with("its model is to be"), "{why}");
+        assert!(!why.contains("hush"), "{why}");
+    }
+    let id = kept.add(&with("openai/gpt-oss:20b")).unwrap();
+    let text = fs::read_to_string(kept.file(&id)).unwrap();
+    assert!(text.contains("model = \"openai/gpt-oss:20b\"\n"), "{text}");
+    assert_eq!(kept.read(&id), Ok(with("openai/gpt-oss:20b")));
+    kept.write(&id, &with("openai/gpt-oss:20b"), &work())
+        .unwrap();
+    let text = fs::read_to_string(kept.file(&id)).unwrap();
+    assert!(!text.contains("model"), "{text}");
 }

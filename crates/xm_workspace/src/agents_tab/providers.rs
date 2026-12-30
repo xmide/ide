@@ -65,7 +65,7 @@ pub(crate) fn host_of(address: &str) -> Option<String> {
 pub(crate) fn what_it_is((kind, address): (&ApiKind, &String)) -> String {
     let ((whose, own), host) = (official(*kind), host_of(address).unwrap_or_default());
     let older = match kind {
-        ApiKind::OpenaiChat => ", the older interface, which no agent takes from xmide",
+        ApiKind::OpenaiChat => ", by its older interface (Chat Completions)",
         _ => "",
     };
     match host == own {

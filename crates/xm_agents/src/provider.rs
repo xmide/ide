@@ -6,12 +6,18 @@
 //! ([`AgentSpec::provider`](crate::AgentSpec::provider)). The money of the user depends on it: an
 //! agent that does not take the provider is not ready and ends, and never goes on with its own
 //! account instead.
+//!
+//! An agent that does not know that part of the protocol can take it in variables of its environment,
+//! which its plugin names (`provider_variables.rs`). It then says nothing of it, so nobody knows
+//! whether it uses it; and never one that knows the protocol, as a file of a project can count more
+//! than a variable, and send the key elsewhere.
 
 use std::fmt;
 
 use serde_json::{Value, json};
 use url::{Host, Url};
 
+use crate::ProviderVariables;
 use crate::greeting::AgentDetails;
 
 /// What an agent says that it takes one by.
@@ -67,6 +73,28 @@ pub struct Provider {
     ways: Vec<Way>,
     header: KeyHeader,
     key: String,
+    /// For an agent that has to be told one.
+    model: Option<String>,
+    /// How the agent is given it, if not through the protocol.
+    environment: Option<Environment>,
+}
+
+/// What of the environment of an agent is another with a provider.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Environment {
+    /// The key is among them.
+    set: Vec<(String, String)>,
+    /// All that have to do with it, those that are set too.
+    without: Vec<String>,
+}
+
+impl Environment {
+    /// The variables of `its` that stay, and these. With those that the agent must not have from
+    /// anybody else.
+    pub fn over(&self, its: &[(String, String)]) -> (Vec<(String, String)>, &[String]) {
+        let stays = its.iter().filter(|it| !self.without.contains(&it.0));
+        (stays.chain(&self.set).cloned().collect(), &self.without)
+    }
 }
 
 /// An address with its interface. A gateway has one for each kind of agent, and one key for all.
@@ -98,6 +126,8 @@ impl Provider {
             ways: Vec::new(),
             header,
             key: key.into(),
+            model: None,
+            environment: None,
         };
         one.with(kind, address)
     }
@@ -125,6 +155,59 @@ impl Provider {
         Ok(self)
     }
 
+    /// The same with the model that is to be used there.
+    #[must_use]
+    pub fn with_model(self, model: Option<String>) -> Self {
+        Self { model, ..self }
+    }
+
+    /// The same for an agent that takes it in these variables, and not through the protocol. It is
+    /// given the first address of a kind that it has some for.
+    ///
+    /// # Errors
+    /// Why it cannot be given so, for the user.
+    pub fn in_variables(self, all: &ProviderVariables) -> Result<Self, String> {
+        let of = |way: &Way| all.kinds.iter().find(|it| it.0 == way.kind);
+        let its = self.ways.iter().find_map(|way| Some((way, &of(way)?.1)));
+        let Some((way, its)) = its else {
+            return Err(self.of_no_kind());
+        };
+        let key = match self.header {
+            KeyHeader::ApiKey => &its.key,
+            KeyHeader::Bearer => its.bearer_key.as_ref().unwrap_or(&its.key),
+        };
+        let mut set = vec![
+            (its.address.clone(), way.address.clone()),
+            (key.clone(), self.key.clone()),
+        ];
+        if let Some(name) = &its.model {
+            let Some(model) = &self.model else {
+                return Err("the agent has to be told a model, and the provider has none".into());
+            };
+            set.push((name.clone(), model.clone()));
+        }
+        set.extend(its.env.clone());
+        let environment = Some(Environment {
+            set,
+            without: all.names(),
+        });
+        Ok(Self {
+            environment,
+            ..self
+        })
+    }
+
+    pub(crate) fn environment(&self) -> Option<&Environment> {
+        self.environment.as_ref()
+    }
+
+    /// Why an agent does not take it that takes other kinds.
+    fn of_no_kind(&self) -> String {
+        let names: Vec<_> = self.ways.iter().map(|it| it.kind.name()).collect();
+        let names = names.join(" or ");
+        format!("it takes no provider with the interface of {names}")
+    }
+
     fn header(&self) -> (&'static str, String) {
         match self.header {
             KeyHeader::ApiKey => ("x-api-key", self.key.clone()),
@@ -137,11 +220,17 @@ impl Provider {
         &self.key
     }
 
-    /// Whether the agent can be asked for its providers at all.
-    pub(crate) fn check_agent(details: &AgentDetails) -> Result<(), String> {
-        match has_any(details) {
-            true => Ok(()),
-            false => Err("it does not take a provider of models from xmide".into()),
+    /// Whether the agent takes it in the way that it is given.
+    pub(crate) fn check_agent(&self, details: &AgentDetails) -> Result<(), String> {
+        match (has_any(details), &self.environment) {
+            (true, None) | (false, Some(_)) => Ok(()),
+            (false, None) => Err("it does not take a provider of models from xmide".into()),
+            (true, Some(_)) => Err(
+                "it takes a provider of models through the protocol by now, and its plugin names \
+                 variables for it. After a chat with its own sign-in xmide knows that, until it is \
+                 closed"
+                    .into(),
+            ),
         }
     }
 
@@ -152,11 +241,7 @@ impl Provider {
             return Err("it did not name its provider of models".into());
         };
         let Some(way) = self.ways.iter().find(|it| takes(its, it.kind)) else {
-            let names: Vec<_> = self.ways.iter().map(|it| it.kind.name()).collect();
-            let names = names.join(" or ");
-            return Err(format!(
-                "it takes no provider with the interface of {names}"
-            ));
+            return Err(self.of_no_kind());
         };
         let (header, value) = self.header();
         let (word, headers) = (way.kind.word(), json!({header: value}));

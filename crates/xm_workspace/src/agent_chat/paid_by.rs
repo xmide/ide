@@ -63,6 +63,8 @@ pub(super) struct Key {
     /// What the user calls that and its address, once its file was read.
     name: Option<String>,
     address: String,
+    /// The agent is given it in variables, and says nothing of it.
+    is_unseen: bool,
     /// Whether the keychain takes long to give it.
     is_waited_for: bool,
     /// Whether it could not be given, so that no agent was started.
@@ -79,8 +81,8 @@ enum NoKey {
     File(String),
     /// No agent can be given one like this: what is wrong with it.
     Provider(String),
-    /// The user did not say yes to it as it is now, with whether they did to what it was.
-    NotAccepted(bool),
+    /// The user did not say yes to it as it is now, with what is another ([`not_accepted`]).
+    NotAccepted(&'static str),
     Secret(SecretError),
     NoAnswer,
     /// The user changed it, or chose another, while the keychain was asked.
@@ -96,11 +98,7 @@ impl fmt::Display for NoKey {
                  tab.",
             ),
             Self::File(why) | Self::Provider(why) => write!(f, "{why}."),
-            Self::NotAccepted(was) => {
-                let why = match was {
-                    true => CHANGED,
-                    false => NOT_YET,
-                };
+            Self::NotAccepted(why) => {
                 write!(f, "{why} See Who Pays on its page, in the Agents tab.")
             }
             Self::Secret(why) => write!(f, "{why}"),
@@ -111,19 +109,43 @@ impl fmt::Display for NoKey {
 }
 
 /// Of a provider that the user said yes to.
-pub(crate) const CHANGED: &str = "Its key or its address was changed since you said yes.";
-pub(crate) const NOT_YET: &str = "You did not say yet that this agent may use it.";
+const CHANGED: &str = "Its key or its address was changed since you said yes.";
+const NOT_YET: &str = "You did not say yet that this agent may use it.";
+const IN_VARIABLES: &str =
+    "The agent is given it in a variable by now, and you did not say yes to that yet.";
+
+/// Why what the user said yes to does not count for this, if it does not.
+pub(crate) fn not_accepted(
+    was: Option<&AcceptedProvider>,
+    now: &AcceptedProvider,
+) -> Option<&'static str> {
+    let Some(was) = was else {
+        return Some(NOT_YET);
+    };
+    let told = AcceptedProvider {
+        in_variables: true,
+        ..was.clone()
+    };
+    match (was.allows(now), told.allows(now)) {
+        (true, _) => None,
+        (false, true) => Some(IN_VARIABLES),
+        (false, false) => Some(CHANGED),
+    }
+}
 
 /// Addresses, each with its interface.
 type Ways<'a> = Vec<(ProviderKind, &'a str)>;
 
-/// The addresses of `provider` that agents take, each with its interface as the protocol names it, and
-/// how its key is sent there. The older interface of `OpenAI` is for none. An agent is given the first
-/// that it takes.
+/// The addresses of `provider` that an agent can be given, each with its interface, and how its key is
+/// sent there. It is given the first that it takes. The older interface of `OpenAI` is only for one that
+/// takes it `in_variables` ([`Agents::is_in_variables`]): the protocol has no word for it.
 ///
 /// # Errors
 /// Why no agent can be given it, for the user.
-pub(crate) fn given_as(provider: &ModelProvider) -> Result<(Ways<'_>, KeyHeader), &'static str> {
+pub(crate) fn given_as(
+    provider: &ModelProvider,
+    in_variables: bool,
+) -> Result<(Ways<'_>, KeyHeader), &'static str> {
     if provider.half_saved {
         return Err(
             "It is being saved, or a save of it did not end: then type its key again, in Model \
@@ -139,6 +161,7 @@ pub(crate) fn given_as(provider: &ModelProvider) -> Result<(Ways<'_>, KeyHeader)
         let kind = match kind {
             ApiKind::Anthropic => ProviderKind::Anthropic,
             ApiKind::OpenaiResponses => ProviderKind::OpenAi,
+            ApiKind::OpenaiChat if in_variables => ProviderKind::OpenAiChat,
             ApiKind::OpenaiChat => return None,
         };
         Some((kind, address.as_str()))
@@ -157,12 +180,16 @@ pub(crate) const OR: &str = " or ";
 ///
 /// # Errors
 /// As of [`given_as`].
-pub(crate) fn offered(provider: &ModelProvider) -> Result<AcceptedProvider, &'static str> {
-    given_as(provider).map(|(ways, _)| {
+pub(crate) fn offered(
+    provider: &ModelProvider,
+    in_variables: bool,
+) -> Result<AcceptedProvider, &'static str> {
+    given_as(provider, in_variables).map(|(ways, _)| {
         let all: Vec<_> = ways.into_iter().map(|it| it.1).collect();
         AcceptedProvider {
             address: all.join(OR),
             key_saved: provider.key_saved.clone(),
+            in_variables,
         }
     })
 }
@@ -173,6 +200,7 @@ async fn read(
     kept: KeptProviders,
     id: String,
     accepted: Option<AcceptedProvider>,
+    in_variables: bool,
     chat: (&WeakEntity<AgentChat>, u64),
     cx: &mut AsyncApp,
 ) -> Result<Provider, NoKey> {
@@ -199,16 +227,19 @@ async fn read(
         (Err(_), None) => return Err(NoKey::Removed),
         (Err(why), _) => return Err(NoKey::File(why.clone())),
     };
-    tell(cx, &|it| it.name = Some(provider.name.clone()));
+    tell(cx, &|it| {
+        it.name = Some(provider.name.clone());
+        it.is_unseen = in_variables;
+    });
     if provider.half_saved {
         return Err(NoKey::HalfSaved);
     }
     let unfit = |why: &str| NoKey::Provider(why.into());
-    let (ways, header) = given_as(provider).map_err(unfit)?;
-    let now = offered(provider).map_err(unfit)?;
+    let (ways, header) = given_as(provider, in_variables).map_err(unfit)?;
+    let now = offered(provider, in_variables).map_err(unfit)?;
     tell(cx, &|it| it.address = now.address.clone());
-    if accepted.as_ref() != Some(&now) {
-        return Err(NoKey::NotAccepted(accepted.is_some()));
+    if let Some(why) = not_accepted(accepted.as_ref(), &now) {
+        return Err(NoKey::NotAccepted(why));
     }
     let late = cx.background_executor().timer(PATIENCE).shared();
     let is_waiting = |cx: &mut AsyncApp| tell(cx, &|it| it.is_waited_for = true);
@@ -230,6 +261,7 @@ async fn read(
     ways.try_fold(first.map_err(wrong)?, |all, (kind, address)| {
         all.with(kind, address)
     })
+    .map(|it| it.with_model(provider.model.clone()))
     .map_err(wrong)
 }
 
@@ -268,6 +300,15 @@ impl Chat {
         Some(shown_name(self.key()?.name.as_deref()?))
     }
 
+    /// Whose quota it is that is used up, as far as that is known.
+    pub(super) fn whose_quota(&self) -> String {
+        match (self.key_name(), self.key().is_some_and(|it| it.is_unseen)) {
+            (Some(name), false) => format!("the key {name}"),
+            (Some(name), true) => format!("the key {name} or of its own account"),
+            (None, _) => "your account".into(),
+        }
+    }
+
     /// Where what is said in it goes, if that is not the account of the agent.
     pub(super) fn payer(&self) -> Option<Payer> {
         let key = self.key()?;
@@ -282,7 +323,11 @@ impl Chat {
         match &self.paid_by {
             PaidBy::Account => None,
             PaidBy::AccountHere => Some("Its own sign-in, for this chat".into()),
-            PaidBy::Key(_) => Some(match (self.key_name(), &self.problem) {
+            PaidBy::Key(key) => Some(match (self.key_name(), &self.problem) {
+                // That it uses it nobody says.
+                (Some(name), _) if key.is_unseen && self.running.is_some() => {
+                    format!("Given the key {name}")
+                }
                 (Some(name), _) => format!("Key: {name}"),
                 (None, Some(_)) => "Key: not known".into(),
                 (None, None) => "Key: \u{2026}".into(),
@@ -324,7 +369,11 @@ impl Chat {
         match failure {
             // The error is ours, or what it answered when it was given the key.
             Failure::AgentEnded(exit) if !is_ready => {
-                let text = format!("{name} was not given the key {key}, so there is no chat.");
+                let what = match self.key()?.is_unseen {
+                    true => "did not start with",
+                    false => "was not given",
+                };
+                let text = format!("{name} {what} the key {key}, so there is no chat.");
                 Some(Problem::said(text, exit.error.as_deref()?))
             }
             Failure::Refused(error) => self.refused_with_key(error),
@@ -366,10 +415,15 @@ impl AgentChat {
             true => agents.accepted_of(&agent, id).cloned(),
             false => agents.accepted(&agent).cloned(),
         };
-        let was = accepted(Agents::global(cx).read(cx), &id);
+        let agents = Agents::global(cx).read(cx);
+        let was = accepted(agents, &id);
+        let in_variables = agents.is_in_variables(&chat.agent);
         chat.making = Some(cx.spawn(async move |this, cx| {
             let read = match kept {
-                Some(kept) => read(kept, id.clone(), was.clone(), (&this, number), cx).await,
+                Some(kept) => {
+                    let chat = (&this, number);
+                    read(kept, id.clone(), was.clone(), in_variables, chat, cx).await
+                }
                 None => Err(NoKey::File("there is no folder of providers".into())),
             };
             // After it: the keychain may have asked the user something, for minutes.
@@ -395,8 +449,17 @@ impl AgentChat {
                 agents.update(cx, |it, cx| it.read_provider(&chat.agent, cx));
                 let agents = agents.read(cx);
                 let is_same = (is_here || agents.provider(&chat.agent) == Some(&*id))
-                    && accepted(agents, &id) == was;
-                match read.and_then(|it| is_same.then_some(it).ok_or(NoKey::Changed)) {
+                    && accepted(agents, &id) == was
+                    && agents.is_in_variables(&chat.agent) == in_variables;
+                let read = read.and_then(|it| is_same.then_some(it).ok_or(NoKey::Changed));
+                let variables = agents.provider_variables(&chat.agent);
+                let given = read.and_then(|it| match variables {
+                    Some(its) => it.in_variables(its).map_err(|why| {
+                        NoKey::Provider(format!("What is in Model Providers does not do: {why}"))
+                    }),
+                    None => Ok(it),
+                });
+                match given {
                     Ok(provider) => this.run(Some(provider), cx),
                     Err(why) => chat.has_no_key(&why),
                 }
@@ -484,6 +547,7 @@ impl PaidBy {
                 is_here: false,
                 name: None,
                 address: String::new(),
+                is_unseen: false,
                 is_waited_for: false,
                 is_missing: false,
             })

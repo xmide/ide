@@ -29,8 +29,8 @@ use std::sync::{Arc, Weak};
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
 use xm_agents::{
-    Accounts, AgentPrograms, AgentSpec, InstalledAgent, LookNews, ProviderKind, Search, SearchPath,
-    SignedIn, look_for,
+    Accounts, AgentPrograms, AgentSpec, InstalledAgent, LookNews, ProviderKind, ProviderVariables,
+    Search, SearchPath, SignedIn, look_for,
 };
 use xm_process::find_program;
 use xm_project::{AcceptedProvider, AgentOptions, KeptAgentOptions, ModelProvider};
@@ -78,7 +78,7 @@ pub struct DeclaredAgent {
     /// said.
     pub connector_sign_in: Option<bool>,
     /// The variables by which it takes a provider of models, if its plugin names them.
-    pub provider: Option<xm_agents::ProviderVariables>,
+    pub provider: Option<ProviderVariables>,
     /// The command that gets the program.
     pub install: Option<String>,
     pub adapter: Option<DeclaredAdapter>,
@@ -288,6 +288,10 @@ impl PartialEq for SaidAccounts {
         self.0.len() == other.0.len() && pairs.into_iter().all(|(one, two)| one.ptr_eq(two))
     }
 }
+
+/// Why an agent does not get a key.
+const NO_MODEL: &str =
+    "The agent has to be told a model, and this has none: write it in Model Providers";
 
 struct GlobalAgents(Entity<Agents>);
 
@@ -516,15 +520,60 @@ impl Agents {
 
     /// The kinds of providers of models that an agent takes, if one of its chats said so: none if it
     /// takes no provider.
-    pub(crate) fn takes_providers(&self, key: &AgentKey) -> Option<&[ProviderKind]> {
-        self.said.get(key)?.takes_providers.as_deref()
+    pub(crate) fn takes_providers(&self, key: &AgentKey) -> Option<Vec<ProviderKind>> {
+        if let Some(its) = self.provider_variables(key) {
+            return Some(its.kinds.iter().map(|it| it.0).collect());
+        }
+        self.said.get(key)?.takes_providers.clone()
+    }
+
+    /// The variables that an agent is given a provider in, if its plugin names them and it did not say
+    /// that it takes one through the protocol.
+    pub(crate) fn provider_variables(&self, key: &AgentKey) -> Option<&ProviderVariables> {
+        let its = self.agent(key)?.provider.as_ref()?;
+        let said = self
+            .said
+            .get(key)
+            .and_then(|it| it.takes_providers.as_ref());
+        said.is_none_or(Vec::is_empty).then_some(its)
+    }
+
+    pub(crate) fn is_in_variables(&self, key: &AgentKey) -> bool {
+        self.provider_variables(key).is_some()
+    }
+
+    pub(crate) fn takes_in_variables(key: &AgentKey, cx: &App) -> bool {
+        let agents = cx.try_global::<GlobalAgents>().map(|it| it.0.read(cx));
+        agents.is_some_and(|it| it.is_in_variables(key))
+    }
+
+    /// Why it does not take this one, for the user, as far as that is known.
+    pub(crate) fn takes_not(
+        &self,
+        key: &AgentKey,
+        provider: &ModelProvider,
+    ) -> Option<&'static str> {
+        let its = self.provider_variables(key);
+        let ways = match given_as(provider, its.is_some()) {
+            Ok((ways, _)) => ways,
+            Err(why) => return Some(why),
+        };
+        let kinds = self.takes_providers(key);
+        let is_taken = |kind| kinds.as_ref().is_none_or(|all| all.contains(&kind));
+        let Some((kind, _)) = ways.iter().find(|it| is_taken(it.0)) else {
+            return Some(match its {
+                Some(_) => "The agent takes no key of this kind, says its plugin",
+                None => "The agent says that it takes no key of this kind",
+            });
+        };
+        let its = its.and_then(|its| its.kinds.iter().find(|it| it.0 == *kind));
+        let is_to_be_told = its.is_some_and(|it| it.1.model.is_some());
+        (is_to_be_told && provider.model.is_none()).then_some(NO_MODEL)
     }
 
     /// Whether it takes this one, as far as that is known.
     pub(crate) fn may_take(&self, key: &AgentKey, provider: &ModelProvider) -> bool {
-        let kinds = self.takes_providers(key);
-        let is_taken = |kind| kinds.is_none_or(|all| all.contains(&kind));
-        given_as(provider).is_ok_and(|(ways, _)| ways.iter().any(|it| is_taken(it.0)))
+        self.takes_not(key, provider).is_none()
     }
 
     /// Keeps it: see [`Self::set_takes_tools`].
@@ -715,6 +764,14 @@ impl Agents {
         if entry.options.is_none() {
             entry.options = Some(Ok(AgentOptions::default()));
         }
+    }
+
+    /// Has an agent whose plugin names these variables for a provider.
+    #[cfg(test)]
+    pub(crate) fn pretend_variables(&mut self, key: &AgentKey, its: ProviderVariables) {
+        let mut entries = self.entries.iter_mut();
+        let entry = entries.find(|it| it.agent.key == *key).unwrap();
+        entry.agent.provider = Some(its);
     }
 
     /// Has the changes of an agent as if they were read.

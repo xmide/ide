@@ -456,8 +456,8 @@ pub(crate) fn read_env(
 
 fn no_secrets(name: &str) -> String {
     format!(
-        "{name} looks like a secret, and those are not kept in a file. They go to the \
-         system's keychain, which xmide cannot use yet"
+        "{name} looks like a secret, and those are not kept in a file. A key that pays for models \
+         goes in Model Providers, which has it in the system's keychain"
     )
 }
 

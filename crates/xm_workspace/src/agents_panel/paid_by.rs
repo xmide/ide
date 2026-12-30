@@ -144,7 +144,8 @@ impl AgentsPanel {
             let mut kept = self.payers.kept.iter();
             let its = kept.find(|it| it.0 == *id).map(|it| &it.1)?;
             let accepted = agents.read(cx).accepted_of(&key, id)?;
-            (offered(its).as_ref() == Ok(accepted)).then_some(())
+            let now = offered(its, agents.read(cx).is_in_variables(&key)).ok()?;
+            accepted.allows(&now).then_some(())
         };
         let to_ask = id.clone().filter(|id| accepted(id).is_none());
         let Some(id) = to_ask else {

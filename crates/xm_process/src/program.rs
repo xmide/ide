@@ -142,6 +142,28 @@ pub trait Programs: Send + Sync {
         env: &[(String, String)],
         folder: &Path,
     ) -> Result<(Program, Pipes), StartError>;
+
+    /// The same, but that the program has none of the variables of `without` that programs have there.
+    ///
+    /// # Errors
+    /// If the program cannot be started, or not without them.
+    fn start_without(
+        &self,
+        without: &[String],
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Program, Pipes), StartError> {
+        if without.is_empty() {
+            return self.start(program, args, env, folder);
+        }
+        Err(StartError {
+            program: program.to_string(),
+            reason: "its variables cannot be taken away there".to_string(),
+            not_found: false,
+        })
+    }
 }
 
 /// The programs of this machine.
@@ -156,6 +178,17 @@ impl Programs for LocalPrograms {
         folder: &Path,
     ) -> Result<(Program, Pipes), StartError> {
         Program::start(program, args, env, folder)
+    }
+
+    fn start_without(
+        &self,
+        without: &[String],
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Program, Pipes), StartError> {
+        Program::start_without(without, program, args, env, folder)
     }
 }
 
@@ -177,7 +210,21 @@ impl Program {
         env: &[(String, String)],
         folder: &Path,
     ) -> Result<(Self, Pipes), StartError> {
+        Self::start_without(&[], program, args, env, folder)
+    }
+
+    /// The same without those variables of the IDE's own environment.
+    fn start_without(
+        without: &[String],
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        folder: &Path,
+    ) -> Result<(Self, Pipes), StartError> {
         let mut command = Command::new(program);
+        for name in without {
+            command.env_remove(name);
+        }
         command
             .args(args)
             .envs(env.iter().map(|(name, value)| (name, value)))

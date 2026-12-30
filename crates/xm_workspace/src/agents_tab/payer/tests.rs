@@ -13,7 +13,7 @@ use super::super::tests::click;
 use super::choose::in_words;
 use super::*;
 use crate::agents::tests::{agent, key, remove_machine, wait_for_the_look};
-use crate::{CloseActiveTab, Workspace};
+use crate::{Agents, CloseActiveTab, Workspace};
 
 const ADDRESS: &str = "https://a.example/v1";
 const STRANGER: &str = " This is not the address of Anthropic or OpenAI: whoever answers there gets the key, \
@@ -22,6 +22,7 @@ const WRONG: &str = "agents-payer-wrong";
 const PROBLEM: &str = "agents-payer-problem";
 const NOT_KNOWN: &str = "agents-payer-not-known";
 const NONE: &str = "agents-payer-none";
+const VARIABLES: &str = "agents-payer-variables";
 const COPIED: &str = "agents-payer-copied";
 
 fn named(name: &str, kinds: &[ApiKind]) -> ModelProvider {
@@ -30,6 +31,7 @@ fn named(name: &str, kinds: &[ApiKind]) -> ModelProvider {
         key: Some(KeySent::Bearer),
         half_saved: false,
         key_saved: None,
+        model: None,
         ways: kinds.iter().map(|it| (*it, ADDRESS.into())).collect(),
     }
 }
@@ -88,8 +90,11 @@ fn chosen(page: &Page) -> (Option<String>, Option<AcceptedProvider>) {
     (its.provider, its.accepted)
 }
 
-fn accepted(page: &Page, id: &str) -> Option<AcceptedProvider> {
-    offered(&page.providers().read(id).unwrap()).ok()
+fn accepted(page: &mut Page, id: &str) -> Option<AcceptedProvider> {
+    let in_variables = page.tab.read_with(page.cx, |_, cx| {
+        Agents::takes_in_variables(&key("acme", "one"), cx)
+    });
+    offered(&page.providers().read(id).unwrap(), in_variables).ok()
 }
 
 fn is_asked(page: &mut Page) -> bool {
@@ -162,7 +167,7 @@ fn a_key_is_chosen_by_a_click_that_says_yes_and_goes_at_once(cx: &mut TestAppCon
 
     click("agents-payer-1-off", page.cx);
     answer(&mut page, "ssh-yes");
-    let yes = (Some(ids[0].clone()), accepted(&page, &ids[0]));
+    let yes = (Some(ids[0].clone()), accepted(&mut page, &ids[0]));
     assert!(yes.1.as_ref().is_some_and(|it| it.address == ADDRESS));
     assert_eq!(chosen(&page), yes);
     assert_eq!(states(&mut page), ["off", "on"]);
@@ -187,10 +192,10 @@ fn a_key_is_chosen_by_a_click_that_says_yes_and_goes_at_once(cx: &mut TestAppCon
 
 #[gpui::test]
 fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) {
-    let (page, ids) = open("words", &[named("Wo\u{202e}rk", &[ApiKind::Anthropic])], cx);
+    let (mut page, ids) = open("words", &[named("Wo\u{202e}rk", &[ApiKind::Anthropic])], cx);
     let one = shown_name("O\u{202e}ne");
-    let accepted = accepted(&page, &ids[0]).unwrap();
-    let words = in_words(&one, "Wo\u{202e}rk", &accepted, false);
+    let accepted = accepted(&mut page, &ids[0]).unwrap();
+    let words = in_words(&one, "Wo\u{202e}rk", &accepted, false, false);
     let key = shown_name("Wo\u{202e}rk");
     assert_eq!(
         words.text.to_string(),
@@ -201,7 +206,7 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
         )
     );
     assert!(words.is_for_good && !words.text.contains('\u{202e}'));
-    let words = in_words(&one, "Wo\u{202e}rk", &accepted, true);
+    let words = in_words(&one, "Wo\u{202e}rk", &accepted, true, false);
     assert_eq!(
         words.text.to_string(),
         format!(
@@ -221,15 +226,17 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
         let offered = AcceptedProvider {
             address: address.clone(),
             key_saved: None,
+            in_variables: false,
         };
-        let text = in_words(&one, "Work", &offered, false).text;
+        let text = in_words(&one, "Work", &offered, false, false).text;
         assert!(text.contains(&*address), "{text}");
         assert_eq!(text.contains(STRANGER), is_said, "{text}");
         let two = AcceptedProvider {
             address: format!("{own} or {address}"),
             key_saved: None,
+            in_variables: false,
         };
-        let text = in_words(&one, "Work", &two, false).text;
+        let text = in_words(&one, "Work", &two, false, false).text;
         let is_one = text.contains(" Not all of these are of Anthropic or OpenAI: whoever");
         assert_eq!(
             (is_one, text.contains(STRANGER)),
@@ -297,7 +304,7 @@ fn it_is_asked_again_when_the_key_or_the_address_is_another(cx: &mut TestAppCont
         assert!(is_drawn_now(&mut page, WRONG));
         click("agents-payer-1-on", page.cx);
         answer(&mut page, "ssh-yes");
-        assert_eq!(chosen(&page), (Some(id.clone()), accepted(&page, id)));
+        assert_eq!(chosen(&page), (Some(id.clone()), accepted(&mut page, id)));
         assert_ne!(chosen(&page), before);
         assert!(!is_drawn_now(&mut page, WRONG));
     }
@@ -307,7 +314,7 @@ fn it_is_asked_again_when_the_key_or_the_address_is_another(cx: &mut TestAppCont
     let of_now = work().with_new_key();
     page.providers().write(id, &was, &of_now).unwrap();
     click("agents-payer-1-off", page.cx);
-    let asked = accepted(&page, id);
+    let asked = accepted(&mut page, id);
     assert!(is_asked(&mut page));
     page.providers().write(id, &of_now, &work()).unwrap();
     answer(&mut page, "ssh-yes");
@@ -322,7 +329,7 @@ fn what_another_xmide_chose_is_what_the_page_starts_from(cx: &mut TestAppContext
     let files = KeptAgentOptions::new(&page.folder.join("sessions"));
     let its = AgentOptions {
         provider: Some(ids[0].clone()),
-        accepted: accepted(&page, &ids[0]),
+        accepted: accepted(&mut page, &ids[0]),
         ..AgentOptions::default()
     };
     files.write("acme", "one", &its).unwrap();
@@ -412,6 +419,126 @@ fn only_what_the_agent_takes_can_be_chosen_once_it_said_that(cx: &mut TestAppCon
     assert_eq!(chosen(&page).0.as_ref(), Some(&ids[0]));
     click("agents-payer-0-off", page.cx);
     assert!(is_drawn_now(&mut page, NONE) && states(&mut page).is_empty());
+    remove_machine(&page.folder);
+}
+
+fn in_variables(page: &mut Page) {
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    let named = |model: Option<&str>| xm_agents::KindVariables {
+        address: "ONE_URL".into(),
+        key: "ONE_KEY".into(),
+        bearer_key: None,
+        model: model.map(Into::into),
+        env: Default::default(),
+    };
+    let its = xm_agents::ProviderVariables {
+        kinds: vec![
+            (ProviderKind::Anthropic, named(None)),
+            (ProviderKind::OpenAiChat, named(Some("ONE_MODEL"))),
+        ],
+        without: vec!["ONE_HEADERS".into()],
+    };
+    agents.update(page.cx, |it, cx| {
+        it.pretend_variables(&key("acme", "one"), its);
+        cx.notify();
+    });
+    page.cx.run_until_parked();
+}
+
+/// They were not told what is weaker then.
+#[gpui::test]
+fn who_said_yes_before_the_key_went_in_variables_is_asked_again(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("weaker", &[work()], cx);
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    assert!(!chosen(&page).1.unwrap().in_variables && !is_drawn_now(&mut page, WRONG));
+    in_variables(&mut page);
+    assert!(is_drawn_now(&mut page, WRONG));
+    let wrong = page.tab.read_with(page.cx, |tab, cx| {
+        let agent = tab.shown(cx).unwrap().0;
+        tab.payers(&agent, cx).remove(1).wrong.unwrap()
+    });
+    assert!(
+        wrong.starts_with("The agent is given it in a variable by now"),
+        "{wrong}"
+    );
+    click("agents-payer-1-on", page.cx);
+    answer(&mut page, "ssh-yes");
+    let yes = chosen(&page);
+    assert!(yes.1.as_ref().unwrap().in_variables && !is_drawn_now(&mut page, WRONG));
+    // That one is a yes to the protocol too.
+    says(&mut page, &[ProviderKind::Anthropic]);
+    assert!(!is_drawn_now(&mut page, WRONG));
+    assert_eq!(yes.0, Some(ids[0].clone()));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn what_an_agent_takes_in_variables_is_known_before_it_ran(cx: &mut TestAppContext) {
+    let told = ModelProvider {
+        model: Some("small-1".into()),
+        ..named("Told", &[ApiKind::OpenaiChat])
+    };
+    let all = [
+        work(),
+        named("Other", &[ApiKind::OpenaiResponses]),
+        named("Chat", &[ApiKind::OpenaiChat]),
+        told,
+    ];
+    let (mut page, ids) = open("variables", &all, cx);
+    assert!(!is_drawn_now(&mut page, VARIABLES));
+    in_variables(&mut page);
+    let known = ["on", "off", "none", "none", "off"];
+    assert_eq!(states(&mut page), known);
+    assert!(is_drawn_now(&mut page, VARIABLES) && !is_drawn_now(&mut page, NOT_KNOWN));
+    let words = |page: &mut Page, at: usize| {
+        page.tab.read_with(page.cx, |tab, cx| {
+            let agent = tab.shown(cx).unwrap().0;
+            tab.payers(&agent, cx).remove(at).words
+        })
+    };
+    // Of no use to it are two, for another reason each.
+    let other = words(&mut page, 2).pop().unwrap();
+    assert_eq!(
+        other,
+        "The agent takes no key of this kind, says its plugin."
+    );
+    let no_model = words(&mut page, 3).pop().unwrap();
+    assert!(
+        no_model.starts_with("The agent has to be told a model"),
+        "{no_model}"
+    );
+    let its = "OpenAI (Chat Completions), at https://a.example/v1, with the model small-1. ";
+    assert!(
+        words(&mut page, 4)[0].starts_with(its),
+        "{:?}",
+        words(&mut page, 4)
+    );
+    click("agents-payer-3-none", page.cx);
+    assert!(!is_asked(&mut page));
+    // It ran, and says nothing of the protocol: it is as before.
+    says(&mut page, &[]);
+    assert_eq!(states(&mut page), known);
+    click("agents-payer-4-off", page.cx);
+    let workspace = page.tab.read_with(page.cx, |tab, _| tab.workspace.clone());
+    let said = |it: &Workspace, _: &_| it.ssh_question_shown().unwrap().0.to_string();
+    let said = workspace.read_with(page.cx, said).unwrap();
+    assert!(
+        said.contains(
+            "Your subscription is not to be used in them. one and all it runs can read the key. It gets \
+             the key in a variable, which every program"
+        ) && said.contains("or those of a project, may have it go elsewhere"),
+        "{said}"
+    );
+    answer(&mut page, "ssh-yes");
+    assert_eq!(
+        chosen(&page),
+        (Some(ids[3].clone()), accepted(&mut page, &ids[3]))
+    );
+    // Once it takes one through the protocol that alone counts, and its plugin is behind.
+    says(&mut page, &[ProviderKind::OpenAi]);
+    assert_eq!(states(&mut page), ["off", "none", "off", "none", "on"]);
+    assert!(!is_drawn_now(&mut page, VARIABLES) && is_drawn_now(&mut page, WRONG));
     remove_machine(&page.folder);
 }
 

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use xm_agents::{
-    AgentEvent, AgentSpec, Content, Failure, KeyHeader, News, Provider, ProviderKind, SessionKey,
-    SessionState, Sessions,
+    AgentEvent, AgentSpec, Content, Failure, KeyHeader, KindVariables, News, Provider,
+    ProviderKind, ProviderVariables, SessionKey, SessionState, Sessions,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -48,15 +48,22 @@ fn start(provider: Option<Provider>, takes: &[&str], arguments: &[&str]) -> (Own
 }
 
 fn start_with(provider: Option<Provider>, args: Vec<String>) -> (Owner, SessionKey) {
-    let spec = AgentSpec {
+    start_as(&spec(provider, args))
+}
+
+fn spec(provider: Option<Provider>, args: Vec<String>) -> AgentSpec {
+    AgentSpec {
         program: env!("CARGO_BIN_EXE_xm-agents-fake-agent").into(),
         args,
         cwd: folder(),
         provider,
         ..AgentSpec::default()
-    };
+    }
+}
+
+fn start_as(spec: &AgentSpec) -> (Owner, SessionKey) {
     let (sender, news) = channel();
-    let sessions = Sessions::start(&spec, move |news| {
+    let sessions = Sessions::start(spec, move |news| {
         let _ = sender.send(news);
     });
     let mut owner = Owner {
@@ -69,6 +76,22 @@ fn start_with(provider: Option<Provider>, args: Vec<String>) -> (Owner, SessionK
     };
     let key = owner.sessions.create(&folder());
     (owner, key)
+}
+
+/// The variables of an agent that does not know the protocol for it.
+fn variables() -> ProviderVariables {
+    let its = KindVariables {
+        address: "FAKE_URL".into(),
+        key: "FAKE_KEY".into(),
+        bearer_key: Some("FAKE_TOKEN".into()),
+        model: None,
+        env: [("FAKE_TYPE".into(), "one".into())].into(),
+    };
+    ProviderVariables {
+        kinds: vec![(ProviderKind::Anthropic, its)],
+        // One that these tests have from cargo, and so has what they start.
+        without: vec!["CARGO_PKG_NAME".into()],
+    }
 }
 
 impl Owner {
@@ -95,9 +118,13 @@ impl Owner {
 
     /// What the agent answers to a request of the tests.
     fn ask(&self, method: &str) -> Result<Value, String> {
+        self.ask_with(method, Value::Null)
+    }
+
+    fn ask_with(&self, method: &str, params: Value) -> Result<Value, String> {
         let (sender, answer) = channel();
         let agent = self.sessions.agent();
-        agent.request(method, Value::Null, move |result| {
+        agent.request(method, params, move |result| {
             let _ = sender.send(result);
         });
         let answer = answer.recv_timeout(WAIT).unwrap();
@@ -246,4 +273,71 @@ fn nothing_that_the_agent_says_or_prints_later_shows_the_key() {
     let shown = format!("{:?}", session.conversation().entries().last());
     assert!(shown.contains("[hidden]"), "{shown}");
     has_no_key(&shown);
+}
+
+#[test]
+fn an_agent_that_takes_it_in_variables_has_those_and_none_beside_them() {
+    let names = [
+        "FAKE_URL",
+        "FAKE_KEY",
+        "FAKE_TOKEN",
+        "FAKE_TYPE",
+        "CARGO_PKG_NAME",
+        "FAKE_LOG",
+    ];
+    let address = "https://a.example/v1/";
+    for (header, given) in [
+        (None, json!(["own", "own", "own", "own", "own", "own"])),
+        (
+            Some(KeyHeader::ApiKey),
+            json!([address, KEY, null, "one", null, "own"]),
+        ),
+        (
+            Some(KeyHeader::Bearer),
+            json!([address, null, KEY, "one", null, "own"]),
+        ),
+    ] {
+        let provider = header.map(|it| provider(it).in_variables(&variables()).unwrap());
+        let spec = AgentSpec {
+            env: names.map(|name| (name.into(), "own".into())).into(),
+            ..spec(provider, Vec::new())
+        };
+        assert!(!format!("{spec:?}").contains("hush"));
+        let (mut owner, key) = start_as(&spec);
+        assert_eq!(owner.wait_for(key), SessionState::Idle);
+        let has = owner.ask_with("_variables", json!({"names": names}));
+        assert_eq!(has, Ok(given));
+        assert_eq!(owner.ask("_providers"), Ok(json!([])));
+        if header.is_some() {
+            // Neither its errors nor what it prints show the key.
+            let error = owner.ask_with("_variables", json!({"names": names, "quote": true}));
+            let error = error.unwrap_err();
+            assert!(error.contains("[hidden]"), "{error}");
+            owner.until(|it| it.printed.ends_with('\n'));
+            assert!(owner.printed.contains("hush"));
+            let shown = owner.sessions.without_secrets(&owner.printed);
+            has_no_key(&format!("{error} {shown} {}", owner.came));
+        }
+    }
+    // What it would have from the shell of the IDE is not there either.
+    let provider = provider(KeyHeader::ApiKey).in_variables(&variables());
+    let (mut owner, key) = start_with(Some(provider.unwrap()), Vec::new());
+    assert_eq!(owner.wait_for(key), SessionState::Idle);
+    let names = json!({"names": ["CARGO_PKG_NAME", "CARGO_PKG_VERSION"]});
+    let has = owner.ask_with("_variables", names).unwrap();
+    assert!(has[0].is_null() && has[1].is_string(), "{has}");
+}
+
+#[test]
+fn one_that_takes_it_through_the_protocol_is_not_used_with_variables() {
+    let provider = provider(KeyHeader::ApiKey).in_variables(&variables());
+    let (mut owner, key) = start(Some(provider.unwrap()), &["anthropic"], &[]);
+    assert_eq!(owner.wait_for(key), SessionState::Failed);
+    assert!(!owner.was_ready);
+    let failure = owner.sessions.get(key).unwrap().failure().unwrap();
+    assert!(
+        format!("{failure:?}").contains("through the protocol by now"),
+        "{failure:?}"
+    );
+    has_no_key(&format!("{failure:?} {}", owner.came));
 }

@@ -33,6 +33,7 @@ pub(super) fn work() -> ModelProvider {
         key: Some(KeySent::XApiKey),
         half_saved: false,
         key_saved: None,
+        model: None,
         ways: [(ApiKind::Anthropic, ADDRESS.into())].into(),
     }
 }
@@ -67,8 +68,11 @@ impl Room<'_> {
     }
 
     /// What the user says yes to with it, as it is now.
-    pub(super) fn accepted(&self, id: &str) -> Option<AcceptedProvider> {
-        offered(&self.providers().read(id).ok()?).ok()
+    pub(super) fn accepted(&mut self, id: &str) -> Option<AcceptedProvider> {
+        let in_variables = self
+            .cx
+            .update(|_, cx| Agents::takes_in_variables(&agent("fake", &[]).key, cx));
+        offered(&self.providers().read(id).ok()?, in_variables).ok()
     }
 
     pub(super) fn choose_provider(&mut self, id: Option<&str>) {
@@ -168,7 +172,7 @@ fn the_agent_has_the_key_before_its_session_and_the_chat_says_so(cx: &mut TestAp
     agents.read_with(room.cx, |it, _| {
         assert_eq!(it.takes_tools(&key), Some(false));
         let kinds = [ProviderKind::Anthropic];
-        assert_eq!(it.takes_providers(&key), Some(&kinds[..]));
+        assert_eq!(it.takes_providers(&key), Some(kinds.to_vec()));
         assert_eq!(it.signed_in(&key), SignedIn::Unknown);
     });
 
@@ -445,7 +449,7 @@ fn who_pays_is_what_another_xmide_wrote_last(cx: &mut TestAppContext) {
     assert_eq!(room.asked_of_providers(), given("hush"));
     // What the agent takes is known, and is so still with another choice.
     let takes = |room: &mut Room| {
-        let takes = |it: &Agents, _: &_| it.takes_providers(&key).map(<[_]>::to_vec);
+        let takes = |it: &Agents, _: &_| it.takes_providers(&key);
         agents.read_with(room.cx, takes)
     };
     assert_eq!(takes(&mut room), Some(vec![ProviderKind::Anthropic]));

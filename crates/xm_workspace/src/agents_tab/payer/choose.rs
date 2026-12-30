@@ -119,15 +119,16 @@ pub(crate) fn ask_for_key(
     let Some(kept) = kept.map(|it| KeptProviders::new(&it.0)) else {
         return Task::ready(Ok(None));
     };
+    let in_variables = Agents::takes_in_variables(&agent.key, cx);
     let agent = shown_name(&agent.name);
     cx.spawn(async move |cx| {
         // As it is now, and not when it was read to be shown.
         let its = cx.background_spawn(async move {
             let provider = kept.read(&id)?;
-            Ok::<_, String>((offered(&provider)?, provider.name))
+            Ok::<_, String>((offered(&provider, in_variables)?, provider.name))
         });
         let (offered, key) = its.await?;
-        let words = in_words(&agent, &key, &offered, is_for_one);
+        let words = in_words(&agent, &key, &offered, is_for_one, in_variables);
         let buttons = ["Do Not Use It", "Use This Key"];
         let kind = QuestionKind::YesOrNo;
         let asked = cx.update(|cx| {
@@ -148,6 +149,7 @@ pub(super) fn in_words(
     key: &str,
     offered: &AcceptedProvider,
     is_for_one: bool,
+    in_variables: bool,
 ) -> Words {
     let (title, uses, in_it, not_asked) = match is_for_one {
         true => (
@@ -162,6 +164,18 @@ pub(super) fn in_words(
             "them",
             "",
         ),
+    };
+    // Nobody else says that it does: it is not asked, as others are.
+    let (used, not_seen) = match in_variables {
+        true => (
+            "to be used",
+            format!(
+                " It gets the key in a variable, which every program that it starts gets too. xmide \
+             cannot see whether {name} uses the key as it is told: its own settings, or those of a \
+             project, may have it go elsewhere."
+            ),
+        ),
+        false => ("used", String::new()),
     };
     let services = [ApiKind::Anthropic, ApiKind::OpenaiResponses].map(|it| official(it).1);
     let hosts = offered.address.split(OR).filter_map(host_of);
@@ -179,7 +193,7 @@ pub(super) fn in_words(
     };
     let text = format!(
         "{uses} the key {} at {}. Whoever owns the key pays for each use.{whose}\n\nYour \
-         subscription is not used in {in_it}. {name} and all it runs can read the key.{not_asked}",
+         subscription is not {used} in {in_it}. {name} and all it runs can read the key.{not_seen}{not_asked}",
         shown_name(key),
         harmless(&offered.address)
     );

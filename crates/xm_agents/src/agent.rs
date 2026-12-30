@@ -161,7 +161,11 @@ impl Agent {
         spec: &AgentSpec,
         on_event: impl FnMut(AgentEvent) + Send + 'static,
     ) -> Result<Self, StartError> {
-        let (program, pipes) = programs.start(&spec.program, &spec.args, &spec.env, &spec.cwd)?;
+        let environment = spec.provider.as_ref().and_then(Provider::environment);
+        let (env, without) =
+            environment.map_or_else(|| (spec.env.clone(), &[][..]), |it| it.over(&spec.env));
+        let (program, pipes) =
+            programs.start_without(without, &spec.program, &spec.args, &env, &spec.cwd)?;
         let secret = spec.provider.as_ref().map(Provider::secret);
         let inner = Arc::new(Inner {
             program,
@@ -309,8 +313,11 @@ impl Inner {
         let Some(provider) = provider else {
             return self.ready(details);
         };
-        if self.unless_wrong(Provider::check_agent(&details)).is_none() {
+        if self.unless_wrong(provider.check_agent(&details)).is_none() {
             return;
+        }
+        if provider.environment().is_some() {
+            return self.ready(details);
         }
         let (say, take) = ("to say its provider of models", "the provider of models");
         self.ask(provider::LIST, json!({}), say, move |this, list| {

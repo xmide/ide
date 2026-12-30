@@ -16,6 +16,7 @@ const SAVE: &str = "provider-save";
 const KEY: &str = "provider-key";
 const ADDRESS: &str = "provider-address-0";
 const OTHER: &str = "provider-address-1";
+const MODEL: &str = "provider-model";
 const STRANGER: &str = "provider-somebody-else";
 
 impl Page<'_> {
@@ -110,6 +111,7 @@ fn a_new_one_is_kept_with_its_key_in_the_keychain_alone(cx: &mut TestAppContext)
         key: Some(KeySent::Bearer),
         half_saved: false,
         key_saved: kept.key_saved.clone(),
+        model: None,
         ways: [(ApiKind::OpenaiResponses, "https://api.openai.com/v1".into())].into(),
     };
     assert_eq!(kept, expected);
@@ -203,6 +205,47 @@ fn the_key_is_replaced_and_the_rest_is_changed_without_it(cx: &mut TestAppContex
     let [one, other] = ["agents-provider-0-edit", "agents-provider-1-edit"];
     assert!(page.is_drawn(one) && !page.is_drawn(other));
     remove_machine(&page.folder);
+}
+
+/// It goes to the same address, so neither the key nor the yes is asked for again.
+#[gpui::test]
+fn a_model_is_written_and_taken_away_without_the_key(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-model", &[], cx);
+    let form = page.new_provider();
+    click("provider-service-1", page.cx);
+    write(NAME, "Work", page.cx);
+    page.type_key("hush");
+    click(SAVE, page.cx);
+    let (id, first) = page.first_provider();
+    assert_eq!(first.model, None);
+    page.memory.take_asked();
+    for (typed, model) in [
+        ("gpt oss", None),
+        ("sk-hidden", None),
+        (" gpt-oss:20b ", Some("gpt-oss:20b")),
+    ] {
+        write(MODEL, typed, page.cx);
+        click(SAVE, page.cx);
+        let (problem, is_modified) = state(&form, page.cx);
+        assert_eq!(
+            problem.contains("its model is to be one word"),
+            model.is_none(),
+            "{problem}"
+        );
+        assert!(!problem.contains("hidden") && is_modified == model.is_none());
+        let expected = ModelProvider {
+            model: model.map(Into::into),
+            ..first.clone()
+        };
+        assert_eq!(page.first_provider(), (id.clone(), expected));
+    }
+    assert!(page.memory.take_asked().is_empty());
+    // Another form of it shows it.
+    let title = form.read_with(page.cx, |it, cx| it.model.read(cx).buffer().text());
+    assert_eq!(title.trim(), "gpt-oss:20b");
+    write(MODEL, "", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(page.first_provider().1, first);
 }
 
 #[gpui::test]
@@ -355,11 +398,11 @@ fn one_is_made_with_the_keyboard_alone(cx: &mut TestAppContext) {
     page.cx.simulate_keystrokes("tab");
     page.press("enter");
     let form = page.provider_form();
-    // The name has the keyboard, then each service, the key, and Save at last.
+    // The name has the keyboard, then each service, the model, the key, and Save at last.
     page.cx.simulate_input("Work");
     page.cx.simulate_keystrokes("tab");
     page.press("enter");
-    page.cx.simulate_keystrokes("tab tab tab");
+    page.cx.simulate_keystrokes("tab tab tab tab");
     page.cx.simulate_input("hush");
     page.cx.simulate_keystrokes("tab");
     page.press("enter");

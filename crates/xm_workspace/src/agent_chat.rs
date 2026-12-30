@@ -75,7 +75,7 @@ pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
 pub(crate) use in_terminal::{Ended, InTerminal};
 pub(crate) use paid_by::{
-    CHANGED, KEY_SECRET, NOT_YET, OR, check_key, given_as, key_owner, key_saved_for, offered,
+    KEY_SECRET, OR, check_key, given_as, key_owner, key_saved_for, not_accepted, offered,
 };
 pub(crate) use past::{Aim, PastRow, title_of};
 pub(crate) use there_and_back::Away;
@@ -451,11 +451,10 @@ impl Chat {
                 let at = running.key.and_then(|it| running.sessions.goes_on(it));
                 let is_written = self.refused_prompt(QUOTA_EXCEEDED).is_some();
                 let when = crate::agent_quota::refused(at, is_written, &crate::agent_quota::now());
-                let key = self.key_name().map(|it| format!("the key {it}"));
                 let text = format!(
                     "{} refused the prompt: the quota of {} is used up. {when}",
                     self.name,
-                    key.as_deref().unwrap_or("your account")
+                    self.whose_quota()
                 );
                 return Some(Problem::said(text, &error.to_string()));
             }

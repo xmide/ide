@@ -40,11 +40,10 @@ pub(super) fn can_pay_again(agent: &AgentKey, was: Option<&Payer>, cx: &mut App)
     };
     let sessions = cx.try_global::<SessionStore>();
     let provider = sessions.and_then(|it| KeptProviders::new(&it.0).read(&was.provider).ok());
-    let now = provider.and_then(|it| offered(&it).ok());
-    let accepted = Agents::global(cx)
-        .read(cx)
-        .accepted_of(agent, &was.provider);
-    now.is_some_and(|it| it.address == was.address && accepted == Some(&it))
+    let agents = Agents::global(cx).read(cx);
+    let now = provider.and_then(|it| offered(&it, agents.is_in_variables(agent)).ok());
+    let accepted = agents.accepted_of(agent, &was.provider);
+    now.is_some_and(|it| it.address == was.address && accepted.is_some_and(|yes| yes.allows(&it)))
 }
 
 /// The question whether to open a chat that `was` paid by something else than the one it is opened in.

@@ -14,7 +14,7 @@ use xm_markdown::harmless;
 use xm_project::KeptProviders;
 
 use super::{AgentsTab, button, column, section, small};
-use crate::agent_chat::{CHANGED, NOT_YET, given_as, offered};
+use crate::agent_chat::{given_as, not_accepted, offered};
 use crate::agents::shown_name;
 use crate::go_to_file::check_box;
 use crate::{AgentKey, DeclaredAgent};
@@ -75,6 +75,7 @@ impl AgentsTab {
     fn payers(&self, agent: &DeclaredAgent, cx: &App) -> Vec<Row> {
         let (agents, key) = (self.agents.read(cx), &agent.key);
         let (chosen, accepted) = (agents.provider(key), agents.accepted(key));
+        let in_variables = agents.is_in_variables(key);
         let Some(kept) = &self.providers.list.kept else {
             return Vec::new();
         };
@@ -91,34 +92,42 @@ impl AgentsTab {
         for (id, its) in kept.iter().chain(&gone) {
             let is_on = chosen == Some(id);
             let (name, given) = match its {
-                Ok(provider) => (shown_name(&provider.name), given_as(provider).ok()),
+                Ok(provider) => (
+                    shown_name(&provider.name),
+                    given_as(provider, in_variables).ok(),
+                ),
                 Err(_) if is_on => ("A key that cannot be used".into(), None),
                 Err(_) => continue,
             };
             let read = its.as_ref().map_err(Clone::clone);
-            let offered = read.and_then(|it| offered(it).map_err(Into::into));
+            let offered = read.and_then(|it| offered(it, in_variables).map_err(Into::into));
             let why = match &offered {
                 Err(why) => Some(format!("{why}.")),
-                Ok(_) if its.as_ref().is_ok_and(|it| agents.may_take(key, it)) => None,
-                Ok(_) => Some("The agent says that it takes no key of this kind.".into()),
+                Ok(_) => {
+                    let why = its.as_ref().ok().and_then(|it| agents.takes_not(key, it));
+                    why.map(|it| format!("{it}."))
+                }
             };
-            let wrong = match (&why, accepted) {
-                (Some(_), _) => Some("New chats do not start: each says why.".into()),
-                (None, None) => Some(format!("{NOT_YET} {AGAIN}")),
-                (None, was) if was != offered.as_ref().ok() => Some(format!("{CHANGED} {AGAIN}")),
-                _ => None,
+            let wrong = match (&why, &offered) {
+                (None, Ok(now)) => not_accepted(accepted, now).map(|it| format!("{it} {AGAIN}")),
+                _ => Some("New chats do not start: each says why.".into()),
             };
             let takes = agents.takes_providers(key);
+            let model = its.as_ref().ok().and_then(|it| it.model.as_deref());
+            let model = model.filter(|_| in_variables);
+            let model = model.map_or(String::new(), |it| format!(", with the model {it}"));
             let at = given.map(|(ways, _)| {
                 // The one that it is given. If that is not known, or is none, all there are.
-                let first = takes.and_then(|all| ways.iter().find(|it| all.contains(&it.0)));
+                let first = takes
+                    .as_ref()
+                    .and_then(|all| ways.iter().find(|it| all.contains(&it.0)));
                 let ways = first.map_or_else(|| ways.clone(), |it| vec![*it]);
                 let ways = ways.iter().map(|(kind, address)| {
                     let kind = kind.name();
                     format!("{kind}, at {}", harmless(address))
                 });
                 let ways = ways.collect::<Vec<_>>().join("; or ");
-                format!("{ways}. Whoever owns the key pays for each use.")
+                format!("{ways}{model}. Whoever owns the key pays for each use.")
             });
             rows.push(Row {
                 id: Some(id.clone()),
@@ -199,7 +208,17 @@ impl AgentsTab {
         let has_none = self.providers.list.kept.as_ref()?.is_empty();
         let agents = self.agents.read(cx);
         let (is_chosen, takes) = (agents.provider(key).is_some(), agents.takes_providers(key));
-        let (is_known, takes_none) = (takes.is_some(), takes.is_some_and(<[_]>::is_empty));
+        let (is_known, takes_none) = (takes.is_some(), takes.is_some_and(|it| it.is_empty()));
+        let variables = agents.provider_variables(key).map(|its| {
+            format!(
+                "What you choose from Model Providers {name} gets in variables: {}. What you gave \
+                 these yourself, on this page or in the shell, does not count in such a chat. With \
+                 its own sign-in it does, so a key of yours in them may be what pays. Whether {name} \
+                 uses what it gets xmide cannot see.",
+                its.names().join(", ")
+            )
+        });
+        let variables = variables.map(|it| line("agents-payer-variables", it, cx));
         let rows = self.payers(agent, cx);
         let nothing = match takes_none {
             true if is_chosen => None,
@@ -260,6 +279,7 @@ impl AgentsTab {
             page.child(rows)
                 .children(problem)
                 .children(not_known)
+                .children(variables)
                 .children(copied)
                 .child(all),
         )
