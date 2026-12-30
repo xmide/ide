@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use gpui::{
     ClickEvent, Context, Div, MouseDownEvent, SharedString, Stateful, Window, div, prelude::*, px,
 };
-use xm_agents::{Auth, AuthKind, AuthMethod, AuthWork, SignedIn};
+use xm_agents::{Accounts, Auth, AuthKind, AuthMethod, AuthWork, SignedIn};
 use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
 use crate::agent_chat::{AgentChat, Chat, Login, Problem};
 use crate::agent_request::one_line;
 use crate::agents::shown_name;
+use crate::shown_folder::shortened;
 
 /// How long what is offered is there before a click counts.
 const NOT_YET: Duration = Duration::from_millis(500);
@@ -58,6 +59,18 @@ pub(crate) fn signed_in_in_words(said: SignedIn, name: &str) -> String {
             format!("Whether you are signed in is not known: {name} did not say.")
         }
     }
+}
+
+/// The accounts that the user is signed in to an agent with, each in a line: the words of the agent,
+/// to be drawn apart from those of xmide.
+pub(crate) fn accounts_in_words(accounts: &Accounts) -> Vec<String> {
+    let in_words = |it: &xm_agents::Account| {
+        let more = [&it.email, &it.organization, &it.name, &it.description];
+        let all = [&it.label].into_iter().chain(more.into_iter().flatten());
+        let all = all.map(|it| shortened(&shown_name(it), NAME_LENGTH));
+        all.collect::<Vec<_>>().join(" \u{b7} ")
+    };
+    accounts.all().iter().map(in_words).collect()
 }
 
 impl Account {

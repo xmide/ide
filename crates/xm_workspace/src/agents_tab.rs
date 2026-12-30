@@ -28,7 +28,7 @@ use crate::agent_install::{install_button, install_line};
 use crate::agent_launch::Part;
 use crate::agent_roles::AgentLook;
 use crate::agents::{Standing, shown_name};
-use crate::agents_panel::signed_in_in_words;
+use crate::agents_panel::{accounts_in_words, signed_in_in_words};
 use crate::custom_editors::CustomEditorView;
 use crate::owner_icons::render_icon;
 use crate::recent_folders::recent_folder_label;
@@ -738,7 +738,14 @@ impl AgentsTab {
             let text = div().text_color(colors.notification_warning).child(text);
             column(4.0).child(text).child(div().flex().child(forget))
         });
-        let signed_in = self.agents.read(cx).signed_in(&agent.key);
+        let agents = self.agents.read(cx);
+        let (signed_in, accounts) = (agents.signed_in(&agent.key), agents.accounts(&agent.key));
+        let accounts = accounts.map(|it| {
+            let lines = accounts_in_words(&it).into_iter().map(|it| div().child(it));
+            let block = column(2.0).debug_selector(|| "agent-signed-in-as".into());
+            let block = block.px(px(8.0)).py(px(4.0)).rounded(px(5.0));
+            block.bg(colors.input_background).children(lines)
+        });
         let adapter = agent.adapter.is_some();
         let adapter =
             adapter.then(|| self.render_program(Part::Adapter, &agent, &options, window, cx));
@@ -764,6 +771,7 @@ impl AgentsTab {
                 section("Sign-in", "", cx)
                     .debug_selector(|| "agent-sign-in".into())
                     .child(signed_in_in_words(signed_in, &shown_name(&agent.name)))
+                    .children(accounts)
                     .child(small(cx).child(
                         "An agent can say it only while it runs. You sign in, and out, in a chat \
                          with it, if it lets you.",

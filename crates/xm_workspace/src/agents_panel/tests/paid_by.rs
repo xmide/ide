@@ -692,6 +692,25 @@ fn a_key_that_is_refused_later_is_said_as_such(cx: &mut TestAppContext) {
     remove_machine(&room.folder.0);
 }
 
+#[gpui::test]
+fn a_chat_that_is_paid_by_a_key_says_no_account(cx: &mut TestAppContext) {
+    let (mut room, ..) = open_paid("whose", &["--auth-status"], cx);
+    let key = agent("fake", &[]).key;
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    for is_paid in [true, false] {
+        room.click("agent-acme-fake");
+        room.until(ChatState::Ready);
+        room.say(r#"account [{"label": "Pro", "email": "a@b.c"}]"#);
+        let of_chat = room.chat(|it| it.auth().is_some_and(|it| it.accounts().is_some()));
+        assert_eq!(of_chat, Some(!is_paid));
+        let on_screen = agents.read_with(room.cx, |it, _| it.accounts(&key).is_some());
+        assert_eq!(on_screen, !is_paid);
+        room.choose_provider(None);
+        room.leave_anyway();
+    }
+    remove_machine(&room.folder.0);
+}
+
 /// As an xmide wrote it all that knew one address only. If one of these is read in another way, the
 /// users type their keys again, or no chat of theirs starts.
 #[gpui::test]

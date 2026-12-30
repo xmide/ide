@@ -225,6 +225,30 @@ fn a_chat_goes_on_there_and_comes_back_when_the_program_ends(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_account_is_not_known_while_the_chat_is_there(cx: &mut TestAppContext) {
+    let account = format!("xm-account-there-{}", std::process::id());
+    let account = std::env::temp_dir().join(account);
+    fs::write(&account, "").unwrap();
+    let its = format!("--account={}", account.display());
+    let (mut room, there) = open_said("whose", &turn("one"), &[&its, "--auth-status"], cx);
+    let key = agent("fake", &[]).key;
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    let is_known = |room: &mut Room| {
+        room.cx.run_until_parked();
+        agents.read_with(room.cx, |it, _| it.accounts(&key).is_some())
+    };
+    let is_said = |it: &Chat| it.auth().is_some_and(|it| it.accounts().is_some());
+    room.until_chat("what it says", is_said);
+    assert!(is_known(&mut room));
+    room.go(&there);
+    assert!(!is_known(&mut room));
+    room.end_there("0");
+    room.until_chat("what it says again", is_said);
+    assert!(is_known(&mut room));
+    fs::remove_file(&account).unwrap();
+}
+
+#[gpui::test]
 fn it_comes_back_once_its_tab_is_closed_or_the_user_takes_it(cx: &mut TestAppContext) {
     let (mut room, there) = open_said("closed", &turn("one"), &[], cx);
     room.go(&there);

@@ -10,7 +10,7 @@ use crate::AgentTrust;
 use crate::agent_chat::{AgentChat, Login};
 use crate::agent_launch::Part;
 use crate::agents::tests::key;
-use crate::agents_panel::account::Account;
+use crate::agents_panel::account::{Account, accounts_in_words};
 use crate::tests::told;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -811,6 +811,83 @@ fn an_agent_that_does_not_sign_out_is_not_asked_to(cx: &mut TestAppContext) {
     assert!(room.cx.debug_bounds("agent-sign-out").is_none());
     with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
     assert!(room.asked_over().is_none());
+    fs::remove_file(&account).unwrap();
+}
+
+/// The accounts that the Agents screen shows of the agent.
+fn whose(room: &mut Room) -> Option<Vec<String>> {
+    room.cx.run_until_parked();
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    let known = agents.read_with(room.cx, |it, _| it.accounts(&key("acme", "fake")));
+    known.map(|it| accounts_in_words(&it))
+}
+
+/// The agent says that these are the accounts of the user.
+fn say_whose(accounts: &str, room: &mut Room) {
+    room.say(&format!("account {accounts}"));
+}
+
+#[gpui::test]
+fn the_screen_says_which_account_it_is(cx: &mut TestAppContext) {
+    let (mut room, account) = open_account("whose", &["--auth-status"], true, cx);
+    room.until(ChatState::Ready);
+    room.until_chat("what it says", |it| it.auth().unwrap().accounts().is_some());
+    assert_eq!(whose(&mut room).unwrap(), ["Pro \u{b7} a@b.c"]);
+    say_whose(
+        r#"[{"label": "Team", "email": "d\u202e@b.c", "organization": "Acme", "active": true}]"#,
+        &mut room,
+    );
+    let team = "Team \u{b7} d\u{fffd}@b.c \u{b7} Acme";
+    assert_eq!(whose(&mut room).unwrap(), [team]);
+    room.workspace
+        .update_in(room.cx, |it, window, cx| it.open_agents(window, cx));
+    let height = |room: &mut Room| {
+        room.cx.run_until_parked();
+        room.cx.debug_bounds("agent-sign-in").unwrap().size.height
+    };
+    let with_account = height(&mut room);
+    assert!(room.cx.debug_bounds("agent-signed-in-as").is_some());
+
+    with_chat(&mut room, |it, _, cx| it.ask_to_sign_out(cx));
+    room.answer("ssh-yes");
+    let has_gone = account.clone();
+    room.until_chat("the end", |it| {
+        !has_gone.exists() && it.auth().unwrap().work().is_none()
+    });
+    assert_eq!(whose(&mut room), None);
+    assert!(height(&mut room) < with_account - px(15.0));
+}
+
+#[gpui::test]
+fn an_agent_that_ends_takes_the_account_with_it(cx: &mut TestAppContext) {
+    let (mut room, account) = open_account("whose-end", &["--auth-status"], true, cx);
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    // The screen is drawn again when they have changed.
+    let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = changes.clone();
+    let _seen = room
+        .cx
+        .update(|_, cx| cx.observe(&agents, move |_, _| count.set(count.get() + 1)));
+    for is_left in [true, false] {
+        if room.state().is_none() {
+            room.click("agent-acme-fake");
+        }
+        room.until(ChatState::Ready);
+        room.until_chat("what it says", |it| it.auth().unwrap().accounts().is_some());
+        assert!(whose(&mut room).is_some());
+        let before = changes.get();
+        match is_left {
+            true => with_chat(&mut room, |it, _, cx| it.leave(cx)),
+            false => {
+                room.say_and_leave("exit");
+                room.until(ChatState::Over);
+            }
+        }
+        assert_eq!(whose(&mut room), None);
+        assert!(changes.get() > before);
+        // Whether they are signed in is said as of the last time, as before.
+        assert_eq!(on_screen(&mut room), SignedIn::Yes);
+    }
     fs::remove_file(&account).unwrap();
 }
 

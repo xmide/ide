@@ -498,6 +498,12 @@ impl AgentChat {
         .detach();
     }
 
+    /// Who the user is signed in as may not be known any more. The Agents screen shows it no longer
+    /// then.
+    pub(super) fn follow_accounts(&mut self, cx: &mut Context<Self>) {
+        cx.defer(|cx| Agents::global(cx).update(cx, |it, cx| it.forget_accounts(cx)));
+    }
+
     /// Asks the agent of the chat whether the user is signed in, for who looks at it now.
     pub fn ask_auth_status(&self) {
         let chat = self.chat.as_ref().filter(|it| !it.has_key());
@@ -532,6 +538,8 @@ impl AgentChat {
         {
             Agents::global(cx).update(cx, |it, cx| {
                 it.set_signed_in(&chat.agent, &running.spec, said, cx);
+                let who = running.sessions.auth().accounts();
+                it.set_accounts(&chat.agent, &running.spec, who, cx);
             });
         }
     }

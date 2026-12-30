@@ -57,6 +57,7 @@ impl Running {
             self.sessions.cancel_with_children(key);
         }
         self.sessions.leave_outside();
+        self.sessions.forget_who();
         self.sessions.take_tools_back();
         self.sessions.agent().close();
     }
@@ -210,6 +211,7 @@ impl AgentChat {
             tries: 0,
             _opening: None,
         });
+        self.follow_accounts(cx);
         self.open_there(cx);
         cx.notify();
     }

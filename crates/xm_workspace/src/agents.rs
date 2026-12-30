@@ -25,12 +25,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
 use xm_agents::{
-    AgentPrograms, AgentSpec, InstalledAgent, LookNews, ProviderKind, Search, SearchPath, SignedIn,
-    look_for,
+    Accounts, AgentPrograms, AgentSpec, InstalledAgent, LookNews, ProviderKind, Search, SearchPath,
+    SignedIn, look_for,
 };
 use xm_process::find_program;
 use xm_project::{AcceptedProvider, AgentOptions, KeptAgentOptions, ModelProvider};
@@ -241,6 +241,8 @@ pub struct Agents {
 struct Said {
     /// Whether the user is signed in to it.
     signed_in: SignedIn,
+    /// As who, if it says it.
+    accounts: SaidAccounts,
     /// Whether it takes the tools that xmide lends.
     takes_tools: Option<bool>,
     /// Whether it starts the program for them by itself, or when it needs them.
@@ -249,6 +251,40 @@ struct Said {
     takes_addresses: Option<bool>,
     /// The kinds of providers of models that it takes.
     takes_providers: Option<Vec<ProviderKind>>,
+}
+
+/// Who the user is signed in to an agent as. All that run and said the same last are here, and it is
+/// gone with them: they hold it, and this does not.
+#[derive(Clone, Default)]
+struct SaidAccounts(Vec<Weak<Accounts>>);
+
+impl SaidAccounts {
+    fn get(&self) -> Option<Arc<Accounts>> {
+        self.0.iter().find_map(Weak::upgrade)
+    }
+
+    /// One of them says this now. Of those that said something else nobody knows whether it is still
+    /// so.
+    fn hear(&mut self, said: Option<&Arc<Accounts>>) {
+        let is_same = |it: &Weak<Accounts>| {
+            let its = it.upgrade();
+            its.is_some_and(|it| said.is_some_and(|said| it == *said && !Arc::ptr_eq(&it, said)))
+        };
+        self.0.retain(is_same);
+        self.0.extend(said.map(Arc::downgrade));
+    }
+
+    /// Whether it is not known any more, which it was.
+    fn is_gone(&self) -> bool {
+        !self.0.is_empty() && self.get().is_none()
+    }
+}
+
+impl PartialEq for SaidAccounts {
+    fn eq(&self, other: &Self) -> bool {
+        let pairs = self.0.iter().zip(&other.0);
+        self.0.len() == other.0.len() && pairs.into_iter().all(|(one, two)| one.ptr_eq(two))
+    }
 }
 
 struct GlobalAgents(Entity<Agents>);
@@ -383,6 +419,25 @@ impl Agents {
             .map_or_else(SignedIn::default, |it| it.signed_in)
     }
 
+    /// As who, if one that runs says it.
+    pub(crate) fn accounts(&self, key: &AgentKey) -> Option<Arc<Accounts>> {
+        let said = self.said.get(key)?;
+        (said.signed_in == SignedIn::Yes)
+            .then(|| said.accounts.get())
+            .flatten()
+    }
+
+    /// An agent has ended, or was told to: takes away who the user is signed in as if nobody says it
+    /// any more.
+    pub(crate) fn forget_accounts(&mut self, cx: &mut Context<Self>) {
+        for said in self.said.values_mut() {
+            if said.accounts.is_gone() {
+                said.accounts = SaidAccounts::default();
+                cx.notify();
+            }
+        }
+    }
+
     /// Whether an agent takes the tools that xmide lends, if it said it while xmide runs.
     pub(crate) fn takes_tools(&self, key: &AgentKey) -> Option<bool> {
         self.said.get(key)?.takes_tools
@@ -397,6 +452,17 @@ impl Agents {
         cx: &mut Context<Self>,
     ) {
         self.keep_said(key, started, |it| it.signed_in = said, cx);
+    }
+
+    /// The same of as who, or that it does not say it.
+    pub(crate) fn set_accounts(
+        &mut self,
+        key: &AgentKey,
+        started: &AgentSpec,
+        said: Option<&Arc<Accounts>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_said(key, started, |it| it.accounts.hear(said), cx);
     }
 
     /// The same of whether it takes the tools that xmide lends.

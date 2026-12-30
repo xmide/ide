@@ -34,9 +34,9 @@ use async_channel::Receiver;
 use gpui::{AppContext, Context, SharedString, Task, WeakEntity};
 use xm_agents::{
     AUTH_REQUIRED, AddressKind, Agent, AgentCommands, AgentEvent, AgentSpec, Asked, AuthWork,
-    Content, Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure, Filled, News,
-    OptionId, Options, Permission, PermissionId, Picture, Provider, QUOTA_EXCEEDED, Quota, Session,
-    SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent, Usage,
+    Change, Content, Elicitation, ElicitationAnswer, ElicitationId, EntryKind, Exit, Failure,
+    Filled, News, OptionId, Options, Permission, PermissionId, Picture, Provider, QUOTA_EXCEEDED,
+    Quota, Session, SessionKey, SessionState, Sessions, StopReason, ToolCall, ToolContent, Usage,
 };
 use xm_markdown::harmless;
 
@@ -1002,6 +1002,9 @@ impl AgentChat {
                 if let Some(said) = said {
                     self.keep_signed_in(said, cx);
                 }
+                if changes.contains(&Change::Auth) {
+                    self.follow_accounts(cx);
+                }
                 if done == Some(AuthWork::SigningIn) {
                     self.signed_in(cx);
                 }
@@ -1233,6 +1236,7 @@ impl AgentChat {
             self.leaving.push(running);
         }
         self.before = None;
+        self.follow_accounts(cx);
         cx.notify();
     }
 
@@ -1354,8 +1358,9 @@ impl Workspace {
         let agents = chats.iter().flat_map(|it| it.read(cx).agents());
         at_once(agents, Agent::end);
         for chat in chats {
-            chat.update(cx, |it, _| {
+            chat.update(cx, |it, cx| {
                 (it.chat, it.before, it.leaving) = (None, None, Vec::new());
+                it.follow_accounts(cx);
             });
         }
         if let Some(terminals) = self.terminal_panel() {
