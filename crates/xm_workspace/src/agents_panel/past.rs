@@ -27,10 +27,12 @@ use xm_theme::ThemeColors;
 use super::AgentsPanel;
 use super::children::Whole;
 use super::choice::{Choice, link};
-use crate::agent_chat::{Aim, Chat, ChatState, InTerminal, Name, PastRow, Problem, title_of};
+use crate::agent_chat::{
+    AgentChat, Aim, Chat, ChatState, InTerminal, Name, PastRow, Problem, title_of,
+};
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
-use crate::icon_button::{row_button, sign_row_button};
+use crate::icon_button::{Tooltip, row_button, sign_row_button};
 use crate::shown_folder::folder_name;
 use crate::user_gave_command;
 use crate::{AgentKey, Agents, NotificationLevel};
@@ -59,7 +61,7 @@ pub(super) struct Past {
     /// Those that were drawn last, and when one was in another place than before.
     rows: Vec<u64>,
     moved: Option<Instant>,
-    /// When a row was chosen as what asks for more is gone.
+    /// When a row was chosen as what was chosen is gone, or the user was brought to the list.
     fell: Option<Instant>,
     /// The one that is being renamed, and the field with its name.
     pub(super) naming: Option<(PastSession, Entity<Editor>)>,
@@ -81,6 +83,29 @@ impl Past {
 
     pub(super) fn is_chosen(&self, at: usize) -> bool {
         self.chosen == at && !self.is_more
+    }
+
+    /// The first row that is seen and is still there stays where it is, by its name. At the start of
+    /// the list it is the start that stays, so that what is new is seen.
+    fn keep_scroll(&self, rows: &[u64]) {
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let mut offset = scroll.offset();
+        if offset.y >= px(0.0) {
+            return;
+        }
+        let first = (-offset.y / ROW_HEIGHT) as usize;
+        let seen = self.rows.iter().enumerate().skip(first);
+        let mut found =
+            seen.filter_map(|(at, it)| Some((at, rows.iter().position(|its| its == it)?)));
+        if let Some((before, now)) = found.next() {
+            offset.y -= ROW_HEIGHT * (now as f32 - before as f32);
+            scroll.set_offset(offset);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn scrolled(&self) -> Pixels {
+        self.scroll.0.borrow().base_handle.offset().y
     }
 
     /// Whether that was so recently that what comes may be meant for what was there before.
@@ -162,13 +187,26 @@ pub(super) fn notes(chat: &Chat) -> Vec<String> {
     [cannot, more, elsewhere].into_iter().flatten().collect()
 }
 
-/// What asks for more of the list, or for it again, and whether it can now.
+/// What asks for the list again, and whether it can now. Not while its first or next part is asked
+/// for, or did not come: that is tried again then.
+fn again(chat: &Chat) -> Option<(&'static str, bool)> {
+    let can = chat.can_look_again() && chat.past()?.failure().is_none();
+    match chat.is_looking_again() {
+        true => Some(("Looking again\u{2026}", false)),
+        false => can.then_some(("Look Again", true)),
+    }
+}
+
+/// What asks for more of the list, or for it if it did not come, and whether it can now. With no rows
+/// and no more it is what asks for them again.
 fn more(chat: &Chat) -> Option<(&'static str, bool)> {
     let past = chat.past()?;
+    let can = !chat.is_looking_again();
     match (past.is_asking(), past.failure().is_some()) {
         (true, _) if !chat.past_rows().is_empty() => Some(("Asking for more\u{2026}", false)),
-        (false, true) => Some(("Try Again", true)),
-        (false, false) if past.has_more() => Some(("Show More", true)),
+        (false, true) => Some(("Try Again", can)),
+        (false, false) if past.has_more() => Some(("Show More", can)),
+        _ if chat.past_rows().is_empty() => again(chat),
         _ => None,
     }
 }
@@ -225,6 +263,11 @@ impl AgentsPanel {
         let has_more = self.chat.read(cx).chat().and_then(more).is_some();
         let past = &mut self.past;
         let now = cx.background_executor().now();
+        let is_moved = !rows.is_empty() && !rows.starts_with(&past.rows);
+        if is_moved {
+            past.moved = Some(now);
+            past.keep_scroll(&rows);
+        }
         if rows.is_empty() {
             // Those of a new list are where nothing was. What asks for them is all there is.
             (past.chosen, past.moved, past.fell) = (0, None, None);
@@ -233,12 +276,14 @@ impl AgentsPanel {
             // The first of those that came.
             past.chosen = past.rows.len().min(rows.len() - 1);
             (past.is_more, past.fell) = (false, Some(now));
-        } else if !rows.starts_with(&past.rows) {
+        } else if is_moved {
             // The chosen one stays so, wherever it is now.
             let chosen = past.rows.get(past.chosen);
             let at = chosen.and_then(|it| rows.iter().position(|its| its == it));
-            past.chosen = at.unwrap_or(past.chosen.min(rows.len().saturating_sub(1)));
-            past.moved = Some(now);
+            past.chosen = at.unwrap_or(past.chosen.min(rows.len() - 1));
+            if at.is_none() {
+                past.fell = Some(now);
+            }
         }
         if let Some((its, editor)) = &past.naming {
             // A click elsewhere gives up, and a name is not given to one that is gone.
@@ -284,7 +329,12 @@ impl AgentsPanel {
     }
 
     /// To that chat. The list is left: it was only to choose one.
-    fn go_to_open(&mut self, there: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_open(
+        &mut self,
+        there: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (workspace, list) = (self.workspace.clone(), self.chat.clone());
         // This panel is being updated.
         window.defer(cx, move |window, cx| {
@@ -297,7 +347,8 @@ impl AgentsPanel {
                 if let Some(panel) = shown {
                     // A second Enter was for the list, and not for what is written there.
                     panel.update(cx, |it, cx| {
-                        it.waiting.came_back = Some(cx.background_executor().now());
+                        let now = Some(cx.background_executor().now());
+                        (it.waiting.came_back, it.past.fell) = (now, now);
                     });
                 }
             });
@@ -401,6 +452,12 @@ impl AgentsPanel {
         }
         let count = self.past_rows(cx).len();
         let more = self.chat.read(cx).chat().and_then(more);
+        if event.keystroke.key == "r" && event.keystroke.modifiers.secondary() {
+            if !event.is_held {
+                self.chat.update(cx, |it, cx| it.look_again(cx));
+            }
+            return cx.stop_propagation();
+        }
         let last = (count + usize::from(more.is_some())).saturating_sub(1);
         let at = if self.past.is_more {
             count
@@ -440,6 +497,8 @@ impl AgentsPanel {
             "delete" | "backspace" | "f2" => {
                 match event.keystroke.key.as_str() {
                     _ if event.is_held || at == count => {}
+                    // As with Enter: it was for the one that is gone.
+                    _ if Past::is_new(self.past.fell, cx) => {}
                     "f2" => self.name_past(at, window, cx),
                     // Not something that is written: the question has the keyboard then.
                     _ => {
@@ -618,21 +677,42 @@ impl AgentsPanel {
         };
         let failed = chat.past_problem();
         let problem = failed.map(|it| problem("agent-past-problem", it));
-        let more = more(chat).map(|(text, can)| {
-            let more = link(self.past.is_more, colors);
-            let more = more.id("agent-past-more").child(text);
-            let more = more.debug_selector(|| "agent-past-more".into());
-            let more = more.when(can, |it| {
+        type Does = fn(&mut AgentChat, &mut Context<AgentChat>);
+        let asks = |id: &'static str, is_chosen, (text, can): (&'static str, bool), does: Does| {
+            let link = link(is_chosen, colors).id(id).child(text);
+            link.debug_selector(|| id.into()).when(can, |it| {
                 it.text_color(colors.accent)
                     .cursor_pointer()
                     .hover(|it| it.underline())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.chat.update(cx, |it, cx| it.list_more(cx));
-                    }))
-            });
-            div().flex().child(more)
-        });
-        let notes = notes(chat).into_iter().map(|it| div().child(it));
+                    .on_click(cx.listener(move |this, _, _, cx| this.chat.update(cx, does)))
+            })
+        };
+        let (more, again) = (more(chat), again(chat));
+        // Without rows it is there already.
+        let again = again.filter(|_| again != more);
+        let links = div().flex().gap_4();
+        let links = links
+            .children(more.map(|it| {
+                asks(
+                    "agent-past-more",
+                    self.past.is_more,
+                    it,
+                    AgentChat::list_more,
+                )
+            }))
+            .children(again.map(|it| {
+                let key = match cfg!(target_os = "macos") {
+                    true => "\u{2318}R",
+                    false => "Ctrl+R",
+                };
+                let title = SharedString::from(format!("Look Again ({key})"));
+                let again = asks("agent-past-again", false, it, AgentChat::look_again);
+                again.tooltip(move |_, cx| cx.new(|_| Tooltip(title.clone())).into())
+            }));
+        let lacks = self.chat.read(cx).lacks_open(self.chat.entity_id(), cx);
+        let lacks = lacks.then(|| "A chat that is open is not in the list.".to_owned());
+        let notes = notes(chat).into_iter().chain(lacks);
+        let notes = notes.map(|it| div().child(it));
         let rows = cx.processor(|this, range, _, cx| {
             let in_terminal = this.can_open_in_terminal(cx);
             this.render_past_rows(range, in_terminal, cx)
@@ -664,7 +744,7 @@ impl AgentsPanel {
                     .child(rows)
                     .into_any_element(),
             })
-            .child(foot.children(more).children(notes));
+            .child(foot.child(links).children(notes));
         Some(root)
     }
 }

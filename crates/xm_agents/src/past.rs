@@ -86,6 +86,8 @@ pub struct PastSessions {
     leaves_out: bool,
     elsewhere: usize,
     pub(crate) works: HashMap<String, PastWork>,
+    /// The same list, asked for again. This one stays until that is there, and if it does not come.
+    anew: Option<Box<Self>>,
 }
 
 /// A part of the list, read and checked. That is done where it arrives, as it can be long.
@@ -151,9 +153,24 @@ impl PastSessions {
         &self.found
     }
 
-    /// Whether the agent has not answered yet. It may never do.
+    /// Whether the agent has not answered yet. It may never do. Not of a list that is asked for again.
     pub fn is_asking(&self) -> bool {
         self.asked.is_some()
+    }
+
+    /// Whether the list was asked for again, and what is here is still that of before.
+    pub fn is_looking_again(&self) -> bool {
+        self.anew.as_ref().is_some_and(|it| it.is_asking())
+    }
+
+    /// Whether it was, and that did not come.
+    pub(crate) fn is_to_look_again(&self) -> bool {
+        self.anew.is_some() && !self.is_looking_again()
+    }
+
+    /// Whether nothing was ever listed, as the first part did not come.
+    pub(crate) fn never_came(&self) -> bool {
+        self.failure.is_some() && self.next.is_none()
     }
 
     /// Whether the agent has another part, to be asked for.
@@ -163,7 +180,8 @@ impl PastSessions {
 
     /// Why the last part that was asked for did not come. What was found before is here still.
     pub fn failure(&self) -> Option<&Failure> {
-        self.failure.as_ref()
+        let anew = self.anew.as_deref().and_then(Self::failure);
+        anew.or(self.failure.as_ref())
     }
 
     /// Whether there may be some that cannot be asked for: they are too many, or the agent does
@@ -199,18 +217,52 @@ impl PastSessions {
         };
     }
 
-    /// A part is asked for, from this cursor on.
+    /// Starts again beside what there is.
+    pub(crate) fn start_anew(&mut self) {
+        self.anew = Some(Box::new(Self {
+            folder: self.folder.clone(),
+            ..Self::default()
+        }));
+    }
+
+    /// Whether the new list is to have more parts: one that is here is not in it yet. What is new
+    /// comes before it. One that is gone is in no part, so not beyond twice as many as are here.
+    pub(crate) fn is_anew_short(&self) -> bool {
+        self.anew.as_ref().is_some_and(|anew| {
+            let is_lacking = || self.found.iter().any(|it| !anew.ids.contains(&it.id));
+            let may_go_on = anew.has_more() && anew.failure.is_none();
+            may_go_on && anew.found.len() < 2 * self.found.len() && is_lacking()
+        })
+    }
+
+    /// Nothing is waited for any more: what was asked.
+    pub(crate) fn stop(&mut self) -> Option<Call> {
+        let anew = self.anew.take().and_then(|it| it.asked);
+        Some(anew.or_else(|| self.asked.take())?.1)
+    }
+
+    /// A part is asked for, from this cursor on: of the new list, if there is one.
     pub(crate) fn ask(&mut self, number: u64, call: Call) {
+        if let Some(anew) = &mut self.anew {
+            return anew.ask(number, call);
+        }
         self.asked = Some((number, call));
         self.failure = None;
     }
 
     pub(crate) fn next(&self) -> Option<&str> {
-        self.next.as_deref()
+        self.anew.as_deref().unwrap_or(self).next.as_deref()
     }
 
     /// Takes the answer to the request `number`, if that is still the one waited for.
     pub(crate) fn answered(&mut self, number: u64, page: Result<Page, Failure>) -> bool {
+        if let Some(anew) = &mut self.anew {
+            let is_its = anew.answered(number, page);
+            if is_its && anew.failure.is_none() && !self.is_anew_short() {
+                self.take_anew();
+            }
+            return is_its;
+        }
         if self.asked.take_if(|(it, _)| *it == number).is_none() {
             return false;
         }
@@ -247,13 +299,28 @@ impl PastSessions {
         true
     }
 
-    /// The one that the agent calls so, if it was found.
-    pub(crate) fn find(&mut self, id: &str) -> Option<&mut PastSession> {
-        self.found.iter_mut().find(|it| it.id == id)
+    /// The new list takes the place of this. What is done about one, or was not, is still said.
+    fn take_anew(&mut self) {
+        let Some(anew) = self.anew.take() else {
+            return;
+        };
+        let mut works = std::mem::take(&mut self.works);
+        works.retain(|id, it| it.is_going() || anew.ids.contains(id));
+        *self = Self { works, ..*anew };
+    }
+
+    /// Changes the one that the agent calls so, wherever it was found. Returns whether it was.
+    pub(crate) fn change(&mut self, id: &str, change: impl Fn(&mut PastSession)) -> bool {
+        let anew = self.anew.iter_mut().flat_map(|it| &mut it.found);
+        let all = self.found.iter_mut().chain(anew);
+        all.filter(|it| it.id == id).map(change).count() > 0
     }
 
     /// One was deleted. An answer that is on its way can still have it.
     pub(crate) fn remove(&mut self, id: String) {
+        if let Some(anew) = &mut self.anew {
+            anew.remove(id.clone());
+        }
         self.found.retain(|it| it.id != id);
         self.ids.insert(id);
     }

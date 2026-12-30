@@ -373,6 +373,8 @@ impl AgentChats {
             window.focus(&self.focus_handle(cx));
         }
         if last != at {
+            // Others may have been made or ended since.
+            self.chat().clone().update(cx, |it, cx| it.look_again(cx));
             self.since = Some(cx.background_executor().now());
             if self.all[last].is_unused(cx) {
                 self.remove(last, cx);

@@ -282,3 +282,83 @@ fn a_subagent_of_an_open_session_is_not_deleted() {
     owner.sessions.close(key);
     assert!(owner.sessions.delete_past(&a));
 }
+
+#[test]
+fn a_list_is_asked_for_again_beside_what_is_there() {
+    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("past-anew.json");
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("past-anew");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let write = |what: Value| {
+        let new = file.with_extension("new");
+        std::fs::write(&new, what.to_string()).unwrap();
+        std::fs::rename(new, &file).unwrap();
+    };
+    let are = |ids: &[&str]| {
+        let one = |id: &&str| json!({"sessionId": id, "title": id.to_uppercase(), "cwd": folder});
+        write(ids.iter().map(one).collect());
+    };
+    are(&["a", "b", "c", "d"]);
+    let its = format!("--kept-file={}", file.display());
+    let arguments = [&*its, "--kept-again", "--page=1", "--change=never"];
+    let mut owner = start("anew", json!([]), &arguments);
+    assert!(!owner.sessions.list_past_again(), "there is none yet");
+    let is_done = |it: &Sessions| !it.past().is_asking() && !it.past().is_looking_again();
+    assert!(owner.sessions.list_past(&folder));
+    assert!(!owner.sessions.list_past_again(), "one at a time");
+    owner.until(is_done);
+    assert!(owner.sessions.list_more_past());
+    owner.until(is_done);
+    assert_eq!(owner.titles(), ["A", "B"]);
+
+    // As far as before, in as many parts as that takes.
+    std::fs::remove_file(&file).unwrap();
+    let b = owner.past(1);
+    assert!(owner.sessions.rename_past(&b, "Other"));
+    assert!(owner.sessions.list_past_again());
+    assert!(!owner.sessions.list_past_again() && !owner.sessions.list_more_past());
+    assert!(!owner.sessions.past().is_asking() && owner.sessions.past().is_looking_again());
+    assert_eq!(owner.titles(), ["A", "B"]);
+    are(&["new", "a", "b", "c"]);
+    owner.until(is_done);
+    // None goes away for a new one.
+    assert_eq!(owner.titles(), ["NEW", "A", "B"]);
+    assert_eq!(owner.work(&b), Some(&PastWork::Renaming));
+    assert!(owner.sessions.past().has_more());
+
+    // One that is gone is not looked for without an end.
+    are(&["new", "a", "p", "q", "r", "s", "t"]);
+    assert!(owner.sessions.list_past_again());
+    owner.until(is_done);
+    assert_eq!(owner.titles(), ["NEW", "A", "P", "Q", "R", "S"]);
+    assert!(owner.sessions.past().has_more());
+
+    // What does not come takes nothing away, and is tried again as that.
+    write(json!("none"));
+    assert!(owner.sessions.list_past_again());
+    owner.until(is_done);
+    assert!(owner.sessions.past().failure().is_some());
+    assert_eq!(owner.titles(), ["NEW", "A", "P", "Q", "R", "S"]);
+    are(&["x"]);
+    assert!(owner.sessions.list_more_past());
+    owner.until(is_done);
+    let past = owner.sessions.past();
+    assert!(past.failure().is_none() && !past.has_more());
+    assert_eq!(owner.titles(), ["X"]);
+
+    // Also where there was no more to ask for.
+    write(json!("none"));
+    assert!(owner.sessions.list_past_again());
+    owner.until(is_done);
+    are(&["x"]);
+    assert!(owner.sessions.list_more_past());
+    assert_eq!(owner.titles(), ["X"]);
+    owner.until(is_done);
+
+    // Nobody waits for it any more: it is as it was.
+    std::fs::remove_file(&file).unwrap();
+    assert!(owner.sessions.list_past_again());
+    owner.sessions.stop_listing();
+    assert!(is_done(&owner.sessions));
+    assert_eq!(owner.titles(), ["X"]);
+}

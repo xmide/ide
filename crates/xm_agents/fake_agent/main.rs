@@ -62,6 +62,8 @@
 //!   script that it does when it is opened again as its `script`. It loads them, and with `--resume`
 //!   does not, and only resumes them. It deletes and renames them, but with `--keeps`.
 //! - `--kept-file=<path>`: the same, of those that this file has when the agent starts.
+//! - `--kept-again`: with that file, reads it each time it is asked for the list, once it is there.
+//!   If there is no list in it, it does not list them.
 //! - `--change=<how>`: what it does when it is asked to delete or rename one. `never`: nothing.
 //!   `crash`: it exits with code 3. `close`: it closes its output, and exits once its input is
 //!   closed. `late`: it refuses once it is asked to open one.
@@ -208,6 +210,22 @@ impl Agent {
         ["--kept=", "--kept-file="]
             .iter()
             .any(|it| self.value(it).is_some())
+    }
+
+    /// See `--kept-again`.
+    fn keeps_anew(&mut self) -> bool {
+        let file = self.value("--kept-file=").expect("a file").to_owned();
+        let started = Instant::now();
+        while !Path::new(&file).exists() {
+            assert!(started.elapsed() < Duration::from_secs(20), "no list");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let kept: Value = serde_json::from_slice(&fs::read(file).expect("the file is there"))
+            .expect("the file is JSON");
+        let kept = kept.as_array().cloned();
+        let is_there = kept.is_some();
+        self.sessions.kept = kept.unwrap_or_default();
+        is_there
     }
 
     fn value(&self, name: &str) -> Option<&str> {
@@ -429,6 +447,9 @@ impl Agent {
                 refuse(id, -32000, "Authentication required");
             }
             Some("session/list") if self.told("--list=never") => self.waiting.push(id.clone()),
+            Some("session/list") if self.told("--kept-again") && !self.keeps_anew() => {
+                refuse(id, -32603, "it has no list now");
+            }
             Some("session/list") => {
                 let how = self.value("--list=").unwrap_or_default().to_owned();
                 let size = self

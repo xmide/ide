@@ -6,7 +6,7 @@ const HALF_SECOND: Duration = Duration::from_millis(500);
 
 impl Room<'_> {
     /// How many places the window has for chats.
-    fn count_places(&mut self) -> usize {
+    pub(super) fn count_places(&mut self) -> usize {
         self.cx.run_until_parked();
         self.workspace.read_with(self.cx, |it, cx| {
             it.agent_chats.as_ref().unwrap().read(cx).in_line().len()
@@ -22,6 +22,19 @@ impl Room<'_> {
             .workspace
             .read_with(self.cx, |it, _| it.agent_chats.clone().unwrap());
         let panel = chats.read_with(self.cx, |it, _| it.panel().clone());
+        self.of(&panel, |room| room.until_past(count));
+        self.go_by(HALF_SECOND);
+        panel
+    }
+
+    /// The same where a list is shown: Past Chats would go to that one.
+    fn second_list(&mut self, count: usize) -> Entity<AgentsPanel> {
+        let panel = self.add_chat();
+        let chat = panel.read_with(self.cx, |it, _| it.chat.clone());
+        chat.update(self.cx, |it, cx| {
+            it.start(key("acme", "fake"), Aim::Past, cx)
+        });
+        self.show(1);
         self.of(&panel, |room| room.until_past(count));
         self.go_by(HALF_SECOND);
         panel
@@ -102,7 +115,7 @@ fn one_that_is_open_here_is_gone_to(cx: &mut TestAppContext) {
 fn two_places_that_choose_the_same_have_one_chat(cx: &mut TestAppContext) {
     let mut room = open_list("past-here-twice", &two(), &[], cx);
     room.until_past(2);
-    let list = room.list_beside(2);
+    let list = room.second_list(2);
     let (first, second) = (room.panel.clone(), list.clone());
     // Before the agent of the first is asked for it.
     room.cx.update(|window, cx| {
@@ -120,7 +133,7 @@ fn two_places_that_choose_the_same_have_one_chat(cx: &mut TestAppContext) {
 fn another_one_is_opened_beside_it(cx: &mut TestAppContext) {
     let mut room = open_list("past-here-other", &two(), &[], cx);
     room.until_past(2);
-    let list = room.list_beside(2);
+    let list = room.second_list(2);
     let first = room.panel.clone();
     // Also while the first is being opened.
     room.cx.update(|window, cx| {

@@ -55,10 +55,30 @@ impl Sessions {
         true
     }
 
+    /// Asks for that list again, as far as it was found. What was stays until the new one is there,
+    /// and if that does not come. Returns whether it was asked: not while anything of it is awaited.
+    pub fn list_past_again(&mut self) -> bool {
+        let folder = self.past.folder().map(Path::to_owned);
+        let is_waited_for = self.past.is_asking() || self.past.is_looking_again();
+        let Some(folder) = folder.filter(|_| !is_waited_for && self.can(|it| it.list)) else {
+            return false;
+        };
+        if self.past.never_came() {
+            return self.list_past(&folder);
+        }
+        self.past.start_anew();
+        self.ask_for_past();
+        true
+    }
+
     /// Asks for the next part of that list, also again after it failed. Returns whether there is
     /// one, and none was asked for.
     pub fn list_more_past(&mut self) -> bool {
-        let can = self.exit.is_none() && self.past.has_more() && !self.past.is_asking();
+        if self.past.is_to_look_again() {
+            return self.list_past_again();
+        }
+        let is_waited_for = self.past.is_asking() || self.past.is_looking_again();
+        let can = self.exit.is_none() && self.past.has_more() && !is_waited_for;
         if can {
             self.ask_for_past();
         }
@@ -67,7 +87,7 @@ impl Sessions {
 
     /// Does not wait any more for a part of the list. What was found stays.
     pub fn stop_listing(&mut self) {
-        if let Some((_, call)) = self.past.asked.take() {
+        if let Some(call) = self.past.stop() {
             self.agent.cancel(call);
             self.changes.insert(Change::Past);
         }
@@ -203,6 +223,9 @@ impl Sessions {
             Err(error) => Err(self.failed(error)),
         };
         if self.past.answered(number, page) {
+            if self.past.is_anew_short() {
+                self.ask_for_past();
+            }
             self.changes.insert(Change::Past);
         }
     }
@@ -248,8 +271,7 @@ impl Sessions {
     /// The agent says what a session is called now: where it is listed, and where it is open.
     fn renamed(&mut self, id: &str, title: Option<String>) {
         let title = title.and_then(|it| past::title(it, id));
-        if let Some(past) = self.past.find(id) {
-            past.title.clone_from(&title);
+        if self.past.change(id, |it| it.title.clone_from(&title)) {
             self.changes.insert(Change::Past);
         }
         if let Some(key) = self.key_of(id)
@@ -272,11 +294,11 @@ impl Sessions {
             Some(Value::Null) => self.renamed(&id, None),
             _ => {}
         }
-        if let Some(updated) = update.get("updatedAt")
-            && let Some(past) = self.past.find(&id)
-        {
-            past.updated = updated.as_str().and_then(past::time);
-            self.changes.insert(Change::Past);
+        if let Some(updated) = update.get("updatedAt") {
+            let updated = updated.as_str().and_then(past::time);
+            if self.past.change(&id, |it| it.updated = updated) {
+                self.changes.insert(Change::Past);
+            }
         }
     }
 

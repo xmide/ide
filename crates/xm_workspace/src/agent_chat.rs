@@ -152,6 +152,9 @@ struct Running {
     /// `None` until the agent is ready and the folder was looked at again.
     key: Option<SessionKey>,
     has_exited: bool,
+    /// When it was asked last for its past chats, and whether it is to be asked for them again.
+    listed_at: Option<Instant>,
+    looks_again: bool,
 }
 
 /// The conversation with one agent, from when it is chosen until the user leaves it.
@@ -875,6 +878,8 @@ impl AgentChat {
             sessions,
             spec,
             has_exited: false,
+            listed_at: None,
+            looks_again: false,
         });
         self.expect_answer(number, cx);
         cx.spawn(async move |this, cx| {

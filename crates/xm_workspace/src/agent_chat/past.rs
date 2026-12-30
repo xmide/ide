@@ -7,10 +7,15 @@
 //! The folder that the agent is told is the one the user trusted, and that is looked at again
 //! before each part of the list and before one is opened. What was found is of this agent's
 //! process, and goes with its chat.
+//!
+//! What is made, renamed or deleted elsewhere is not in it, and no agent says so. So it is asked for
+//! again when the user comes back to it ([`AgentChat::look_again`]), and what is there stays until
+//! then.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{App, Context, Entity, EntityId, Global, SharedString, WeakEntity};
 use xm_agents::{
@@ -29,6 +34,8 @@ use crate::shown_folder::ShownFolder;
 use crate::ssh_question::{AskedBy, Words, ask_in};
 use crate::{AgentKey, Agents, NotificationLevel, Workspace};
 
+/// How long the list is not asked for again after it was: who goes through the chats comes by often.
+const PAUSE: Duration = Duration::from_secs(1);
 /// The word for what an agent was asked, if it ended before it answered.
 const UNKNOWN: &str = "Not known";
 /// As much as is read of a name, in letters: the question cuts it, and has it whole beside the
@@ -150,7 +157,11 @@ impl Running {
                 // come here once the first has what it asked for: the list stays then.
                 let past = self.sessions.past();
                 let has_none = past.folder().is_none() || past.failure().is_some();
-                if !self.sessions.list_more_past() && has_none {
+                self.listed_at = Some(cx.background_executor().now());
+                let is_again = std::mem::take(&mut self.looks_again);
+                if is_again {
+                    self.sessions.list_past_again();
+                } else if !self.sessions.list_more_past() && has_none {
                     self.sessions.list_past(folder);
                 }
                 None
@@ -205,7 +216,20 @@ impl Chat {
         let (Some(can), Some(past)) = (self.past_abilities(), self.past()) else {
             return true;
         };
-        !self.is_listing() || past.is_asking() || can.list && past.folder().is_none()
+        let is_asked = past.is_asking() || past.is_looking_again();
+        !self.is_listing() || is_asked || can.list && past.folder().is_none()
+    }
+
+    /// Whether the list is asked for again, or is about to be, while what was found is there.
+    pub fn is_looking_again(&self) -> bool {
+        let running = self.running.as_ref();
+        running.is_some_and(|it| it.looks_again || it.sessions.past().is_looking_again())
+    }
+
+    /// Whether the list is there and can be asked for again: nothing else of it is waited for.
+    pub fn can_look_again(&self) -> bool {
+        let is_there = |it: &PastSessions| it.folder().is_some() && !it.is_asking();
+        self.is_listing() && !self.is_looking_again() && self.past().is_some_and(is_there)
     }
 
     /// Why the last part of the list did not come.
@@ -386,6 +410,36 @@ impl AgentChat {
         })
     }
 
+    /// The other list of the same agent in this window, if there is one: a chat that is opened from it
+    /// is paid by what is chosen for the agent.
+    pub fn list_beside(&self, own: EntityId, agent: &AgentKey, cx: &App) -> Option<Entity<Self>> {
+        let is_it =
+            |it: &Chat| it.agent == *agent && it.is_listing() && it.paid_by.said().is_none();
+        Self::others_than(own, cx).find(|it| {
+            let it = it.read(cx);
+            it.workspace == self.workspace && it.chat.as_ref().is_some_and(is_it)
+        })
+    }
+
+    /// Whether a chat with the agent of this list that is open, in the same folder, is not in it,
+    /// though the agent said something there. Not while there may be more of the list.
+    pub fn lacks_open(&self, own: EntityId, cx: &App) -> bool {
+        let Some((chat, past)) = self.chat().and_then(|it| Some((it, it.past()?))) else {
+            return false;
+        };
+        let is_part = past.is_asking() || past.has_more() || past.leaves_out();
+        let is_whole = past.folder().is_some() && !is_part;
+        let is_lacking = |it: &Chat| {
+            let is_alike = it.agent == chat.agent && it.folder == chat.folder && it.has_answer();
+            let its = it.as_past().filter(|_| is_alike);
+            its.is_some_and(|its| !past.found().iter().any(|it| it.is(&its)))
+        };
+        let mut others = Self::others_than(own, cx);
+        is_whole
+            && past.failure().is_none()
+            && others.any(|it| it.read(cx).chat().is_some_and(is_lacking))
+    }
+
     /// The number of the chat here, if it goes on with this one, or did in a terminal.
     pub(super) fn number_of(
         &self,
@@ -517,9 +571,43 @@ impl AgentChat {
         }
     }
 
-    /// Asks for more of the list, or for it again if it did not come.
+    /// Asks for more of the list, or for it again if it did not come or there is no more.
     pub fn list_more(&mut self, cx: &mut Context<Self>) {
-        self.go_on(Aim::Past, cx);
+        let Some((chat, past)) = self.chat().and_then(|it| Some((it, it.past()?))) else {
+            return;
+        };
+        let is_all = past.folder().is_some() && !past.has_more() && past.failure().is_none();
+        if is_all {
+            self.look_again(cx);
+        } else if !chat.is_looking_again() {
+            self.go_on(Aim::Past, cx);
+        }
+    }
+
+    /// Asks for the list again, from its start: once at a time, and not sooner than [`PAUSE`] after
+    /// it was asked for last. It is then, if the list is still there.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let chat = self.chat.as_mut().filter(|it| it.can_look_again());
+        let Some((number, running)) = chat.and_then(|it| Some((it.number, it.running.as_mut()?)))
+        else {
+            return;
+        };
+        running.looks_again = true;
+        let next = running.listed_at.map_or(now, |it| it + PAUSE);
+        let pause = cx
+            .background_executor()
+            .timer(next.saturating_duration_since(now));
+        cx.spawn(async move |this, cx| {
+            pause.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.chat_mut(number).is_some() {
+                    this.go_on(Aim::Past, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// As after a yes for the one at this place.

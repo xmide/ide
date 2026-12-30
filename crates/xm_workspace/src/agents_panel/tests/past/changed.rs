@@ -52,7 +52,7 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
-    fn is_naming(&mut self) -> bool {
+    pub(super) fn is_naming(&mut self) -> bool {
         self.cx.run_until_parked();
         self.panel
             .read_with(self.cx, |it, _| it.past.naming.is_some())
@@ -174,7 +174,8 @@ fn the_one_that_was_asked_about_is_deleted_wherever_it_is(cx: &mut TestAppContex
     assert_eq!(room.past_names(), ["Two"]);
     assert!(room.asked_over().is_none());
 
-    // Once the list is gone nothing is deleted.
+    // Once the list is gone nothing is deleted. The first key would be for the one that was there.
+    room.go_by(Duration::from_millis(500));
     room.cx.simulate_keystrokes("delete");
     chat.update(room.cx, |it, cx| it.open_past(0, cx));
     room.until(ChatState::Ready);

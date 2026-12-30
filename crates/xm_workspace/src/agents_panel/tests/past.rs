@@ -10,6 +10,7 @@ use crate::agents::tests::key;
 pub(super) const LINK: &str = "agent-past-acme-fake";
 const LATE: Duration = Duration::from_secs(10);
 
+mod again;
 mod changed;
 mod here;
 mod in_terminal;
@@ -56,7 +57,11 @@ fn user(text: &str) -> String {
 impl Room<'_> {
     pub(super) fn until_past(&mut self, count: usize) {
         self.until_chat("the list", |it| {
-            it.past_rows().len() == count && it.past().is_some_and(|it| !it.is_asking())
+            it.past_rows().len() == count
+                && !it.is_looking_again()
+                && it
+                    .past()
+                    .is_some_and(|it| !it.is_asking() && it.folder().is_some())
         });
         self.cx.run_until_parked();
     }

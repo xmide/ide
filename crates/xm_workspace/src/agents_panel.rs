@@ -297,6 +297,12 @@ impl AgentsPanel {
             _ => Choice::Past(agent.clone()),
         });
         let payer = self.payers.take_next(&agent);
+        let (own, chat) = (self.chat.entity_id(), self.chat.read(cx));
+        let list = chat.list_beside(own, &agent, cx);
+        if let Some(list) = list.filter(|_| aim == Aim::Past && payer.is_none()) {
+            // It is asked for again as it is shown.
+            return self.go_to_open(list.entity_id(), window, cx);
+        }
         self.begin(window, cx, |chat, cx| match payer {
             Some(it) => chat.start_paid_by(agent, aim, it.as_deref(), cx),
             None => chat.start(agent, aim, cx),

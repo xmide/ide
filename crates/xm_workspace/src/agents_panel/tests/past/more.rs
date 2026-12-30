@@ -80,6 +80,7 @@ fn the_list_is_tried_again_and_left_with_the_keyboard(cx: &mut TestAppContext) {
         is_held: true,
     });
     assert!(room.is_listing());
+    room.go_by(Duration::from_millis(500));
     // The field of a name takes the first.
     room.cx.simulate_keystrokes("f2 escape");
     assert!(room.is_listing());
