@@ -158,6 +158,10 @@ impl Listed for KeptProviders {
         &mut tab.providers.list
     }
 
+    fn learnt(tab: &mut AgentsTab, cx: &mut Context<AgentsTab>) {
+        tab.read_choice(cx);
+    }
+
     fn edit(tab: &mut AgentsTab, at: usize, window: &mut Window, cx: &mut Context<AgentsTab>) {
         let kept = Self::list(tab).kept.as_ref().and_then(|it| it.get(at));
         if let Some((id, Ok(it))) = kept.cloned().filter(|it| it.1.as_ref().is_ok_and(has_form)) {
@@ -291,7 +295,8 @@ impl AgentsTab {
                  owner pays for each use, whatever subscription there is.",
             )
             .child(small(cx).child(
-                "An agent that you choose none for goes on with its own sign-in. The keys are in the \
+                "You choose one on the page of each agent, under Who Pays. An agent that you choose \
+                 none for goes on with its own sign-in. The keys are in the \
                  system's keychain and are not shown again. xmide does not try whether one works.",
             ))
             .child(div().flex().flex_wrap().gap_2().children([new, close]));

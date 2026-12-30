@@ -144,9 +144,11 @@ fn the_key_is_replaced_and_the_rest_is_changed_without_it(cx: &mut TestAppContex
     let form = page.edit_provider();
     assert_eq!(form, page.edit_provider(), "it is open already");
     let said = form.read_with(page.cx, |it, cx| it.said(cx));
-    let expected = "New chats of one use this key, and all that is said in them goes to: Anthropic, \
-                    at api.anthropic.com. xmide does not try whether the key works.";
-    assert_eq!(said, [expected]);
+    let expected_said = "New chats of one use this key, and all that is said in them goes to: Anthropic, \
+                    at api.anthropic.com. Once it is replaced they do not start until you choose it \
+                    again, under Who Pays on the page of the agent.";
+    let not_tried = "xmide does not try whether the key works.";
+    assert_eq!(said, [expected_said, not_tried]);
     write(NAME, "Firm", page.cx);
     click(SAVE, page.cx);
     assert_eq!(page.first_provider(), (id.clone(), provider("Firm")));
@@ -177,7 +179,14 @@ fn the_key_is_replaced_and_the_rest_is_changed_without_it(cx: &mut TestAppContex
         key_saved: mark,
         ..provider("House")
     };
-    assert_eq!(page.first_provider(), (id, expected));
+    assert_eq!(page.first_provider(), (id.clone(), expected));
+    let said = form.read_with(page.cx, |it, cx| it.said(cx));
+    let again = "New chats of one do not start until you choose this key again, under Who Pays on \
+                 the page of the agent.";
+    assert_eq!(said, [again, not_tried]);
+    page.choose(Some(&id));
+    let said = form.read_with(page.cx, |it, cx| it.said(cx));
+    assert_eq!(said, [expected_said, not_tried]);
     // One without a key is changed in its file.
     page.add(&ModelProvider {
         key: None,

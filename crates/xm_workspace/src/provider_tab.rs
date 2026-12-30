@@ -13,9 +13,10 @@ use gpui::{
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
 
-use crate::agent_chat::{KEY_SECRET, check_key};
+use crate::agent_chat::{KEY_SECRET, check_key, offered};
 use crate::agent_messages::words;
-use crate::agents_tab::providers::{ProvidersChanged, used_by, used_in_words, what_it_is};
+use crate::agents::shown_name;
+use crate::agents_tab::providers::{ProvidersChanged, used_in_words, what_it_is};
 use crate::agents_tab::{column, section, small};
 use crate::connector_tab::and;
 use crate::kept_form::{KeptForm, Sheet};
@@ -121,10 +122,21 @@ impl ProviderTab {
         kept.is_some_and(|it| !it.1.half_saved)
     }
 
-    /// The agents that use it, by their names.
-    fn users(&self, cx: &App) -> Vec<String> {
-        let kept = self.sheet.kept.as_ref();
-        kept.map_or(Vec::new(), |it| used_by(&it.0, self.agents.read(cx)))
+    /// The agents that it was chosen for, by their names: those that get it, and those that the user is
+    /// to say yes for once more.
+    fn users(&self, cx: &App) -> [Vec<String>; 2] {
+        // It is given to nobody then, or is not what is here any more.
+        let is_given = self.has_key() && self.sheet.news.is_none();
+        let kept = self.sheet.kept.as_ref().filter(|_| is_given);
+        let Some((id, offered)) = kept.and_then(|it| Some((&it.0, offered(&it.1).ok()?))) else {
+            return Default::default();
+        };
+        let agents = self.agents.read(cx);
+        let its = agents.agents().map(|it| (&it.key, shown_name(&it.name)));
+        let its = its.filter(|it| agents.provider(it.0) == Some(id));
+        let (yes, no): (Vec<_>, Vec<_>) =
+            its.partition(|it| agents.accepted(it.0) == Some(&offered));
+        [yes, no].map(|all| all.into_iter().map(|it| it.1).collect())
     }
 
     fn render_name(&mut self, cx: &mut Context<Self>) -> Div {
@@ -323,16 +335,24 @@ impl KeptForm for ProviderTab {
         let not_tried = "xmide does not try whether the key works.".to_owned();
         let kept = self.sheet.kept.as_ref();
         let ways = kept.map(|it| it.1.ways.iter().map(what_it_is).collect::<Vec<_>>());
-        // It is given to nobody then, or is not what is here any more.
-        let is_given = self.has_key() && self.sheet.news.is_none();
-        match &self.users(cx)[..] {
-            all if all.is_empty() || !is_given => vec![not_tried],
-            all => vec![format!(
-                "New chats of {} use this key, and all that is said in them goes to: {}. {not_tried}",
-                and(all),
+        let [yes, no] = self.users(cx);
+        let yes = (!yes.is_empty()).then(|| {
+            format!(
+                "New chats of {} use this key, and all that is said in them goes to: {}. Once it is \
+                 replaced they do not start until you choose it again, under Who Pays on the page of \
+                 the agent.",
+                and(&yes),
                 ways.unwrap_or_default().join("; ")
-            )],
-        }
+            )
+        });
+        let no = (!no.is_empty()).then(|| {
+            format!(
+                "New chats of {} do not start until you choose this key again, under Who Pays on the \
+                 page of the agent.",
+                and(&no)
+            )
+        });
+        yes.into_iter().chain(no).chain([not_tried]).collect()
     }
 
     fn sections(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {

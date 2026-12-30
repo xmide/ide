@@ -40,6 +40,7 @@ mod import;
 pub(crate) mod instructions;
 mod kept_list;
 mod own;
+mod payer;
 pub(crate) mod providers;
 pub(crate) mod roles;
 mod tools;
@@ -212,6 +213,7 @@ impl AgentsTab {
         };
         this.learn(cx);
         this.read_kept::<KeptConnectors>(cx);
+        this.read_kept::<KeptProviders>(cx);
         this
     }
 
@@ -687,7 +689,8 @@ impl AgentsTab {
                     .child("Put All Back");
                 // It cannot be read what they said no to: that is said before they press it.
                 let also = "It is then as if you had changed nothing. If you had switched off tools \
-                            from xmide, they are on again.";
+                            from xmide, they are on again. If you had chosen a key, it has its \
+                            own sign-in again.";
                 let put_back = column(6.0)
                     .child(div().flex().child(put_back))
                     .child(small(cx).child(also));
@@ -725,7 +728,7 @@ impl AgentsTab {
         let args = format!("Given to {to}, one on each line, as they are: no shell reads them.");
         let env = format!(
             "Added to the environment of {to}, as NAME=value, one on each line. Not for keys: \
-             those go to the system's keychain, which xmide cannot use yet."
+             those go to the system's keychain, and xmide cannot fill a variable from there yet."
         );
         all.child(self.render_whole_actions(&agent, cx))
             .children(name)
@@ -744,6 +747,7 @@ impl AgentsTab {
                          with it, if it lets you.",
                     )),
             )
+            .children(self.render_payers(&agent, cx))
             .children(other)
             .child(section("Arguments", args, cx).child(self.render_field(
                 Part::Args,

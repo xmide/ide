@@ -440,7 +440,6 @@ impl Agents {
 
     /// The kinds of providers of models that an agent takes, if one of its chats said so: none if it
     /// takes no provider.
-    #[cfg(test)]
     pub(crate) fn takes_providers(&self, key: &AgentKey) -> Option<&[ProviderKind]> {
         self.said.get(key)?.takes_providers.as_deref()
     }
