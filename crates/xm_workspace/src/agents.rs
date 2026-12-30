@@ -41,6 +41,7 @@ use crate::{OwnerIcon, SessionStore};
 
 mod alike;
 mod own;
+mod unasked;
 
 pub(crate) use own::{read_name, shown_name};
 
@@ -79,6 +80,8 @@ pub struct DeclaredAgent {
     pub connector_sign_in: Option<bool>,
     /// The variables by which it takes a provider of models, if its plugin names them.
     pub provider: Option<ProviderVariables>,
+    /// What it does without asking the user first, if that is said.
+    pub unasked: Option<String>,
     /// The command that gets the program.
     pub install: Option<String>,
     pub adapter: Option<DeclaredAdapter>,
@@ -1038,6 +1041,7 @@ pub(crate) mod tests {
             skills: None,
             connector_sign_in: None,
             provider: None,
+            unasked: None,
             install: None,
             adapter: None,
             own_interface: Some(DeclaredInterface::default()),

@@ -871,6 +871,7 @@ mod tests {
         room.cx.dispatch_action(OpenAgents);
         wait_for_the_look(&room.agents.clone(), room.cx);
         room.click("agents-row-acme-one");
+        room.cx.simulate_resize(gpui::size(px(1200.0), px(1600.0)));
         // It is refused, and says so before anything is opened.
         write("agent-field-Command", "no path", room.cx);
         room.click("agent-open-terminal");

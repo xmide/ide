@@ -91,7 +91,7 @@ pub(crate) async fn ask_to_run(
             tell(NotificationLevel::Error, long, cx);
             return None;
         };
-        let turned = "\n\nIt has letters that are written from right to left, which can change \
+        let turned = "\n\nThe command has letters that are written from right to left, which can change \
                       the order you read it in.";
         let is_turned = is_turned(line);
         let words = Words {
@@ -152,8 +152,9 @@ impl Workspace {
             "It is meant to get {}, which {name} needs. The plugin {owner} gives this command, and xmide \
              does not know what it does.\n\n\
              It runs on this computer and can do all you can, in your shell and in your home \
-             folder. You see it in a terminal, where you can stop it.",
-            seen(program)
+             folder. You see it in a terminal, where you can stop it.\n\n{}",
+            seen(program),
+            agent.unasked_in_words()
         );
         let (tell_end, end) = async_channel::bounded(1);
         let program = AgentProgram {

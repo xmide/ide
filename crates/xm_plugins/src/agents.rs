@@ -51,6 +51,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             skills: agent.skills.as_ref().map(crate::agent_roles::skill_rules),
             connector_sign_in: agent.connector_sign_in,
             provider: agent.provider.as_ref().map(variables),
+            unasked: agent.unasked.clone(),
             install: agent.install.clone(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),

@@ -1191,6 +1191,7 @@ install = "npm install -g opencode-ai" # optional: the command that gets the pro
 terminal = ["opencode"]      # optional: the command of its own interface; see below
 terminal-resume = ["--session", "{id}"] # optional: what opens a past chat there; see below
 connector-sign-in = false    # optional: whether it can sign in to a connector's service; see below
+unasked = "Changes files. It asks before it runs a command."  # optional: see below
 ```
 
 `program` is the command of the agent, the one its user types. Put in `args` only what makes it
@@ -1263,6 +1264,15 @@ One that can change more than what the agent works with (`PATH`, `HOME`, `NODE_O
 maker of the agent does, and only if it counts when the agent speaks the protocol. If the agent has a
 file of a project say where a key goes, over the variable, do not name any. A version of the IDE from
 before this key refuses the manifest and names it.
+
+`unasked` says what the agent does without asking the user first, as the IDE starts it and with
+nothing changed in its settings: whether it runs commands, changes files or goes to the web, and what
+of the project can take its questions away. Plain words, in one line of at most 500 characters: no
+formatting is read in them. The user sees them before a command of the plugin installs the agent, on
+its page, and in a new chat until they have sent it their first message; there again if the words are
+others in a later version. Say what you found out, and not that it is safe. If you do not know, leave
+the key out: the user is told that the plugin does not say it, which is not shown as an agent that
+asks. A version of the IDE from before this key refuses the manifest and names it.
 
 `install` is one line of at most 200 characters. Unlike that of a language server it must be a
 command, right on every platform, and not words about one: the user is offered to run it in a

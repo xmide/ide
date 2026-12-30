@@ -12,9 +12,12 @@ use super::agent_provider::{AgentProviderContribution, RawProvider, check_provid
 use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
 use super::agent_skills::{AgentSkillsContribution, RawSkills, check_skills};
 use super::{
-    Capability, ManifestError, check_icon, check_install, check_local_id, check_program,
-    check_seen, check_title, invalid, program_path,
+    Capability, ManifestError, check_icon, check_install, check_line, check_local_id,
+    check_program, check_seen, check_title, invalid, program_path,
 };
+
+/// The most characters of what an agent does without asking: it is read, and not looked up.
+const MAX_UNASKED: usize = 500;
 
 /// A coding agent the IDE starts and talks to itself, with the Agent Client Protocol on the
 /// standard input and output of a program (decision-121): its own program, or an adapter
@@ -48,6 +51,9 @@ pub struct AgentContribution {
     pub connector_sign_in: Option<bool>,
     /// The variables by which it takes a provider of models, if it takes one so.
     pub provider: Option<AgentProviderContribution>,
+    /// What it does without asking the user first, as it comes, in the words of its plugin: one line
+    /// of plain text. `None` if its plugin does not say, which is not that it asks.
+    pub unasked: Option<String>,
     /// The command that gets the program, one line, shown to the user.
     pub install: Option<String>,
     /// The program that speaks the protocol for an agent whose own does not.
@@ -132,6 +138,7 @@ pub(super) struct RawAgent {
     #[serde(rename = "connector-sign-in")]
     connector_sign_in: Option<bool>,
     provider: Option<RawProvider>,
+    unasked: Option<String>,
     install: Option<String>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
@@ -188,6 +195,9 @@ fn check_agent(
     }
     check_program(field("program"), &agent.program)?;
     check_install(field("install"), agent.install.as_deref())?;
+    if let Some(unasked) = &agent.unasked {
+        check_line(field("unasked"), unasked, MAX_UNASKED)?;
+    }
     // They are of the program that speaks the protocol: there would be two places to look.
     if agent.adapter.is_some() {
         for (key, is_there) in [("args", agent.args.is_some()), ("env", agent.env.is_some())] {
@@ -262,6 +272,7 @@ fn check_agent(
         skills,
         connector_sign_in: agent.connector_sign_in,
         provider,
+        unasked: agent.unasked,
         install: agent.install,
         adapter,
         own_interface,
@@ -493,6 +504,35 @@ program = "bin/bridge"
         for other in ["connector-sign-in = 'no'", "connector_sign_in = true"] {
             assert!(of(other).is_err(), "{other}");
         }
+    }
+
+    /// Without the key it is not known, which is not that it asks.
+    #[test]
+    fn an_agent_can_say_what_it_does_without_asking() {
+        let codex = "program = \"codex\"\n";
+        let of = |words: &str| {
+            let text = changed(codex, &format!("{codex}unasked = \"{words}\"\n"));
+            let of_codex = |it: Manifest| it.agents[1].unasked.clone();
+            Manifest::parse(&text).map(of_codex)
+        };
+        let most = "\u{e9}".repeat(MAX_UNASKED);
+        for words in ["Runs commands. <b>It</b> *asks* before the rest.", &most] {
+            assert_eq!(of(words).unwrap().as_deref(), Some(words));
+        }
+        let more = format!("{most}e");
+        for (words, why) in [
+            (" ", "must not be empty"),
+            ("Runs commands.\\nIt asks.", "must be one line"),
+            ("Runs \u{202e}commands", "is not seen as it is"),
+            (&more, "at most 500 characters"),
+        ] {
+            let said = of(words).unwrap_err().to_string();
+            assert!(
+                said.contains(why) && said.contains("agents[1].unasked"),
+                "{said}"
+            );
+        }
+        assert_eq!(Manifest::parse(CATALOG).unwrap().agents[1].unasked, None);
     }
 
     #[test]

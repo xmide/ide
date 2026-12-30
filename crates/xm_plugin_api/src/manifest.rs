@@ -176,6 +176,8 @@
 //!                              # (decision-152)
 //! connector-sign-in = false    # optional: whether it can sign in by itself to the service of a
 //!                              # connector (decision-148); without it that is not known
+//! unasked = "Changes files. It asks before it runs a command."  # optional: what it does without
+//!                              # asking the user, in plain words and one line (decision-159)
 //!
 //! [[contributes.agents]]       # one whose command does not speak the protocol: it has no args
 //! id = "codex"                 # and no env, and says the program that does
@@ -1702,13 +1704,15 @@ fn is_hidden(it: char) -> bool {
 
 /// `install`, how to get a program, must be a line that fits in a notification.
 fn check_install(field: String, install: Option<&str>) -> Result<(), ManifestError> {
-    let Some(install) = install else {
-        return Ok(());
-    };
-    check_title(field.clone(), install)?;
-    check_seen(&field, install)?;
-    if install.chars().count() > MAX_INSTALL {
-        let message = format!("must be at most {MAX_INSTALL} characters");
+    install.map_or(Ok(()), |it| check_line(field, it, MAX_INSTALL))
+}
+
+/// `line`, which the user reads, must be one, with at most this many characters.
+fn check_line(field: String, line: &str, most: usize) -> Result<(), ManifestError> {
+    check_title(field.clone(), line)?;
+    check_seen(&field, line)?;
+    if line.chars().count() > most {
+        let message = format!("must be at most {most} characters");
         return Err(invalid(field, message));
     }
     Ok(())

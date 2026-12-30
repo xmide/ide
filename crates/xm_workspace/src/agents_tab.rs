@@ -760,6 +760,15 @@ impl AgentsTab {
         );
         all.child(self.render_whole_actions(&agent, cx))
             .children(name)
+            .child(
+                section("Without asking you", "", cx)
+                    .debug_selector(|| "agent-unasked".into())
+                    .child(agent.unasked_in_words())
+                    .child(small(cx).child(
+                        "As it comes. Its own settings, a file of the project and what you choose in \
+                         a chat can change it.",
+                    )),
+            )
             .children(self.render_instructions(&agent, window, cx))
             .children(self.render_roles(&agent, window, cx))
             .children(self.render_skills(&agent, window, cx))
@@ -1242,12 +1251,20 @@ pub(crate) mod tests {
         let folder = machine("tab-install");
         let mut one = agent("acme", "one");
         one.install = Some("get  one".into());
+        one.unasked = Some("Runs commands.\nIt asks *before* the \u{201c}rest\u{201d}.".into());
         let (tab, cx) = open(&folder, vec![one], cx);
+        // What it does without asking is over the button, and in the question.
+        let said = cx.debug_bounds("agent-unasked").unwrap();
+        assert!(said.bottom() < cx.debug_bounds("agent-install-one").unwrap().top());
         click("agent-install-one", cx);
         let workspace = tab.read_with(cx, |tab, _| tab.workspace.upgrade().unwrap());
         workspace.read_with(cx, |it, _| {
             let command = it.question_folder_shown().concat();
             assert_eq!(command, "get\u{2423}\u{2423}one");
+            let (text, _) = it.ssh_question_shown().unwrap();
+            let unasked = "What one does without asking you, as its plugin says: \u{201c}Runs \
+                           commands.\u{fffd}It asks *before* the \"rest\".\u{201d}";
+            assert!(text.ends_with(unasked), "{text}");
         });
         assert!(cx.debug_bounds("get\u{2423}\u{2423}one").is_some());
         let agents = tab.read_with(cx, |tab, _| tab.agents.clone());
