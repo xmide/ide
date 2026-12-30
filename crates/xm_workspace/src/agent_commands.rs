@@ -263,7 +263,7 @@ impl Commands {
 }
 
 /// The first word of the prompt without its `/`, and how long it is with it.
-fn first_word(text: &str) -> Option<(&str, usize)> {
+pub(crate) fn first_word(text: &str) -> Option<(&str, usize)> {
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
     Some((text[..end].strip_prefix('/')?, end))
 }
@@ -570,6 +570,14 @@ impl AgentsPanel {
                 false => said.one_line(row.description.clone()),
             };
             let said = (!row.description.is_empty()).then_some(said);
+            let whose = self
+                .skills
+                .whose(&row.name)
+                .filter(|_| !commands.is_of_files());
+            let whose = whose.map(|it| {
+                let whose = div().debug_selector(|| format!("agent-command-whose-{at}"));
+                whose.max_w_full().text_size(px(11.0)).child(it.says)
+            });
             let (name, hovered) = (row.name.clone(), colors.list_selection_background);
             xm_theme::popup_row(is_chosen, cx)
                 .id(("agent-command", at))
@@ -582,7 +590,15 @@ impl AgentsPanel {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(its().child(format!("{sign}{}", row.name)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_baseline()
+                                .gap_x_2()
+                                .child(its().max_w_full().child(format!("{sign}{}", row.name)))
+                                .children(whose),
+                        )
                         .children(said),
                 )
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -603,7 +619,12 @@ impl AgentsPanel {
             true => "Enter writes it, and sends nothing yet. Escape leaves what you wrote".into(),
             false => "Enter writes it, and sends nothing yet".into(),
         });
-        let notes = more.into_iter().chain(commands.not_offered()).chain(writes);
+        let unread = self.skills.unread().filter(|_| !commands.is_of_files());
+        let notes = more
+            .into_iter()
+            .chain(commands.not_offered())
+            .chain(unread)
+            .chain(writes);
         let notes = notes.map(|it| div().child(it));
         let height = HEIGHT.min(window.viewport_size().height * 0.3);
         div()

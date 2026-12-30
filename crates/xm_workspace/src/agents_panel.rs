@@ -67,8 +67,10 @@ mod opened;
 mod paid_by;
 mod past;
 pub(crate) mod role;
+pub(crate) mod skill;
 
 use choice::{Choice, link, marked};
+use skill::SkillCommands;
 
 pub(crate) use account::{accounts_in_words, signed_in_in_words};
 pub(crate) use children::{
@@ -119,6 +121,8 @@ pub struct AgentsPanel {
     pub(crate) selectors: Selectors,
     /// The commands of the agent, or files, while one is written.
     pub(crate) commands: Commands,
+    /// Whose skills they are.
+    pub(crate) skills: SkillCommands,
     /// Whether how full the context is, and the cost, are shown in a line.
     pub(crate) is_usage_open: bool,
     /// The files that go with what is written.
@@ -197,6 +201,7 @@ impl AgentsPanel {
             question_focus: cx.focus_handle(),
             selectors: Selectors::default(),
             commands: Commands::default(),
+            skills: SkillCommands::default(),
             is_usage_open: false,
             files: PromptFiles::default(),
             enter_down: None,
@@ -1094,6 +1099,7 @@ impl Render for AgentsPanel {
         self.follow_options(window, cx);
         self.follow_files(cx);
         self.follow_commands(window, cx);
+        self.follow_skills(cx);
         let content: AnyElement = match self.chat.read(cx).chat().is_some() {
             true => self.render_chat(&colors, window, cx).into_any_element(),
             false => self.render_agents(&colors, cx),

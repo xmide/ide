@@ -425,7 +425,7 @@ impl RoleList {
 
 impl RoleFolder {
     /// Why it may have a role with this `id`, though none is listed.
-    pub(crate) fn doubt(&self, id: &str) -> Option<RoleDoubt> {
+    pub fn doubt(&self, id: &str) -> Option<RoleDoubt> {
         let may_be = |it: &&Role| match &it.may_be {
             MayBe::None => false,
             MayBe::This(its) => its == id,

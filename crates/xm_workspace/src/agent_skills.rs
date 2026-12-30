@@ -26,9 +26,9 @@ use crate::{DeclaredAgent, recent_folder_label};
 /// not when it is drawn: headers can be long, and there can be many.
 #[derive(PartialEq)]
 pub(crate) struct FoundSkills {
-    list: SkillList,
+    pub(crate) list: SkillList,
     /// By the path of each.
-    told: HashMap<PathBuf, Vec<SkillRow>>,
+    pub(crate) told: HashMap<PathBuf, Vec<SkillRow>>,
 }
 
 impl AgentLook for FoundSkills {
@@ -42,13 +42,19 @@ impl AgentLook for FoundSkills {
         let (home, roots) = (asked.home(), &asked.roots);
         let before = before.map(|it| &it.list);
         let list = SkillList::look(rules, home, &variable, roots, before);
+        Some(Self::of(list))
+    }
+}
+
+impl FoundSkills {
+    pub(crate) fn of(list: SkillList) -> Self {
         let of_project = list.folders().iter().filter(|it| it.root.is_some());
         let of_project = of_project.flat_map(|it| &it.roles);
         let told = of_project.map(|it| (it.path.clone(), told_of(it, &list)));
-        Some(Self {
+        Self {
             told: told.collect(),
             list,
-        })
+        }
     }
 }
 
