@@ -526,6 +526,7 @@ actions!(
         /// The providers of models that the user has a key of.
         OpenModelProviders,
         SearchAgentRoles,
+        SearchAgentSkills,
         /// The files with instructions of the agent that is chosen in its tab.
         GoToAgentInstructions,
         /// Goes to the tools that the chosen agent is lent.
@@ -798,6 +799,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.search_agent_roles",
         "Agents: Search Roles",
         SearchAgentRoles,
+    )?;
+    registry.register(
+        "workspace.search_agent_skills",
+        "Agents: Search Skills",
+        SearchAgentSkills,
     )?;
     registry.register(
         "workspace.go_to_agent_instructions",

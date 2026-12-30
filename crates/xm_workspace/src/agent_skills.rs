@@ -37,6 +37,8 @@ pub(crate) enum SkillRow {
     Folder(String),
     Note(String),
     Skill {
+        /// The project it is of, if it is of one.
+        root: Option<PathBuf>,
         path: PathBuf,
         name: String,
         /// What it is for, or what is wrong with it.
@@ -46,6 +48,8 @@ pub(crate) enum SkillRow {
         can_open: bool,
         /// Whether it counts, if it does not or that is not known.
         note: Option<String>,
+        /// What the user writes to have it used.
+        command: Option<String>,
     },
 }
 
@@ -87,7 +91,12 @@ fn note_of(its: &SkillUse, doubts: &mut Vec<String>) -> Option<String> {
     })
 }
 
-fn row_of(folder: &RoleFolder, skill: &Role, list: &SkillList, note: Option<String>) -> SkillRow {
+fn row_of(
+    folder: &RoleFolder,
+    skill: &Role,
+    (list, rules): (&SkillList, &SkillRules),
+    note: Option<String>,
+) -> SkillRow {
     let name = match &skill.id {
         Some(id) => words(id, 60),
         None => {
@@ -101,19 +110,29 @@ fn row_of(folder: &RoleFolder, skill: &Role, list: &SkillList, note: Option<Stri
         (None, Some(RoleValue::Text(text))) => words(text, 160),
         (None, _) => String::new(),
     };
+    let command = rules.command.as_ref().zip(skill.id.as_ref());
     SkillRow::Skill {
+        root: folder.root.clone(),
         path: skill.path.clone(),
         name,
         what,
         is_wrong: skill.problem.is_some(),
         can_open: list.beside(skill).is_some(),
         note,
+        command: command.map(|(it, id)| it.replace("{id}", &words(id, 60))),
     }
 }
 
-/// The rows, the user's first, and why it is not known of some whether they count.
-pub(crate) fn rows_of(list: &SkillList, rules: &SkillRules) -> (Vec<SkillRow>, Vec<String>) {
+/// The rows of those that have the words of `query`, the user's first, and why it is not known of
+/// some whether they count.
+pub(crate) fn rows_of(
+    list: &SkillList,
+    rules: &SkillRules,
+    query: &str,
+) -> (Vec<SkillRow>, Vec<String>) {
     let (mut all, mut doubts) = (Vec::new(), Vec::new());
+    let query = query.to_lowercase();
+    let is_searched = !query.trim().is_empty();
     let mut roots: Vec<_> = list.folders().iter().map(|it| it.root.as_deref()).collect();
     roots.retain(Option::is_some);
     roots.dedup();
@@ -139,9 +158,11 @@ pub(crate) fn rows_of(list: &SkillList, rules: &SkillRules) -> (Vec<SkillRow>, V
             let same = before
                 .find(|it| it.root == folder.root && it.real.is_some() && it.real == folder.real);
             if let Some(same) = same {
-                let same = seen(&recent_folder_label(&same.path));
-                rows.push(SkillRow::Folder(heading(folder)));
-                rows.push(SkillRow::Note(format!("The same folder as {same}.")));
+                if !is_searched {
+                    let same = seen(&recent_folder_label(&same.path));
+                    rows.push(SkillRow::Folder(heading(folder)));
+                    rows.push(SkillRow::Note(format!("The same folder as {same}.")));
+                }
                 continue;
             }
             let state = match &folder.state {
@@ -157,28 +178,42 @@ pub(crate) fn rows_of(list: &SkillList, rules: &SkillRules) -> (Vec<SkillRow>, V
                 });
                 continue;
             }
-            rows.push(SkillRow::Folder(heading(folder)));
-            rows.extend(state.map(SkillRow::Note));
-            rows.extend(folder.roles.iter().map(|skill| {
+            let mut its = Vec::new();
+            for skill in &folder.roles {
                 let note = notes.get(&*skill.path).cloned();
-                row_of(folder, skill, list, note)
-            }));
+                let row = row_of(folder, skill, (list, rules), note);
+                let SkillRow::Skill { name, what, .. } = &row else {
+                    continue;
+                };
+                let text = format!("{name} {what}").to_lowercase();
+                if !query.split_whitespace().all(|word| text.contains(word)) {
+                    continue;
+                }
+                its.push(row);
+            }
+            if !(its.is_empty() && is_searched) {
+                rows.push(SkillRow::Folder(heading(folder)));
+                rows.extend(state.map(SkillRow::Note));
+                rows.extend(its);
+            }
         }
-        if rows.is_empty() {
-            rows.push(SkillRow::Folder(match root {
-                None => "Yours".into(),
-                Some(root) => format!("Of the project {}", folder_name(root)),
-            }));
-            rows.push(SkillRow::Note(match without.is_empty() {
-                true => NONE_NAMED.into(),
-                false => format!("None. Looked in {}.", without.join(", ")),
-            }));
-        } else if !without.is_empty() {
-            rows.push(SkillRow::Note(format!("None in {}.", without.join(", "))));
+        if !is_searched {
+            if rows.is_empty() {
+                rows.push(SkillRow::Folder(match root {
+                    None => "Yours".into(),
+                    Some(root) => format!("Of the project {}", folder_name(root)),
+                }));
+                rows.push(SkillRow::Note(match without.is_empty() {
+                    true => NONE_NAMED.into(),
+                    false => format!("None. Looked in {}.", without.join(", ")),
+                }));
+            } else if !without.is_empty() {
+                rows.push(SkillRow::Note(format!("None in {}.", without.join(", "))));
+            }
         }
         all.extend(rows);
     }
-    if rules.project.is_empty() {
+    if rules.project.is_empty() && !is_searched {
         all.push(SkillRow::Folder("Of the project".into()));
         all.push(SkillRow::Note(NONE_NAMED.into()));
     }

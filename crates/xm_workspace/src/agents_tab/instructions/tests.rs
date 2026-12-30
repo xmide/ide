@@ -322,11 +322,11 @@ fn what_is_chosen_stays_when_the_files_change(cx: &mut TestAppContext) {
     let tab = room.go_to_instructions();
     room.cx.simulate_keystrokes("down");
     let lit = |room: &mut Room| {
-        tab.update_in(room.cx, |it, window, _| {
+        tab.update_in(room.cx, |it, window, cx| {
             let part = &it.instructions;
             let its = part.focus.is_focused(window).then_some(part.chosen);
             let its = its.and_then(|at| part.file(at)?.file_name()?.to_str().map(str::to_owned));
-            (its, it.lit_role(window).is_some())
+            (its, it.lit_role(window, cx).is_some())
         })
     };
     assert_eq!(lit(&mut room), (Some("AGENTS.md".into()), false));

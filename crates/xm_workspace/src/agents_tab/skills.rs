@@ -1,55 +1,113 @@
-//! The skills of the chosen agent in the Agents tab, under its roles. One opens in the editor. What the
-//! rows say is in `agent_skills.rs`.
+//! The skills of the chosen agent in the Agents tab, under its roles, with a search. One opens in the
+//! editor. What the rows say is in `agent_skills.rs`.
 
 use std::ops::Range;
 
 use gpui::{
-    Context, Div, FontWeight, ScrollStrategy, SharedString, Stateful, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    App, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, ScrollStrategy, SharedString,
+    Stateful, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use xm_agents::SkillList;
+use xm_editor::{Editor, EditorEvent};
 use xm_theme::OneLine;
 
-use super::roles::ROW_HEIGHT;
+use super::roles::{PLACINGS, ROW_HEIGHT, next_row};
 use super::{AgentsTab, Held, column, section, small};
 use crate::agent_skills::{SkillRow, rows_of};
 use crate::icon_button::Tooltip;
-use crate::{DeclaredAgent, NoRoles, Workspace};
+use crate::shown_folder::seen;
+use crate::{DeclaredAgent, NoRoles, Workspace, recent_folder_label};
 
 pub(crate) struct SkillsPart {
+    query: Entity<Editor>,
     pub(super) held: Held<SkillList>,
     pub(crate) rows: Vec<SkillRow>,
+    /// The row that Enter opens.
+    chosen: usize,
     /// Why it is not known of some whether they count.
     doubts: Vec<String>,
+    /// The search gets the keyboard once there is a list.
+    to_focus: bool,
+    /// In how many of the next frames the page still goes to the search.
+    to_place: u8,
     scroll: UniformListScrollHandle,
+    _edited: Subscription,
 }
 
 impl SkillsPart {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<AgentsTab>) -> Self {
+        let query = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder("Search skills");
+            editor
+        });
+        let edited = cx.subscribe(&query, |this: &mut AgentsTab, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                // Enter opens the first of what is found.
+                this.skills.go_to_first();
+                this.list_skills(cx);
+            }
+        });
         Self {
+            query,
             held: None,
             rows: Vec::new(),
+            chosen: 0,
             doubts: Vec::new(),
+            to_focus: false,
+            to_place: 0,
             scroll: UniformListScrollHandle::new(),
+            _edited: edited,
         }
     }
 
     pub(super) fn go_to_first(&mut self) {
+        self.rows.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// Whether the keys go to this list.
+    pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.query.focus_handle(cx).is_focused(window)
     }
 }
 
 impl AgentsTab {
-    /// Makes the rows, from what was found.
+    /// Makes the rows, from what was found and what is searched.
     pub(super) fn list_skills(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let part = &mut self.skills;
+        let key_of = |row: &SkillRow| match row {
+            SkillRow::Skill { root, path, .. } => Some((root.clone(), path.clone())),
+            _ => None,
+        };
+        let chosen = part.rows.get(part.chosen).and_then(key_of);
         (part.rows, part.doubts) = Default::default();
         let Some(held) = &part.held else { return };
         let rules = self.agents.read(cx).agent(&held.0);
         let rules = rules.and_then(|it| it.skills.clone());
         if let (Some(rules), Some(Ok(list))) = (rules, held.1.read(cx).found()) {
-            (part.rows, part.doubts) = rows_of(list, &rules);
+            let query = part.query.read(cx).buffer().text();
+            (part.rows, part.doubts) = rows_of(list, &rules, &query);
+        }
+        // The same also when others came or went over it, or else the first.
+        let mut skills = (0..part.rows.len()).filter(|at| key_of(&part.rows[*at]).is_some());
+        let first = skills.clone().next();
+        let is_same = |at: &usize| key_of(&part.rows[*at]) == chosen;
+        let same = skills.find(is_same);
+        if let Some(at) = same.filter(|at| *at != part.chosen) {
+            part.scroll.scroll_to_item(at, ScrollStrategy::Top);
+        }
+        part.chosen = same.or(first).unwrap_or(0);
+    }
+
+    fn step_skill(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let part = &mut self.skills;
+        let is_one = |at: usize| matches!(part.rows[at], SkillRow::Skill { .. });
+        if let Some(next) = next_row(part.rows.len(), part.chosen, forward, is_one) {
+            part.chosen = next;
+            part.scroll.scroll_to_item(next, ScrollStrategy::Top);
+            cx.notify();
         }
     }
 
@@ -65,10 +123,19 @@ impl AgentsTab {
         }
     }
 
-    fn render_skill_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn render_skill_row(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let colors = xm_theme::colors(cx);
-        let row = self.skills.rows.get(index)?;
-        let line = xm_theme::popup_row(false, cx)
+        let part = &self.skills;
+        let row = part.rows.get(index)?;
+        let is_chosen = index == part.chosen
+            && matches!(row, SkillRow::Skill { .. })
+            && part.has_keys(window, cx);
+        let line = xm_theme::popup_row(is_chosen, cx)
             .id(("agents-skill", index))
             .h(px(ROW_HEIGHT))
             .w_full()
@@ -111,6 +178,7 @@ impl AgentsTab {
                     .child(its.one_line(what.clone()))
                     .children(note)
                     .on_click(cx.listener(move |this: &mut Self, _, window, cx| {
+                        this.skills.chosen = index;
                         this.open_skill(index, window, cx);
                     }))
             }
@@ -119,8 +187,9 @@ impl AgentsTab {
 
     /// The skills of `agent`, if its plugin says where they are.
     pub(super) fn render_skills(
-        &self,
+        &mut self,
         agent: &DeclaredAgent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         agent.skills.as_ref()?;
@@ -141,9 +210,29 @@ impl AgentsTab {
             Some(Err(NoRoles::Gone | NoRoles::HasNone)) => return None,
             Some(Ok(_)) => {}
         }
+        if std::mem::take(&mut self.skills.to_focus) {
+            let search = self.skills.query.focus_handle(cx);
+            window.defer(cx, move |window, _| search.focus(window));
+            self.skills.to_place = PLACINGS;
+        }
+        let to_top = self.put_in_page(true, |it| &mut it.skills.to_place, cx);
+        let keys =
+            |this: &mut Self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<_>| {
+                match event.keystroke.key.as_str() {
+                    "down" => this.step_skill(true, cx),
+                    "up" => this.step_skill(false, cx),
+                    "enter" => this.open_skill(this.skills.chosen, window, cx),
+                    _ => {}
+                }
+            };
+        let search = xm_theme::field(cx)
+            .debug_selector(|| "agents-skills-search".into())
+            .on_key_down(cx.listener(keys))
+            .child(self.skills.query.clone());
         let count = self.skills.rows.len();
-        let rows = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
-            let rows = range.filter_map(|at| this.render_skill_row(at, cx));
+        let nothing = (count == 0).then(|| small(cx).child("No skills found"));
+        let rows = cx.processor(|this: &mut Self, range: Range<usize>, window, cx| {
+            let rows = range.filter_map(|at| this.render_skill_row(at, window, cx));
             rows.collect::<Vec<_>>()
         });
         let rows = uniform_list("agents-skills", count, rows)
@@ -154,7 +243,44 @@ impl AgentsTab {
             let text = format!("Some skills may not be used: {why}.");
             div().text_color(warning).child(text)
         });
-        Some(all.child(rows).child(column(4.0).children(doubts)))
+        // The chosen one whole, as the rows cut what they have.
+        let mut lines = Vec::new();
+        let chosen = self.skills.rows.get(self.skills.chosen);
+        if let Some(SkillRow::Skill { path, command, .. }) = chosen {
+            lines.push(div().child(self.skills.rows[self.skills.chosen].whole()));
+            lines.extend(command.as_ref().map(|it| {
+                let asked = "in a chat to have it used, if the agent lists it there.";
+                div().child(format!("Write {it} {asked}"))
+            }));
+            lines.push(div().child(seen(&recent_folder_label(path))));
+        }
+        let chosen = (!lines.is_empty()).then(|| {
+            let all = small(cx).id("agents-skills-chosen").max_h(px(180.0));
+            let all = all.debug_selector(|| "agents-skills-chosen".into());
+            all.overflow_y_scroll().children(lines)
+        });
+        Some(
+            all.child(search.relative().children(to_top))
+                .children(nothing)
+                .child(rows)
+                .children(chosen)
+                .child(column(4.0).children(doubts)),
+        )
+    }
+}
+
+impl Workspace {
+    /// Agents: Search Skills. Goes to the Agents tab, and to the search over the skills of the agent
+    /// that is chosen there.
+    pub fn search_agent_skills(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agents(window, cx);
+        let tab = self.agents_tab.as_ref().and_then(|it| it.upgrade());
+        if let Some(tab) = tab {
+            tab.update(cx, |tab, cx| {
+                tab.skills.to_focus = true;
+                cx.notify();
+            });
+        }
     }
 }
 

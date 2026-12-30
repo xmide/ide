@@ -62,6 +62,8 @@ impl Workspace {
         let root = on::<OpenModelProviders>(root, true, providers, cx);
         let search: Act = |it, w, cx| it.search_agent_roles(w, cx);
         let root = on::<SearchAgentRoles>(root, true, search, cx);
+        let skills: Act = |it, w, cx| it.search_agent_skills(w, cx);
+        let root = on::<SearchAgentSkills>(root, true, skills, cx);
         let files: Act = |it, w, cx| it.go_to_agent_instructions(w, cx);
         let root = on::<GoToAgentInstructions>(root, true, files, cx);
         let tools: Act = |it, w, cx| it.go_to_agent_tools(w, cx);

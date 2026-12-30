@@ -221,7 +221,7 @@ impl AgentsTab {
             to_name: false,
             is_narrow: false,
             roles: roles::RolesPart::new(window, cx),
-            skills: skills::SkillsPart::new(),
+            skills: skills::SkillsPart::new(window, cx),
             instructions: instructions::InstructionsPart::new(cx),
             tools: tools::ToolsPart::new(cx),
             given: given::GivenPart::new(window, cx),
@@ -755,7 +755,7 @@ impl AgentsTab {
             .children(name)
             .children(self.render_instructions(&agent, window, cx))
             .children(self.render_roles(&agent, window, cx))
-            .children(self.render_skills(&agent, cx))
+            .children(self.render_skills(&agent, window, cx))
             .child(self.render_tools(&agent, &options, window, cx))
             .child(self.render_given(&agent, window, cx))
             .child(self.render_program(Part::Command, &agent, &options, window, cx))

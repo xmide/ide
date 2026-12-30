@@ -364,9 +364,11 @@ impl AgentsTab {
         let _ = self.workspace.update(cx, open);
     }
 
-    /// The row that is shown as the one Enter opens: none while the keys go to the instructions.
-    pub(super) fn lit_role(&self, window: &Window) -> Option<usize> {
-        (!self.instructions.focus.is_focused(window)).then_some(self.roles.chosen)
+    /// The row that is shown as the one Enter opens: none while the keys go to another list.
+    pub(super) fn lit_role(&self, window: &Window, cx: &App) -> Option<usize> {
+        let is_elsewhere =
+            self.instructions.focus.is_focused(window) || self.skills.has_keys(window, cx);
+        (!is_elsewhere).then_some(self.roles.chosen)
     }
 
     fn render_role_row(
@@ -377,7 +379,7 @@ impl AgentsTab {
     ) -> Option<Stateful<Div>> {
         let colors = xm_theme::colors(cx);
         let row = self.roles.rows.get(index)?;
-        let is_chosen = self.lit_role(window) == Some(index);
+        let is_chosen = self.lit_role(window, cx) == Some(index);
         let line = |is_chosen: bool| {
             xm_theme::popup_row(is_chosen, cx)
                 .id(("agents-role", index))

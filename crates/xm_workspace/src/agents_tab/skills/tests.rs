@@ -2,14 +2,14 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use gpui::{App, Entity, TestAppContext};
+use gpui::TestAppContext;
 use xm_agents::{RoleId, SkillFirst, SkillRules};
 
 use super::*;
 use crate::agent_roles::tests::next_look;
 use crate::agents::tests::wait_for_the_look;
 use crate::agents_tab::roles::tests::{Room, declared};
-use crate::{Agents, OpenAgents, recent_folder_label};
+use crate::{Agents, SearchAgentSkills};
 
 const MINE: &str = "home/.one/skills";
 const SITE: &str = "site/.one/skills";
@@ -35,9 +35,9 @@ fn skill(name: &str, about: &str) -> String {
 }
 
 impl Room<'_> {
-    /// Opens the Agents tab, which has the skills.
+    /// Opens the Agents tab with the keyboard in the search over the skills.
     fn skills_tab(&mut self) -> Entity<AgentsTab> {
-        self.cx.dispatch_action(OpenAgents);
+        self.cx.dispatch_action(SearchAgentSkills);
         let agents = self.cx.update(|_, cx| Agents::global(cx));
         wait_for_the_look(&agents, self.cx);
         next_look(self.cx);
@@ -121,11 +121,34 @@ fn the_skills_are_listed_by_place(cx: &mut TestAppContext) {
         "plain|Alone",
     ];
     assert_eq!(said(&tab, &mut room), all);
-    // Under the roles, and one opens in the editor.
+    // Under the roles, and Enter opens the chosen one, here of the user.
     let top = |room: &mut Room, name| room.cx.debug_bounds(name).unwrap().top();
-    assert!(top(&mut room, "agents-roles-search") < top(&mut room, "agents-skills"));
-    room.click("agents-skill-draw");
-    assert_eq!(room.file(), Some(format!("{MINE}/draw/SKILL.md").into()));
+    assert!(top(&mut room, "agents-roles-search") < top(&mut room, "agents-skills-search"));
+    assert!(room.is_drawn("agents-skills-chosen"));
+    room.enter();
+    assert_eq!(room.file(), Some(format!("{MINE}/deploy/SKILL.md").into()));
+    room.skills_tab();
+    let lit = tab.update_in(room.cx, |it, window, cx| it.lit_role(window, cx));
+    assert_eq!(lit, None);
+    room.cx.simulate_keystrokes("down down down down up");
+    room.enter();
+    assert_eq!(room.file(), Some(format!("{SITE}/deploy/SKILL.md").into()));
+    // Found by what it is for too.
+    room.skills_tab();
+    room.cx.simulate_input("THERE dep");
+    let its = said(&tab, &mut room);
+    assert_eq!(
+        (its.len(), &its[1]),
+        (4, &"deploy|Puts it there".to_owned())
+    );
+    // The first of what is found is the one that Enter opens, also after another was chosen.
+    room.cx.simulate_keystrokes("down");
+    let chosen = |room: &mut Room| tab.read_with(room.cx, |it, _| it.skills.chosen);
+    assert_ne!(chosen(&mut room), 1);
+    room.cx.simulate_input("l");
+    assert_eq!(chosen(&mut room), 1);
+    room.cx.simulate_input("x");
+    assert!(said(&tab, &mut room).is_empty());
     // Nobody was asked about the folder.
     let asked = |it: &Workspace, _: &App| it.ssh_question_shown().is_some();
     assert!(!room.workspace.read_with(room.cx, asked));
@@ -174,6 +197,8 @@ fn what_is_no_file_is_said_and_not_opened(cx: &mut TestAppContext) {
         its,
         ["Yours", none, &heading, wrong, "None in .all/skills."]
     );
+    room.enter();
+    assert_eq!(room.file(), None);
     room.click("agents-skill-x");
     assert_eq!(room.file(), None);
 }
@@ -197,7 +222,7 @@ fn a_folder_that_is_another_one_is_not_listed_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn they_are_there_only_with_their_agent(cx: &mut TestAppContext) {
+fn they_are_there_only_with_their_agent_and_the_chosen_one_stays(cx: &mut TestAppContext) {
     let mut only_project = with_skills(None);
     only_project.skills.as_mut().unwrap().user.clear();
     let path = format!("{SITE}/m/SKILL.md");
@@ -206,15 +231,23 @@ fn they_are_there_only_with_their_agent(cx: &mut TestAppContext) {
     let tab = room.skills_tab();
     let named = "The plugin names no folder, so xmide does not look in any.";
     assert_eq!(said(&tab, &mut room)[..2], ["Yours", named]);
-    // Nothing is looked for while another tab is in front.
-    let last = |room: &mut Room| said(&tab, room)[3].clone();
-    assert_eq!(last(&mut room), "m|x");
-    room.click("agents-skill-m");
-    room.put(&path, &skill("m", "other"));
+    let chosen = |room: &mut Room| {
+        tab.read_with(room.cx, |it, _| match &it.skills.rows[it.skills.chosen] {
+            SkillRow::Skill { name, .. } => name.clone(),
+            other => panic!("{other:?}"),
+        })
+    };
+    assert_eq!(chosen(&mut room), "m");
+    room.put(&format!("{SITE}/a/SKILL.md"), &skill("a", "x"));
     next_look(room.cx);
-    assert_eq!(last(&mut room), "m|x");
+    assert_eq!(chosen(&mut room), "m");
+    // Nothing is looked for while another tab is in front.
+    room.enter();
+    fs::remove_file(room.folder.0.join(&path)).unwrap();
+    next_look(room.cx);
+    assert_eq!(chosen(&mut room), "m");
     room.skills_tab();
-    assert_eq!(last(&mut room), "m|other");
+    assert_eq!(chosen(&mut room), "a");
     // Those of a folder that comes to the project have it over them.
     for place in ["lib/.one/skills/z", "lib/.all/skills/z"] {
         room.put(&format!("{place}/SKILL.md"), &skill("z", "x"));
