@@ -712,6 +712,7 @@ impl AgentsPanel {
             .children(self.render_unsaved(colors, cx))
             .children(connectors)
             .children(self.render_begins_from(colors, cx))
+            .children(self.render_came_back(colors, cx))
             .children(self.render_beside(colors, cx))
             .children(self.render_without_tools(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx));

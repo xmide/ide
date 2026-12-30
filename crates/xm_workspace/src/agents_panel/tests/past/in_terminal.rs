@@ -155,15 +155,19 @@ fn one_goes_on_in_a_terminal_and_nowhere_else_meanwhile(cx: &mut TestAppContext)
     assert_eq!(lines(&programs)[1], line);
     assert_eq!(room.count_terminals(), 1);
 
-    // Not while a chat has it.
+    // Open in the panel, it goes on there with that chat, which is not in both.
     room.type_in_terminal("enter");
     room.until_ended();
     room.click(ROW);
     room.until(ChatState::Ready);
-    room.told();
+    let process = room.process();
     room.type_in_terminal("enter");
-    assert!(room.told().contains("open in another place"));
-    assert_eq!(lines(&programs).len(), 2);
+    wait_until(&room.workspace, "the third", room.cx, &|_| {
+        lines(&programs).len() == 3
+    });
+    assert!(!is_there(process));
+    assert_eq!(room.chat(Chat::own_state).unwrap().0, "In a terminal");
+    assert_eq!(room.count_terminals(), 1);
 }
 
 #[gpui::test]

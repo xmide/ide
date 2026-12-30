@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 
-use gpui::{AnyWindowHandle, App, AsyncApp, Context, Global, WeakEntity, Window};
+use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window};
 use xm_agents::PastSession;
 use xm_markdown::harmless;
 use xm_project::PaidChats;
@@ -289,6 +289,14 @@ impl Workspace {
         let name = its.map_or_else(|| "The agent".into(), |it| shown_name(&it.name));
         let mut chats = AgentChat::all(cx).into_iter();
         let this = cx.weak_entity();
+        // The one that came back from there goes again.
+        let here = |it: &Entity<AgentChat>| it.read(cx).number_of(&this, agent, &past);
+        let here = again.and_then(|_| chats.find_map(|it| Some((here(&it)?, it))));
+        if let Some((number, chat)) = here {
+            // It looks at this window.
+            return cx.defer(move |cx| chat.update(cx, |it, cx| it.go_there(number, again, cx)));
+        }
+        let mut chats = AgentChat::all(cx).into_iter();
         let is_open = InTerminal::has(agent, &past, cx)
             || chats.any(|it| it.read(cx).uses(agent, &past, cx).is_some());
         let is_open = is_open.then(|| {

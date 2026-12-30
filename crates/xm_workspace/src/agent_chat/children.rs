@@ -259,7 +259,7 @@ impl Chat {
         let answer = self.session().and_then(Session::last_answer);
         let has_failed = answer.is_some_and(Result::is_err);
         match self.state() {
-            _ if matches!(self.away(), Some(Away::There | Away::Ending)) => {
+            _ if matches!(self.away(), Some(Away::There | Away::Ending(_))) => {
                 ("In a terminal", Icon::Terminal)
             }
             _ if matches!(self.away(), Some(Away::Opening)) => ("Starting", Icon::Ellipsis),

@@ -205,8 +205,9 @@ pub(crate) struct Chat {
     said_beside: HashSet<beside::Other>,
     listed: listed::Listed,
     begun: edit::Begun,
-    /// How far it is with going on in a terminal.
+    /// How far it is with going on in a terminal, and what is known since it came back.
     gone: Option<there_and_back::Gone>,
+    came_back: Option<there_and_back::CameBack>,
     /// As if more had been said in it than is kept.
     #[cfg(test)]
     pub seems_full: bool,
@@ -735,6 +736,7 @@ impl AgentChat {
             listed: listed::Listed::default(),
             begun: edit::Begun::default(),
             gone: None,
+            came_back: None,
             #[cfg(test)]
             seems_full: false,
         });

@@ -214,6 +214,7 @@ fn a_chat_goes_on_there_and_comes_back_when_the_program_ends(cx: &mut TestAppCon
     room.end_there("0");
     assert!(room.copy_all().contains("two"));
     assert_eq!(room.written(), "not sent");
+    assert_eq!(room.chat(Chat::came_back_in_words), Some(None));
     // It takes a prompt as before.
     room.go_by(Duration::from_secs(1));
     room.click("agent-prompt");
@@ -281,6 +282,43 @@ fn it_comes_back_once_its_tab_is_closed_or_the_user_takes_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_program_that_fails_is_said_and_enter_there_goes_on_with_the_chat(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("status", &turn("one"), &["--stay"], cx);
+    room.go(&there);
+    room.end_there("7");
+    let said = room.chat(Chat::came_back_in_words).unwrap().unwrap();
+    assert!(said.contains("with the status 7"), "{said}");
+    assert!(room.is_drawn_now("agent-came-back"));
+
+    // What it said is still there. Enter ends the agent first, and it is the same chat: not one that
+    // is still held.
+    fs::write(there.0.join("agent"), room.process().to_string()).unwrap();
+    room.type_in_terminal("");
+    room.cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+    });
+    room.cx.run_until_parked();
+    assert_eq!(room.state(), Some(ChatState::Ready));
+    room.type_in_terminal("enter");
+    assert_eq!(room.away_in_line(), "In a terminal");
+    room.until_runs(&there, 2);
+    assert_eq!(log(&there), ["--chat=a", "--chat=a"]);
+    assert_eq!(room.terminal(|it| it.titles().len()), Some(1));
+    room.end_there("0");
+    assert_eq!(room.chat(Chat::came_back_in_words), Some(None));
+
+    // Not while the agent works: Enter says why.
+    room.click("agent-prompt");
+    room.send("hold");
+    room.until(ChatState::Working);
+    room.told();
+    room.type_in_terminal("enter");
+    assert!(room.told().contains("may be at work"));
+    assert_eq!(room.state(), Some(ChatState::Working));
+}
+
+#[gpui::test]
 fn one_that_fails_once_is_tried_again(cx: &mut TestAppContext) {
     let (mut room, there) = open_said("twice", &turn("one"), &[], cx);
     room.go(&there);
@@ -313,6 +351,11 @@ fn one_that_cannot_be_opened_again_stays_and_says_why(cx: &mut TestAppContext) {
     assert_eq!(room.copy_all(), said);
     assert!(!room.is_drawn_now("agent-prompt"));
 
+    // Not while a terminal has it.
+    room.type_in_terminal("enter");
+    room.until_runs(&there, 2);
+    room.type_in_terminal("0 enter");
+    room.until_not_opened();
     room.keep(&there, &turn("one"));
     room.go_by(Duration::from_secs(4));
     room.click(AGAIN);
@@ -408,10 +451,15 @@ fn it_ends_with_the_trust_and_with_the_window(cx: &mut TestAppContext) {
     room.answer("ssh-yes");
     room.until_back();
 
-    // The window is closed, and nothing is opened by that.
+    // The window is closed after a question, and nothing is opened by that.
     fs::write(there.0.join("log"), "").unwrap();
     room.go(&there);
     let process = process_in(&there);
+    let is_asked = |room: &mut Room| {
+        room.workspace
+            .read_with(room.cx, |it, cx| it.asks_before_closing(cx))
+    };
+    assert!(is_asked(&mut room));
     // As when xmide quits, where the chat may hear of it before it is ended itself.
     let panel = room
         .workspace
@@ -423,6 +471,7 @@ fn it_ends_with_the_trust_and_with_the_window(cx: &mut TestAppContext) {
     room.workspace.update(room.cx, |it, cx| it.end_agents(cx));
     room.go_by(Duration::from_secs(20));
     assert_eq!(room.state(), None);
+    assert!(!is_asked(&mut room));
 }
 
 #[gpui::test]
@@ -457,7 +506,9 @@ fn a_chat_goes_back_to_its_account_and_not_to_a_key(cx: &mut TestAppContext) {
 #[gpui::test]
 fn nothing_is_opened_there_if_the_chat_is_left_first(cx: &mut TestAppContext) {
     let (mut room, there) = open_said("early", &turn("one"), &["--stay"], cx);
-    assert!(room.ask_to_go().is_some());
+    // It is asked for by the command, which goes there once it is.
+    room.go_by(Duration::from_secs(1));
+    room.cx.dispatch_action(crate::GoOnInTerminal);
     room.answer("ssh-yes");
     assert_eq!(room.away_in_line(), "In a terminal");
     // Nothing can be sent to it while it ends.
@@ -510,6 +561,8 @@ fn it_is_there_to_be_read_until_it_is_open_again(cx: &mut TestAppContext) {
     assert!(is_used(&mut room));
     chat.update(room.cx, AgentChat::open_again);
     assert!(is_used(&mut room));
+    room.type_in_terminal("enter");
+    assert!(room.told().contains("on its way there or back"));
     // That it takes long is said.
     room.go_by(Duration::from_secs(60));
     assert!(

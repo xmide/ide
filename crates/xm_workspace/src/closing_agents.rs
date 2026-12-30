@@ -81,7 +81,7 @@ struct Going {
 }
 
 impl Going {
-    fn of(workspace: &Workspace, cx: &App) -> Option<Self> {
+    fn of(workspace: &Workspace, closing: Closing, cx: &App) -> Option<Self> {
         let chats = workspace.agent_chats.as_ref()?.read(cx);
         let mut all = Self {
             folder: String::new(),
@@ -100,6 +100,12 @@ impl Going {
             }
             all.has_message |= has_message;
             all.can_be_opened &= chat.can_be_opened_again();
+        }
+        // A terminal stays when only the folder is another.
+        if matches!(closing, Closing::Window | Closing::Application) {
+            let there = chats.in_terminals(cx);
+            all.at_work += there;
+            all.is_known &= there == 0;
         }
         let project = workspace.project();
         let path = project.map(|it| it.entry(it.root()).path().to_owned());
@@ -177,7 +183,7 @@ fn in_words(closing: Closing, all: &[Going], is_one_window: bool) -> Words {
 /// this is no; what is closed last is what is asked about. Another folder is never the same: the one
 /// chosen last is what the user wants.
 fn ask_about_agents(closing: Closing, of: &[Entity<Workspace>], cx: &mut App) -> Task<Answer> {
-    let its = |it: &Entity<Workspace>| Some((it.clone(), Going::of(it.read(cx), cx)?));
+    let its = |it: &Entity<Workspace>| Some((it.clone(), Going::of(it.read(cx), closing, cx)?));
     let (going, all): (Vec<_>, Vec<_>) = of.iter().filter_map(its).unzip();
     let Some(over) = going.first() else {
         return Task::ready(Answer::Yes);
@@ -248,7 +254,7 @@ pub(crate) fn look_at_question(cx: &mut App) {
         return;
     };
     let mut of = asked.of.iter().filter_map(WeakEntity::upgrade);
-    if of.any(|it| Going::of(it.read(cx), cx).is_some()) {
+    if of.any(|it| Going::of(it.read(cx), asked.closing, cx).is_some()) {
         // What it said is so again.
         let text = asked.text.clone();
         if cx.global_mut::<Asked>().rests.take().is_some() {
@@ -404,7 +410,7 @@ impl Workspace {
         if its.is_some() && its == folder.canonicalize().ok() {
             return;
         }
-        if !folder.is_dir() || Going::of(self, cx).is_none() {
+        if !folder.is_dir() || Going::of(self, Closing::ForAnother, cx).is_none() {
             return open(self, window, cx);
         }
         cx.spawn_in(window, async move |this, cx| {
@@ -422,8 +428,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Whether something would be lost with it that the user is asked about.
+    /// Whether something would be lost with the window that the user is asked about.
     pub(crate) fn asks_before_closing(&self, cx: &App) -> bool {
-        !self.modified_views(cx).is_empty() || Going::of(self, cx).is_some()
+        !self.modified_views(cx).is_empty() || Going::of(self, Closing::Window, cx).is_some()
     }
 }

@@ -386,6 +386,18 @@ impl AgentChat {
         })
     }
 
+    /// The number of the chat here, if it goes on with this one, or did in a terminal.
+    pub(super) fn number_of(
+        &self,
+        workspace: &WeakEntity<Workspace>,
+        agent: &AgentKey,
+        past: &PastSession,
+    ) -> Option<u64> {
+        let chat = self.chat().filter(|_| self.workspace == *workspace)?;
+        let is_it = chat.agent == *agent && chat.as_past().is_some_and(|it| it.is(past));
+        is_it.then_some(chat.number)
+    }
+
     /// The one at this place in the list, if the agent can do `what` and nothing else is done with
     /// it: that is said. By its place, so that none comes here that another agent listed.
     pub(super) fn free_past(

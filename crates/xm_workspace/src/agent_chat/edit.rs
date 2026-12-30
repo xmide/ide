@@ -65,7 +65,7 @@ pub(super) struct Begun {
     /// Those that are not as they were in the other chat, once all were asked for.
     others: Option<Vec<OptionId>>,
     /// Whether a prompt was sent in it.
-    is_used: bool,
+    pub is_used: bool,
 }
 
 /// What a chat that goes on from another is begun with, and what the user wrote and is to be edited.

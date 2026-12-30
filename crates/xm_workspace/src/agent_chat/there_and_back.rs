@@ -32,8 +32,8 @@ const PAUSE: Duration = Duration::from_secs(4);
 
 /// How far a chat is that goes on in a terminal.
 pub(crate) enum Away {
-    /// Its agent ends first.
-    Ending,
+    /// Its agent ends first. Then it goes to the terminal with this id, or to a new one.
+    Ending(Option<u64>),
     There,
     /// It is opened here again.
     Opening,
@@ -164,21 +164,25 @@ impl AgentChat {
                     .into(),
                 };
                 this.ask_of_past(words, ["Stay Here", "Go On There"], cx, move |this, cx| {
-                    this.go_there(number, cx);
+                    this.go_there(number, None, cx);
                 });
             });
         })
         .detach();
     }
 
-    /// The user wants the chat with this number to go on in a terminal.
-    pub(super) fn go_there(&mut self, number: u64, cx: &mut Context<Self>) {
+    /// The user wants the chat with this number to go on in a terminal: in the one with the id
+    /// `again`, where it was before, or in a new one.
+    pub(super) fn go_there(&mut self, number: u64, again: Option<u64>, cx: &mut Context<Self>) {
         let Some(chat) = self.chat().filter(|it| it.number == number) else {
             return;
         };
         let name = shown_name(&chat.name);
         let past = chat.as_past();
-        let why = self.stays_here(cx);
+        let why = match chat.away() {
+            Some(Away::Failed(_)) => None,
+            _ => self.stays_here(cx),
+        };
         let used = |past| {
             self.in_use(cx.entity_id(), past, cx)
                 .map(|it| it[1].to_owned())
@@ -199,7 +203,7 @@ impl AgentChat {
         chat.deeds = deeds::Deeds::default();
         chat.gone = Some(Gone {
             its: InTerminal::new(chat.agent.clone(), past, workspace, cx),
-            how: Away::Ending,
+            how: Away::Ending(again),
             tries: 0,
             _opening: None,
         });
@@ -216,16 +220,16 @@ impl AgentChat {
         let Some(gone) = chat.gone.as_mut().filter(|_| has_ended) else {
             return;
         };
-        if !matches!(gone.how, Away::Ending) {
+        let Away::Ending(again) = gone.how else {
             return;
-        }
+        };
         gone.how = Away::There;
         let (its, agent, folder) = (gone.its.clone(), chat.agent.clone(), chat.folder.clone());
         let workspace = self.workspace.clone();
         cx.spawn(async move |_, cx| {
             let chat = Some(its.clone());
             let opening = in_main_window(&workspace, cx, |it, window, cx| {
-                it.start_interface(&agent, folder, None, chat, window, cx)
+                it.start_interface(&agent, folder, again, chat, window, cx)
             });
             let is_there = match opening {
                 Some(opening) => opening.await,
@@ -362,6 +366,10 @@ impl AgentChat {
         };
         cx.notify();
         let Some(why) = why else {
+            let ended = before.gone.and_then(|it| it.its.ended());
+            if let Some(chat) = &mut self.chat {
+                chat.came_back = Some(CameBack { ended });
+            }
             return;
         };
         // Without a chat the user was asked, and said no.
@@ -382,5 +390,26 @@ impl AgentChat {
         }
         (gone.tries, gone.how) = (0, Away::Failed(why));
         cx.notify();
+    }
+}
+
+/// What is known of a chat that came back from a terminal.
+pub(super) struct CameBack {
+    ended: Option<Ended>,
+}
+
+impl Chat {
+    /// How the program in the terminal ended, if not as it should, until something is sent here.
+    pub fn came_back_in_words(&self) -> Option<String> {
+        let back = self.came_back.as_ref().filter(|_| !self.begun.is_used)?;
+        let agent = shown_name(&self.name);
+        let how = match back.ended? {
+            Ended::Itself(None) => "did not start in the terminal, or was ended by force".into(),
+            Ended::Itself(Some(code)) if code != 0 => {
+                format!("ended in the terminal with the status {code}")
+            }
+            _ => return None,
+        };
+        Some(format!("{agent} {how}. Its tab has what it said."))
     }
 }

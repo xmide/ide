@@ -490,6 +490,8 @@ actions!(
         NewAgentChat,
         /// Copies all of the chat that is shown to one beside it.
         CopyAgentChat,
+        /// Goes on with the chat that is shown in the agent's own interface, in a terminal.
+        GoOnInTerminal,
         /// Tells the agent of each chat to stop it, with its subagents.
         StopAllAgents,
         /// How full the context of the chat is, and what it cost.
@@ -809,6 +811,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.open_agent_in_terminal",
         "Agents: Open an Agent in a Terminal...",
         OpenAgentInTerminal,
+    )?;
+    registry.register(
+        "workspace.go_on_in_terminal",
+        "Agents: Go On in a Terminal",
+        GoOnInTerminal,
     )?;
     registry.register(
         "workspace.stop_trusting_folder",

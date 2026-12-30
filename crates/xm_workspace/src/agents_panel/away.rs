@@ -1,12 +1,14 @@
 //! A chat that goes on in a terminal (`agent_chat/there_and_back.rs`): the button for it in the head
 //! of the chat, and what is in the place of the box meanwhile. What was written in that stays there.
 
-use gpui::{Context, Div, Focusable, Stateful, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Focusable, SharedString, Stateful, Window, div, prelude::*, px};
 use xm_icons::Icon;
 use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
-use crate::agent_chat::Away;
+use crate::Workspace;
+use crate::agent_chat::{Away, Chat};
+use crate::agent_terminal::tell;
 use crate::agents::{Agents, shown_name};
 use crate::icon_button::row_button;
 
@@ -45,7 +47,7 @@ impl AgentsPanel {
             window.focus(&this.focus_handle(cx));
         });
         let (said, buttons) = match chat.away()? {
-            Away::Ending => (
+            Away::Ending(_) => (
                 format!("{agent} ends here first, and then goes on in a terminal\u{2026}"),
                 vec![],
             ),
@@ -75,5 +77,31 @@ impl AgentsPanel {
             .child(said)
             .children(kept);
         Some(root.when(has_buttons, |it| it.child(buttons)))
+    }
+
+    /// How it ended in the terminal, once the chat is back.
+    pub(super) fn render_came_back(&self, colors: &ThemeColors, cx: &App) -> Option<Div> {
+        let said: SharedString = self.chat.read(cx).chat()?.came_back_in_words()?.into();
+        let note = div().debug_selector(|| "agent-came-back".into());
+        let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
+        Some(note.child(said))
+    }
+}
+
+impl Workspace {
+    /// Goes on with the chat that is shown in a terminal, or goes to that. It is said if it cannot be.
+    pub fn go_on_in_terminal(&mut self, cx: &mut Context<Self>) {
+        let chat = self.agent_chat(cx).cloned();
+        let Some(chat) = chat.filter(|it| it.read(cx).chat().is_some()) else {
+            let text = "There is no chat to go on with: start one in the Agents panel.";
+            return tell(crate::NotificationLevel::Info, text.into(), cx);
+        };
+        // It looks at this window.
+        cx.defer(move |cx| {
+            chat.update(cx, |it, cx| match it.chat().and_then(Chat::away) {
+                Some(Away::There) => it.show_there(cx),
+                _ => it.ask_to_go_there(cx),
+            });
+        });
     }
 }

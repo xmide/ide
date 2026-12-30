@@ -32,7 +32,7 @@ use xm_ssh::QuestionKind;
 use xm_theme::ThemeColors;
 
 use crate::activity_bar::PanelDock;
-use crate::agent_chat::{AgentChat, Chat, ChatState, FAILED, Name};
+use crate::agent_chat::{AgentChat, Away, Chat, ChatState, FAILED, Name};
 use crate::agent_terminal::tell;
 use crate::agents_panel::{NEEDS_YOU, Whole, name_in_line, state_in_word};
 use crate::closing_agents::look_at_question;
@@ -229,6 +229,13 @@ impl AgentChats {
             let asks = chat.asks_before_it_ends(needs, has_message);
             asks.then_some((chat, needs, has_message))
         })
+    }
+
+    /// How many go on in a terminal.
+    pub fn in_terminals(&self, cx: &App) -> usize {
+        let chats = self.all.iter().filter_map(|it| it.chat.read(cx).chat());
+        let there = |it: &&Chat| matches!(it.away(), Some(Away::There | Away::Ending(_)));
+        chats.filter(there).count()
     }
 
     /// All that may have an agent, also those that were left and have no place any more.

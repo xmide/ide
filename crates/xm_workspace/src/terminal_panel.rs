@@ -559,6 +559,10 @@ impl TerminalPanel {
         {
             let (key, again) = (agent.key.clone(), (session.id, agent.folder.clone()));
             let chat = session.chat().map(|it| it.past.clone());
+            // Held, it was for the program that has ended: it would take the chat out of the panel.
+            if chat.is_some() && event.is_held {
+                return cx.stop_propagation();
+            }
             let _ = self.workspace.update(cx, |it, cx| match chat {
                 Some(past) => it.open_past_interface(&key, past, Some(again.0), window, cx),
                 None => it.open_agent_interface(&key, Some(again), window, cx),
@@ -1187,6 +1191,9 @@ impl Render for TerminalPanel {
             None => format!("{name} was ended by a signal."),
         });
         let message = match (ended.or_else(|| session.problem.clone()), agent) {
+            (Some(message), _) if session.chat().is_some() => Some(format!(
+                "{message} Press Enter to go on with this chat here, and not in the panel."
+            )),
             (Some(message), _) if session.is_interface() => {
                 Some(format!("{message} Press Enter to start it again."))
             }
