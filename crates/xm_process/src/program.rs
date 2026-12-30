@@ -26,7 +26,7 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const SILENT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How often a program that is expected to end is looked at.
-const EXIT_POLL: Duration = Duration::from_millis(10);
+pub(crate) const EXIT_POLL: Duration = Duration::from_millis(10);
 
 /// How a program ended.
 #[derive(Clone, Debug, PartialEq, Eq)]

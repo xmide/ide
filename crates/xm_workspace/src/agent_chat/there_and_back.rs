@@ -17,9 +17,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, Task};
-use xm_agents::{EntryKind, MessageKind, PastSession, SessionOption, Since};
+use xm_agents::{Entry, EntryKind, MessageKind, PastSession, SessionOption, Since, ToolStatus};
 
-use super::in_terminal::{Ended, in_main_window, not_there, why_not};
+use super::in_terminal::{Ended, ended_by_force, in_main_window, not_there, why_not};
 use super::{AgentChat, Aim, Chat, ChatState, InTerminal, Problem, Running, deeds};
 use crate::agent_launch::NoLaunch;
 use crate::agent_terminal::tell;
@@ -66,6 +66,11 @@ impl Running {
 impl Chat {
     pub fn away(&self) -> Option<&Away> {
         self.gone.as_ref().map(|it| &it.how)
+    }
+
+    /// Whether the program in the terminal was told to end, and has a moment to.
+    pub fn is_leaving_there(&self) -> bool {
+        self.gone.as_ref().is_some_and(|it| it.its.is_leaving())
     }
 
     /// Whether the agent said or did something in it. It has nothing to go on with before.
@@ -247,6 +252,12 @@ impl AgentChat {
         .detach();
     }
 
+    /// Whether its chat is the one that is there.
+    pub(super) fn went_with(&self, its: &Rc<InTerminal>) -> bool {
+        let gone = self.chat.as_ref().and_then(|it| it.gone.as_ref());
+        gone.is_some_and(|it| Rc::ptr_eq(&it.its, its))
+    }
+
     /// Shows the terminal that the chat goes on in.
     pub fn show_there(&self, cx: &mut Context<Self>) {
         if let Some(gone) = self.chat().and_then(|it| it.gone.as_ref()) {
@@ -286,7 +297,9 @@ impl AgentChat {
         let gone = gone.filter(|it| matches!(it.how, Away::There));
         match gone.and_then(|it| it.its.ended()) {
             None | Some(Ended::WithXmide) => {}
-            Some(Ended::Itself(_) | Ended::Closed) => self.open_after(Duration::ZERO, cx),
+            Some(Ended::Itself(_) | Ended::Closed | Ended::ByForce) => {
+                self.open_after(Duration::ZERO, cx)
+            }
         }
     }
 
@@ -375,7 +388,9 @@ impl AgentChat {
                 let sessions = chat.session().zip(before.session());
                 let since = sessions
                     .and_then(|(it, before)| it.conversation().since(before.conversation()));
+                let entries = chat.session().map(|it| it.conversation().entries());
                 chat.came_back = Some(CameBack {
+                    is_unfinished: entries.is_some_and(is_unfinished),
                     ended: before.gone.as_ref().and_then(|it| it.its.ended()),
                     options: before.chosen().unwrap_or_default(),
                     since,
@@ -411,6 +426,20 @@ pub(super) struct CameBack {
     /// What was chosen before.
     options: Vec<SessionOption>,
     since: Option<Since>,
+    /// Whether its end is not that of an answer.
+    is_unfinished: bool,
+}
+
+/// Whether what was said or done last is a message of the user, or work that did not get to its end.
+fn is_unfinished(entries: &[Entry]) -> bool {
+    let is_last = |it: &&Entry| matches!(it.kind(), EntryKind::Message(_) | EntryKind::ToolCall(_));
+    match entries.iter().rev().find(is_last).map(Entry::kind) {
+        Some(EntryKind::Message(it)) => it.kind == MessageKind::User,
+        Some(EntryKind::ToolCall(it)) => {
+            !matches!(it.status, ToolStatus::Completed | ToolStatus::Failed)
+        }
+        _ => false,
+    }
 }
 
 impl Chat {
@@ -445,6 +474,11 @@ impl Chat {
             _ => None,
         };
         let how = how.map(|it| format!("{agent} {it}. Its tab has what it said."));
+        let has_failed = how.is_some();
+        let how = how.or_else(|| {
+            let by_force = back.ended == Some(Ended::ByForce);
+            by_force.then(|| ended_by_force(&agent))
+        });
         let since = back.since.unwrap_or_default();
         let missing = match since.missing {
             0 => None,
@@ -452,12 +486,16 @@ impl Chat {
             many => Some(format!("{many} of your messages are not in it any more.")),
         };
         let is_same = back.since.is_some() && missing.is_none() && !since.has_more;
+        let unfinished = (since.has_more && back.is_unfinished).then(|| {
+            "What was begun last in the terminal is not finished, or its end was not kept.".into()
+        });
         // Of one that did not even run it is no news.
-        let same = (is_same && how.is_none()).then(|| {
+        let same = (is_same && !has_failed).then(|| {
             "Nothing was added to this chat. If you began another in the terminal, it is in Past \
              Chats."
                 .to_owned()
         });
-        how.into_iter().chain(missing).chain(same).collect()
+        let said = how.into_iter().chain(missing);
+        said.chain(unfinished).chain(same).collect()
     }
 }

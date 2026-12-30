@@ -1,13 +1,15 @@
 //! The IDE quits while programs are being ended. In a process of its own: it quits once.
 #![cfg(unix)]
 
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::runs;
-use xm_process::{End, Patience, Program, finish_ending, run_whole};
+use xm_process::{
+    End, Patience, Program, finish_ending, hang_up_group, hold_ending, own_group, run_whole,
+};
 
 mod common;
 
@@ -46,8 +48,22 @@ fn nothing_is_left_here_of_what_was_being_ended_and_all_have_one_time() {
     let args = ["-c".into(), "trap '' TERM INT; sleep 100".into()];
     let stays = Program::start("sh", &args, &[], Path::new("/"));
     programs.push(stays.expect("it starts"));
+    // And one that somebody else ends, who would wait for ever.
+    let mut other = Command::new("sh");
+    other.args(["-c", "trap '' HUP; echo; sleep 100"]);
+    own_group(other.stdout(Stdio::piped()));
+    let mut other = other.spawn().unwrap();
+    let said = other.stdout.as_mut().unwrap();
+    said.read_exact(&mut [0]).unwrap();
     let started = Instant::now();
     let mut ids: Vec<_> = programs.iter().map(|it| it.0.id().to_string()).collect();
+    ids.push(other.id().to_string());
+    let held = hold_ending();
+    std::thread::spawn(move || {
+        hang_up_group(other.id(), || true);
+        let _ = other.wait();
+        drop(held);
+    });
     for (program, _) in &programs[..3] {
         program.kill();
     }

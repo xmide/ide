@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn one_that_does_not_want_to_end_is_ended_by_force(cx: &mut TestAppContext) {
+    fn one_that_goes_on_when_it_is_told_to_end_is_ended_by_force(cx: &mut TestAppContext) {
         let mut room = open("terminal-force", cx);
         write_program(&room.folder.join("one"), STUBBORN);
         room.agents.update(room.cx, |it, cx| it.look(cx));
@@ -834,14 +834,23 @@ mod tests {
                 "tab" => {
                     let panel = panel(&room.workspace, room.cx).unwrap();
                     panel.update(room.cx, |it, cx| it.close(1, cx));
+                    // It has a moment, and none if the tab is closed again.
+                    assert!(is_there(first));
+                    let started = std::time::Instant::now();
+                    panel.update(room.cx, |it, cx| it.close(1, cx));
+                    wait_until(&room.workspace, "the news", room.cx, &|cx| {
+                        told(cx).concat().contains("one did not end")
+                    });
+                    assert!(started.elapsed() < xm_process::STOP_TIMEOUT);
                 }
+                // Nobody waits for it.
                 "window" => {
                     room.cx.simulate_close();
-                    assert!(!is_there(first));
+                    assert!(is_there(first));
                 }
                 _ => {
                     TestAppContext::update(room.cx, |cx| cx.shutdown());
-                    assert!(!is_there(first));
+                    assert!(is_there(first));
                 }
             }
             room.cx.run_until_parked();

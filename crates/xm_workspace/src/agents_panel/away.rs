@@ -3,6 +3,7 @@
 
 use gpui::{App, Context, Div, Focusable, Stateful, Window, div, prelude::*, px};
 use xm_icons::Icon;
+use xm_process::STOP_TIMEOUT;
 use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
@@ -51,6 +52,13 @@ impl AgentsPanel {
         let (said, buttons) = match chat.away()? {
             Away::Ending(_) => (
                 format!("{agent} ends here first, and then goes on in a terminal\u{2026}"),
+                vec![],
+            ),
+            Away::There if chat.is_leaving_there() => (
+                format!(
+                    "{agent} was told to end in the terminal, and has {} seconds for it\u{2026}",
+                    STOP_TIMEOUT.as_secs()
+                ),
                 vec![],
             ),
             Away::There => ("This chat goes on in a terminal.".into(), vec![go, take]),

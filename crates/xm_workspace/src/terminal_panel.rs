@@ -29,19 +29,20 @@ use gpui::{
     px, rgb, size,
 };
 use xm_editor::settings::observe_settings;
+use xm_process::STOP_TIMEOUT;
 use xm_terminal::{
     Cell, Color, DEFAULT_SCROLLBACK, MouseAction, MousePlace, Palette, Position, Screen,
     SelectionKind, Terminal, TerminalEvent, TerminalMouseButton, TerminalOptions,
 };
 use xm_theme::{ActiveTheme, ThemeColors};
 
-use crate::agent_chat::{Ended, InTerminal};
+use crate::agent_chat::{Ended, InTerminal, ended_by_force};
 use crate::agent_install::Purpose;
-use crate::agent_terminal::AgentProgram;
+use crate::agent_terminal::{AgentProgram, tell};
 use crate::agent_trust::AgentsAsked;
 use crate::owner_icons::render_icon;
 use crate::terminal_settings::TerminalFont;
-use crate::{AgentTrust, Workspace, terminal_keys::key_bytes};
+use crate::{AgentTrust, NotificationLevel, Workspace, terminal_keys::key_bytes};
 
 /// Room between the panel's edge and the text, on each side.
 const PADDING: Pixels = px(8.0);
@@ -69,6 +70,8 @@ struct Session {
     rang: bool,
     /// What runs in place of the shell, if it is an agent.
     agent: Option<AgentProgram>,
+    /// Whether its tab was closed and is still there, as its program has a moment to end.
+    is_leaving: bool,
     _events: Option<Task<()>>,
 }
 
@@ -83,6 +86,7 @@ impl Session {
             machine: None,
             rang: false,
             agent,
+            is_leaving: false,
             _events: None,
         }
     }
@@ -254,30 +258,67 @@ impl TerminalPanel {
         self.look_at_trust(cx);
     }
 
-    /// Ends the agents, and returns when they have: the window closes, or xmide quits.
-    pub(crate) fn end_agents(&mut self, cx: &mut App) {
+    /// Ends the agents: the window closes, or xmide quits. They have ended when it returns, but for
+    /// their own interfaces: nobody waits for them here, and xmide does when it quits.
+    pub(crate) fn end_agents(&mut self, cx: &mut Context<Self>) {
         for session in &mut self.sessions {
             let Some(agent) = session.at_work() else {
                 continue;
             };
             // Without it, it would be started if it is drawn once more.
             session.problem = Some(format!("{} was stopped.", agent.name));
-            if let Some(terminal) = session.terminal.take() {
-                terminal.end();
+            if session.is_interface() && !session.is_leaving {
+                Self::let_end(session, true, cx);
             }
-            if let Some(chat) = session.chat() {
-                chat.over(Ended::WithXmide, cx);
+            let terminal = session.terminal.take();
+            if let Some(terminal) = terminal.filter(|_| !session.is_interface()) {
+                terminal.end();
             }
         }
     }
 
-    /// Ends the program that goes on with this chat, which is free after that: until then it may
-    /// write in it.
-    fn end_with_chat(chat: Rc<InTerminal>, terminal: Option<Terminal>, cx: &mut App) {
-        let ended = cx.background_spawn(async move { terminal.map(Terminal::end) });
-        cx.spawn(async move |cx| {
-            ended.await;
-            let _ = cx.update(|cx| chat.over(Ended::Closed, cx));
+    /// Tells an agent's own interface to end. It has a moment to write what it has, and is ended by
+    /// force if it goes on, which is said. Then the chat that it has is free, as until then it may
+    /// write in it, and its tab goes if that was closed.
+    fn let_end(session: &Session, with_xmide: bool, cx: &mut Context<Self>) {
+        let Some(agent) = &session.agent else {
+            return;
+        };
+        let (id, name, chat) = (session.id, agent.name.clone(), session.chat());
+        let (ended, told) = async_channel::bounded(1);
+        if let Some(terminal) = &session.terminal {
+            terminal.hang_up(move |by_force| _ = ended.try_send(by_force));
+        } else {
+            drop(ended);
+        }
+        if let Some(chat) = &chat {
+            chat.leaves(cx);
+        }
+        cx.spawn(async move |this, cx| {
+            // Nothing is said if it was just ending by itself.
+            let by_force = told.recv().await == Ok(true);
+            let _ = cx.update(|cx| {
+                let says_it = chat.is_some_and(|chat| {
+                    chat.over(
+                        match by_force {
+                            _ if with_xmide => Ended::WithXmide,
+                            true => Ended::ByForce,
+                            false => Ended::Closed,
+                        },
+                        cx,
+                    );
+                    chat.is_waited_for(cx)
+                });
+                if by_force && !says_it {
+                    tell(NotificationLevel::Warning, ended_by_force(&name), cx);
+                }
+            });
+            let _ = this.update(cx, |this, cx| {
+                let is_it = |it: &Session| it.id == id && it.is_leaving;
+                if let Some(at) = this.sessions.iter().position(is_it) {
+                    this.remove(at, cx);
+                }
+            });
         })
         .detach();
     }
@@ -303,16 +344,17 @@ impl TerminalPanel {
                 }
                 let _ = this.update(cx, |this, cx| {
                     let mut sessions = this.sessions.iter_mut();
-                    let session = sessions.find(|it| it.id == id && !it.is_over());
+                    let session =
+                        sessions.find(|it| it.id == id && !it.is_over() && !it.is_leaving);
                     if let Some(session) = session
                         && let Some(agent) = &session.agent
                     {
                         session.problem = Some(agent.not_trusted("stopped"));
-                        let terminal = session.terminal.take();
-                        match session.chat() {
-                            Some(chat) => Self::end_with_chat(chat, terminal, cx),
-                            None => session.tell_over(None, cx),
+                        match session.is_interface() {
+                            true => Self::let_end(session, false, cx),
+                            false => session.tell_over(None, cx),
                         }
+                        session.terminal = None;
                         cx.notify();
                     }
                 });
@@ -335,7 +377,10 @@ impl TerminalPanel {
     /// Closes the terminal with this chat. Whether there was one.
     pub(crate) fn close_chat(&mut self, chat: &Rc<InTerminal>, cx: &mut Context<Self>) -> bool {
         let place = self.place_of(chat);
-        place.inspect(|at| self.close(*at, cx)).is_some()
+        if let Some(at) = place.filter(|at| !self.sessions[*at].is_leaving) {
+            self.close(at, cx);
+        }
+        place.is_some()
     }
 
     /// Shows the terminal at `index` in the list.
@@ -347,15 +392,30 @@ impl TerminalPanel {
     }
 
     /// Closes the terminal at `index` in the list, which ends its shell. The one shown stays
-    /// shown, or the one after it if it was this one; after the last a new one opens.
+    /// shown, or the one after it if it was this one; after the last a new one opens. An
+    /// agent's own interface stays until it has ended, for which it has a moment; closed again, it has
+    /// none.
     pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.sessions.len() {
+        let Some(session) = self.sessions.get_mut(index) else {
             return;
+        };
+        if session.is_interface() && !session.is_over() {
+            if let Some(terminal) = &session.terminal {
+                if std::mem::replace(&mut session.is_leaving, true) {
+                    return terminal.end_now();
+                }
+                Self::let_end(session, false, cx);
+                return cx.notify();
+            }
+            if let Some(chat) = session.chat() {
+                chat.over(Ended::Closed, cx);
+            }
         }
-        let closed = self.sessions.remove(index);
-        if let Some(chat) = closed.chat() {
-            Self::end_with_chat(chat, closed.terminal, cx);
-        }
+        self.remove(index, cx);
+    }
+
+    fn remove(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.sessions.remove(index);
         if index < self.active {
             self.active -= 1;
         }
@@ -1191,6 +1251,11 @@ impl Render for TerminalPanel {
             None => format!("{name} was ended by a signal."),
         });
         let message = match (ended.or_else(|| session.problem.clone()), agent) {
+            (None, Some(name)) if session.is_leaving => Some(format!(
+                "{name} was told to end, and has {} seconds for it. Close this tab again to end it \
+                 now by force: what it has not written yet is lost.",
+                STOP_TIMEOUT.as_secs()
+            )),
             (Some(message), _) if session.chat().is_some() => Some(format!(
                 "{message} Press Enter to go on with this chat here, and not in the panel."
             )),

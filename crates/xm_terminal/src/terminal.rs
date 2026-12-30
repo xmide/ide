@@ -8,9 +8,9 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, channel},
+        mpsc::{Receiver, Sender, channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use alacritty_terminal::{
@@ -26,7 +26,9 @@ use alacritty_terminal::{
     vte::ansi::{NamedColor, Rgb},
 };
 
-use crate::{Screen, platform};
+use xm_process::{STOP_TIMEOUT, hold_ending};
+
+use crate::{Screen, platform::Leader};
 
 /// Lines kept after they scroll off the top, unless the options say otherwise.
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
@@ -158,7 +160,7 @@ pub struct TerminalOptions {
     /// Lines kept after they scroll off the top.
     pub scrollback: usize,
     /// Whether the program and those it started are ended by force when the terminal is
-    /// dropped. Without, the program is told that its terminal is gone, and may go on.
+    /// dropped, if not gently before ([`Terminal::hang_up`]). Without, the program is told that its terminal is gone, and may go on.
     pub by_force: bool,
 }
 
@@ -189,6 +191,16 @@ pub struct Terminal {
     palette: Arc<Mutex<Palette>>,
     /// Closed when what is ended by force has ended.
     ended: Option<Receiver<()>>,
+    /// To the thread that ends it: how.
+    leave: Sender<Leave>,
+}
+
+/// How a program is ended once its terminal is over, if not by force at once.
+enum Leave {
+    /// It is told, and has [`STOP_TIMEOUT`]. Then this is called, with whether it was by force.
+    Gently(Box<dyn FnOnce(bool) + Send>),
+    /// Without waiting any longer.
+    Now,
 }
 
 impl Terminal {
@@ -245,22 +257,40 @@ impl Terminal {
             xm_process::before_fork();
             tty::new(&pty_options, options.size.window(), 0)?
         };
-        let leader = platform::leader(&pty).filter(|_| options.by_force);
+        let leader = options.by_force.then(|| Leader::of(&pty));
         let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
         let sender = event_loop.channel();
         let _ = listener.sender.set(sender.clone());
         // The thread ends by itself when the program does, or when this terminal is dropped.
         let thread = event_loop.spawn();
+        let (leave, how) = channel();
         let ended = leader.map(|leader| {
             let (ending, ended) = channel();
             std::thread::spawn(move || {
                 let Ok(it) = thread.join() else { return };
                 // Only that thread waits for the program, and it is over. If it did not, nobody
                 // else has the program's id, which is its group's too, until `it` is dropped.
+                let gently = match how.try_recv() {
+                    Ok(Leave::Gently(then)) => Some(then),
+                    Ok(Leave::Now) | Err(_) => None,
+                };
+                let mut by_force = false;
                 if !listener.is_waited_for.load(Ordering::Acquire) {
-                    platform::kill_group(leader);
+                    if gently.is_none() {
+                        leader.kill();
+                    } else {
+                        let until = Instant::now() + STOP_TIMEOUT;
+                        by_force = !leader.hang_up(|| {
+                            Instant::now() < until && !matches!(how.try_recv(), Ok(Leave::Now))
+                        });
+                    }
                 }
                 drop((it, ending));
+                if let Some(then) = gently {
+                    then(by_force);
+                }
+                // Until here somebody may tell it how.
+                drop(how);
             });
             ended
         });
@@ -270,7 +300,34 @@ impl Terminal {
             size,
             palette,
             ended,
+            leave,
         })
+    }
+
+    /// Ends one that is ended by force ([`TerminalOptions::by_force`]) gently first: the program is
+    /// told that its terminal is gone, and has [`STOP_TIMEOUT`] to write what it has. Returns at once.
+    /// When it has ended `then` is called, on another thread, with whether that was by force, or it is
+    /// dropped if the program was just ending by itself. The IDE waits for it when it quits
+    /// ([`xm_process::finish_ending`]). What is on the screen stays, and nothing reaches the program.
+    ///
+    /// To be called once; [`Self::end_now`] is for who does not want to wait any longer.
+    pub fn hang_up(&self, then: impl FnOnce(bool) + Send + 'static) {
+        let held = hold_ending();
+        let then = move |by_force| {
+            then(by_force);
+            drop(held);
+        };
+        if let Err(over) = self.leave.send(Leave::Gently(Box::new(then)))
+            && let Leave::Gently(then) = over.0
+        {
+            then(false);
+        }
+        let _ = self.sender.send(Msg::Shutdown);
+    }
+
+    /// Ends one by force that has a moment to end since [`Self::hang_up`].
+    pub fn end_now(&self) {
+        let _ = self.leave.send(Leave::Now);
     }
 
     /// Drops it, and returns when what is ended by force ([`TerminalOptions::by_force`]) has
@@ -729,6 +786,80 @@ mod tests {
         }
     }
 
+    /// How it ended after it was told to: whether by force. `None` if nothing is said of it.
+    fn hang_up(terminal: &Terminal) -> Receiver<bool> {
+        let (tell, told) = channel();
+        terminal.hang_up(move |by_force| tell.send(by_force).unwrap());
+        told
+    }
+
+    #[test]
+    fn one_that_is_told_to_end_writes_what_it_has_and_nothing_of_it_is_left() {
+        let file = std::env::temp_dir().join(format!("xm-terminal-end-{}", std::process::id()));
+        // It says more than a terminal takes that nobody reads, and what it started stays.
+        let script = format!(
+            "(trap '' HUP; exec sleep 60) & trap 'i=0; while [ $i -lt 5000 ]; do echo goodbye $i; \
+             i=$((i+1)); done; echo all > {}; exit' HUP; echo \"$$ $!.\"; \
+             while kill -0 $! 2>/dev/null; do wait; done",
+            file.display()
+        );
+        let (terminal, _events, its) = two_processes(&script);
+        assert_eq!(hang_up(&terminal).recv_timeout(TIMEOUT), Ok(false));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "all\n");
+        std::fs::remove_file(file).unwrap();
+        assert!(!its.iter().any(|it| is_there(it)), "{its:?} go on");
+        // What it said last is there to be read.
+        assert!(terminal.screen().line_text(0).ends_with('.'));
+    }
+
+    #[test]
+    fn one_that_another_program_started_and_waits_for_has_the_same_time() {
+        let file = std::env::temp_dir().join(format!("xm-terminal-inner-{}", std::process::id()));
+        // The outer one does nothing about the signal, and is gone at once, as a script is.
+        let script = |then: &str| {
+            format!(
+                "sh -c 'trap \"{then}\" HUP; echo \"$PPID $$.\"; \
+                 i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done'; true"
+            )
+        };
+        let writes = script(&format!("sleep 0.3; echo all > {}; exit", file.display()));
+        let (terminal, _events, its) = two_processes(&writes);
+        assert_eq!(hang_up(&terminal).recv_timeout(TIMEOUT), Ok(false));
+        let said = std::fs::read_to_string(&file);
+        let _ = std::fs::remove_file(file);
+        assert_eq!(said.unwrap(), "all\n");
+        assert!(!its.iter().any(|it| is_there(it)), "{its:?} go on");
+
+        let (terminal, _events, its) = two_processes(&script(""));
+        let told = hang_up(&terminal);
+        assert!(told.recv_timeout(Duration::from_millis(500)).is_err());
+        assert!(is_there(&its[1]));
+        terminal.end_now();
+        assert_eq!(told.recv_timeout(TIMEOUT), Ok(true));
+        assert!(!its.iter().any(|it| is_there(it)), "{its:?} go on");
+    }
+
+    #[test]
+    fn one_that_does_not_end_when_it_is_told_to_is_ended_by_force() {
+        let script = "trap '' HUP; sleep 60 & echo \"$$ $!.\"; \
+                      while kill -0 $! 2>/dev/null; do wait; done";
+        for is_waited_for in [true, false] {
+            let (terminal, _events, its) = two_processes(script);
+            let started = Instant::now();
+            let told = hang_up(&terminal);
+            if !is_waited_for {
+                assert!(told.recv_timeout(Duration::from_millis(50)).is_err());
+                assert!(is_there(&its[0]));
+                terminal.end_now();
+            }
+            // Who has it can be gone.
+            drop(terminal);
+            assert_eq!(told.recv_timeout(TIMEOUT), Ok(true));
+            assert_eq!(started.elapsed() >= STOP_TIMEOUT, is_waited_for);
+            assert!(!its.iter().any(|it| is_there(it)), "{its:?} go on");
+        }
+    }
+
     #[test]
     fn nothing_is_ended_with_the_id_of_a_program_that_was_waited_for() {
         // What it leaves has the group of the program still, so a signal to that would show.
@@ -736,6 +867,8 @@ mod tests {
         let (terminal, events, [_, left]) = two_processes(script);
         terminal.write(&b"\r"[..]);
         while !matches!(events.recv_timeout(TIMEOUT), Ok(TerminalEvent::Exited(_))) {}
+        // Or nothing is said, as it was just ending.
+        assert_ne!(hang_up(&terminal).recv_timeout(TIMEOUT), Ok(true));
         terminal.end();
         let goes_on = is_there(&left);
         let _ = Command::new("kill").args(["-KILL", &left]).output();

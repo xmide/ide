@@ -45,6 +45,12 @@ impl Drop for Held {
     }
 }
 
+/// For who ends a program of its own, as the one in a terminal: [`finish_ending`] waits until what
+/// is returned is dropped.
+pub fn hold_ending() -> impl Send + 'static {
+    Ending::Program.hold()
+}
+
 /// Whether nothing is waited for any more, as the IDE quits.
 pub(crate) fn is_over() -> bool {
     IS_OVER.load(Ordering::Acquire)

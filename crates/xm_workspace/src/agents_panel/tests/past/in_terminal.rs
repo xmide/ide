@@ -423,7 +423,9 @@ fn one_is_free_again_once_its_program_was_ended_by_xmide(cx: &mut TestAppContext
         .workspace
         .read_with(room.cx, |it, _| it.terminal_panel());
     panel.unwrap().update(room.cx, |it, cx| it.end_agents(cx));
-    assert!(!room.cx.update(|_, cx| has(cx)));
+    wait_until(&room.workspace, "its end", room.cx, &|cx| {
+        !cx.update(|_, cx| has(cx))
+    });
 
     // The trust is taken back: not free before the program is gone.
     room.go_by(Duration::from_secs(1));

@@ -37,6 +37,8 @@ pub(crate) struct InTerminal {
     pub past: PastSession,
     /// Where its terminal is.
     workspace: WeakEntity<Workspace>,
+    /// Whether its program was told to end, and may not have yet.
+    is_leaving: Cell<bool>,
     ended: Cell<Option<Ended>>,
 }
 
@@ -47,8 +49,18 @@ pub(crate) enum Ended {
     Itself(Option<i32>),
     /// With its tab, or it was never there.
     Closed,
+    /// So too, but it went on after it was told to.
+    ByForce,
     /// Its window closes, or xmide quits: nothing comes after it.
     WithXmide,
+}
+
+/// What the user is told of an agent that ended so, in the chat or if there is none.
+pub(crate) fn ended_by_force(agent: &str) -> String {
+    format!(
+        "{agent} did not end in the terminal when it was told to, and was ended by force. What it had \
+         not written until then is lost."
+    )
 }
 
 /// Those of all windows.
@@ -68,6 +80,7 @@ impl InTerminal {
             agent,
             past,
             workspace,
+            is_leaving: Cell::new(false),
             ended: Cell::new(None),
         });
         let all = &mut cx.default_global::<InTerminals>().0;
@@ -80,6 +93,16 @@ impl InTerminal {
     pub fn over(&self, ended: Ended, cx: &mut App) {
         self.ended.set(self.ended.get().or(Some(ended)));
         Self::tell_lists(cx);
+    }
+
+    /// Its program is told to end, and has a moment to.
+    pub fn leaves(&self, cx: &mut App) {
+        self.is_leaving.set(true);
+        Self::tell_lists(cx);
+    }
+
+    pub fn is_leaving(&self) -> bool {
+        self.is_leaving.get()
     }
 
     pub fn ended(&self) -> Option<Ended> {
@@ -105,6 +128,12 @@ impl InTerminal {
         if !panel.is_some_and(|it| it.update(cx, |it, cx| it.close_chat(self, cx))) {
             self.over(Ended::Closed, cx);
         }
+    }
+
+    /// Whether a chat went there with it and comes back, or says why it cannot.
+    pub fn is_waited_for(self: &Rc<Self>, cx: &App) -> bool {
+        let mut chats = AgentChat::all(cx).into_iter();
+        chats.any(|it| it.read(cx).went_with(self))
     }
 
     /// Has the lists drawn again: one may be free now.

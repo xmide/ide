@@ -39,6 +39,31 @@ pub(crate) fn login_shell(shell: &OsStr, line: &str, interactive: bool) -> Comma
     command
 }
 
+/// Whether another process of the group of `leader` runs, which has ended and was not waited for.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn runs_in_group_of_ended(leader: u32) -> bool {
+    use rustix::process::{Pid, test_kill_process_group};
+    let group = i32::try_from(leader).ok().and_then(Pid::from_raw);
+    // It is refused if there are only those that have ended.
+    group.is_some_and(|it| test_kill_process_group(it).is_ok())
+}
+
+/// The same. Linux does not refuse it, so all are looked at.
+#[cfg(target_os = "linux")]
+pub(crate) fn runs_in_group_of_ended(leader: u32) -> bool {
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    let mut all = all.filter_map(|it| std::fs::read_to_string(it.path().join("stat")).ok());
+    all.any(|stat| is_running_in(&stat, leader))
+}
+
+/// By what `/proc/<id>/stat` says: the id, the name in brackets, the state, the parent, the group.
+#[cfg(any(target_os = "linux", test))]
+fn is_running_in(stat: &str, group: u32) -> bool {
+    let mut after_name = stat.rsplit(')').next().unwrap_or("").split_whitespace();
+    let runs = after_name.next().is_some_and(|it| !matches!(it, "Z" | "X"));
+    runs && after_name.nth(1).and_then(|it| it.parse().ok()) == Some(group)
+}
+
 /// To be called before this process forks, for two things that macOS leaves to us.
 ///
 /// Each fork of macOS runs a function of its library `notify` in the new process, before anything
@@ -174,6 +199,15 @@ pub(crate) fn is_program(path: &Path) -> bool {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    #[test]
+    fn who_runs_in_a_group_is_read_whatever_its_name_is() {
+        use super::is_running_in;
+        assert!(is_running_in("12 (a) R 1 9 (b)) S 7 40 40 0 -1", 40));
+        assert!(!is_running_in("12 (sh) S 7 41 40 0 -1", 40));
+        assert!(!is_running_in("40 (sh) Z 7 40 40 0 -1", 40));
+        assert!(!is_running_in("", 40));
+    }
+
     use std::fs::File;
     use std::io::ErrorKind;
     use std::os::fd::{AsFd, AsRawFd};

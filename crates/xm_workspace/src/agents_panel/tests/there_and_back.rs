@@ -28,6 +28,31 @@ const INTERFACE: &str = r#"
     read status
     exit $status"#;
 
+/// As the other, and told to end it waits until there is `go` beside it, and then has the agent keep
+/// what is in `last`.
+const SLOW: &str = r#"
+    dir="${0%/*}"
+    trap 'told=1' HUP
+    echo "$*" >> "$dir/log"
+    echo $$ > "$dir/process"
+    echo "hello from it"
+    tries=0
+    while [ -z "$told" ] || [ ! -e "$dir/go" ]; do
+        sleep 0.02
+        tries=$((tries+1))
+        [ $tries = 3000 ] && exit 9
+    done
+    cp "$dir/last" "$dir/kept"
+    exit 0"#;
+
+/// Goes on when it is told to end, but not for ever.
+const STUBBORN: &str = r#"
+    trap '' HUP
+    echo "$*" >> "${0%/*}/log"
+    echo $$ > "${0%/*}/process"
+    echo "hello from it"
+    exec sleep 60"#;
+
 /// Two entries: what the user said, and an answer.
 pub(super) fn turn(said: &str) -> String {
     let piece = |of: &str, id: &str, text: &str| {
@@ -157,6 +182,19 @@ impl Room<'_> {
             .workspace
             .read_with(self.cx, |it, _| it.terminal_panel());
         panel.unwrap().update(self.cx, |it, cx| it.close(0, cx));
+    }
+
+    /// Writes what the program has the agent keep when it is let end.
+    fn has_last(&self, there: &TestFolder, script: &str) {
+        let kept = fs::read_to_string(there.0.join("kept")).unwrap();
+        self.keep(there, script);
+        fs::rename(there.0.join("kept"), there.0.join("last")).unwrap();
+        fs::write(there.0.join("kept"), kept).unwrap();
+    }
+
+    fn is_leaving_there(&mut self) -> bool {
+        self.cx.run_until_parked();
+        self.chat(Chat::is_leaving_there).unwrap()
     }
 
     fn away_in_line(&mut self) -> &'static str {
@@ -729,4 +767,173 @@ fn it_never_asks_less_by_itself(cx: &mut TestAppContext) {
     room.end_there("0");
     assert_eq!((&*now(&mut room), others(&mut room)), ("ask", 1));
     assert!(room.is_drawn_now("agent-not-as-before"));
+}
+
+#[gpui::test]
+fn the_program_has_a_moment_to_write_what_it_has(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("moment", &turn("one"), &[], cx);
+    write_program(&there.0.join("own"), SLOW);
+    room.go(&there);
+    room.has_last(&there, &(turn("one") + &turn("two")));
+    assert!(room.cx.debug_bounds("terminal-message").is_none());
+    room.close_terminal();
+    // It is seen that it waits, in both places, and nothing is opened before.
+    assert!(room.is_leaving_there() && room.is_drawn_now("agent-away"));
+    assert!(!room.is_drawn_now(BACK));
+    assert!(room.cx.debug_bounds("terminal-message").is_some());
+    assert_eq!(room.terminal(|it| it.titles().len()), Some(1));
+    assert_eq!(room.terminal(TerminalPanel::agents_at_work), Some(1));
+    // A yes that comes now takes nothing of its time.
+    let past = room.chat(|it| it.as_past().unwrap()).unwrap();
+    let key = agent("fake", &[]).key;
+    room.cx.update(|_, cx| {
+        let its = crate::agent_chat::InTerminal::of(&key, &past, cx).unwrap();
+        its.close(cx);
+    });
+    assert!(room.is_leaving_there());
+    let process = process_in(&there);
+    fs::write(there.0.join("go"), "").unwrap();
+    room.until_back();
+    assert!(!is_there(process) && room.copy_all().contains("two"));
+    assert_eq!(room.chat(Chat::came_back_in_words), Some(Vec::new()));
+    // Its tab is gone with it: this is a shell.
+    assert_eq!(room.terminal(TerminalPanel::agents_at_work), Some(0));
+}
+
+#[gpui::test]
+fn one_that_goes_on_is_ended_by_force_and_that_is_said(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("force", &turn("one"), &[], cx);
+    write_program(&there.0.join("own"), STUBBORN);
+    room.go(&there);
+    let process = process_in(&there);
+    room.click(BACK);
+    let started = std::time::Instant::now();
+    room.answer("ssh-yes");
+    assert!(room.is_leaving_there() && is_there(process));
+    // The second time it is now.
+    room.close_terminal();
+    room.until_gone(process);
+    assert!(started.elapsed() < xm_process::STOP_TIMEOUT);
+    room.until_back();
+    let said = room.chat(Chat::came_back_in_words).unwrap();
+    assert!(said[0].contains("was ended by force"), "{said:?}");
+    assert!(said[1].starts_with("Nothing was added"), "{said:?}");
+}
+
+#[gpui::test]
+fn force_is_told_where_no_chat_says_it(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("told", &turn("one"), &[], cx);
+    write_program(&there.0.join("own"), STUBBORN);
+    for is_left in [false, true] {
+        room.go_by(Duration::from_secs(1));
+        fs::write(there.0.join("log"), "").unwrap();
+        room.go(&there);
+        let process = process_in(&there);
+        if is_left {
+            room.click("agent-leave");
+        }
+        room.told();
+        room.close_terminal();
+        room.close_terminal();
+        room.until_gone(process);
+        match is_left {
+            false => {
+                room.until_back();
+                assert_eq!(room.told(), "");
+            }
+            true => {
+                wait_until(&room.workspace, "the news", room.cx, &|cx| {
+                    !crate::tests::told(cx).is_empty()
+                });
+                let said = room.told();
+                assert!(said.contains("The fake did not end"), "{said}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn nobody_waits_for_it_as_the_window_closes(cx: &mut TestAppContext) {
+    nobody_waits("closes", false, cx);
+}
+
+#[gpui::test]
+fn nor_as_it_closes_while_the_program_has_its_moment(cx: &mut TestAppContext) {
+    nobody_waits("closes-later", true, cx);
+}
+
+/// The window closes, after the tab or not.
+fn nobody_waits(name: &str, was_closed: bool, cx: &mut TestAppContext) {
+    let (mut room, there) = open_said(name, &turn("one"), &[], cx);
+    write_program(&there.0.join("own"), SLOW);
+    room.go(&there);
+    room.has_last(&there, "say last");
+    let past = room.chat(|it| it.as_past().unwrap()).unwrap();
+    let has = |cx: &App| crate::agent_chat::InTerminal::has(&agent("fake", &[]).key, &past, cx);
+    if was_closed {
+        room.close_terminal();
+        assert!(room.is_leaving_there());
+    }
+    room.workspace.update(room.cx, |it, cx| it.end_agents(cx));
+    // For the other windows the chat is not free yet, nor a moment later.
+    std::thread::sleep(Duration::from_millis(200));
+    room.cx.run_until_parked();
+    let process = process_in(&there);
+    assert!(is_there(process) && room.cx.update(|_, cx| has(cx)));
+    fs::write(there.0.join("go"), "").unwrap();
+    wait_until(&room.workspace, "it is free", room.cx, &|cx| {
+        !cx.update(|_, cx| has(cx))
+    });
+    assert!(!is_there(process));
+    let kept = fs::read_to_string(there.0.join("kept")).unwrap();
+    assert!(kept.contains("say last"), "{kept}");
+}
+
+#[gpui::test]
+fn without_the_trust_it_has_the_same_moment(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("untrusted", &turn("one"), &[], cx);
+    write_program(&there.0.join("own"), SLOW);
+    room.go(&there);
+    room.has_last(&there, "say last");
+    room.untrust();
+    room.until_chat("it is told", Chat::is_leaving_there);
+    // Its terminal says why, and to close that is not a second time.
+    assert_eq!(room.terminal(TerminalPanel::agents_at_work), Some(0));
+    room.close_terminal();
+    assert!(room.is_leaving_there() && is_there(process_in(&there)));
+    fs::write(there.0.join("go"), "").unwrap();
+    room.until_chat("why not", |it| matches!(it.away(), Some(Away::Failed(_))));
+    assert!(room.problem().contains("any more, so The fake was stopped"));
+    let kept = fs::read_to_string(there.0.join("kept")).unwrap();
+    assert!(kept.contains("say last"), "{kept}");
+}
+
+#[gpui::test]
+fn what_was_not_finished_there_is_said(cx: &mut TestAppContext) {
+    let (mut room, there) = open_said("unfinished", &turn("one"), &[], cx);
+    let mut after = |now: String| {
+        fs::write(there.0.join("log"), "").unwrap();
+        room.go(&there);
+        room.keep(&there, &now);
+        room.end_there("0");
+        room.chat(Chat::came_back_in_words).unwrap().concat()
+    };
+    let asked = turn("two").lines().next().unwrap().to_owned() + "\n";
+    let call = |status: &str| {
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Build",
+            "status": status});
+        format!("update {call}\n")
+    };
+    let unfinished =
+        "What was begun last in the terminal is not finished, or its end was not kept.";
+    assert_eq!(after(turn("one") + &asked), unfinished);
+    // It was so before.
+    assert!(after(turn("one") + &asked).starts_with("Nothing was added"));
+    let turns = turn("one") + &turn("two");
+    assert_eq!(
+        after(turns.clone() + &turn("three") + &call("in_progress")),
+        unfinished
+    );
+    let done = turns + &turn("three") + &turn("four") + &call("completed");
+    assert_eq!(after(done), "");
 }

@@ -37,7 +37,7 @@ mod rpc_message;
 mod search_path;
 
 pub use brief::{Ended, Patience, Printed, run_briefly, run_whole};
-pub use ending::{QUIT_TIMEOUT, finish_ending};
+pub use ending::{QUIT_TIMEOUT, finish_ending, hold_ending};
 pub use frame::{
     Error, Framing, MAX_BODY_SIZE, MAX_HEADER_SIZE, MAX_LINE_SIZE, read_frame, read_line,
     write_frame, write_line,
@@ -146,6 +146,37 @@ pub fn kill_group(leader: u32) -> bool {
     kill_group_held(leader, || {})
 }
 
+/// [`kill_group`] with the same `leader`, which has a moment to end first. The group is told that
+/// its terminal is gone, as the system tells it when that is closed: a program can write what it has
+/// then. What is left is ended by force once the leader has ended, or does not have to be waited for:
+/// `waits` says no, or the IDE has waited long enough to quit. Whether it ended by itself.
+///
+/// A leader that does nothing about the signal is gone at once. It can be no more than a script, or
+/// a program that runs itself once more, and the one that has something to write is another in the
+/// group. So then the others have the same time.
+#[cfg(unix)]
+pub fn hang_up_group(leader: u32, mut waits: impl FnMut() -> bool) -> bool {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let group = i32::try_from(leader).ok().and_then(Pid::from_raw);
+    // One that is stopped does not hear it until it goes on.
+    for signal in [Signal::HUP, Signal::CONT] {
+        // Fails only if it has just ended.
+        let _ = group.map(|it| kill_process_group(it, signal));
+    }
+    let goes_on = || match end_of(leader) {
+        None => true,
+        Some(signal) => {
+            signal == Some(Signal::HUP.as_raw()) && platform::runs_in_group_of_ended(leader)
+        }
+    };
+    while goes_on() && waits() && !ending::is_over() {
+        std::thread::sleep(program::EXIT_POLL);
+    }
+    let by_itself = !goes_on();
+    kill_group(leader);
+    by_itself
+}
+
 /// [`kill_group`], where `held` is what may hold this thread once the group was killed: a busy
 /// computer does, and nothing says for how long.
 #[cfg(unix)]
@@ -193,11 +224,22 @@ fn kill_group_held(leader: u32, held: impl FnOnce()) -> bool {
 /// started.
 #[cfg(unix)]
 fn has_ended(child: &mut Child) -> bool {
+    end_of(child.id()).is_some()
+}
+
+/// How a process ended that somebody waits for later: with which signal, if it was one. `None` if
+/// it goes on.
+#[cfg(unix)]
+fn end_of(id: u32) -> Option<Option<i32>> {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-    let id = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    let id = i32::try_from(id).ok().and_then(Pid::from_raw);
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     // What the system does not know (any more) ended too.
-    id.is_none_or(|id| !matches!(waitid(WaitId::Pid(id), options), Ok(None)))
+    match id.map(|id| waitid(WaitId::Pid(id), options)) {
+        Some(Ok(None)) => None,
+        Some(Ok(Some(status))) => Some(status.terminating_signal()),
+        _ => Some(None),
+    }
 }
 
 /// How long [`kill_tree`] waits at most for processes that take their time to end.
