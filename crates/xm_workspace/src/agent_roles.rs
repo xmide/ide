@@ -27,7 +27,7 @@ use gpui::{App, AppContext, Context, Entity, EntityId, Subscription, Task, WeakE
 use xm_agents::{RoleList, RoleRules, RoleWriteError};
 use xm_project::{AgentOptions, KeptAgentOptions};
 
-use crate::agents::kept_options;
+use crate::agents::{Standing, kept_options};
 use crate::{AgentKey, AgentSurroundings, Agents, DeclaredAgent, Workspace};
 
 /// How long after a look the next one is.
@@ -206,7 +206,51 @@ impl<L: AgentLook> AgentFiles<L> {
     }
 }
 
+/// Another agent than that of a role, which may read its file too.
+pub(crate) struct OtherAgent {
+    name: String,
+    is_here: bool,
+    asked: Asked,
+}
+
+/// Those of which `is_its` is so, by the tables of their plugins, each with whether it is on this
+/// machine. It waits for the disk.
+pub(crate) fn readers(
+    others: Vec<OtherAgent>,
+    is_its: impl Fn(&RoleList) -> bool,
+) -> Vec<(String, bool)> {
+    let all = others.into_iter().filter(|it| {
+        let list = <RoleList as AgentLook>::look(&it.asked, None);
+        list.is_some_and(|it| is_its(&it))
+    });
+    all.map(|it| (it.name, it.is_here)).collect()
+}
+
 impl AgentRoles {
+    /// All other agents with roles, those that can be started first.
+    pub(crate) fn others(
+        key: &AgentKey,
+        workspace: &WeakEntity<Workspace>,
+        cx: &mut App,
+    ) -> Vec<OtherAgent> {
+        let agents = Agents::global(cx).read(cx).listed();
+        let others = agents.iter().filter(|(_, it)| it.key != *key);
+        let others = others.map(|(standing, it)| {
+            let is_here = matches!(standing, Standing::Ready | Standing::Incomplete);
+            (it.key.clone(), it.name.to_string(), is_here)
+        });
+        let others: Vec<_> = others.collect();
+        let others = others.into_iter().filter_map(|(key, name, is_here)| {
+            let asked = Self::asked_of(&key, workspace, cx).ok()?;
+            Some(OtherAgent {
+                name,
+                is_here,
+                asked,
+            })
+        });
+        others.collect()
+    }
+
     /// Has `write` make, change or remove a role on the disk ([`RoleRules::create`] and those
     /// beside it), away from the thread that draws, and looks again. Never for a window whose
     /// folder is on another machine, also when the role was listed before it went there. Once asked

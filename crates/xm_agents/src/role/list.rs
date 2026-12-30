@@ -423,6 +423,34 @@ impl RoleList {
     }
 }
 
+impl RoleList {
+    /// Whether what is at `path`, or will be, is in a folder where the agent looks, with a name of a
+    /// role. Two folders can be one, by a link. It waits for the disk.
+    pub fn has_place_for(&self, path: &Path) -> bool {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        let real = folder.canonicalize().ok();
+        let is_in = |it: &RoleFolder| {
+            let its = it.real.as_ref().zip(real.as_ref());
+            folder.starts_with(&it.path) || its.is_some_and(|(its, real)| real.starts_with(its))
+        };
+        let is_named = self.rules.ending_of(&name.to_string_lossy()).is_some();
+        is_named && self.folders.iter().any(is_in)
+    }
+
+    /// Whether the agent reads the file at `path`: there, or by a link in one of its folders. It waits
+    /// for the disk.
+    pub fn reads(&self, path: &Path) -> bool {
+        let Ok(real) = path.canonicalize() else {
+            return false;
+        };
+        let mut roles = self.folders.iter().flat_map(|it| &it.roles);
+        self.has_place_for(path)
+            || roles.any(|it| it.path.canonicalize().is_ok_and(|its| its == real))
+    }
+}
+
 impl RoleFolder {
     /// Why it may have a role with this `id`, though none is listed.
     pub fn doubt(&self, id: &str) -> Option<RoleDoubt> {

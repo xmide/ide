@@ -560,6 +560,36 @@ mod links {
     const OUT: &str = "! is not read: a link leads out of the project";
 
     #[test]
+    fn a_file_is_read_by_all_agents_whose_folders_lead_to_it() {
+        let disk = Disk::new("shared");
+        disk.write("site/.one/agents/team/a.md", &named("a"));
+        disk.write("home/.two/agents/b.md", &named("b"));
+        fs::create_dir_all(disk.at("site/.two")).unwrap();
+        symlink("../.one/agents", disk.at("site/.two/agents")).unwrap();
+        symlink("team/a.md", disk.at("site/.one/agents/link.md")).unwrap();
+        let list = disk.look(&rules(".two/agents"));
+        let has = |path: &str| {
+            let path = disk.at(path);
+            (list.has_place_for(&path), list.reads(&path))
+        };
+        assert_eq!(has("site/.one/agents/team/a.md"), (true, true));
+        assert_eq!(has("home/.two/agents/b.md"), (true, true));
+        // Not there yet, and one that is no role.
+        assert_eq!(has("site/.one/agents/new.md"), (true, false));
+        assert_eq!(has("site/.one/agents/new.toml"), (false, false));
+        assert_eq!(has("home/.one/agents/b.md"), (false, false));
+        // By the name of the folder, before there is one.
+        let list = disk.look(&rules(".three/agents"));
+        assert!(list.has_place_for(&disk.at("home/.three/agents/new.md")));
+        // The file by a link in another folder, which has no place for what it leads to.
+        fs::create_dir_all(disk.at("home/.three/agents")).unwrap();
+        let (from, to) = ("home/.two/agents/b.md", "home/.three/agents/x.md");
+        symlink(disk.at(from), disk.at(to)).unwrap();
+        let list = disk.look(&rules(".three/agents"));
+        assert!(list.reads(&disk.at(from)) && !list.has_place_for(&disk.at(from)));
+    }
+
+    #[test]
     fn a_link_that_leads_out_of_the_project_is_wrong_and_not_read() {
         let disk = Disk::new("out");
         disk.write("other/secret.md", &named("secret"));

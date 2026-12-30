@@ -7,7 +7,8 @@ use gpui::{Context, Div, PromptLevel, Window, div, prelude::*};
 use xm_agents::{RoleRemoval, RoleStart, RoleWriteError};
 use xm_text::Selection;
 
-use super::{Part, RoleTab};
+use super::{Part, RoleTab, shared};
+use crate::AgentRoles;
 use crate::agent_messages::words;
 use crate::shown_folder::seen;
 
@@ -95,8 +96,12 @@ impl RoleTab {
         };
         let (folder, role, to_trash) = (folder.clone(), role.clone(), self.whole.to_trash);
         let (its_folder, its_role) = (folder.clone(), role.clone());
+        let others = AgentRoles::others(&self.key, &self.workspace, cx);
         let looking = self.roles.update(cx, |it, cx| {
-            let look = move |_: &_| its_role.removal(&its_folder, to_trash.is_some());
+            let look = move |_: &_| {
+                let how = its_role.removal(&its_folder, to_trash.is_some())?;
+                Ok((how, shared::removed(others, &its_role.path, how)))
+            };
             it.write(look, cx)
         });
         let is_modified = self.is_modified(cx);
@@ -104,7 +109,7 @@ impl RoleTab {
         let path = seen(&role.path.display().to_string());
         self._doing = cx.spawn_in(window, async move |this, cx| {
             let done = async {
-                let how = looking.await?;
+                let (how, others) = looking.await?;
                 let what = match how {
                     RoleRemoval::ToTrash => "goes to the Trash, from where you can put it back",
                     RoleRemoval::ForGood => {
@@ -118,7 +123,8 @@ impl RoleTab {
                     true => " What you typed here and did not save is lost.",
                     false => "",
                 };
-                let detail = format!("{path} {what}.{typed}");
+                let others = others.map_or_else(String::new, |it| format!(" {it}"));
+                let detail = format!("{path} {what}.{others}{typed}");
                 let question = format!("Remove the role {name}?");
                 let failed = |_| RoleWriteError::Failed("the window is closed".into());
                 let answer = cx

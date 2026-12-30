@@ -35,6 +35,7 @@ use crate::{
 mod copy;
 mod draw;
 mod empty;
+mod shared;
 mod template;
 mod values;
 mod whole;
@@ -501,7 +502,7 @@ impl RoleTab {
         let (has_tools, agent) = (self.has_tools, self.agent.clone());
         let (copy_warnings, left) = (self.copy_warnings(), self.left_behind());
         self.is_busy = true;
-        let planning = cx.background_spawn(async move {
+        let planning = move |others| {
             let plan = rules.plan(start, name.as_deref(), &fields, words.as_deref())?;
             // Writing refuses it too, but only after all of it was read.
             if plan.is_taken() {
@@ -521,13 +522,27 @@ impl RoleTab {
                 texts: now,
                 has_tools,
             };
+            // By the name it has: that is the file they know.
+            let before = review.plan.before();
+            let its = before.and_then(|it| it.1).unwrap_or(review.plan.path());
+            match shared::written(others, its, before.is_none()) {
+                Some((told, true)) => review.warnings.push(told),
+                Some((told, false)) => review.said += &format!("\n{told}"),
+                None => {}
+            }
             review.say_empty_tools(&rules, &agent);
             review.warnings.splice(0..0, copy_warnings);
             review.said.extend(left.map(|it| format!("\n{it}")));
             Ok((review, compared))
-        });
+        };
         self._doing = cx.spawn(async move |this, cx| {
-            let planned: Result<_, RoleWriteError> = planning.await;
+            // Later: the workspace may be the one that asks.
+            let others = this.update(cx, |this, cx| {
+                AgentRoles::others(&this.key, &this.workspace, cx)
+            });
+            let others = others.unwrap_or_default();
+            let planned = cx.background_spawn(async move { planning(others) });
+            let planned: Result<_, RoleWriteError> = planned.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_busy = false;
                 match planned {
