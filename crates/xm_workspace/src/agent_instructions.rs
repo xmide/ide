@@ -19,8 +19,8 @@ impl AgentLook for InstructionList {
 
     fn look(asked: &Asked, _: Option<&Self>) -> Option<Self> {
         let rules = asked.agent.instructions.as_ref()?;
-        let variable = asked.variable(rules.user_variable.as_deref());
-        Some(Self::look(rules, asked.home(), variable, &asked.roots))
+        let set = asked.set(&rules.user_variables);
+        Some(Self::look(rules, asked.home(), &set, &asked.roots))
     }
 }
 
@@ -31,7 +31,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use xm_agents::{InstructionRule, InstructionRules, InstructionState};
+    use xm_agents::{InstructionRule, InstructionRules, InstructionState, UserVariables};
     use xm_project::{AgentOptions, KeptAgentOptions};
 
     use super::*;
@@ -47,7 +47,7 @@ mod tests {
         let mut agent = agent("acme", id);
         agent.instructions = Some(InstructionRules {
             user: vec![".one/A.md".into()],
-            user_variable: Some(MOVED.into()),
+            user_variables: UserVariables::beside(".one/A.md", MOVED),
             project: vec![project[0].into()],
             project_fallback: vec![project[1].into()],
             ..InstructionRules::default()

@@ -12,7 +12,7 @@ pub(crate) fn rules(first: Option<SkillFirst>) -> SkillRules {
     let folders = |all: &[&str]| all.iter().map(|it| (*it).to_owned()).collect();
     SkillRules {
         user: folders(&[".one/skills"]),
-        user_variable: None,
+        user_variables: xm_agents::UserVariables::default(),
         project: folders(&[".one/skills", ".all/skills"]),
         id: RoleId::Name,
         first,
@@ -36,7 +36,7 @@ impl Files {
     fn look(&self, rules: &SkillRules, commands: &[(&str, &str)]) -> WhoseSkills {
         let root = self.0.0.join("work");
         let (home, roots) = (self.0.0.join("home"), [root.clone()]);
-        let list = SkillList::look(rules, Some(&home), &Ok(None), &roots, None);
+        let list = SkillList::look(rules, Some(&home), &Ok(HashMap::new()), &roots, None);
         let owned = |it: &(&str, &str)| (it.0.to_owned(), it.1.to_owned());
         let commands: Vec<_> = commands.iter().map(owned).collect();
         whose_all(&FoundSkills::of(list), rules, &root, &commands)

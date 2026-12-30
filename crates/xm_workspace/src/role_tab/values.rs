@@ -267,7 +267,7 @@ pub(crate) fn shown(value: &RoleValue) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use xm_agents::{RoleFile, RoleFolder, RoleId, RoleKeys, RoleList};
+    use xm_agents::{RoleFile, RoleFolder, RoleId, RoleKeys, RoleList, UserVariables};
 
     use super::*;
 
@@ -276,7 +276,7 @@ mod tests {
         RoleRules {
             format,
             user: key(".one/agents"),
-            user_variable: None,
+            user_variables: UserVariables::default(),
             project: Vec::new(),
             id: RoleId::Name,
             name_key: key("name"),

@@ -8,21 +8,18 @@
 //! and its own.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::role::{
-    Role, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RoleRules, RoleUse, place_among,
-};
+use crate::role::{Role, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RoleRules, RoleUse};
+use crate::user_variables::{SetVariables, UserVariables};
 
 /// Where the skills of an agent are, as its plugin says: folders with `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillRules {
     /// Those in the user's folder. In each list the first goes first.
     pub user: Vec<String>,
-    /// The variable that has the folder of the first of `user`, if it is set. It moves those in that
-    /// folder and no other.
-    pub user_variable: Option<String>,
+    /// The variables that move them, if they are set.
+    pub user_variables: UserVariables,
     pub project: Vec<String>,
     /// What the agent knows one by. Its path is the name of its folder.
     pub id: RoleId,
@@ -68,21 +65,20 @@ pub enum SkillUse {
 }
 
 impl SkillList {
-    /// Looks in the folders of the user, in `home` or where `variable` moves them, and in those of
-    /// the `roots` of the project. `variable` is the value of [`SkillRules::user_variable`] in the
-    /// environment of the agent, or why that is not known. What did not change since the look
-    /// `before` is not read again. It waits for the disk: never on the UI thread.
+    /// Looks in the folders of the user, in `home` or where [`SkillRules::user_variables`] move them, by
+    /// what they are `set` to, and in those of the `roots` of the project. What did not change since the
+    /// look `before` is not read again. It waits for the disk: never on the UI thread.
     pub fn look(
         rules: &SkillRules,
         home: Option<&Path>,
-        variable: &Result<Option<OsString>, String>,
+        set: &SetVariables,
         roots: &[PathBuf],
         before: Option<&Self>,
     ) -> Self {
         let as_roles = RoleRules {
             format: RoleFormat::Markdown,
             user: None,
-            user_variable: None,
+            user_variables: UserVariables::default(),
             project: rules.project.clone(),
             id: rules.id,
             name_key: Some("name".into()),
@@ -94,10 +90,9 @@ impl SkillList {
             is_user_first: rules.first == Some(SkillFirst::User),
             session_option: None,
         };
-        let name = rules.user_variable.as_deref();
         let mut user = Vec::new();
         for path in &rules.user {
-            let place = place_among(path, &rules.user, home, name, variable);
+            let place = rules.user_variables.place(path, home, set);
             // The variable can lead to another of them.
             if !user.contains(&place) {
                 user.push(place);

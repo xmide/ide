@@ -17,6 +17,7 @@
 //!
 //! What else an agent has in files is looked for in the same way: [`AgentFiles`] is for any of it.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use gpui::{App, AppContext, Context, Entity, EntityId, Subscription, Task, WeakEntity};
-use xm_agents::{RoleList, RoleRules, RoleWriteError};
+use xm_agents::{RoleList, RoleRules, RoleWriteError, SetVariables, UserVariables};
 use xm_project::{AgentOptions, KeptAgentOptions};
 
 use crate::agents::{Standing, kept_options};
@@ -92,19 +93,22 @@ impl Asked {
         self.surroundings.as_ref().map(|it| &*it.home)
     }
 
-    /// The variable `name` in the environment of the agent, if it has it. If what the user changed
-    /// of the agent cannot be read, why: it is not started then, and where a variable moves its
-    /// files is not known.
-    pub(crate) fn variable(&self, name: Option<&str>) -> Result<Option<OsString>, String> {
+    /// What `variables` are set to in the environment of the agent. If what the user changed of the
+    /// agent cannot be read, why: it is not started then, and where a variable moves its files is not
+    /// known.
+    pub(crate) fn set(&self, variables: &UserVariables) -> SetVariables {
         let key = &self.agent.key;
-        let options = self.options.clone().unwrap_or_else(|| match &self.kept {
+        let mut options = self.options.clone().unwrap_or_else(|| match &self.kept {
             Ok(kept) => kept.read(&key.owner, &key.id),
             Err(_) => Ok(AgentOptions::default()),
         })?;
-        Ok(name.and_then(|name| {
-            let its = self.agent.variable(options, name);
-            its.or_else(|| (self.surroundings.as_ref()?.variable)(name))
-        }))
+        let env = self.agent.env_with(&mut options);
+        let set = variables.names().filter_map(|name| {
+            let its = env.get(name).map(OsString::from);
+            let its = its.or_else(|| (self.surroundings.as_ref()?.variable)(name));
+            Some((name.to_owned(), its?))
+        });
+        Ok(set.collect())
     }
 }
 
@@ -115,22 +119,18 @@ impl AgentLook for RoleList {
 
     fn look(asked: &Asked, before: Option<&Self>) -> Option<Self> {
         let rules = asked.agent.roles.as_ref()?;
-        let user = match asked.variable(rules.user_variable.as_deref()) {
-            Ok(variable) => rules.user_folder(asked.home(), variable),
-            Err(why) => rules.user.as_ref().map(|it| Err((it.into(), why))),
-        };
+        let user = rules.user_folder(asked.home(), &asked.set(&rules.user_variables));
         Some(Self::look(rules, user, &asked.roots, before))
     }
 }
 
 impl DeclaredAgent {
-    /// The variable `name` as the user gave it to the agent, or its plugin does, when it is started
-    /// to speak the protocol ([`Agents::launch`]). Without one it has that of the IDE. What only
-    /// the files of the user's shell say is in neither.
-    fn variable(&self, mut options: AgentOptions, name: &str) -> Option<OsString> {
-        self.take_out_others(&mut options);
-        let its = options.env.as_ref().unwrap_or(self.declared_env());
-        its.get(name).map(OsString::from)
+    /// The variables as the user gave them to the agent, or its plugin does, when it is started to
+    /// speak the protocol ([`Agents::launch`]). One that is not there it has as the IDE. What only the
+    /// files of the user's shell say is in neither.
+    fn env_with<'a>(&'a self, options: &'a mut AgentOptions) -> &'a BTreeMap<String, String> {
+        self.take_out_others(options);
+        options.env.as_ref().unwrap_or(self.declared_env())
     }
 }
 
@@ -416,7 +416,7 @@ pub(crate) mod tests {
         agent.roles = Some(RoleRules {
             format: RoleFormat::Markdown,
             user: Some(".one/agents".into()),
-            user_variable: Some(MOVED.into()),
+            user_variables: UserVariables::beside(".one/agents", MOVED),
             project: vec![".one/agents".into()],
             id: RoleId::Name,
             name_key: Some("name".into()),
@@ -716,7 +716,7 @@ pub(crate) mod tests {
         assert!(agents.read_with(cx, |it, _| it.surroundings().is_none()));
         // PATH is there for every program, and says of no folder with roles.
         let mut agent = with_roles("one");
-        agent.roles.as_mut().unwrap().user_variable = Some("PATH".into());
+        agent.roles.as_mut().unwrap().user_variables = UserVariables::beside(".one/agents", "PATH");
         agents.update(cx, |it, cx| it.register(agent, cx));
         let one = key("acme", "one");
         let roles = workspace.update(cx, |it, cx| it.agent_roles(&one, cx));

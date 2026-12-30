@@ -109,14 +109,14 @@ impl RoleRules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RoleFormat, RoleId, RoleKeys};
+    use crate::{RoleFormat, RoleId, RoleKeys, UserVariables};
 
     fn rules(format: RoleFormat) -> RoleRules {
         let key = |it: &str| Some(it.to_owned());
         RoleRules {
             format,
             user: key(".one/agents"),
-            user_variable: None,
+            user_variables: UserVariables::default(),
             project: Vec::new(),
             id: RoleId::Name,
             name_key: key("name"),

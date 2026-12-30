@@ -38,10 +38,10 @@ impl AgentLook for FoundSkills {
 
     fn look(asked: &Asked, before: Option<&Self>) -> Option<Self> {
         let rules = asked.agent.skills.as_ref()?;
-        let variable = asked.variable(rules.user_variable.as_deref());
+        let set = asked.set(&rules.user_variables);
         let (home, roots) = (asked.home(), &asked.roots);
         let before = before.map(|it| &it.list);
-        let list = SkillList::look(rules, home, &variable, roots, before);
+        let list = SkillList::look(rules, home, &set, roots, before);
         Some(Self::of(list))
     }
 }

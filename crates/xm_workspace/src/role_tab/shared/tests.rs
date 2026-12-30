@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use gpui::TestAppContext;
+use xm_agents::UserVariables;
 
 use super::*;
 use crate::agent_roles::tests::with_roles;
@@ -15,7 +16,7 @@ fn other(id: &str, name: &str, folder: &str) -> DeclaredAgent {
     agent.name = name.to_owned().into();
     let roles = agent.roles.as_mut().unwrap();
     roles.user = Some(format!(".{id}/agents"));
-    (roles.user_variable, roles.project) = (None, vec![folder.into()]);
+    (roles.user_variables, roles.project) = (UserVariables::default(), vec![folder.into()]);
     agent
 }
 

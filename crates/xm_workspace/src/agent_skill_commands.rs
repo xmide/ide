@@ -125,7 +125,7 @@ fn above(found: &FoundSkills, rules: &SkillRules, root: &Path) -> Vec<RoleFolder
     if roots.is_empty() {
         return Vec::new();
     }
-    let list = SkillList::look(rules, None, &Ok(None), &roots, None);
+    let list = SkillList::look(rules, None, &Ok(HashMap::new()), &roots, None);
     let own = found.list.folders().iter().filter(|it| it.root.is_none());
     let own: Vec<_> = own.filter_map(|it| it.real.as_ref()).collect();
     let is_its = |it: &&RoleFolder| {

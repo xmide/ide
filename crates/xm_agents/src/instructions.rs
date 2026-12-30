@@ -10,11 +10,10 @@
 //! ([`InstructionRule`]), and never that it was used.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::role::place_among;
+use crate::user_variables::{SetVariables, UserVariables};
 
 /// Where the instructions of an agent are, as its plugin says: paths with `/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,9 +25,8 @@ pub struct InstructionRules {
     pub user: Vec<String>,
     /// Those it reads if none of `user` is there.
     pub user_fallback: Vec<String>,
-    /// The variable that has the folder of the first of `user`, if it is set. It moves those in that
-    /// folder and no other.
-    pub user_variable: Option<String>,
+    /// The variables that move them, if they are set.
+    pub user_variables: UserVariables,
     /// Those in a project, read as `user`.
     pub project: Vec<String>,
     pub project_fallback: Vec<String>,
@@ -94,22 +92,18 @@ pub enum InstructionRule {
 }
 
 impl InstructionList {
-    /// Looks for the files of the user, in `home` or where `variable` moves them, and for those in
-    /// the `roots` of the project. `variable` is the value of [`InstructionRules::user_variable`] in
-    /// the environment of the agent, or why that is not known. It waits for the disk: never on the
-    /// UI thread.
+    /// Looks for the files of the user, in `home` or where [`InstructionRules::user_variables`] move
+    /// them, by what they are `set` to, and for those in the `roots` of the project. It waits for the
+    /// disk: never on the UI thread.
     pub fn look(
         rules: &InstructionRules,
         home: Option<&Path>,
-        variable: Result<Option<OsString>, String>,
+        set: &SetVariables,
         roots: &[PathBuf],
     ) -> Self {
-        let of_user = |file: &str| {
-            let name = rules.user_variable.as_deref();
-            match place_among(file, &rules.user, home, name, &variable) {
-                Ok(path) => (look_at(&path, None), path),
-                Err((path, why)) => (InstructionState::Wrong(why), path),
-            }
+        let of_user = |file: &str| match rules.user_variables.place(file, home, set) {
+            Ok(path) => (look_at(&path, None), path),
+            Err((path, why)) => (InstructionState::Wrong(why), path),
         };
         let user = InstructionPlace::new(None, rules, &rules.user, &rules.user_fallback, of_user);
         let of_root = |root: &PathBuf| {

@@ -41,7 +41,10 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 reads_first: its.reads_first,
                 user: its.user.clone(),
                 user_fallback: its.user_fallback.clone(),
-                user_variable: its.user_variable.clone(),
+                user_variables: crate::agent_roles::variables(
+                    its.user.first(),
+                    its.user_variable.as_deref(),
+                ),
                 project: its.project.clone(),
                 project_fallback: its.project_fallback.clone(),
             }),
@@ -131,6 +134,8 @@ mod tests {
     use xm_actions::{ActionRegistry, Keymap};
     use xm_plugin_api::MANIFEST_FILE;
     use xm_plugin_host::{IconImage, PluginEvent};
+
+    use xm_workspace::UserVariables;
 
     use super::*;
     use crate::Plugins;
@@ -277,12 +282,13 @@ mod tests {
             assert!(!its.reads_first);
             assert_eq!(its.user, [".claude/A.md"]);
             assert_eq!(its.user_fallback, [".claude/B.md"]);
-            assert_eq!(its.user_variable.as_deref(), Some("CLAUDE_HOME"));
+            let home = UserVariables::beside(".claude/A.md", "CLAUDE_HOME");
+            assert_eq!(its.user_variables, home);
             assert_eq!(its.project, ["C.md"]);
             assert_eq!(its.project_fallback, ["D.md"]);
             let its = xm_workspace::SkillRules {
                 user: vec![".claude/skills".into()],
-                user_variable: Some("CLAUDE_HOME".into()),
+                user_variables: home,
                 project: vec![".claude/skills".into(), ".all/skills".into()],
                 id: xm_workspace::RoleId::NameOrPath,
                 first: Some(xm_workspace::SkillFirst::User),

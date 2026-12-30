@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
-use xm_agents::{EmptyTools, RoleFormat, RoleId, RoleKeys};
+use xm_agents::{EmptyTools, RoleFormat, RoleId, RoleKeys, UserVariables};
 
 use super::*;
 use crate::tests::TestFolder;
@@ -14,7 +15,7 @@ pub(crate) fn rules() -> RoleRules {
     RoleRules {
         format: RoleFormat::Markdown,
         user: key(".one/agents"),
-        user_variable: None,
+        user_variables: UserVariables::default(),
         project: vec![".one/agents".into(), ".two/agents".into()],
         id: RoleId::Name,
         name_key: key("name"),
@@ -86,7 +87,7 @@ impl Files {
             began,
             is_first,
         };
-        let user = self.1.user_folder(Some(&home), None);
+        let user = self.1.user_folder(Some(&home), &Ok(HashMap::new()));
         let list = RoleList::look(&self.1, user, std::slice::from_ref(&wanted.root), None);
         let told = wanted.told(&list, &self.1);
         told.as_ref().map_or(Vec::new(), Told::lines)

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use xm_agents::{
     FolderState, Role, RoleDoubt, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RoleRules,
-    RoleUse,
+    RoleUse, SetVariables, UserVariables,
 };
 
 const CLAUDE: &str = include_str!("roles/claude.md");
@@ -42,7 +42,7 @@ impl Disk {
     }
 
     fn look_after(&self, rules: &RoleRules, before: Option<&RoleList>) -> RoleList {
-        let user = rules.user_folder(Some(&self.at("home")), None);
+        let user = rules.user_folder(Some(&self.at("home")), &set(None));
         RoleList::look(rules, user, &[self.at("site")], before)
     }
 
@@ -102,7 +102,7 @@ fn rules(folder: &str) -> RoleRules {
     RoleRules {
         format: RoleFormat::Markdown,
         user: Some(folder.into()),
-        user_variable: Some("HOME_OF_ONE".into()),
+        user_variables: UserVariables::beside(folder, "HOME_OF_ONE"),
         project: vec![folder.into()],
         id: RoleId::Name,
         name_key: Some("name".into()),
@@ -114,6 +114,11 @@ fn rules(folder: &str) -> RoleRules {
         is_user_first: false,
         session_option: None,
     }
+}
+
+fn set(value: Option<&Path>) -> SetVariables {
+    let its = value.map(|it| ("HOME_OF_ONE".to_owned(), it.into()));
+    Ok(its.into_iter().collect())
 }
 
 fn named(name: &str) -> String {
@@ -238,7 +243,7 @@ fn two_of_a_folder_with_the_same_id_are_unclear() {
     // The project is the user's own folder: each role is there once, as the project's.
     let rules = rules(".one/agents");
     let home = disk.at("home");
-    let user = rules.user_folder(Some(&home), None);
+    let user = rules.user_folder(Some(&home), &set(None));
     let list = RoleList::look(&rules, user, std::slice::from_ref(&home), None);
     let its = list.of_root(Some(&home));
     let [(folder, _, Some(RoleUse::Used))] = &its[..] else {
@@ -448,7 +453,7 @@ fn the_folder_of_the_user_is_where_the_variable_says() {
     let rules = rules(".one/agents");
     let home = disk.at("home");
     let of = |home: Option<&Path>, value: Option<&str>| {
-        rules.user_folder(home, value.map(Into::into)).unwrap()
+        rules.user_folder(home, &set(value.map(Path::new))).unwrap()
     };
     assert_eq!(of(Some(&home), None), Ok(home.join(".one/agents")));
     // As if it was not set.
@@ -467,7 +472,7 @@ fn the_folder_of_the_user_is_where_the_variable_says() {
     disk.write("home/.one/agents/a.md", &named("a"));
     disk.write("moved/agents/b.md", &named("b"));
     let look = |value: &Path| {
-        let user = rules.user_folder(Some(&home), Some(value.into()));
+        let user = rules.user_folder(Some(&home), &set(Some(value)));
         RoleList::look(&rules, user, &[], None)
     };
     let list = look(&disk.at("moved"));
@@ -481,6 +486,11 @@ fn the_folder_of_the_user_is_where_the_variable_says() {
         matches!(&list.folders[0], RoleFolder { state: FolderState::Wrong(_), roles, .. }
         if roles.is_empty())
     );
+    // Nor is one made in either.
+    let new = rules.new_role("new", &[], "").unwrap();
+    assert!(rules.create(&list.folders[0], "new", &new).is_err());
+    assert_eq!(fs::read_dir(home.join(".one/agents")).unwrap().count(), 1);
+    assert!(!Path::new("home").exists());
 }
 
 #[test]

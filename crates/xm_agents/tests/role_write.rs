@@ -2,13 +2,14 @@
 //! never those of the user, whose home is only what is given to the look, and never their Trash.
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use xm_agents::{
     Role, RoleFile, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RolePlan, RoleRemoval,
-    RoleRules, RoleStart, RoleValue, RoleWriteError,
+    RoleRules, RoleStart, RoleValue, RoleWriteError, UserVariables,
 };
 
 const CLAUDE: &str = include_str!("roles/claude.md");
@@ -44,7 +45,7 @@ impl Disk {
 
     /// The folder of the user and that of the project.
     fn look(&self, rules: &RoleRules) -> [RoleFolder; 2] {
-        let user = rules.user_folder(Some(&self.at("home")), None);
+        let user = rules.user_folder(Some(&self.at("home")), &Ok(HashMap::new()));
         let list = RoleList::look(rules, user, &[self.at("site")], None);
         list.folders.try_into().unwrap()
     }
@@ -73,7 +74,7 @@ fn rules(id: RoleId, ending: &str) -> RoleRules {
             false => RoleFormat::Markdown,
         },
         user: Some(".one/agents".into()),
-        user_variable: None,
+        user_variables: UserVariables::default(),
         project: vec![".one/agents".into()],
         id,
         name_key: Some("name".into()),

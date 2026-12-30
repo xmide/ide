@@ -18,6 +18,7 @@ use std::{fs, io};
 
 use crate::platform::{self, open_in};
 use crate::skills::SkillBeside;
+use crate::user_variables::{SetVariables, UserVariables};
 
 use super::{LONGEST, RoleError, RoleFile, RoleFormat, RoleKeys, RoleValue};
 
@@ -40,8 +41,8 @@ pub struct RoleRules {
     pub format: RoleFormat,
     /// Their folder in the user's, with `/`, and the last name of a folder of its own.
     pub user: Option<String>,
-    /// The variable that has what goes before that last name, if it is set.
-    pub user_variable: Option<String>,
+    /// The variables that move it, if they are set.
+    pub user_variables: UserVariables,
     /// Their folders in a project. Of two with the same role, the first one's is taken for the
     /// one that is used, which was not tried with the tools yet.
     pub project: Vec<String>,
@@ -190,70 +191,19 @@ impl Stamp {
     }
 }
 
-/// Where `path`, in the folder of the user, is: in `home`, or where a variable moves it, given with
-/// its name and its value. That has what is before the last name of `path`.
-///
-/// # Errors
-/// Why it is not known, for the user, with what is known of it.
-fn place_of_user(
-    path: &str,
-    home: Option<&Path>,
-    variable: Option<(&str, OsString)>,
-) -> Result<PathBuf, (PathBuf, String)> {
-    let path = Path::new(path);
-    let moved = variable.filter(|(_, it)| !it.is_empty());
-    match (moved, home.filter(|it| it.is_absolute())) {
-        (Some((name, moved)), _) => {
-            let place = Path::new(&moved).join(path.file_name().unwrap_or_default());
-            match place.is_absolute() {
-                true => Ok(place),
-                // The agent would start from where it runs, or fail: there is no one place.
-                false => Err((place, format!("{name} does not have a whole path"))),
-            }
-        }
-        (None, Some(home)) => Ok(home.join(path)),
-        (None, None) => Err((path.into(), "the folder of the user is not known".into())),
-    }
-}
-
-/// The same of one of several, where a variable of this `name` has the folder of the first of `all`:
-/// it moves those in that folder. One in another, as that of another agent, stays where it is.
-/// `variable` is its value, or why that is not known.
-///
-/// # Errors
-/// As [`place_of_user`].
-pub(crate) fn place_among(
-    path: &str,
-    all: &[String],
-    home: Option<&Path>,
-    name: Option<&str>,
-    variable: &Result<Option<OsString>, String>,
-) -> Result<PathBuf, (PathBuf, String)> {
-    let is_moved = all
-        .first()
-        .is_some_and(|it| Path::new(it).parent() == Path::new(path).parent());
-    let Some(name) = name.filter(|_| is_moved) else {
-        return place_of_user(path, home, None);
-    };
-    let variable = variable.clone().map_err(|why| (path.into(), why))?;
-    place_of_user(path, home, variable.map(|it| (name, it)))
-}
-
 impl RoleRules {
-    /// The folder of the user, if the agent has one: in `home`, or where `variable`, the value
-    /// of [`Self::user_variable`] in the environment of the agent, moves it. One that is empty is
-    /// as one that is not set.
+    /// The folder of the user, if the agent has one: in `home`, or where one of
+    /// [`Self::user_variables`] moves it, by what they are `set` to.
     ///
     /// # Errors
     /// Why it is not known, for the user, with what is known of it.
     pub fn user_folder(
         &self,
         home: Option<&Path>,
-        variable: Option<OsString>,
+        set: &SetVariables,
     ) -> Option<Result<PathBuf, (PathBuf, String)>> {
-        let name = self.user_variable.as_deref().unwrap_or_default();
         let user = self.user.as_ref()?;
-        Some(place_of_user(user, home, variable.map(|it| (name, it))))
+        Some(self.user_variables.place(user, home, set))
     }
 
     /// How long the ending is that `name` has, the longest of those of a role. `None` if it has

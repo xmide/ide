@@ -2,13 +2,15 @@
 //! is only what is given to the look.
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use xm_agents::{
-    FolderState, RoleDoubt, RoleId, RoleUse, RoleValue, SkillFirst, SkillList, SkillRules, SkillUse,
+    FolderState, RoleDoubt, RoleId, RoleUse, RoleValue, SkillFirst, SkillList, SkillRules,
+    SkillUse, UserVariables,
 };
 
 /// A folder with a home and a project in it.
@@ -42,7 +44,13 @@ impl Disk {
 
     fn look(&self, rules: &SkillRules) -> SkillList {
         let home = self.at("home");
-        SkillList::look(rules, Some(&home), &Ok(None), &[self.at("site")], None)
+        SkillList::look(
+            rules,
+            Some(&home),
+            &Ok(HashMap::new()),
+            &[self.at("site")],
+            None,
+        )
     }
 
     fn name(&self, path: &Path) -> String {
@@ -90,7 +98,7 @@ fn rules(first: Option<SkillFirst>) -> SkillRules {
     let own = |all: [&str; 2]| all.map(str::to_owned).to_vec();
     SkillRules {
         user: own([".one/skills", ".all/skills"]),
-        user_variable: Some("HOME_OF_ONE".into()),
+        user_variables: UserVariables::beside(".one/skills", "HOME_OF_ONE"),
         project: own([".one/skills", ".all/skills"]),
         id: RoleId::Name,
         first,
@@ -194,7 +202,13 @@ fn only_a_file_of_a_skill_is_read_and_what_is_beside_it_is_known_by_name() {
     // One that is not as it was is found, also if only something else came to it.
     let again = |before: &SkillList| {
         let (home, site) = (disk.at("home"), disk.at("site"));
-        SkillList::look(&rules(None), Some(&home), &Ok(None), &[site], Some(before))
+        SkillList::look(
+            &rules(None),
+            Some(&home),
+            &Ok(HashMap::new()),
+            &[site],
+            Some(before),
+        )
     };
     assert_eq!(again(&list), list);
     disk.write("home/.all/skills/alone/run.sh", "x");
@@ -297,18 +311,19 @@ fn a_variable_moves_the_folders_beside_the_first() {
     let disk = Disk::new("moved");
     disk.skill("moved/skills/x", "name: moved");
     disk.skill("home/.all/skills/y", "name: stays");
-    let look = |variable: Result<Option<OsString>, String>| {
+    let look = |variable: Result<OsString, String>| {
+        let variable = variable.map(|it| HashMap::from([("HOME_OF_ONE".into(), it)]));
         let home = disk.at("home");
         let list = SkillList::look(&rules(None), Some(&home), &variable, &[], None);
         let folders = list.folders().iter();
         let its = folders.map(|it| (it.path.clone(), it.roles.len(), it.state.clone()));
         its.collect::<Vec<_>>()
     };
-    let moved = look(Ok(Some(disk.at("moved").into())));
+    let moved = look(Ok(disk.at("moved").into()));
     assert_eq!((&moved[0].0, moved[0].1), (&disk.at("moved/skills"), 1));
     assert_eq!((&moved[1].0, moved[1].1), (&disk.at("home/.all/skills"), 1));
     // Or to the other, which is listed once.
-    let same = look(Ok(Some(disk.at("home/.all").into())));
+    let same = look(Ok(disk.at("home/.all").into()));
     assert_eq!(same.len(), 1);
     // Not guessed, and the other is known all the same.
     let unknown = look(Err("it is not known".into()));

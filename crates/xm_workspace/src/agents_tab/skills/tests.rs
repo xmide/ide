@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use gpui::TestAppContext;
-use xm_agents::{RoleId, SkillFirst, SkillRules};
+use xm_agents::{RoleId, SkillFirst, SkillRules, UserVariables};
 
 use super::*;
 use crate::agent_roles::tests::next_look;
@@ -21,7 +21,7 @@ fn with_skills(first: Option<SkillFirst>) -> DeclaredAgent {
     let mut agent = declared();
     agent.skills = Some(SkillRules {
         user: own(&[".one/skills", ".all/skills"]),
-        user_variable: None,
+        user_variables: UserVariables::default(),
         project: own(&[".one/skills", ".all/skills"]),
         id: RoleId::Name,
         first,

@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use gpui::{Entity, TestAppContext, size};
-use xm_agents::InstructionRules;
+use xm_agents::{InstructionRules, UserVariables};
 
 use super::*;
 use crate::agent_roles::tests::next_look;
@@ -348,14 +348,14 @@ fn what_is_chosen_stays_when_the_files_change(cx: &mut TestAppContext) {
 fn a_file_with_no_place_is_not_opened(cx: &mut TestAppContext) {
     let mut agent = with_files();
     let its = agent.instructions.as_mut().unwrap();
-    its.user_variable = Some("ONE_HOME".into());
+    its.user_variables = UserVariables::beside(".one/ONE.md", "ONE_HOME");
     agent.env = [("ONE_HOME".into(), "here".into())].into();
     let files = ["site/ONE.md", "site/.one/ONE.md", "site/AGENTS.md"].map(|it| (it, "x"));
     let mut room = Room::new("instructions-low", agent, &files, cx);
     room.cx.simulate_resize(size(px(1000.0), px(440.0)));
     let tab = room.go_to_instructions();
     let why = "ONE_HOME does not have a whole path";
-    let mine = format!("here/ONE.md|{why}|wrong");
+    let mine = format!("$ONE_HOME/ONE.md|{why}|wrong");
     let all = said(&tab, &mut room);
     assert_eq!(all[1], mine);
     let tabs = room.titles();
@@ -369,7 +369,7 @@ fn a_file_with_no_place_is_not_opened(cx: &mut TestAppContext) {
         row.top() >= page.top() && row.bottom() <= page.bottom()
     };
     let (first, last) = (
-        "agents-instructions-here/ONE.md",
+        "agents-instructions-$ONE_HOME/ONE.md",
         "agents-instructions-AGENTS.md",
     );
     assert!(is_in_view(&mut room, first) && !is_in_view(&mut room, last));

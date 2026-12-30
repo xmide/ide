@@ -1,11 +1,14 @@
 //! Looking for the instruction files of agents, in folders that the tests make: never in those of
 //! the user, whose home is only what is given to the look.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use xm_agents::{InstructionList, InstructionRule, InstructionRules, InstructionState};
+use xm_agents::{
+    InstructionList, InstructionRule, InstructionRules, InstructionState, UserVariables,
+};
 
 /// A folder with a home and a project in it.
 struct Disk(PathBuf);
@@ -40,7 +43,12 @@ impl Disk {
         rules: &InstructionRules,
         variable: Result<Option<OsString>, String>,
     ) -> InstructionList {
-        InstructionList::look(rules, Some(&self.at("home")), variable, &[self.at("site")])
+        let set = variable.map(|it| {
+            let names = rules.user_variables.names();
+            let all = names.filter_map(|name| Some((name.to_owned(), it.clone()?)));
+            all.collect()
+        });
+        InstructionList::look(rules, Some(&self.at("home")), &set, &[self.at("site")])
     }
 
     fn name(&self, path: &Path) -> String {
@@ -87,7 +95,7 @@ fn rules(user: [&[&str]; 2], variable: &str, project: [&[&str]; 2]) -> Instructi
         reads_first: false,
         user: own(user[0]),
         user_fallback: own(user[1]),
-        user_variable: Some(variable.into()),
+        user_variables: UserVariables::beside(user[0][0], variable),
         project: own(project[0]),
         project_fallback: own(project[1]),
     }
@@ -324,11 +332,11 @@ fn the_variable_moves_the_files_of_its_folder_and_no_other() {
     assert_eq!(said(&kimi, there()), once);
     let wrong = said(&codex(), Ok(Some("here".into())));
     let why = "! CODEX_HOME does not have a whole path";
-    assert_eq!(wrong[1], pairs(&[("here/AGENTS.md", why)])[0]);
+    assert_eq!(wrong[1], pairs(&[("$CODEX_HOME/AGENTS.md", why)])[0]);
     // Where it is not known, the usual one is not taken for it.
     let unknown = said(&codex(), Err("no".into()));
     assert_eq!(unknown[1], pairs(&[(".codex/AGENTS.md", "! no")])[0]);
-    let nowhere = InstructionList::look(&codex(), None, Ok(None), &[]);
+    let nowhere = InstructionList::look(&codex(), None, &Ok(HashMap::new()), &[]);
     let why = "! the folder of the user is not known";
     assert_eq!(disk.said(&nowhere)[0].1, why);
 }
@@ -378,7 +386,8 @@ mod unix {
         symlink("site", disk.at("by")).unwrap();
         symlink("round", disk.at("round")).unwrap();
         let said = |root: &str| {
-            let list = InstructionList::look(&opencode(), None, Ok(None), &[disk.at(root)]);
+            let list =
+                InstructionList::look(&opencode(), None, &Ok(HashMap::new()), &[disk.at(root)]);
             disk.said(&list)[2..].to_vec()
         };
         assert_eq!(said("by"), pairs(&[("by/AGENTS.md", "4")]));
