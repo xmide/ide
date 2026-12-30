@@ -1,0 +1,20 @@
+[package]
+name = "xm_http"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+rustls.workspace = true
+rustls-native-certs.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+xm_http = { path = ".", features = ["test-server"] }
+
+[features]
+# The server that the tests start, and the client that asks it, for the tests of other crates.
+test-server = []
+
+[lints]
+workspace = true

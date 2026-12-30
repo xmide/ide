@@ -33,6 +33,9 @@ suppaftp = { version = "13", features = ["rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # Apache-2.0 OR ISC OR MIT. Already built for GPUI; the certificates the system trusts (xm_ftp).
 rustls-native-certs = "0.8"
+# MIT OR Apache-2.0, as the two it brings (ureq-proto, utf8-zero). Requests over https, with
+# rustls and the certificates of the system, not a list of its own (xm_http, decision-158).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
 # Apache-2.0 AND ISC. Already built for rustls; the fingerprint of a certificate (xm_ftp).
 ring = "0.17"
 # Unlicense OR MIT. Already built for russh-sftp; the time a file was written, as an FTP
@@ -148,6 +151,7 @@ xm_editor = { path = "crates/xm_editor" }
 xm_container = { path = "crates/xm_container" }
 xm_ftp = { path = "crates/xm_ftp" }
 xm_dap = { path = "crates/xm_dap" }
+xm_http = { path = "crates/xm_http" }
 xm_icons = { path = "crates/xm_icons" }
 xm_lsp = { path = "crates/xm_lsp" }
 xm_markdown = { path = "crates/xm_markdown" }
