@@ -88,6 +88,20 @@ fn who_else_reads_a_role_is_said_before_it_is_written_or_removed(cx: &mut TestAp
             .contains(&format!("{two} loses it"))
     );
 
+    // With another name of its file the link to that leads nowhere.
+    room.open(Some(&mine));
+    room.type_in("role-field-Name", "other");
+    room.click("role-LookOver");
+    let path = Some(room.folder.0.join(&mine));
+    let form = room.workspace.read_with(room.cx, |it, cx| {
+        let mut tabs = it.role_tabs.iter().filter_map(|it| it.upgrade());
+        tabs.find(|it| it.read(cx).path == path).unwrap()
+    });
+    let said = room.review(&form).unwrap().0;
+    let lost = format!("{two} loses it, as its link leads to the old name.");
+    assert!(said.ends_with(&lost), "{said}");
+    room.click("role-Back");
+
     // A new one goes to them too.
     let form = room.open(None);
     room.type_in("role-field-Name", "new");

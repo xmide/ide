@@ -216,14 +216,14 @@ pub(crate) struct OtherAgent {
 /// Those of which `is_its` is so, by the tables of their plugins, each with whether it is on this
 /// machine. It waits for the disk.
 pub(crate) fn readers(
-    others: Vec<OtherAgent>,
+    others: &[OtherAgent],
     is_its: impl Fn(&RoleList) -> bool,
 ) -> Vec<(String, bool)> {
-    let all = others.into_iter().filter(|it| {
+    let all = others.iter().filter(|it| {
         let list = <RoleList as AgentLook>::look(&it.asked, None);
         list.is_some_and(|it| is_its(&it))
     });
-    all.map(|it| (it.name, it.is_here)).collect()
+    all.map(|it| (it.name.clone(), it.is_here)).collect()
 }
 
 impl AgentRoles {

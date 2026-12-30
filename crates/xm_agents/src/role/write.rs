@@ -19,7 +19,8 @@ use crate::platform::Folder;
 use super::edit::{by_hand, is_unseen};
 use super::list::LEADS_OUT;
 use super::{
-    FolderState, Role, RoleError, RoleFile, RoleFolder, RoleFormat, RoleId, RoleRules, RoleValue,
+    FolderState, Role, RoleError, RoleFile, RoleFolder, RoleFormat, RoleId, RoleRules, RoleStart,
+    RoleValue,
 };
 
 /// How long a name may be, in bytes: with its ending it has to fit in that of a file.
@@ -187,38 +188,32 @@ impl RoleRules {
         Place::of(folder, role, before)?.put(now, Some(before))
     }
 
-    /// Gives a role another name: in its key if the agent knows it by that, and the file keeps its
-    /// own. Or else to its file, in the folder it is in. The path of the file.
+    /// Gives a role another name, as a [`super::RolePlan`] does. The path of the file.
     ///
     /// # Errors
-    /// As those of [`Self::create`] and [`Self::save`].
+    /// As those of [`Self::plan`] and [`Self::carry_out`].
     pub fn rename(
         &self,
         folder: &RoleFolder,
         role: &Role,
         name: &str,
     ) -> Result<PathBuf, RoleWriteError> {
+        let start = RoleStart::Kept(folder.clone(), role.clone());
+        self.carry_out(&self.plan(start, Some(name), &[], None)?)
+    }
+
+    /// Gives the file of a role this `path`, which is another name in its folder.
+    pub(super) fn rename_file(
+        &self,
+        folder: &RoleFolder,
+        role: &Role,
+        path: &Path,
+    ) -> Result<(), RoleWriteError> {
         let before = shown(folder, role)?;
-        if let Some(key) = self.name_key_of(before) {
-            check_name(name)?;
-            let name = RoleValue::Text(name.into());
-            let now = before.changed(&[(key.into(), Some(name))])?;
-            self.save(folder, role, &now)?;
-            return Ok(role.path.clone());
-        }
-        check_file_name(name)?;
-        let from = role.path.file_name().unwrap_or_default();
-        let shown = from.to_string_lossy();
-        let ending = self.ending_of(&shown).unwrap_or_default();
-        let ending = &shown[shown.len() - ending..];
-        let path = role.path.with_file_name(format!("{name}{ending}"));
-        if path != role.path {
-            let to = Place::new(folder.root.as_deref(), &path, false)?;
-            let _alone = alone();
-            Place::of(folder, role, before)?;
-            to.take(from)?;
-        }
-        Ok(path)
+        let to = Place::new(folder.root.as_deref(), path, false)?;
+        let _alone = alone();
+        Place::of(folder, role, before)?;
+        to.take(role.path.file_name().unwrap_or_default())
     }
 
     /// A role without its name, where the agent goes by that, would not be one.

@@ -100,7 +100,7 @@ impl RoleTab {
         let looking = self.roles.update(cx, |it, cx| {
             let look = move |_: &_| {
                 let how = its_role.removal(&its_folder, to_trash.is_some())?;
-                Ok((how, shared::removed(others, &its_role.path, how)))
+                Ok((how, shared::removed(&others, &its_role.path, how)))
             };
             it.write(look, cx)
         });

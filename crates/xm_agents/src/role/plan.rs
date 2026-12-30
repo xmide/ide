@@ -52,6 +52,8 @@ pub struct RolePlan {
     name: Option<String>,
     now: RoleFile,
     path: PathBuf,
+    /// Whether the file has another name than the role gets.
+    is_left: bool,
 }
 
 impl RoleStart {
@@ -104,9 +106,19 @@ impl RolePlan {
         about.is_symlink().then(|| path.canonicalize().ok())?
     }
 
-    /// Whether a new file would be where there is something already. It waits for the disk.
+    /// The name of the file, if it does not go along with the new one of the role: an agent that goes by
+    /// the file does not find the role by that.
+    pub fn left_name(&self) -> Option<&str> {
+        self.is_left.then(|| file_name(&self.path))
+    }
+
+    /// Whether the file would be where there is something else already. It waits for the disk.
     pub fn is_taken(&self) -> bool {
-        self.start.role().is_none() && self.path.symlink_metadata().is_ok()
+        let is_other = |its: &Role| {
+            // It can be the same by both names, as with other capitals.
+            its.path != self.path && its.path.canonicalize().ok() != self.path.canonicalize().ok()
+        };
+        self.start.role().is_none_or(is_other) && self.path.symlink_metadata().is_ok()
     }
 
     /// Whether there is nothing to write.
@@ -179,6 +191,7 @@ impl RoleRules {
             }
         };
         Ok(RolePlan {
+            is_left: name.is_some_and(|it| it != self.stem(&path)),
             name: name.map(Into::into),
             start,
             now,
@@ -186,15 +199,25 @@ impl RoleRules {
         })
     }
 
-    /// Where the file of a role is once it has this `name`, if it gets one.
+    /// Where the file of a role is once it has this `name`, if it gets one. If the name is in a key
+    /// the file goes along if it was called the same and can be: some agents show a role by its key
+    /// and start it by its file (decision-155).
     fn place(&self, start: &RoleStart, name: Option<&str>) -> PathBuf {
         let name = name.unwrap_or_default();
         let Some(role) = start.role() else {
             let ending = self.endings.first().map_or("", String::as_str);
             return start.folder().path.join(format!("{name}{ending}"));
         };
-        let is_in_key = |file: &Arc<RoleFile>| self.name_key_of(file).is_some();
-        if name.is_empty() || role.file.as_ref().is_none_or(is_in_key) {
+        let stays = |file: &Arc<RoleFile>| {
+            self.name_key_of(file).is_some_and(|key| {
+                let its = match file.value(key) {
+                    Some(RoleValue::Text(its) | RoleValue::Other(its)) => its,
+                    _ => return true,
+                };
+                its != self.stem(&role.path) || check_file_name(name).is_err()
+            })
+        };
+        if name.is_empty() || role.file.as_ref().is_none_or(stays) {
             return role.path.clone();
         }
         let ending = &file_name(&role.path)[self.stem(&role.path).len()..];
@@ -225,7 +248,7 @@ impl RoleRules {
             self.check_save(folder, role, &plan.now)?;
         }
         // The name first: it is what can be taken, and then nothing was done.
-        self.rename(folder, role, name)?;
+        self.rename_file(folder, role, &path)?;
         if is_changed {
             let mut role = role.clone();
             role.path = path.clone();

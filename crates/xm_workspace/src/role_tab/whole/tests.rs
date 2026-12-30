@@ -3,6 +3,7 @@ use std::fs;
 use gpui::TestAppContext;
 
 use super::*;
+use crate::agent_roles::tests::next_look;
 use crate::agents_tab::roles::tests::{MINE, REVIEWER, Room, declared};
 use crate::role_tab::Part;
 
@@ -28,8 +29,14 @@ fn a_role_is_duplicated_and_gets_another_name(cx: &mut TestAppContext) {
     assert_eq!(room.read(&path), REVIEWER);
     assert_eq!(room.read(&format!("{MINE}/second.md")), second);
 
-    // The key changes and the file keeps its name. What another has already is said.
+    // The file goes along with the key, so another one cannot have that name.
     room.type_in("role-field-Name", "reviewer");
+    room.click("role-LookOver");
+    assert!(room.problem(&copy).contains("Give it another name"));
+    // What another has only in its key is said.
+    room.put(&format!("{MINE}/x.md"), "---\nname: fourth\n---\n");
+    next_look(room.cx);
+    room.type_in("role-field-Name", "fourth");
     room.click("role-LookOver");
     assert!(room.is_drawn("role-warning"));
     assert_eq!(room.warnings(&copy), 1);
@@ -37,10 +44,22 @@ fn a_role_is_duplicated_and_gets_another_name(cx: &mut TestAppContext) {
     room.type_in("role-field-Name", "third");
     room.click("role-LookOver");
     assert_eq!(room.warnings(&copy), 0);
+    let said = room.review(&copy).unwrap().0;
+    assert!(said.contains("gets another name") && !said.contains("still"));
     room.click("role-Write");
     let third = REVIEWER.replace("name: reviewer", "name: third");
-    assert_eq!(room.read(&format!("{MINE}/second.md")), third);
+    assert_eq!(room.read(&format!("{MINE}/third.md")), third);
+    assert!(!room.is_there(&format!("{MINE}/second.md")));
     assert_eq!(room.titles().last().unwrap(), "Role: third");
+    // One whose file has another name keeps that, which is said.
+    let other = room.open(Some(&format!("{MINE}/x.md")));
+    room.type_in("role-field-Name", "fifth");
+    room.click("role-LookOver");
+    let said = room.review(&other).unwrap().0;
+    assert!(
+        said.contains("\nIts file is still x.md: an agent"),
+        "{said}"
+    );
 }
 
 #[gpui::test]

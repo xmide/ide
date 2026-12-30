@@ -461,6 +461,42 @@ fn a_role_gets_another_name_by_what_its_agent_knows_it_by() {
         assert_eq!(disk.read(&path), file.replace(key, &name));
     }
 
+    // Both, if the file was called the same, so that who goes by the file finds it. Not for a name
+    // that a file cannot have.
+    let by_name = rules(RoleId::Name, ".md");
+    let both = |from: &str, to: &str| {
+        let [_, site] = disk.look(&by_name);
+        let start = RoleStart::Kept(site.clone(), role(&site, from).clone());
+        let plan = by_name.plan(start, Some(to), &[], None).unwrap();
+        let left = plan.left_name().map(str::to_owned);
+        by_name.carry_out(&plan).unwrap();
+        (disk.names(&format!("{at}/both")), left)
+    };
+    disk.write(&format!("{at}/both/a.md"), "---\nname: a\n---\n");
+    assert_eq!(both("both/a.md", "b"), (vec!["b.md".into()], None));
+    let text = disk.read(&format!("{at}/both/b.md"));
+    assert_eq!(text, "---\nname: b\n---\n");
+    let left = Some("b.md".to_owned());
+    for name in ["c: d", "e"] {
+        assert_eq!(both("both/b.md", name), (vec!["b.md".into()], left.clone()));
+    }
+    // Something else has it: said before it is written, and nothing is done.
+    disk.write(&format!("{at}/both/b.md"), "---\nname: b\n---\n");
+    disk.write(&format!("{at}/both/a.md"), "---\nname: x\n---\n");
+    let [_, site] = disk.look(&by_name);
+    let start = RoleStart::Kept(site.clone(), role(&site, "both/b.md").clone());
+    let plan = by_name.plan(start.clone(), Some("a"), &[], None).unwrap();
+    assert!(plan.is_taken());
+    let done = by_name.carry_out(&plan);
+    assert!(matches!(done, Err(RoleWriteError::Taken(_))), "{done:?}");
+    assert_eq!(disk.read(&format!("{at}/both/b.md")), text);
+    // The same file by both names, on a disk that does not mind capitals.
+    let plan = by_name.plan(start, Some("B"), &[], None).unwrap();
+    assert!(!plan.is_taken());
+    by_name.carry_out(&plan).unwrap();
+    assert_eq!(disk.names(&format!("{at}/both")), ["B.md", "a.md"]);
+    fs::remove_dir_all(disk.at(&format!("{at}/both"))).unwrap();
+
     // In that of its file, in its folder and with its ending.
     let rules = rules(RoleId::NameOrPath, ".agent.md");
     disk.write(&format!("{at}/team/a.agent.md"), "one");

@@ -502,7 +502,7 @@ impl RoleTab {
         let (has_tools, agent) = (self.has_tools, self.agent.clone());
         let (copy_warnings, left) = (self.copy_warnings(), self.left_behind());
         self.is_busy = true;
-        let planning = move |others| {
+        let planning = move |others: Vec<_>| {
             let plan = rules.plan(start, name.as_deref(), &fields, words.as_deref())?;
             // Writing refuses it too, but only after all of it was read.
             if plan.is_taken() {
@@ -522,13 +522,11 @@ impl RoleTab {
                 texts: now,
                 has_tools,
             };
-            // By the name it has: that is the file they know.
-            let before = review.plan.before();
-            let its = before.and_then(|it| it.1).unwrap_or(review.plan.path());
-            match shared::written(others, its, before.is_none()) {
-                Some((told, true)) => review.warnings.push(told),
-                Some((told, false)) => review.said += &format!("\n{told}"),
-                None => {}
+            for (told, is_here) in shared::written(&others, &review.plan) {
+                match is_here {
+                    true => review.warnings.push(told),
+                    false => review.said += &format!("\n{told}"),
+                }
             }
             review.say_empty_tools(&rules, &agent);
             review.warnings.splice(0..0, copy_warnings);
@@ -710,11 +708,18 @@ fn said(plan: &RolePlan) -> String {
         None => return format!("This file will be made: {path}"),
         Some(before) => before,
     };
+    let left = plan.left_name().map(|file| {
+        let file = seen(file);
+        format!(
+            "\nIts file is still {file}: an agent that goes by that does not find the new name."
+        )
+    });
+    let left = left.unwrap_or_default();
     let link = plan.leads_to();
     let link = link.map(|real| format!(" It is a link: {} is changed.", shown(&real)));
     let link = link.unwrap_or_default();
     match from {
-        None => format!("Changes to {path}.{link}"),
+        None => format!("Changes to {path}.{link}{left}"),
         Some(from) if text == plan.file().text() => {
             format!("{} gets another name: {path}. Its text stays.", shown(from))
         }
