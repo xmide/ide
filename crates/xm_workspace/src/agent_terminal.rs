@@ -8,6 +8,7 @@
 //! asks for it: a window that is opened again has no terminals of before.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     App, Context, Div, Entity, SharedString, Stateful, Task, WeakEntity, Window, div, prelude::*,
@@ -16,6 +17,7 @@ use gpui::{
 use xm_icons::Icon;
 use xm_process::find_program;
 
+use crate::agent_chat::InTerminal;
 use crate::agent_install::Purpose;
 use crate::agent_launch::{NoLaunch, OwnInterface};
 use crate::agents::shown_name;
@@ -126,6 +128,21 @@ impl Workspace {
             let text = "Open a folder to work with an agent in it.";
             return tell(NotificationLevel::Info, text.into(), cx);
         };
+        self.start_interface(key, folder, terminal, None, window, cx)
+            .detach();
+    }
+
+    /// The same in this `folder`, with the past `chat` if there is one. The task ends when it is
+    /// there or is not opened.
+    pub(crate) fn start_interface(
+        &mut self,
+        key: &AgentKey,
+        folder: PathBuf,
+        terminal: Option<u64>,
+        chat: Option<Rc<InTerminal>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let asked = self.ask_agent_trust(&folder, cx);
         let key = key.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -142,7 +159,11 @@ impl Workspace {
                 let agents = Agents::global(cx).read(cx);
                 let name = agents.agent(&key).map(|it| shown_name(&it.name));
                 let name = SharedString::from(name.unwrap_or_else(|| "The agent".into()));
-                (name, agents.icon(&key).cloned(), agents.own_interface(&key))
+                let interface = match &chat {
+                    Some(chat) => agents.past_interface(&key, chat.past.id()),
+                    None => agents.own_interface(&key),
+                };
+                (name, agents.icon(&key).cloned(), interface)
             });
             let Ok((name, icon, interface)) = found else {
                 return;
@@ -181,7 +202,7 @@ impl Workspace {
                     args,
                     env,
                     folder,
-                    purpose: Purpose::Interface,
+                    purpose: chat.map_or(Purpose::Interface, Purpose::Chat),
                 };
                 if trust != AgentTrust::Yes(agent.folder.clone()) {
                     let text = agent.not_trusted("not opened");
@@ -190,7 +211,6 @@ impl Workspace {
                 this.show_agent_terminal(agent, terminal, window, cx);
             });
         })
-        .detach();
     }
 
     /// The Terminal panel, if it was shown once.

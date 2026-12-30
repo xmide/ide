@@ -26,7 +26,7 @@ fn connector(name: &str, server: Server) -> Connector {
 }
 
 /// A program that is in the `PATH` of every machine, with these secrets.
-fn program(name: &str, secrets: &[&str]) -> Connector {
+pub(super) fn program(name: &str, secrets: &[&str]) -> Connector {
     let server = Server::Program {
         command: "cat".into(),
         args: vec!["-u".into()],
@@ -79,7 +79,7 @@ pub(super) fn open_with<'a>(
 }
 
 impl Room<'_> {
-    fn add(&mut self, connector: &Connector) -> String {
+    pub(super) fn add(&mut self, connector: &Connector) -> String {
         let kept = KeptConnectors::new(&self.sessions.0);
         kept.add(connector).unwrap()
     }

@@ -19,7 +19,7 @@ fn three() -> [(&'static str, Value, &'static str); 3] {
 
 impl Room<'_> {
     /// The pointer comes over a row.
-    fn point_at(&mut self, row: &'static str) {
+    pub(super) fn point_at(&mut self, row: &'static str) {
         self.cx.run_until_parked();
         let at = self.cx.debug_bounds(row).unwrap().center();
         self.cx.simulate_mouse_move(at, None, Modifiers::default());

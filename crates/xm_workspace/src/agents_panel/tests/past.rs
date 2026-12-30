@@ -12,6 +12,7 @@ const LATE: Duration = Duration::from_secs(10);
 
 mod changed;
 mod here;
+mod in_terminal;
 mod more;
 
 fn work_of(name: &str) -> PathBuf {

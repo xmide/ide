@@ -18,6 +18,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClipboardItem, Context, DispatchPhase, ElementInputHandler,
@@ -34,6 +35,7 @@ use xm_terminal::{
 };
 use xm_theme::{ActiveTheme, ThemeColors};
 
+use crate::agent_chat::InTerminal;
 use crate::agent_install::Purpose;
 use crate::agent_terminal::AgentProgram;
 use crate::agent_trust::AgentsAsked;
@@ -98,13 +100,21 @@ impl Session {
     /// Whether it is the own interface of an agent, which is started again.
     fn is_interface(&self) -> bool {
         let mut agent = self.agent.iter();
-        agent.any(|it| matches!(it.purpose, Purpose::Interface))
+        agent.any(|it| matches!(it.purpose, Purpose::Interface | Purpose::Chat(_)))
     }
 
     /// It is over: whoever waits for that is told.
-    fn tell_over(&self, code: Option<i32>) {
+    fn tell_over(&self, code: Option<i32>, cx: &mut App) {
         if let Some(agent) = &self.agent {
-            agent.purpose.over(code);
+            agent.purpose.over(code, cx);
+        }
+    }
+
+    /// The past chat that an agent goes on with here.
+    fn chat(&self) -> Option<Rc<InTerminal>> {
+        match &self.agent.as_ref()?.purpose {
+            Purpose::Chat(it) => Some(it.clone()),
+            Purpose::Interface | Purpose::SignIn(_) | Purpose::Install(_) => None,
         }
     }
 }
@@ -198,8 +208,8 @@ impl TerminalPanel {
         cx.observe_global::<AgentsAsked>(Self::look_at_trust)
             .detach();
         // Quitting drops nothing.
-        cx.on_app_quit(|this, _| {
-            this.end_agents();
+        cx.on_app_quit(|this, cx| {
+            this.end_agents(cx);
             async {}
         })
         .detach();
@@ -243,7 +253,7 @@ impl TerminalPanel {
     }
 
     /// Ends the agents, and returns when they have: the window closes, or xmide quits.
-    pub(crate) fn end_agents(&mut self) {
+    pub(crate) fn end_agents(&mut self, cx: &mut App) {
         for session in &mut self.sessions {
             let Some(agent) = session.at_work() else {
                 continue;
@@ -253,7 +263,21 @@ impl TerminalPanel {
             if let Some(terminal) = session.terminal.take() {
                 terminal.end();
             }
+            if let Some(chat) = session.chat() {
+                chat.over(cx);
+            }
         }
+    }
+
+    /// Ends the program that goes on with this chat, which is free after that: until then it may
+    /// write in it.
+    fn end_with_chat(chat: Rc<InTerminal>, terminal: Option<Terminal>, cx: &mut App) {
+        let ended = cx.background_spawn(async move { terminal.map(Terminal::end) });
+        cx.spawn(async move |cx| {
+            ended.await;
+            let _ = cx.update(|cx| chat.over(cx));
+        })
+        .detach();
     }
 
     /// How many agents are at work, or about to be.
@@ -282,8 +306,11 @@ impl TerminalPanel {
                         && let Some(agent) = &session.agent
                     {
                         session.problem = Some(agent.not_trusted("stopped"));
-                        session.terminal = None;
-                        session.tell_over(None);
+                        let terminal = session.terminal.take();
+                        match session.chat() {
+                            Some(chat) => Self::end_with_chat(chat, terminal, cx),
+                            None => session.tell_over(None, cx),
+                        }
                         cx.notify();
                     }
                 });
@@ -306,7 +333,10 @@ impl TerminalPanel {
         if index >= self.sessions.len() {
             return;
         }
-        self.sessions.remove(index);
+        let closed = self.sessions.remove(index);
+        if let Some(chat) = closed.chat() {
+            Self::end_with_chat(chat, closed.terminal, cx);
+        }
         if index < self.active {
             self.active -= 1;
         }
@@ -458,7 +488,7 @@ impl TerminalPanel {
             }
             Err(error) => {
                 session.problem = Some(format!("{program} could not be started: {error}"));
-                session.tell_over(None);
+                session.tell_over(None, cx);
             }
         }
         // This runs while a frame is drawn, when a notify is not heard.
@@ -475,7 +505,7 @@ impl TerminalPanel {
             TerminalEvent::Changed => {}
             TerminalEvent::Exited(code) => {
                 session.ended = Some(code);
-                session.tell_over(code);
+                session.tell_over(code, cx);
             }
             TerminalEvent::Title(title) => session.title = title,
             // Taken back at the next frame, if this terminal is being looked at.
@@ -509,8 +539,10 @@ impl TerminalPanel {
             && keystroke.key == "enter"
         {
             let (key, again) = (agent.key.clone(), (session.id, agent.folder.clone()));
-            let _ = self.workspace.update(cx, |it, cx| {
-                it.open_agent_interface(&key, Some(again), window, cx);
+            let chat = session.chat().map(|it| it.past.clone());
+            let _ = self.workspace.update(cx, |it, cx| match chat {
+                Some(past) => it.open_past_interface(&key, past, Some(again.0), window, cx),
+                None => it.open_agent_interface(&key, Some(again), window, cx),
             });
             return cx.stop_propagation();
         }

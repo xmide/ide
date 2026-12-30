@@ -28,6 +28,8 @@ const LONGEST_TITLE: usize = 1000;
 /// One with a longer name, or a list with a longer cursor, is not of an agent that means well.
 const LONGEST_ID: usize = 1000;
 const LONGEST_CURSOR: usize = 10_000;
+/// How long a name may be to be an argument of a command.
+const LONGEST_PLAIN: usize = 200;
 
 /// What an agent can do with the sessions it keeps. It says so when it is connected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +123,15 @@ impl PastSession {
     /// The agent's name for it, by which it is known again when the IDE runs another time.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Whether [`Self::id`] can be an argument of a command and is read there as nothing else: not as
+    /// an option, a path or more than one.
+    pub fn is_plain(&self) -> bool {
+        let is_plain = |it: char| it.is_ascii_alphanumeric() || matches!(it, '-' | '_');
+        self.id.starts_with(|it: char| it.is_ascii_alphanumeric())
+            && self.id.len() <= LONGEST_PLAIN
+            && self.id.chars().all(is_plain)
     }
 
     /// Whether it is the same session, whatever was said of it since.
@@ -353,6 +364,46 @@ mod tests {
         let mut past = PastSessions::default();
         past.ask(7, Call(1));
         assert!(past.answered(7, Ok(page)) && past.leaves_out());
+    }
+
+    #[test]
+    fn only_a_plain_name_can_be_an_argument() {
+        let is_plain = |id: &str| {
+            let mut past = PastSessions::default();
+            take(&mut past, &[session(id)], "");
+            past.found()[0].is_plain()
+        };
+        let long = "a".repeat(LONGEST_PLAIN);
+        for id in [
+            "ses_4F2a",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "7",
+            &long,
+        ] {
+            assert!(is_plain(id), "{id}");
+        }
+        let longer = format!("{long}a");
+        let odd = [
+            "--yolo",
+            "-r",
+            "_a",
+            "../a",
+            "/a/b.jsonl",
+            "a.b",
+            "a b",
+            "a\nb",
+            "a=b",
+            "$(a)",
+            "a;b",
+            " a",
+            "\u{e9}a",
+            "a\u{e9}",
+            "a\0",
+            &longer,
+        ];
+        for id in odd {
+            assert!(!is_plain(id), "{id}");
+        }
     }
 
     #[test]

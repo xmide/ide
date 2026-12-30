@@ -56,6 +56,7 @@ mod deeds;
 mod edit;
 mod edited;
 mod given;
+mod in_terminal;
 mod leaving;
 mod listed;
 mod paid_before;
@@ -71,6 +72,7 @@ pub(crate) use connectors::{
 pub(crate) use edit::{Edit, ToEdit};
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
+pub(crate) use in_terminal::InTerminal;
 pub(crate) use paid_by::{
     CHANGED, KEY_SECRET, NOT_YET, check_key, given_as, key_owner, key_saved_for, offered,
 };
@@ -608,6 +610,8 @@ impl AgentChat {
         cx.observe_global::<AgentsAsked>(Self::look_at_trust)
             .detach();
         Self::join_all(cx);
+        cx.observe_global::<in_terminal::InTerminals>(|_, cx| cx.notify())
+            .detach();
         let agents = Agents::global(cx);
         cx.observe(&agents, |this, _, cx| {
             this.follow_agent(cx);
@@ -1288,7 +1292,7 @@ impl Workspace {
             chat.update(cx, |it, _| (it.chat, it.leaving) = (None, Vec::new()));
         }
         if let Some(terminals) = self.terminal_panel() {
-            terminals.update(cx, |it, _| it.end_agents());
+            terminals.update(cx, |it, cx| it.end_agents(cx));
         }
     }
 }

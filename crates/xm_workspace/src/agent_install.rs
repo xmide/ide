@@ -8,12 +8,15 @@
 //! home folder and not in the project. When it ends the agents are looked for again, whatever
 //! came out of it: what went wrong is seen in the terminal.
 
+use std::rc::Rc;
+
 use async_channel::Sender;
 use gpui::{
     App, AsyncApp, Context, Div, EntityId, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use xm_ssh::QuestionKind;
 
+use crate::agent_chat::InTerminal;
 use crate::agent_request::is_turned;
 use crate::agent_terminal::{AgentProgram, tell};
 use crate::agents::shown_name;
@@ -26,6 +29,8 @@ use crate::{AgentKey, Agents, NotificationLevel, Workspace};
 pub(crate) enum Purpose {
     /// The user works with it there.
     Interface,
+    /// The same, with a chat of before that it goes on with.
+    Chat(Rc<InTerminal>),
     /// To sign in to it, in the folder of a chat. Told whether that ended well; the terminal
     /// may be closed before.
     SignIn(Sender<bool>),
@@ -36,9 +41,13 @@ pub(crate) enum Purpose {
 
 impl Purpose {
     /// Tells who waits for it how it ended: with this code, or by a signal or not at all.
-    pub fn over(&self, code: Option<i32>) {
-        if let Self::SignIn(tell) | Self::Install(tell) = self {
-            let _ = tell.try_send(code == Some(0));
+    pub fn over(&self, code: Option<i32>, cx: &mut App) {
+        match self {
+            Self::Interface => {}
+            Self::Chat(it) => it.over(cx),
+            Self::SignIn(tell) | Self::Install(tell) => {
+                let _ = tell.try_send(code == Some(0));
+            }
         }
     }
 }

@@ -27,7 +27,7 @@ impl Room<'_> {
         panel
     }
 
-    fn states_of(&mut self, at: usize) -> (String, String) {
+    pub(super) fn states_of(&mut self, at: usize) -> (String, String) {
         self.cx.run_until_parked();
         self.panel.read_with(self.cx, |it, cx| {
             let now = (jiff::Timestamp::now(), jiff::tz::TimeZone::UTC);

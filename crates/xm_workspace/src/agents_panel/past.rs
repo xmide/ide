@@ -33,15 +33,16 @@ use crate::agents::shown_name;
 use crate::icon_button::{row_button, sign_row_button};
 use crate::shown_folder::folder_name;
 use crate::user_gave_command;
-use crate::{AgentKey, NotificationLevel};
+use crate::{AgentKey, Agents, NotificationLevel};
 
 const ROW_HEIGHT: Pixels = px(26.0);
 /// How much of a title is shown beside the pointer, in letters.
 const WHOLE_LENGTH: usize = 300;
 /// As much as is read of a name that an agent says, in letters.
 const LONGEST_NAME: usize = 1000;
-/// Two small buttons, which are in the place of when it was used.
+/// Two small buttons, which are in the place of when it was used; and one more, for a terminal.
 const BUTTONS_WIDTH: Pixels = px(44.0);
+const BUTTON_WIDTH: Pixels = px(22.0);
 /// The pointer on a row.
 const GROUP: &str = "agent-past-row";
 /// How long after the rows moved a click is still for what was there.
@@ -311,6 +312,21 @@ impl AgentsPanel {
         rows.position(|it| it.past.number() == number)
     }
 
+    /// Asks whether to open the one at this place in a terminal.
+    fn open_past_in_terminal(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        (self.past.chosen, self.past.is_more) = (at, false);
+        self.chat
+            .update(cx, |it, cx| it.ask_to_open_in_terminal(at, window, cx));
+        cx.notify();
+    }
+
+    /// Whether the agent of the list can open one of them in its own interface.
+    fn can_open_in_terminal(&self, cx: &mut Context<Self>) -> bool {
+        let agents = Agents::global(cx).read(cx);
+        let chat = self.chat.read(cx).chat();
+        chat.is_some_and(|it| agents.past_interface(&it.agent, "").is_ok())
+    }
+
     /// Asks whether to delete the one at this place.
     fn delete_past(&mut self, at: usize, cx: &mut Context<Self>) {
         (self.past.chosen, self.past.is_more) = (at, false);
@@ -401,6 +417,9 @@ impl AgentsPanel {
                             self.chat.update(cx, |it, cx| it.list_more(cx));
                         }
                         _ if at == count => {}
+                        _ if event.keystroke.modifiers.shift && self.can_open_in_terminal(cx) => {
+                            self.open_past_in_terminal(at, window, cx);
+                        }
                         _ => self.open_past(at, window, cx),
                     }
                 }
@@ -461,7 +480,7 @@ impl AgentsPanel {
     fn render_past_buttons(
         &self,
         (at, number): (usize, u64),
-        can: PastAbilities,
+        (can, in_terminal): (PastAbilities, bool),
         cx: &Context<Self>,
     ) -> Div {
         type Does = fn(&mut AgentsPanel, usize, &mut Window, &mut Context<AgentsPanel>);
@@ -474,6 +493,12 @@ impl AgentsPanel {
                 }
             })
         };
+        let title = "Open in a Terminal\u{2026} (Shift-Enter)".into();
+        let terminal = in_terminal.then(|| {
+            let id = format!("agent-past-terminal-{at}");
+            let button = row_button(id, title, Icon::Terminal, cx);
+            button.on_click(on_click(Self::open_past_in_terminal))
+        });
         let title = "Rename (F2)".into();
         let rename = can.rename.then(|| {
             let button = sign_row_button(format!("agent-past-rename-{at}"), title, "\u{270e}", cx);
@@ -485,10 +510,16 @@ impl AgentsPanel {
             button.on_click(on_click(|this, at, _, cx| this.delete_past(at, cx)))
         });
         let buttons = div().absolute().right_1().flex().gap_1();
-        buttons.children(rename).children(delete)
+        buttons.children(terminal).children(rename).children(delete)
     }
 
-    fn render_past_rows(&self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
+    /// `in_terminal` is whether one can be opened there.
+    fn render_past_rows(
+        &self,
+        range: Range<usize>,
+        in_terminal: bool,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let colors = xm_theme::colors(cx);
         let Some(chat) = self.chat.read(cx).chat() else {
             return Vec::new();
@@ -518,7 +549,7 @@ impl AgentsPanel {
             }
             let state = self.past_state(&it.past, &now, cx);
             let can = chat.past_abilities().filter(|_| state.is_free);
-            let can = can.filter(|it| it.rename || it.delete);
+            let can = can.filter(|it| it.rename || it.delete || in_terminal);
             let color = match state.is_wrong {
                 true => colors.notification_error,
                 false => colors.text_muted,
@@ -539,11 +570,12 @@ impl AgentsPanel {
             let when = div().debug_selector(|| format!("agent-past-when-{at}"));
             let when = when.flex_none().text_color(color).child(state.word);
             let when = when.when(can.is_some(), |it| {
-                let it = it.min_w(BUTTONS_WIDTH).flex().justify_end();
+                let more = if in_terminal { BUTTON_WIDTH } else { px(0.0) };
+                let it = it.min_w(BUTTONS_WIDTH + more).flex().justify_end();
                 it.group_hover(GROUP, |it| it.invisible())
             });
             let buttons = can.map(|can| {
-                let buttons = self.render_past_buttons((at, number), can, cx);
+                let buttons = self.render_past_buttons((at, number), (can, in_terminal), cx);
                 buttons.invisible().group_hover(GROUP, |it| it.visible())
             });
             row.group(GROUP)
@@ -595,7 +627,10 @@ impl AgentsPanel {
             div().flex().child(more)
         });
         let notes = notes(chat).into_iter().map(|it| div().child(it));
-        let rows = cx.processor(|this, range, _, cx| this.render_past_rows(range, cx));
+        let rows = cx.processor(|this, range, _, cx| {
+            let in_terminal = this.can_open_in_terminal(cx);
+            this.render_past_rows(range, in_terminal, cx)
+        });
         let rows = uniform_list("agent-past-rows", count, rows)
             .track_scroll(self.past.scroll.clone())
             .size_full();

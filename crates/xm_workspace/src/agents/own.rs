@@ -10,7 +10,7 @@
 use gpui::{App, AppContext, Context, SharedString, Task};
 use xm_project::{AgentOptions, KeptOwnAgents, MadeFrom, OwnAgent};
 
-use super::{AgentKey, Agents, DeclaredAgent, Entry, GONE, kept_options};
+use super::{AgentKey, Agents, DeclaredAgent, Entry, GONE, GlobalAgents, kept_options};
 use crate::SessionStore;
 use crate::shown_folder::{seen, shortened};
 
@@ -277,6 +277,15 @@ impl Agents {
     pub(crate) fn made_from(&self, key: &AgentKey) -> Option<AgentKey> {
         let own = self.own.get(key)?.agent.as_ref().ok()?;
         own.made_from.as_ref().map(key_of)
+    }
+
+    /// Whether both can keep their chats in one place: they are one agent, or were made from one. What
+    /// both call by one name is then one chat.
+    pub(crate) fn may_share_chats(one: &AgentKey, other: &AgentKey, cx: &App) -> bool {
+        let agents = cx.try_global::<GlobalAgents>().map(|it| it.0.read(cx));
+        let from = |key: &AgentKey| agents?.made_from(key);
+        let from = |key: &AgentKey| from(key).unwrap_or_else(|| key.clone());
+        one == other || from(one) == from(other)
     }
 
     /// The user's own that cannot be used now: what each is called, and why.

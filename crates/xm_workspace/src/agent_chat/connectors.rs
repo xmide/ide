@@ -431,6 +431,15 @@ impl Chat {
         })
     }
 
+    /// How many a chat with this agent would be given now, if the keychain has their secrets, which it
+    /// is not asked for.
+    pub(super) fn count_connectors(&self, cx: &mut App) -> Task<usize> {
+        match self.connectors_look(cx) {
+            Some(look) => cx.background_spawn(async move { look.look().0.len() }),
+            None => Task::ready(0),
+        }
+    }
+
     /// The session is asked for, without these. Whether the keychain was waited for, which is not the
     /// time of the agent.
     pub(super) fn has_connectors(&mut self, not_given: Vec<NotGiven>) -> bool {

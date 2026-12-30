@@ -21,19 +21,19 @@ use xm_ssh::QuestionKind;
 
 use super::children::NAME_LENGTH;
 use super::edit::Edit;
-use super::{AgentChat, Chat, LATE, Name, Problem, Running};
+use super::{AgentChat, Chat, InTerminal, LATE, Name, Problem, Running};
 use crate::agent_messages::words;
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::shown_folder::ShownFolder;
 use crate::ssh_question::{AskedBy, Words, ask_in};
-use crate::{AgentKey, NotificationLevel, Workspace};
+use crate::{AgentKey, Agents, NotificationLevel, Workspace};
 
 /// The word for what an agent was asked, if it ended before it answered.
 const UNKNOWN: &str = "Not known";
 /// As much as is read of a name, in letters: the question cuts it, and has it whole beside the
 /// pointer.
-const NAME_IN_QUESTION: usize = 1000;
+pub(super) const NAME_IN_QUESTION: usize = 1000;
 
 /// What the agent of a chat is asked for once it is ready.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +68,11 @@ const OPEN: InUse = [
     "Open",
     "It is open in another window: go on there, or leave it there first.",
 ];
+const OPEN_ALIKE: InUse = [
+    "Open",
+    "It is open in a chat with a copy of this agent, or with the one that this was copied from: \
+     leave it there first.",
+];
 const OPEN_HERE: InUse = [
     "Open here",
     "It is open in this window: choosing it goes there. To rename or delete it, leave it there first.",
@@ -77,6 +82,10 @@ const ENDING: InUse = [
     "An agent that used it is still ending. It can be used in a moment.",
 ];
 const CHANGING: InUse = ["Busy", "It is being renamed or deleted from another chat."];
+const IN_TERMINAL: InUse = [
+    "In a terminal",
+    "It is open in a terminal tab. It can be used here once that is closed or its program has ended.",
+];
 
 /// The title in one line: it is often what the user wrote first. Empty if there is none.
 pub(crate) fn title_of(past: &PastSession, most: usize) -> SharedString {
@@ -150,6 +159,15 @@ impl Running {
 }
 
 impl Chat {
+    /// Whether it is this one. Also while the folder is looked at, before the agent is asked to open
+    /// it.
+    fn has_open(&self, past: &PastSession) -> bool {
+        let is_next = matches!(&self.aim, Aim::Open(its) if its.is(past));
+        self.running.as_ref().is_some_and(|it| {
+            is_next && it.key.is_none() && !it.has_exited || it.uses(past) == Some(OPEN)
+        })
+    }
+
     /// Whether the chats of before are listed, or are about to be, in the place of a conversation.
     pub fn is_listing(&self) -> bool {
         let has_session = self.running.as_ref().is_some_and(|it| it.key.is_some());
@@ -321,36 +339,34 @@ impl AgentChat {
 
     /// What another chat does with one that the agent of this keeps, if something: two would write
     /// in it. Also one that was left, here too, until its agent has ended. Only the same agent is
-    /// asked: what another calls so is something else.
+    /// asked, and its copies: what another calls so is something else.
     pub fn in_use(&self, own: EntityId, past: &PastSession, cx: &App) -> Option<InUse> {
         let agent = &self.chat()?.agent;
-        let uses = |it: &Running| it.uses(past).filter(|_| it.agent == *agent);
-        let is_ending = |it: &Self| it.leaving.iter().any(|it| uses(it).is_some());
-        if is_ending(self) {
+        if self.is_ending(agent, past, cx) {
             return Some(ENDING);
         }
         if self.open_here(own, past, cx).is_some() {
             return Some(OPEN_HERE);
         }
-        Self::others_than(own, cx).find_map(|it| {
-            let it = it.read(cx);
-            let running = it.chat().and_then(|it| it.running.as_ref());
-            let used = it.has_open(agent, past).then_some(OPEN);
-            let used = used.or_else(|| running.and_then(uses));
-            used.or_else(|| is_ending(it).then_some(ENDING))
-        })
+        let used = Self::others_than(own, cx).find_map(|it| it.read(cx).uses(agent, past, cx));
+        used.or_else(|| InTerminal::has(agent, past, cx).then_some(IN_TERMINAL))
     }
 
-    /// Whether the chat is this one of that agent. Also while the folder is looked at, before the
-    /// agent is asked to open it.
-    fn has_open(&self, agent: &AgentKey, past: &PastSession) -> bool {
-        let Some(chat) = self.chat().filter(|it| it.agent == *agent) else {
-            return false;
-        };
-        let is_next = matches!(&chat.aim, Aim::Open(its) if its.is(past));
-        chat.running.as_ref().is_some_and(|it| {
-            is_next && it.key.is_none() && !it.has_exited || it.uses(past) == Some(OPEN)
-        })
+    fn is_ending(&self, agent: &AgentKey, past: &PastSession, cx: &App) -> bool {
+        let mut leaving = self.leaving.iter();
+        leaving.any(|it| Agents::may_share_chats(&it.agent, agent, cx) && it.uses(past).is_some())
+    }
+
+    /// What is done here with one that this agent keeps, if something.
+    pub(super) fn uses(&self, agent: &AgentKey, past: &PastSession, cx: &App) -> Option<InUse> {
+        let chat = self.chat();
+        let chat = chat.filter(|it| Agents::may_share_chats(&it.agent, agent, cx));
+        let used = chat.and_then(|it| match it.has_open(past) {
+            true if it.agent == *agent => Some(OPEN),
+            true => Some(OPEN_ALIKE),
+            false => it.running.as_ref()?.uses(past),
+        });
+        used.or_else(|| self.is_ending(agent, past, cx).then_some(ENDING))
     }
 
     /// The other chat of this window that one of the list is open in, if it is: the same of the
@@ -359,10 +375,9 @@ impl AgentChat {
         let agent = &self.chat()?.agent;
         Self::others_than(own, cx).find(|it| {
             let it = it.read(cx);
-            let is_there = |it: &Chat| it.folder == past.folder();
-            it.workspace == self.workspace
-                && it.chat().is_some_and(is_there)
-                && it.has_open(agent, past)
+            let is_there =
+                |it: &Chat| it.agent == *agent && it.folder == past.folder() && it.has_open(past);
+            it.workspace == self.workspace && it.chat().is_some_and(is_there)
         })
     }
 
