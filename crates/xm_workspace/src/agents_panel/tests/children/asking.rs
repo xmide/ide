@@ -1,6 +1,6 @@
 //! What a subagent asks is answered in the chat, for that one alone.
 
-use xm_agents::EntryKind;
+use xm_agents::{Asked, EntryKind};
 
 use super::*;
 use crate::agent_request::Part;
@@ -127,11 +127,11 @@ fn each_question_is_answered_for_the_one_that_asks_in_the_order_they_came(cx: &m
     room.until_heard("always-a");
     // That of the chat is as ever.
     assert_eq!(room.question(), (None, format!("{words}: ls")));
-    assert_eq!(room.chat(|it| it.answers.len()), Some(0));
+    assert_eq!(room.chat(|it| it.answers.len()), Some(2));
     room.let_pass(HALF_SECOND);
     room.click("agent-answer-0");
     room.until_heard("yes-fake-1");
-    assert_eq!(room.chat(|it| it.answers.len()), Some(1));
+    assert_eq!(room.chat(|it| it.answers.len()), Some(3));
     assert_eq!(room.question(), of_b("ls again"));
     assert_eq!(["yes-a", "always-b"].map(|it| room.heard(it)), [0, 0]);
 
@@ -149,6 +149,69 @@ fn each_question_is_answered_for_the_one_that_asks_in_the_order_they_came(cx: &m
     room.does(&wants("a", "later"));
     room.let_pass(HALF_SECOND);
     assert_eq!(room.question().0, by("One"));
+}
+
+#[gpui::test]
+fn what_was_answered_is_said_with_the_tool_call_of_the_one_that_asked(cx: &mut TestAppContext) {
+    const ANSWERED: &str = "agent-answered-1";
+    let mut room = open_chat("asking-answered", &[], cx);
+    let answer = |room: &mut Room| room.chat(|it| it.seen_tool(1).answer).unwrap();
+    let in_a = |mut said: Value, kind: &str| {
+        said["sessionUpdate"] = kind.into();
+        format!("in a {said}\n")
+    };
+    let hello = json!({"content": {"type": "text", "text": "Hello"}});
+    // The tool call is the second entry in the chat, after the prompt, and in the subagent.
+    let ask = |of: &str, name: &str| {
+        let ask = json!({"sessionId": of, "toolCallId": "t", "title": "Run it", "kind": "execute",
+            "options": [{"optionId": name, "name": name, "kind": "allow_once"}]});
+        format!("also {ask}\n")
+    };
+    let script = [
+        ask("fake-1", "For the chat"),
+        named("a", "One", "running"),
+        in_a(hello, "agent_message_chunk"),
+        ask("a", "For One"),
+    ];
+    room.start_doing(&(script.concat() + "hold"));
+    room.until_waits_for(2);
+    room.let_pass(HALF_SECOND);
+    room.click("agent-answer-0");
+    room.until_waits_for(1);
+    assert_eq!(answer(&mut room).unwrap(), "For the chat");
+    assert!(room.is_drawn_now(ANSWERED));
+    // Nothing was answered to the subagent yet.
+    room.open_row(0);
+    assert_eq!(answer(&mut room), None);
+    assert!(!room.is_drawn_now(ANSWERED));
+    room.click("agent-chat-asks");
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
+    let state = chat.update(room.cx, |it, cx| {
+        let Some(Asked::Permission(asked)) = it.chat().unwrap().asked_first() else {
+            panic!("nothing is asked");
+        };
+        it.answer(asked.id, 0, cx);
+        it.chat().unwrap().subagents()[0].state.0
+    });
+    // At once, and not when the agent says something.
+    assert_eq!(state, "Running");
+    room.until_waits_for(0);
+    assert_eq!(answer(&mut room).unwrap(), "For the chat");
+    room.open_row(0);
+    assert_eq!(answer(&mut room).unwrap(), "For One");
+    assert!(room.is_drawn_now(ANSWERED));
+
+    // It is there while the tool goes on, and not when the entry says something else.
+    chat.update(room.cx, AgentChat::stop);
+    room.until(ChatState::Ready);
+    let done = json!({"toolCallId": "t", "status": "completed"});
+    room.does(&in_a(done, "tool_call_update"));
+    assert_eq!(answer(&mut room).unwrap(), "For One");
+    let other = json!({"toolCallId": "t", "title": "Run another"});
+    room.does(&in_a(other, "tool_call_update"));
+    assert_eq!(answer(&mut room), None);
+    assert!(!room.is_drawn_now(ANSWERED));
+    assert_eq!(room.chat(|it| it.answers.len()), Some(1));
 }
 
 #[gpui::test]

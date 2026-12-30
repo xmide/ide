@@ -163,7 +163,7 @@ fn a_request_is_shown_and_answered_once_by_a_click_that_is_for_it(cx: &mut TestA
     room.until_said("allow-once", 1);
     assert!(room.was_drawn("agent-answered-4"));
     assert_eq!(
-        room.chat(|it| it.answers[&4].name.clone()).unwrap(),
+        room.chat(|it| it.seen_tool(4).answer.unwrap()).unwrap(),
         "Allow once"
     );
 }

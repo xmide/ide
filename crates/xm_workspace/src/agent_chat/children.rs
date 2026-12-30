@@ -420,11 +420,15 @@ impl Chat {
     }
 
     pub fn seen_tool(&self, entry: usize) -> ToolNow {
+        let answer = self
+            .seen_key()
+            .and_then(|key| self.answers.get(&(key, entry)));
+        let answer = answer.map(|it| it.name.clone());
         let Some(open) = self.open_subagent() else {
             return ToolNow {
                 is_asked: self.asked().iter().any(|it| it.entry == entry),
                 is_given_up: self.is_given_up(entry),
-                answer: self.answers.get(&entry).map(|it| it.name.clone()),
+                answer,
             };
         };
         let asked = self.seen().map_or(&[][..], Session::permissions);
@@ -434,7 +438,7 @@ impl Chat {
             is_asked: asked.iter().any(|it| it.entry == entry),
             // Nobody said that it was cancelled.
             is_given_up: open.kind == ActivityKind::Ended || is_cut_off && !open.is_at_work(),
-            answer: None,
+            answer,
         }
     }
 
@@ -763,10 +767,8 @@ impl Chat {
     pub(super) fn take_changes(&mut self, changes: &BTreeSet<Change>) -> bool {
         let own = self.running.as_ref().and_then(|it| it.key);
         for change in changes {
-            if let Change::Entry(key, entry) = change
-                && Some(*key) == own
-            {
-                self.check_answer(*entry);
+            if let Change::Entry(key, entry) = change {
+                self.check_answer(*key, *entry);
             }
         }
         if let (Some(running), Some(own)) = (&self.running, own)

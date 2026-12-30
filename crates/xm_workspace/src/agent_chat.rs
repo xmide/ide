@@ -178,9 +178,10 @@ pub(crate) struct Chat {
     problem: Option<String>,
     /// The end of what the agent printed.
     printed: String,
-    /// What the user answered last to what the agent asked of a tool call, by its entry. One is
-    /// forgotten when the entry says something else than what was answered.
-    pub answers: HashMap<usize, Answer>,
+    /// What the user answered last to what was asked of a tool call, by its session, which can be that
+    /// of a subagent, and its entry there. One is forgotten when the entry says something else than what
+    /// was answered.
+    pub answers: HashMap<(SessionKey, usize), Answer>,
     /// The entries before this one are of a prompt that failed: what is unfinished in them
     /// stays so.
     failed_before: usize,
@@ -576,28 +577,24 @@ impl Chat {
         }
     }
 
-    /// The tool call that an entry is.
-    pub fn tool_call(&self, entry: usize) -> Option<&ToolCall> {
-        tool_call(self.session()?, entry)
+    /// What the entry of a tool call of a session is about now.
+    fn about(&self, key: SessionKey, entry: usize) -> Option<(u64, Option<u64>)> {
+        let session = self.running.as_ref()?.sessions.get(key)?;
+        Some(about(tool_call(session, entry)?, self.answers.hasher()))
     }
 
-    /// What the entry of a tool call is about now.
-    fn about(&self, entry: usize) -> Option<(u64, Option<u64>)> {
-        Some(about(self.tool_call(entry)?, self.answers.hasher()))
-    }
-
-    /// Forgets the answer that is shown with an entry if the entry is about something else now:
-    /// it would seem to be the answer to that.
-    fn check_answer(&mut self, entry: usize) {
-        let Some(answer) = self.answers.get(&entry) else {
+    /// Forgets the answer that is shown with an entry of a session if the entry is about something else
+    /// now: it would seem to be the answer to that.
+    fn check_answer(&mut self, key: SessionKey, entry: usize) {
+        let Some(answer) = self.answers.get(&(key, entry)) else {
             return;
         };
         let (all, changes) = answer.about;
-        let is_same = self.about(entry).is_some_and(|(now, its_changes)| {
+        let is_same = self.about(key, entry).is_some_and(|(now, its_changes)| {
             now == all && (its_changes.is_none() || its_changes == changes)
         });
         if !is_same {
-            self.answers.remove(&entry);
+            self.answers.remove(&(key, entry));
         }
     }
 
@@ -1137,33 +1134,29 @@ impl AgentChat {
         let Some(chat) = &mut self.chat else {
             return;
         };
-        let is_it = |it: &&Permission| it.id == id;
-        if let Some((key, session)) =
-            chat.subagent_that(|it| it.permissions().iter().any(|it| it.id == id))
-        {
-            let asked = session.permissions().iter().find(is_it);
-            let option = asked.and_then(|it| Some(it.options.get(option)?.id.clone()));
-            if let Some((option, running)) = option.zip(chat.running.as_mut()) {
-                running.sessions.answer(key, id, Some(&option));
-                self.refresh(cx);
-            }
-            return;
-        }
-        let asked = chat.asked().iter().find(is_it);
+        let subagent = chat.subagent_that(|it| it.permissions().iter().any(|it| it.id == id));
+        let (subagent, all) = match subagent {
+            Some((key, session)) => (Some(key), session.permissions()),
+            None => (None, chat.asked()),
+        };
+        let asked = all.iter().find(|it| it.id == id);
         let answer = asked.and_then(|it| {
             let about = about(&it.call, chat.answers.hasher());
             Some((it.entry, about, it.options.get(option)?.clone()))
         });
         if let Some((entry, about, option)) = answer
             && let Some(running) = &mut chat.running
-            && let Some(key) = running.key
+            && let Some(key) = subagent.or(running.key)
         {
             running.sessions.answer(key, id, Some(&option.id));
             let name = words(&option.name, ANSWER).into();
-            chat.answers.insert(entry, Answer { name, about });
+            chat.answers.insert((key, entry), Answer { name, about });
             // The entry has what the agent said last, also with another request.
-            chat.check_answer(entry);
-            cx.notify();
+            chat.check_answer(key, entry);
+            match subagent {
+                Some(_) => self.refresh(cx),
+                None => cx.notify(),
+            }
         }
     }
 

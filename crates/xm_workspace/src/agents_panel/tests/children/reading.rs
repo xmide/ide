@@ -1,6 +1,7 @@
 //! A subagent is read in the place of the chat: how it is opened and left, and who said what.
 
 use super::*;
+use crate::agent_chat::tool_call;
 use crate::agent_messages::{Voice, voice_of, who_wrote};
 use crate::{ChangeAgentOptions, ShowAgentUsage};
 use xm_agents::{EntryKind, ToolContent};
@@ -640,7 +641,7 @@ fn what_came_out_of_a_tool_is_of_the_conversation_it_was_made_for(cx: &mut TestA
     room.let_pass(HALF_SECOND);
     room.panel.update_in(room.cx, |it, window, cx| {
         let chat = it.chat.read(cx).chat().unwrap();
-        let mut call = chat.tool_call(1).unwrap().clone();
+        let mut call = tool_call(chat.session().unwrap(), 1).unwrap().clone();
         call.content = [ToolContent::Diff {
             path: "c.rs".into(),
             old: None,
