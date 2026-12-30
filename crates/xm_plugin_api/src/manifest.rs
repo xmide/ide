@@ -206,13 +206,15 @@
 //!                              # (decision-128)
 //! format = "toml"              # or "markdown", with a header of YAML
 //! user = ".codex/agents"       # their folder in the user's: names with /, and the last one
-//!                              # is agents or agent
+//!                              # is agents, agent or droids
 //! user-variable = "CODEX_HOME"  # optional: the variable that has what is before /agents.
 //!                              # Or a table (decision-155): the folder each has, "~" for the
 //!                              # user's own: { ".config" = "XDG_CONFIG_HOME" }
 //! project = [".codex/agents"]  # their folders in a project; one of the two is needed
 //! id = "name"                  # what the agent knows one by: "name", "path" (of the file) or
 //!                              # "name-or-path"
+//! subfolders = true            # optional: false if only the files directly in a folder are
+//!                              # read, and not those of folders in it
 //! path-separator = "/"         # optional: what joins such a path
 //! endings = [".toml"]          # optional: how the files end
 //! first = "project"            # optional: whose is used when both have it, or "user"

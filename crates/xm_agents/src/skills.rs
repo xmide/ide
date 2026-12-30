@@ -80,6 +80,7 @@ impl SkillList {
             user: None,
             user_variables: UserVariables::default(),
             project: rules.project.clone(),
+            has_subfolders: false,
             id: rules.id,
             name_key: Some("name".into()),
             instructions_key: None,

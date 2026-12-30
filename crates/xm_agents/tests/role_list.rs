@@ -104,6 +104,7 @@ fn rules(folder: &str) -> RoleRules {
         user: Some(folder.into()),
         user_variables: UserVariables::beside(folder, "HOME_OF_ONE"),
         project: vec![folder.into()],
+        has_subfolders: true,
         id: RoleId::Name,
         name_key: Some("name".into()),
         instructions_key: None,
@@ -445,6 +446,24 @@ fn a_wrong_file_is_listed_with_its_line_and_never_written() {
     other.id = RoleId::Path;
     let paths = disk.look_after(&other, Some(&again));
     assert_eq!(role(&paths, "none.md").id.as_deref(), Some("none"));
+}
+
+#[test]
+fn an_agent_that_reads_only_its_folder_has_no_roles_of_folders_in_it() {
+    let disk = Disk::new("flat");
+    let mut rules = rules(".one/agents");
+    rules.has_subfolders = false;
+    let [direct, deeper] = ["site/.one/agents/a.md", "site/.one/agents/team/b.md"];
+    disk.write(direct, &named("a"));
+    disk.write(deeper, &named("b"));
+    let list = disk.look(&rules);
+    assert_eq!(disk.all(&list), pairs(&[(direct, "a")]));
+    assert_eq!(states(&list)[1], &FolderState::Looked);
+    assert!(list.reads(&disk.at(direct)) && !list.reads(&disk.at(deeper)));
+    // What was found before is not kept.
+    rules.has_subfolders = true;
+    let list = disk.look_after(&rules, Some(&list));
+    assert!(list.reads(&disk.at(deeper)) && disk.all(&list).len() == 2);
 }
 
 #[test]

@@ -76,6 +76,7 @@ fn rules(id: RoleId, ending: &str) -> RoleRules {
         user: Some(".one/agents".into()),
         user_variables: UserVariables::default(),
         project: vec![".one/agents".into()],
+        has_subfolders: true,
         id,
         name_key: Some("name".into()),
         instructions_key: is_toml.then(|| "developer_instructions".into()),

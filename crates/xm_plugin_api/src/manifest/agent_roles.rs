@@ -25,8 +25,8 @@ pub(super) const MOST_FOLDERS: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentRolesContribution {
     pub format: AgentRoleFormat,
-    /// Their folder in the user's: names with `/` between them, the last one `agents` or
-    /// `agent`.
+    /// Their folder in the user's: names with `/` between them, the last one `agents`,
+    /// `agent` or `droids`.
     pub user: Option<String>,
     /// The variables of the environment of the agent that move it, if they are set.
     pub user_variables: Option<AgentUserVariables>,
@@ -34,6 +34,8 @@ pub struct AgentRolesContribution {
     /// roles with the same id in two of them that of the one named before is taken for the one the
     /// agent uses.
     pub project: Vec<String>,
+    /// Whether the agent looks in the folders in those too, and not only at the files in them.
+    pub subfolders: bool,
     pub id: AgentRoleId,
     /// What joins the folders and the name of a file when they are its id.
     pub path_separator: String,
@@ -122,6 +124,7 @@ pub(super) struct RawRoles {
     user_variable: Option<AgentUserVariables>,
     #[serde(default)]
     project: Vec<String>,
+    subfolders: Option<bool>,
     id: AgentRoleId,
     path_separator: Option<String>,
     endings: Option<Vec<String>>,
@@ -239,6 +242,7 @@ pub(super) fn check_roles(
         user: raw.user,
         user_variables: raw.user_variable,
         project: raw.project,
+        subfolders: raw.subfolders.unwrap_or(true),
         id: raw.id,
         path_separator,
         endings,
@@ -310,7 +314,7 @@ pub(super) fn check_list(
 }
 
 fn check_role_folder(field: String, folder: &str) -> Result<(), ManifestError> {
-    check_folder(field, folder, &["agents", "agent"])
+    check_folder(field, folder, &["agents", "agent", "droids"])
 }
 
 /// `folder` must be a path of plain names that ends in one of `called`, which agents have for this,
@@ -433,6 +437,9 @@ colours = ["red", "blue"]
         let colours = AgentRoleColours::Names(vec!["red".into(), "blue".into()]);
         assert_eq!(claude.colours, Some(colours));
         // What is not said.
+        assert!(claude.subfolders);
+        let flat = format!("{CLAUDE}subfolders = false");
+        assert!(!parse(&flat).unwrap().subfolders);
         assert_eq!((claude.endings, claude.new.len()), (vec![".md".into()], 0));
 
         let codex = parse(
@@ -490,6 +497,7 @@ colours = ["red", "blue"]
     fn a_folder_is_a_path_of_plain_names_that_ends_in_agents() {
         for folder in [
             "x/agent",
+            ".factory/droids",
             "Library/Application Support/x-1/agents",
             // It has nothing of ssh.
             ".ssh/agents",
@@ -505,6 +513,8 @@ colours = ["red", "blue"]
             ("agents", "in another one"),
             (".ssh", "in another one"),
             (".claude/Agents", "in another one"),
+            ("droids", "in another one"),
+            (".factory/notes", "agents or agent or droids, in another"),
             (".claude/agents/x", "in another one"),
             ("../../.ssh/agents", ".. for a name"),
             (".claude/../agents", ".. for a name"),

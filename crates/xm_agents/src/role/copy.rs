@@ -118,6 +118,7 @@ mod tests {
             user: key(".one/agents"),
             user_variables: UserVariables::default(),
             project: Vec::new(),
+            has_subfolders: true,
             id: RoleId::Name,
             name_key: key("name"),
             instructions_key: key("how").filter(|_| format == RoleFormat::Toml),

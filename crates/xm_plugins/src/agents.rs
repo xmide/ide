@@ -166,6 +166,7 @@ mod tests {
             [contributes.agents.roles]
             format = "markdown"
             user = ".claude/agents"
+            subfolders = false
             id = "name-or-path"
             first = "user"
             session-option = "agent"
@@ -274,7 +275,7 @@ mod tests {
             assert_eq!(roles.user.as_deref(), Some(".claude/agents"));
             assert_eq!(roles.endings, [".md"]);
             assert_eq!(roles.name_key.as_deref(), Some("title"));
-            assert!(roles.is_user_first);
+            assert!(roles.is_user_first && !roles.has_subfolders);
             assert_eq!(roles.session_option.as_deref(), Some("agent"));
             let all = Some(xm_workspace::EmptyTools::AllTools);
             assert_eq!(roles.keys.empty_tools, all);

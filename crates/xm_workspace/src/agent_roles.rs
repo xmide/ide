@@ -418,6 +418,7 @@ pub(crate) mod tests {
             user: Some(".one/agents".into()),
             user_variables: UserVariables::beside(".one/agents", MOVED),
             project: vec![".one/agents".into()],
+            has_subfolders: true,
             id: RoleId::Name,
             name_key: Some("name".into()),
             instructions_key: None,

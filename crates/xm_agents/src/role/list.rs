@@ -46,6 +46,8 @@ pub struct RoleRules {
     /// Their folders in a project. Of two with the same role, the first one's is taken for the
     /// one that is used, which was not tried with the tools yet.
     pub project: Vec<String>,
+    /// Whether the agent looks in the folders in those too, and not only at the files in them.
+    pub has_subfolders: bool,
     pub id: RoleId,
     /// The key of the name.
     pub name_key: Option<String>,
@@ -381,9 +383,13 @@ impl RoleList {
             return false;
         };
         let real = folder.canonicalize().ok();
+        let is_in = |folder: &Path, its: &Path| match self.rules.has_subfolders {
+            true => folder.starts_with(its),
+            false => folder == its,
+        };
         let is_in = |it: &RoleFolder| {
             let its = it.real.as_ref().zip(real.as_ref());
-            folder.starts_with(&it.path) || its.is_some_and(|(its, real)| real.starts_with(its))
+            is_in(folder, &it.path) || its.is_some_and(|(its, real)| is_in(real, its))
         };
         let is_named = self.rules.ending_of(&name.to_string_lossy()).is_some();
         is_named && self.folders.iter().any(is_in)
@@ -594,7 +600,7 @@ impl Walk<'_> {
             let stem = ending.and_then(|it| name.to_str()?.get(..name.len() - it));
             match about {
                 // What a repository keeps for itself: thousands of files, and no role.
-                Ok(about) if about.is_dir() && name != ".git" => {
+                Ok(about) if about.is_dir() && name != ".git" && self.rules.has_subfolders => {
                     folders.push((at, shown.into_owned(), real));
                 }
                 Ok(about) if about.is_file() => {

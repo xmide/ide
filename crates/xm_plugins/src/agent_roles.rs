@@ -50,6 +50,7 @@ pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
         user: its.user.clone(),
         user_variables: variables(its.user.as_ref(), its.user_variables.as_ref()),
         project: its.project.clone(),
+        has_subfolders: its.subfolders,
         id: id(its.id),
         name_key: its.keys.name.clone(),
         instructions_key: its.keys.instructions.clone(),

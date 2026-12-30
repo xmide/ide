@@ -17,6 +17,7 @@ pub(crate) fn rules() -> RoleRules {
         user: key(".one/agents"),
         user_variables: UserVariables::default(),
         project: vec![".one/agents".into(), ".two/agents".into()],
+        has_subfolders: true,
         id: RoleId::Name,
         name_key: key("name"),
         instructions_key: None,

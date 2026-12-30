@@ -1329,8 +1329,10 @@ keys = { name = "name", description = "description", instructions = "developer_i
 ```
 
 A folder is names with `/` between them, of ASCII letters, digits, spaces and `. _ - + @`, at least
-two, and the last one is `agents` or `agent`: the IDE looks in no other. It looks in the folders in
-them too, at the files that end in `.md` or `.toml` as `format` says, or in one of `endings`
+two, and the last one is `agents`, `agent` or `droids`: the IDE looks in no other. It looks in the
+folders in them too, but not with `subfolders = false`, for an agent that reads only what is directly
+in its folders. A version of the IDE from before that key, or before `droids`, refuses the manifest.
+It looks at the files that end in `.md` or `.toml` as `format` says, or in one of `endings`
 (`[".agent.md", ".md"]`), which end so too. In `project` new files go to the first folder, and of two
 roles with the same id in two of them that of the one named before is taken for the one the agent
 uses. That was not tried with the tools yet, so put first the one that yours prefers.
