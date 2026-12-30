@@ -1,0 +1,239 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+
+use gpui::{App, Entity, TestAppContext};
+use xm_agents::{RoleId, SkillFirst, SkillRules};
+
+use super::*;
+use crate::agent_roles::tests::next_look;
+use crate::agents::tests::wait_for_the_look;
+use crate::agents_tab::roles::tests::{Room, declared};
+use crate::{Agents, OpenAgents, recent_folder_label};
+
+const MINE: &str = "home/.one/skills";
+const SITE: &str = "site/.one/skills";
+const DEPLOY: &str = "---\nname: deploy\ndescription: Puts it there\nlicense: MIT\nhooks:\n  Stop: x\n\
+                      allowed-tools: Bash(git *)\n---\nDo it.\n";
+
+fn with_skills(first: Option<SkillFirst>) -> DeclaredAgent {
+    let own = |all: &[&str]| all.iter().map(|it| it.to_string()).collect();
+    let mut agent = declared();
+    agent.skills = Some(SkillRules {
+        user: own(&[".one/skills", ".all/skills"]),
+        user_variable: None,
+        project: own(&[".one/skills", ".all/skills"]),
+        id: RoleId::Name,
+        first,
+        command: Some("/${id}".into()),
+    });
+    agent
+}
+
+fn skill(name: &str, about: &str) -> String {
+    format!("---\nname: {name}\ndescription: {about}\n---\n")
+}
+
+impl Room<'_> {
+    /// Opens the Agents tab, which has the skills.
+    fn skills_tab(&mut self) -> Entity<AgentsTab> {
+        self.cx.dispatch_action(OpenAgents);
+        let agents = self.cx.update(|_, cx| Agents::global(cx));
+        wait_for_the_look(&agents, self.cx);
+        next_look(self.cx);
+        let tab = self.workspace.read_with(self.cx, |it, _| {
+            it.agents_tab.as_ref().and_then(|it| it.upgrade())
+        });
+        tab.unwrap()
+    }
+
+    /// Its plugin says something else of the agent now.
+    fn declare(&mut self, agent: DeclaredAgent) {
+        let agents = self.cx.update(|_, cx| Agents::global(cx));
+        agents.update(self.cx, |it, cx| {
+            it.unregister_owner(&agent.key.owner, cx);
+            it.register(agent, cx);
+        });
+        next_look(self.cx);
+        next_look(self.cx);
+    }
+
+    /// The file that is in front.
+    fn file(&mut self) -> Option<PathBuf> {
+        let file = self.workspace.read_with(self.cx, |it, cx| {
+            let id = it.area.pane.read(cx).active_id()?;
+            let file = it.open_files.iter().find(|it| it.views.contains(&id))?;
+            Some(file.path.clone())
+        })?;
+        Some(file.strip_prefix(&self.folder.0).unwrap().to_path_buf())
+    }
+}
+
+/// The rows as text, with the paths from the folder of the test.
+fn said(tab: &Entity<AgentsTab>, room: &mut Room) -> Vec<String> {
+    let folder = format!("{}/", recent_folder_label(&room.folder.0));
+    tab.read_with(room.cx, |it, _| {
+        let rows = it.skills.rows.iter().map(|row| match row {
+            SkillRow::Folder(it) | SkillRow::Note(it) => it.clone(),
+            SkillRow::Skill {
+                name,
+                what,
+                note,
+                is_wrong,
+                ..
+            } => {
+                let note = note.as_ref().map_or(String::new(), |it| format!("|{it}"));
+                format!(
+                    "{}{name}|{what}{note}",
+                    if *is_wrong { "wrong " } else { "" }
+                )
+            }
+        });
+        rows.map(|it| it.replace(&folder, "")).collect()
+    })
+}
+
+#[gpui::test]
+fn the_skills_are_listed_by_place(cx: &mut TestAppContext) {
+    let files = [
+        (&*format!("{MINE}/deploy/SKILL.md"), DEPLOY),
+        (&format!("{MINE}/deploy/run.sh"), "x"),
+        (
+            &format!("{MINE}/draw/SKILL.md"),
+            &skill("draw", "Makes a picture"),
+        ),
+        (&format!("{SITE}/deploy/SKILL.md"), DEPLOY),
+        (&format!("{SITE}/deploy/run.sh"), "x"),
+        (&format!("{SITE}/deploy/a\u{202e}.md"), "x"),
+        ("site/.all/skills/plain/SKILL.md", &skill("plain", "Alone")),
+    ];
+    let mut room = Room::new("skills", with_skills(Some(SkillFirst::User)), &files, cx);
+    let tab = room.skills_tab();
+    let first = "|the one in home/.one/skills goes first";
+    let all = [
+        "Yours, in home/.one/skills",
+        "deploy|Puts it there",
+        "draw|Makes a picture",
+        "None in home/.all/skills.",
+        "Of the project site, in site/.one/skills",
+        &format!("deploy|Puts it there{first}"),
+        "Of the project site, in site/.all/skills",
+        "plain|Alone",
+    ];
+    assert_eq!(said(&tab, &mut room), all);
+    // Under the roles, and one opens in the editor.
+    let top = |room: &mut Room, name| room.cx.debug_bounds(name).unwrap().top();
+    assert!(top(&mut room, "agents-roles-search") < top(&mut room, "agents-skills"));
+    room.click("agents-skill-draw");
+    assert_eq!(room.file(), Some(format!("{MINE}/draw/SKILL.md").into()));
+    // Nobody was asked about the folder.
+    let asked = |it: &Workspace, _: &App| it.ssh_question_shown().is_some();
+    assert!(!room.workspace.read_with(room.cx, asked));
+}
+
+#[gpui::test]
+fn it_is_said_what_is_not_known_of_which_counts(cx: &mut TestAppContext) {
+    let text = skill("same", "x");
+    let files = [
+        (&*format!("{MINE}/a/SKILL.md"), &*text),
+        (&format!("{MINE}/c/SKILL.md"), &skill("other", "x")),
+        (&format!("{SITE}/b/SKILL.md"), &text),
+    ];
+    let mut room = Room::new("skills-known", with_skills(None), &files, cx);
+    let tab = room.skills_tab();
+    let its = said(&tab, &mut room);
+    let not_known = "which goes first is not known";
+    assert_eq!(its[1], format!("same|x|also in {SITE}: {not_known}"));
+    room.declare(with_skills(Some(SkillFirst::Both)));
+    let its = said(&tab, &mut room);
+    assert_eq!(its[1], format!("same|x|also in {SITE}: the agent has both"));
+    // One that cannot be read may have the name, which is said once with why.
+    room.declare(with_skills(Some(SkillFirst::Project)));
+    room.put(&format!("{SITE}/b/SKILL.md"), "---\nname: [\n---\n");
+    next_look(room.cx);
+    let its = said(&tab, &mut room);
+    assert_eq!(its[1], "same|x|may not be used");
+    assert_eq!(its[2], "other|x|may not be used");
+    assert!(its[5].starts_with("wrong b/SKILL.md|line "), "{its:?}");
+    tab.read_with(room.cx, |it, _| assert_eq!(it.skills.doubts.len(), 1));
+}
+
+#[gpui::test]
+fn what_is_no_file_is_said_and_not_opened(cx: &mut TestAppContext) {
+    let files = [("out/x/SKILL.md", &*skill("out", "Not theirs"))];
+    let mut room = Room::new("skills-wrong", with_skills(None), &files, cx);
+    let site = room.folder.0.join(SITE);
+    fs::create_dir_all(&site).unwrap();
+    symlink(room.folder.0.join("out/x"), site.join("x")).unwrap();
+    let tab = room.skills_tab();
+    let its = said(&tab, &mut room);
+    let none = "None. Looked in home/.one/skills, home/.all/skills.";
+    let wrong = "wrong x|is not read: a link leads out of the project";
+    let heading = format!("Of the project site, in {SITE}");
+    assert_eq!(
+        its,
+        ["Yours", none, &heading, wrong, "None in .all/skills."]
+    );
+    room.click("agents-skill-x");
+    assert_eq!(room.file(), None);
+}
+
+#[gpui::test]
+fn a_folder_that_is_another_one_is_not_listed_again(cx: &mut TestAppContext) {
+    let mut by_path = with_skills(Some(SkillFirst::User));
+    by_path.skills.as_mut().unwrap().id = RoleId::Path;
+    let files = [(&*format!("{SITE}/plain/SKILL.md"), "Do it.\n")];
+    let mut room = Room::new("skills-same", by_path, &files, cx);
+    fs::create_dir_all(room.folder.0.join("site/.all")).unwrap();
+    symlink("../.one/skills", room.folder.0.join("site/.all/skills")).unwrap();
+    let tab = room.skills_tab();
+    let its = said(&tab, &mut room);
+    let last = [
+        "plain|",
+        "Of the project site, in site/.all/skills",
+        "The same folder as site/.one/skills.",
+    ];
+    assert_eq!(its[its.len() - 3..], last);
+}
+
+#[gpui::test]
+fn they_are_there_only_with_their_agent(cx: &mut TestAppContext) {
+    let mut only_project = with_skills(None);
+    only_project.skills.as_mut().unwrap().user.clear();
+    let path = format!("{SITE}/m/SKILL.md");
+    let text = skill("m", "x");
+    let mut room = Room::new("skills-agent", only_project, &[(&path, &text)], cx);
+    let tab = room.skills_tab();
+    let named = "The plugin names no folder, so xmide does not look in any.";
+    assert_eq!(said(&tab, &mut room)[..2], ["Yours", named]);
+    // Nothing is looked for while another tab is in front.
+    let last = |room: &mut Room| said(&tab, room)[3].clone();
+    assert_eq!(last(&mut room), "m|x");
+    room.click("agents-skill-m");
+    room.put(&path, &skill("m", "other"));
+    next_look(room.cx);
+    assert_eq!(last(&mut room), "m|x");
+    room.skills_tab();
+    assert_eq!(last(&mut room), "m|other");
+    // Those of a folder that comes to the project have it over them.
+    for place in ["lib/.one/skills/z", "lib/.all/skills/z"] {
+        room.put(&format!("{place}/SKILL.md"), &skill("z", "x"));
+    }
+    let lib = room.folder.0.join("lib");
+    room.workspace
+        .update_in(room.cx, |it, window, cx| it.add_folder(lib, window, cx))
+        .unwrap();
+    next_look(room.cx);
+    let its = said(&tab, &mut room);
+    let last = [
+        "Of the project lib, in lib/.one/skills",
+        "z|x",
+        "Of the project lib, in lib/.all/skills",
+        "z|x|the one in lib/.one/skills goes first",
+    ];
+    assert_eq!(its[its.len() - 4..], last);
+    // The plugin names none any more.
+    room.declare(declared());
+    assert!(said(&tab, &mut room).is_empty());
+    tab.read_with(room.cx, |it, _| assert!(it.skills.held.is_none()));
+}

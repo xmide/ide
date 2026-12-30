@@ -43,6 +43,7 @@ mod own;
 pub(crate) mod payer;
 pub(crate) mod providers;
 pub(crate) mod roles;
+pub(crate) mod skills;
 mod tools;
 
 pub(crate) use own::button;
@@ -88,6 +89,8 @@ pub(crate) struct AgentsTab {
     is_narrow: bool,
     /// The roles of the chosen agent. See `agents_tab/roles.rs`.
     pub(crate) roles: roles::RolesPart,
+    /// Its skills. See `agents_tab/skills.rs`.
+    pub(crate) skills: skills::SkillsPart,
     /// Its instruction files. See `agents_tab/instructions.rs`.
     pub(crate) instructions: instructions::InstructionsPart,
     /// What xmide lends it. See `agents_tab/tools.rs`.
@@ -124,13 +127,18 @@ impl AgentsTab {
             let its = L::is_declared(agent).then_some(&agent.key);
             held.as_ref().map(|it| &it.0) != its
         }
-        if !is_other(&self.roles.held, agent) && !is_other(&self.instructions.held, agent) {
-            if let Some((_, files, _)) = &self.roles.held {
+        fn see<L: AgentLook>(held: &Held<L>, cx: &mut App) {
+            if let Some((_, files, _)) = held {
                 files.update(cx, AgentFiles::is_seen);
             }
-            if let Some((_, files, _)) = &self.instructions.held {
-                files.update(cx, AgentFiles::is_seen);
-            }
+        }
+        if !is_other(&self.roles.held, agent)
+            && !is_other(&self.skills.held, agent)
+            && !is_other(&self.instructions.held, agent)
+        {
+            see(&self.roles.held, cx);
+            see(&self.skills.held, cx);
+            see(&self.instructions.held, cx);
             return;
         }
         // Not while something is drawn, or the workspace opens this tab.
@@ -145,6 +153,15 @@ impl AgentsTab {
                     // Not drawn again for nothing: that would come here again.
                     if is_new {
                         this.list_roles(cx);
+                    }
+                }
+                if is_other(&this.skills.held, &agent) {
+                    let held = this.hold(&agent, Self::list_skills, cx);
+                    let is_new = held.is_some() || this.skills.held.is_some();
+                    this.skills.held = held;
+                    this.skills.go_to_first();
+                    if is_new {
+                        this.list_skills(cx);
                     }
                 }
                 if is_other(&this.instructions.held, &agent) {
@@ -204,6 +221,7 @@ impl AgentsTab {
             to_name: false,
             is_narrow: false,
             roles: roles::RolesPart::new(window, cx),
+            skills: skills::SkillsPart::new(),
             instructions: instructions::InstructionsPart::new(cx),
             tools: tools::ToolsPart::new(cx),
             given: given::GivenPart::new(window, cx),
@@ -737,6 +755,7 @@ impl AgentsTab {
             .children(name)
             .children(self.render_instructions(&agent, window, cx))
             .children(self.render_roles(&agent, window, cx))
+            .children(self.render_skills(&agent, cx))
             .child(self.render_tools(&agent, &options, window, cx))
             .child(self.render_given(&agent, window, cx))
             .child(self.render_program(Part::Command, &agent, &options, window, cx))

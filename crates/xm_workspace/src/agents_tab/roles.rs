@@ -28,7 +28,7 @@ use crate::{DeclaredAgent, NoRoles, Workspace, recent_folder_label};
 
 pub(super) const ROW_HEIGHT: f32 = 28.0;
 /// How many rows are seen without scrolling the list.
-pub(super) const MOST_SEEN: usize = 12;
+const MOST_SEEN: usize = 12;
 /// How many frames it can take until the page is where it goes to.
 pub(super) const PLACINGS: u8 = 4;
 
@@ -436,6 +436,14 @@ impl AgentsTab {
         })
     }
 
+    /// How high a list of `count` rows is: in a low window with the search over it, as the page does
+    /// not go along with the keys.
+    pub(super) fn list_height(&self, count: usize) -> Pixels {
+        let page = self.roles.page.bounds().size.height - px(ROW_HEIGHT * 4.0);
+        let most = ((page / px(ROW_HEIGHT)) as usize).clamp(2, MOST_SEEN);
+        px(ROW_HEIGHT * count.min(most) as f32)
+    }
+
     /// The roles of `agent`, if its plugin says where they are.
     pub(super) fn render_roles(
         &mut self,
@@ -481,12 +489,9 @@ impl AgentsTab {
             let rows = range.filter_map(|at| this.render_role_row(at, window, cx));
             rows.collect::<Vec<_>>()
         });
-        // In a low window with the search over it, as the page does not go along with the keys.
-        let page = self.roles.page.bounds().size.height - px(ROW_HEIGHT * 4.0);
-        let most = ((page / px(ROW_HEIGHT)) as usize).clamp(2, MOST_SEEN);
         let rows = uniform_list("agents-roles", count, rows)
             .track_scroll(self.roles.scroll.clone())
-            .h(px(ROW_HEIGHT * count.min(most) as f32));
+            .h(self.list_height(count));
         let doubts = self.roles.doubts.iter().take(3).map(|why| {
             div()
                 .debug_selector(|| "agents-roles-doubt".into())
