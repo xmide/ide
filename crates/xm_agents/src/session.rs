@@ -515,7 +515,10 @@ impl Session {
                 .into_iter()
                 .collect();
         }
-        let was_full = self.conversation.is_full();
+        let was = (
+            self.conversation.is_full(),
+            self.conversation.places_revision(),
+        );
         let of_asked = self.said_of_asked(&update);
         let status = match update["sessionUpdate"] == "compaction_update" {
             true => update["status"].as_str().map(str::to_owned),
@@ -528,7 +531,12 @@ impl Session {
         let is_less = is_less && self.usage.context.take().is_some();
         let is_other = of_asked.is_some_and(|update| self.add_to_asked(&update));
         let mut changes: Vec<_> = entry.map(|it| Change::Entry(key, it)).into_iter().collect();
-        if is_other || is_less || self.conversation.is_full() != was_full {
+        let is = (
+            self.conversation.is_full(),
+            self.conversation.places_revision(),
+        );
+        // What can be edited is seen without the pointer over it.
+        if is_other || is_less || is != was {
             changes.push(Change::Session(key));
         }
         changes

@@ -29,7 +29,7 @@ use xm_process::rpc::RequestError;
 
 use super::{Kind, News, SessionKey, SessionState, Sessions};
 use crate::conversation::{Conversation, Said};
-use crate::session::{Failure, Loading, Over};
+use crate::session::{Failure, Loading, Over, Session};
 use crate::user_servers::Given;
 
 const NOT_COPIED: &str =
@@ -74,19 +74,30 @@ impl Sessions {
     ///
     /// It looks at the whole conversation, so it is not for each frame.
     pub fn point_before(&self, key: SessionKey, entry: usize) -> Option<ForkPoint> {
-        let session = self.get(key).filter(|_| self.can_fork())?;
-        let conversation = &session.conversation;
-        let is_answered_now = session.turn.is_some() && conversation.is_of_last_turn(entry);
-        if session.child.is_some() || session.lacks_history || is_answered_now {
-            return None;
-        }
-        let (cursor, said) = conversation.cursor_before(entry)?;
+        let session = self.forked_before(key, entry)?;
+        let (cursor, said) = session.conversation.cursor_before(entry)?;
         Some(ForkPoint {
             agent: self.agent_name(),
             session: session.id.clone()?,
             cursor: Some(cursor.to_owned()),
             said,
         })
+    }
+
+    /// Whether the agent showed in this session that it can fork it after this entry, a message of
+    /// the user: enough for the first one, before which nothing is copied. As [`Self::point_before`],
+    /// not while that is answered or if not all is known.
+    pub fn has_point_after(&self, key: SessionKey, entry: usize) -> bool {
+        let session = self.forked_before(key, entry);
+        session.is_some_and(|it| it.conversation.has_cursor_after(entry))
+    }
+
+    fn forked_before(&self, key: SessionKey, entry: usize) -> Option<&Session> {
+        let session = self.get(key).filter(|_| self.can_fork())?;
+        let is_last = session.conversation.is_of_last_turn(entry);
+        let is_answered_now = session.turn.is_some() && is_last;
+        let is_out = session.child.is_some() || session.lacks_history || is_answered_now;
+        (!is_out).then_some(session)
     }
 
     /// Where to fork a session so that all of it is in the copy. `None` if the agent cannot do it,

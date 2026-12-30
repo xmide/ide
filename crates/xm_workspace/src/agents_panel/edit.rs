@@ -2,7 +2,8 @@
 //! (`agent_chat/edit.rs`).
 //!
 //! - The button is only where the agent can copy the chat up to a message. It is beside the message,
-//!   where there is room already, once the pointer is over that or the keyboard chose it.
+//!   where there is room already. It is always seen, as else nobody finds it, and is clear once the
+//!   pointer is over the message or the keyboard chose it.
 //! - The user is asked first, over the window and with a click only, as before a chat is left. What
 //!   the agent did to files is not undone, and that is said there and over the box of the new chat,
 //!   until something is sent.
@@ -39,8 +40,9 @@ const COPIED: &str = "This chat is a copy of another one, which stays as it is. 
 /// Which messages can be edited, as far as they were looked at.
 #[derive(Default)]
 pub(super) struct Edits {
-    /// The conversation, how long it was and how the chat went: with another it is looked at again.
-    of: Option<(Of, usize, ChatState)>,
+    /// The conversation, how long it was, what was said of its places and how the chat went: with
+    /// another it is looked at again.
+    of: Option<(Of, [usize; 2], ChatState)>,
     known: HashMap<usize, bool>,
     /// Whether the user is asked.
     is_asked: bool,
@@ -56,8 +58,9 @@ impl AgentsPanel {
         let Some((chat, session)) = chat.and_then(|it| Some((it, it.seen()?))) else {
             return false;
         };
-        let count = session.conversation().entries().len();
-        let now = Some((self.messages.of(), count, chat.state()));
+        let its = session.conversation();
+        let its = [its.entries().len(), its.places_revision()];
+        let now = Some((self.messages.of(), its, chat.state()));
         if self.edits.of != now {
             (self.edits.of, self.edits.known) = (now, HashMap::new());
         }
@@ -72,7 +75,7 @@ impl AgentsPanel {
     }
 
     /// The button, in the margin of what was sent from here, or at the end of the line that is over
-    /// another. It is seen with the pointer over `group`.
+    /// another. It is clear with the pointer over `group`.
     pub(crate) fn render_edit(
         &self,
         entry: usize,
@@ -83,7 +86,12 @@ impl AgentsPanel {
         let id = format!("{EDIT}{entry}");
         let is_chosen = self.messages.things.is_chosen(&id);
         let title = "Edit in a New Chat".into();
+        let text = xm_theme::colors(cx).text;
         let sign = sign_row_button(format!("{id}-sign"), title, "\u{270e}", cx);
+        let sign = match is_chosen {
+            true => sign.text_color(text),
+            false => sign.group_hover(group, move |it| it.text_color(text)),
+        };
         let button = self.thing(id, div().child(sign), cx, move |this, _, window, cx| {
             this.ask_to_edit(entry, window, cx);
         });
@@ -92,9 +100,6 @@ impl AgentsPanel {
             Voice::You => place.left(px(10.0)),
             _ => place.right(px(8.0)),
         };
-        let place = place.when(!is_chosen, |it| {
-            it.invisible().group_hover(group, |it| it.visible())
-        });
         place.child(button)
     }
 

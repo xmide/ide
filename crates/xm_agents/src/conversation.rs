@@ -276,7 +276,7 @@ impl Conversation {
             "compaction_update" => self.compaction(update),
             "compaction_summary_chunk" => self.compaction_piece(update),
             "plan" => self.plan(take_list(&mut update, "entries")?),
-            // It changes nothing of what is drawn.
+            // It changes no entry.
             "cursor_update" => {
                 self.cursor(update);
                 None

@@ -119,20 +119,22 @@ fn of_entry(entry: usize) -> [&'static str; 2] {
 }
 
 impl Room<'_> {
-    /// Whether the message has the button once the pointer is over it, which is not there before and
-    /// moves nothing.
+    /// Whether the message has the button, with the pointer over it or not: nothing moves with that.
     fn has_button(&mut self, entry: usize) -> bool {
         let [message, button] = of_entry(entry);
         let away = point(px(5.0), px(5.0));
         self.cx
             .simulate_mouse_move(away, None, Modifiers::default());
-        assert!(!self.is_drawn_now(button));
+        let is_there = self.is_drawn_now(button);
+        // One that is gone is still told where it was.
+        let place = self.cx.debug_bounds(button).filter(|_| is_there);
         let at = self.cx.debug_bounds(message).expect("it is there");
         self.cx
             .simulate_mouse_move(at.center(), None, Modifiers::default());
-        let is_there = self.is_drawn_now(button);
+        assert_eq!(self.is_drawn_now(button), is_there);
         assert_eq!(self.cx.debug_bounds(message), Some(at));
-        let over = self.cx.debug_bounds(button);
+        let over = self.cx.debug_bounds(button).filter(|_| is_there);
+        assert_eq!(over, place);
         // What was sent from here starts after a margin, which the button is in.
         let is_beside = |it: gpui::Bounds<Pixels>| it.right() < at.left() + px(24.0);
         assert!(over.is_none_or(|it| is_beside(it) || !it.intersects(&at)));
@@ -675,8 +677,6 @@ fn the_button_is_reached_with_the_keyboard(cx: &mut TestAppContext) {
             .read_with(room.cx, |it, _| it.messages.things.chosen_id())
     };
     assert_eq!(chosen(&mut room).as_deref(), Some("agent-edit-2"));
-    // Seen without the pointer too.
-    assert!(room.is_drawn_now("agent-edit-2") && !room.is_drawn_now("agent-edit-0"));
     room.cx.simulate_keystrokes("up");
     assert_eq!(chosen(&mut room).as_deref(), Some("agent-edit-0"));
     room.cx.simulate_keystrokes("down");
@@ -838,7 +838,7 @@ fn what_was_sent_from_here_comes_back_with_its_pictures(cx: &mut TestAppContext)
     let first = answer("m0");
     room.paste_png(30);
     room.run(&first);
-    assert!(!room.has_button(FIRST));
+    assert!(room.has_button(FIRST));
     room.run(&answer("m1"));
     // It is in the margin, where the text is not.
     assert!(room.has_button(EDIT));
@@ -860,6 +860,83 @@ fn what_was_sent_from_here_comes_back_with_its_pictures(cx: &mut TestAppContext)
         (room.written(), room.widths()),
         (first, [vec![30], Vec::new()])
     );
+}
+
+#[gpui::test]
+fn the_button_is_beside_the_text_in_a_narrow_panel(cx: &mut TestAppContext) {
+    let mut room = open_past("narrow", &script(""), &["--fork=cut"], cx);
+    room.workspace.update(room.cx, |it, cx| {
+        it.secondary_dock.resize(px(220.0));
+        cx.notify();
+    });
+    room.cx.run_until_parked();
+    let list = room.cx.debug_bounds("agent-messages").unwrap();
+    assert!(list.size.width <= px(220.0), "{list:?}");
+    for entry in [FIRST, EDIT] {
+        assert!(room.has_button(entry));
+        let [message, button] = of_entry(entry).map(|it| room.cx.debug_bounds(it).unwrap());
+        // Over it is who wrote it, in one line.
+        assert!(button.bottom() <= message.bottom() && button.right() <= list.right());
+    }
+}
+
+/// Else it would be the only one with a button, and nobody would know why.
+#[gpui::test]
+fn the_only_message_is_edited_once_the_agent_shows_that_it_can_copy(cx: &mut TestAppContext) {
+    let mut room = open_chat("edit-alone", &["--fork=cut"], cx);
+    room.run(&said("agent", "m0", "yes"));
+    assert!(!room.has_button(FIRST));
+    // The agent can say it after its answer, with nothing else.
+    let tell = |room: &mut Room, can: Value| {
+        let revision = |it: &Chat| it.session().unwrap().conversation().places_revision();
+        let before = room.chat(revision).unwrap();
+        let anchor = json!({"type": "agent_message", "messageId": "m0", "position": "after"});
+        let place = json!({"sessionUpdate": "cursor_update", "cursorId": "m0",
+            "capabilities": can, "anchor": anchor});
+        let told = json!({"method": "session/update",
+            "params": {"sessionId": "fake-1", "update": place}});
+        room.chat(|it| {
+            let agent = it.sessions().unwrap().agent();
+            agent.request("_tell", told, |_| {});
+        });
+        room.until_chat("the place", |it| revision(it) > before);
+        room.cx.run_until_parked();
+    };
+    // Drawn by that alone: the pointer does not move, nor anything else.
+    let is_drawn = |room: &mut Room| room.cx.debug_bounds(of_entry(FIRST)[1]).is_some();
+    tell(&mut room, json!({"fork": {}}));
+    assert!(is_drawn(&mut room) && room.has_button(FIRST));
+    // It may take it back.
+    tell(&mut room, json!({}));
+    assert!(!room.has_button(FIRST));
+    tell(&mut room, json!({"fork": {}}));
+    // Also while the next is answered, which has none.
+    room.click("agent-prompt");
+    room.send("hold");
+    room.until(ChatState::Working);
+    assert!(room.has_button(FIRST) && !room.has_button(EDIT));
+    room.edit_in_new(FIRST);
+    assert_eq!(room.written(), said("agent", "m0", "yes").trim());
+    room.until(ChatState::Ready);
+    assert!(room.said_lines().is_empty());
+}
+
+/// Stop comes first, as for the others.
+#[gpui::test]
+fn the_only_message_is_not_edited_while_it_is_answered(cx: &mut TestAppContext) {
+    let mut room = open_chat("edit-answered", &["--fork=cut"], cx);
+    let anchor = json!({"type": "agent_message", "messageId": "m0", "position": "after"});
+    let place = json!({"sessionUpdate": "cursor_update", "cursorId": "m0",
+        "capabilities": {"fork": {}}, "anchor": anchor});
+    room.send(&(said("agent", "m0", "yes") + &update(&place) + "hold"));
+    room.until_chat("the place", |it| {
+        it.session()
+            .is_some_and(|it| it.conversation().places_revision() == 1)
+    });
+    assert!(!room.has_button(FIRST));
+    room.stop_it();
+    room.until(ChatState::Ready);
+    assert!(room.has_button(FIRST));
 }
 
 #[gpui::test]

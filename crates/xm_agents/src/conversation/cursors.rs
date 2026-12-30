@@ -20,8 +20,9 @@ const LONGEST_ID: usize = 1000;
 /// How much of what the user said is compared, in bytes.
 const COMPARED: usize = 1000;
 
+/// By the agent's names for them, and how often where a fork can begin became another.
 #[derive(Default)]
-pub(super) struct Cursors(HashMap<String, Cursor>);
+pub(super) struct Cursors(HashMap<String, Cursor>, usize);
 
 struct Cursor {
     entry: usize,
@@ -60,7 +61,9 @@ impl Conversation {
         // What is not said is as it was, and what is said takes the place of all that was.
         let forks = can.map(|it| it["fork"].is_object());
         if let Some(known) = self.cursors.0.get_mut(&id) {
-            known.forks = forks.unwrap_or(known.forks);
+            let forks = forks.unwrap_or(known.forks);
+            self.cursors.1 += usize::from(known.forks != forks);
+            known.forks = forks;
         } else if self.cursors.0.len() < MOST
             && let Some((entry, is_after)) = self.anchored(&said["anchor"])
         {
@@ -70,6 +73,7 @@ impl Conversation {
                 is_after,
                 forks,
             };
+            self.cursors.1 += usize::from(forks);
             self.cursors.0.insert(id, cursor);
         }
     }
@@ -117,6 +121,17 @@ impl Conversation {
         // One that is there has to be found, or an agent that says nothing of the user would do.
         let is_sure = !before.is_empty() && !texts(0..entry, false).iter().any(is_doubtful);
         is_sure.then_some((id, Said { before, after }))
+    }
+
+    /// Another one each time a fork can begin at another place, which changes no entry.
+    pub fn places_revision(&self) -> usize {
+        self.cursors.1
+    }
+
+    /// Whether the agent named a place after this entry where a fork can begin.
+    pub(crate) fn has_cursor_after(&self, entry: usize) -> bool {
+        let mut all = self.cursors.0.values().filter(|it| it.forks);
+        all.any(|it| it.entry > entry || (it.is_after && it.entry == entry))
     }
 
     /// The agent's name for the place after all that was said, if it gave one where a fork can begin,
@@ -416,6 +431,30 @@ mod tests {
         it.apply(piece("user_message", "u2", "stopped"));
         it.apply(cursor("c", "before", "user_message", "u2"));
         assert!(it.cursor_before(4).is_some());
+    }
+
+    #[test]
+    fn a_place_is_after_a_message_wherever_it_is_said_to_be() {
+        let mut it = loaded(&["a", "b"]);
+        let mut told = it.places_revision();
+        let mut tell = |it: &mut Conversation, said: Value| {
+            it.apply(said);
+            assert!(it.places_revision() > told);
+            told = it.places_revision();
+            [0, 2].map(|at| it.has_cursor_after(at))
+        };
+        let at_first = |position| cursor(position, position, "user_message", "u0");
+        assert_eq!(tell(&mut it, at_first("before")), [false, false]);
+        assert_eq!(tell(&mut it, at_first("after")), [true, false]);
+        let mut gone = at_first("after");
+        gone["capabilities"] = json!({});
+        assert_eq!(tell(&mut it, gone), [false, false]);
+        let second = cursor("c", "before", "user_message", "u1");
+        assert_eq!(tell(&mut it, second.clone()), [true, false]);
+        // Nothing is another if it says the same again, or of a place that is not here.
+        it.apply(second);
+        it.apply(cursor("d", "before", "user_message", "none"));
+        assert_eq!(it.places_revision(), told);
     }
 
     #[test]

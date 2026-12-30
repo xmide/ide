@@ -134,8 +134,9 @@ impl Chat {
     }
 
     /// Whether a chat can go on from this entry, a message of the user in place of which another is
-    /// sent; and from where, but for the first. Only where the agent can copy up to a message. It
-    /// looks at the whole conversation.
+    /// sent; and from where, but for the first. Only where the agent showed that it can copy up to a
+    /// message: else the first would be the only one, and nobody would know why. It looks at the
+    /// whole conversation.
     pub fn place_to_edit(&self, entry: usize) -> Option<Option<ForkPoint>> {
         let running = self.running.as_ref()?;
         let is_seen = self.open_subagent().is_none() && !self.is_agent_gone();
@@ -156,13 +157,11 @@ impl Chat {
             })
         };
         of_user(conversation, entry).filter(is_whole)?;
-        let point = |entry| running.sessions.point_before(key, entry);
         if (0..entry).any(|it| of_user(conversation, it).is_some()) {
-            return point(entry).map(Some);
+            return running.sessions.point_before(key, entry).map(Some);
         }
-        let mut after = entry + 1..conversation.entries().len();
-        let is_such = after.any(|it| of_user(conversation, it).is_some() && point(it).is_some());
-        is_such.then_some(None)
+        let can_copy = running.sessions.has_point_after(key, entry);
+        can_copy.then_some(None)
     }
 
     /// All that the chat that goes on from there is begun with.
