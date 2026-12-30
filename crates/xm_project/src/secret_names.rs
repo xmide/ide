@@ -96,6 +96,21 @@ pub(crate) fn has_secret_name(name: &str) -> bool {
     !is_place && starts.any(looks_like_secret)
 }
 
+/// The variables of such a name that are set in an argument, as `-e DB_PASSWORD_PROD=...` of docker.
+/// Not the options: `--token-limit` says something else of it.
+pub(crate) fn secret_variables_in_argument(arg: &str) -> impl Iterator<Item = &str> {
+    let is_letter = |it: char| it.is_ascii_alphanumeric() || it == '_';
+    arg.match_indices('=').filter_map(move |(at, _)| {
+        let rest = arg[..at].trim_end_matches(is_letter);
+        let is_set = rest.ends_with(|it: char| it.is_whitespace() || "=,;\"'".contains(it));
+        let name = (is_set || rest.is_empty()).then(|| &arg[rest.len()..at])?;
+        // The = at the end of a key in base64 sets nothing, and what is before is no name.
+        let value = arg[at + 1..].split(char::is_whitespace).next()?;
+        let has_value = !value.is_empty() && !value.starts_with('=') && !value.contains("${");
+        (has_value && has_secret_name(name)).then_some(name)
+    })
+}
+
 /// How the keys of some makers begin, as they say in what they write of them: GitHub, GitLab, Slack,
 /// AWS (the names of its keys), Stripe and those who make models, and a JWT.
 const BEGINNINGS: [&str; 19] = [
@@ -120,17 +135,34 @@ const BEGINNINGS: [&str; 19] = [
     "eyJ",
 ];
 
-/// Whether there is something in `text` that looks like a key, whatever its name: with a known
-/// beginning, or long and of letters and digits without an order. A hash looks the same.
+/// What a key can have in it.
+fn is_letter(it: char) -> bool {
+    it.is_ascii_alphanumeric() || "-_".contains(it)
+}
+
+/// Whether there is something in `text` that begins as keys do, whatever its name.
+pub(crate) fn has_known_key(text: &str) -> bool {
+    let is_capital = |it: char| it.is_ascii_uppercase() || it.is_ascii_digit();
+    // Not a language, sk_SK, nor ASIA_PACIFIC: those of AWS have only capitals and digits.
+    let is_so = |it: &str, with: &str| !with.ends_with("IA") || it.chars().take(12).all(is_capital);
+    let begins = |it: &str| {
+        let mut all = BEGINNINGS.iter();
+        it.len() >= 12 && all.any(|with| it.starts_with(with) && is_so(it, with))
+    };
+    let is_known = |it: &str| {
+        // With the option in front, as -pKEY.
+        let mut option = it.chars();
+        let is_option = option.next() == Some('-') && option.next().is_some_and(|it| it != '-');
+        begins(it) || (is_option && begins(option.as_str()))
+    };
+    text.contains("-----BEGIN ") || text.split(|it| !is_letter(it)).any(is_known)
+}
+
+/// The same, and what is long and of letters and digits without an order. A hash looks the same.
 pub(crate) fn has_key(text: &str) -> bool {
-    let is_letter = |it: char| it.is_ascii_alphanumeric() || "-_".contains(it);
-    // Not a language, sk_SK.
-    let is_known = |it: &str| it.len() >= 12 && BEGINNINGS.iter().any(|with| it.starts_with(with));
     // With a / and a + too, as in base64.
     let mut long = text.split(|it: char| !is_letter(it) && !"/+".contains(it));
-    text.contains("-----BEGIN ")
-        || text.split(|it| !is_letter(it)).any(is_known)
-        || long.any(|it| it.len() >= 20 && is_random(it))
+    has_known_key(text) || long.any(|it| it.len() >= 20 && is_random(it))
 }
 
 /// Whether small letters, capitals and digits take turns more often than in words, as `x86_64` and
@@ -151,10 +183,12 @@ mod tests {
     #[test]
     fn a_key_is_told_by_how_it_begins_or_that_it_has_no_order() {
         // None of them is one: they are made here, so that nobody who looks for keys finds one.
-        let some = "x".repeat(20);
+        let some = "X".repeat(20);
         for with in BEGINNINGS {
             assert!(has_key(&format!("{with}{some}")), "{with}");
-            assert!(has_key(&format!("--with='{with}{some}'")), "{with}");
+            for before in ["--with='", "-p", "Bearer ", "X-Key: "] {
+                assert!(has_known_key(&format!("{before}{with}{some}")), "{with}");
+            }
             assert!(!has_key(with), "{with}");
         }
         for text in [
@@ -171,6 +205,8 @@ mod tests {
         for text in [
             "",
             "sk_SK.UTF-8",
+            "ASIA_PACIFIC_SOUTH",
+            "--sk-learn-version",
             "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
             "/opt/homebrew/Cellar/node/22.11.0/lib/node_modules",
             "/Users/ana/Library/Java/JavaVirtualMachines/jdk-21.0.2/Contents/Home",
@@ -187,6 +223,32 @@ mod tests {
             "info,wgpu_core=warn,xm_workspace::agents=debug",
         ] {
             assert!(!has_key(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_variable_is_set_in_an_argument_by_its_name_before_a_value() {
+        let all = |it| secret_variables_in_argument(it).collect::<Vec<_>>();
+        for arg in [
+            "KEY_A=b",
+            "--env=KEY_A=b",
+            "run -e 'KEY_A=b' c",
+            "-e \"KEY_A=b\"",
+            "B=c,KEY_A=b",
+        ] {
+            assert_eq!(all(arg), ["KEY_A"], "{arg}");
+        }
+        for arg in [
+            "--key-limit=5",
+            "--key_limit=5",
+            "https://host/?key_type=a",
+            "KEY_A=",
+            "KEY_A=${KEY}",
+            // As a key that ends so.
+            "abKeyXyz==",
+            "KEY_A = b",
+        ] {
+            assert!(all(arg).is_empty(), "{arg}");
         }
     }
 

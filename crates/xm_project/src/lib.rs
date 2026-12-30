@@ -52,7 +52,7 @@ pub use breakpoints::{
     SavedBreakpoint,
 };
 pub use connectors::{
-    Address, Connector, KeptConnectors, Server, TakenForSecret, agent_in_file,
+    Address, Connector, KEY_IN_ARGUMENT, KeptConnectors, Server, TakenForSecret, agent_in_file,
     check_secret_address, is_same_name, may_be_secret_variable,
 };
 pub use excludes::Excludes;

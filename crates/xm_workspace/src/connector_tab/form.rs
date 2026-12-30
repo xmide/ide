@@ -110,12 +110,13 @@ impl Form {
     /// in it, is no line. That a save did not end is no part of it: the next one ends it.
     pub fn can_have(connector: &Connector) -> bool {
         let names = secret_names(connector);
-        let made = Self::of(connector).connector(names);
+        // Also one that the form will ask about before it is saved.
+        let made = Self::of(connector).unchecked(names);
         let whole = Connector {
             half_saved: BTreeSet::new(),
             ..connector.clone()
         };
-        made == Ok(whole.tidied())
+        made.map(Connector::tidied) == Ok(whole.tidied())
     }
 
     /// Whether its arguments and variables are the same once they were lines.

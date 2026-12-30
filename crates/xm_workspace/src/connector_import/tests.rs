@@ -90,6 +90,24 @@ fn a_variable_that_is_not_shown_and_not_by_its_name_is_for_the_user_to_look_at()
 }
 
 #[test]
+fn a_key_is_kept_apart_by_how_it_begins_and_by_a_name_with_more_after_the_word() {
+    // Made here, so that nobody who looks for keys finds one.
+    let key = format!("ghp_{}", "hush".repeat(5));
+    for (name, value) in [("GH", &*key), ("DB_PASSWORD_PROD", "hush")] {
+        let its = format!(
+            r#"{{"command": "a", "args": ["-p", "{key}", "-p{key}"], "env": {{"{name}": "{value}"}}}}"#
+        );
+        let its = one(&its).ok().unwrap();
+        assert_eq!(secrets(&its), [(name, Some(value))]);
+        assert!(!format!("{:?}", its.connector.server).contains(&format!("{name}\": \"")));
+        let hidden = "(not shown: the beginning of a key looks like a secret)";
+        assert_eq!(its.command(), ["a", "-p", hidden, hidden]);
+        // What the name does not end with is looked at by the user.
+        assert!(its.why_not().unwrap().contains(name) && !its.texts().contains("hush"));
+    }
+}
+
+#[test]
 fn a_variable_of_who_uses_the_file_is_never_filled_in() {
     // There is one of this name wherever the tests are run.
     let its = one(

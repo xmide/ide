@@ -998,6 +998,35 @@ fn what_only_looks_like_a_secret_is_kept_once_the_user_says_so(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_key_of_before_is_asked_about_when_its_form_is_saved(cx: &mut TestAppContext) {
+    // Made here, so that nobody who looks for keys finds one.
+    let key = format!("ghp_{}", "hush".repeat(5));
+    let mut one = program("github", &[]);
+    if let Server::Program { env, .. } = &mut one.server {
+        env.insert("GH".into(), key.clone());
+    }
+    let mut page = Page::new("connector-key", std::slice::from_ref(&one), cx);
+    let form = edit(&mut page);
+    assert!(page.is_drawn("connector-no-secret-0") && !is_modified(&form, page.cx));
+    write(NAME, "hub", page.cx);
+    click(SAVE, page.cx);
+    let why = wrong(&form, page.cx);
+    assert!(
+        why.contains("GH looks like a secret") && why.ends_with("tick the box that says so."),
+        "{why}"
+    );
+    assert!(!why.contains("hush") && page.first() == one);
+    click("connector-no-secret-0", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    let Server::Program { env_not_secret, .. } = page.first().server else {
+        panic!("it is a program")
+    };
+    assert_eq!(env_not_secret, [("GH".to_owned(), key)].into());
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
 fn no_box_is_ticked_before_there_is_a_program(cx: &mut TestAppContext) {
     let mut page = Page::new("connector-overrule-early", &[], cx);
     let form = new_form(&mut page);

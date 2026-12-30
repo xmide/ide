@@ -610,6 +610,74 @@ fn what_the_user_overruled_is_taken_for_the_value_it_has_and_no_other() {
     }
 }
 
+/// Made here, so that nobody who looks for keys finds one.
+fn key() -> String {
+    format!("ghp_{}", "hush".repeat(5))
+}
+
+#[test]
+fn a_key_is_asked_about_by_how_it_begins_and_a_name_with_more_after_the_word() {
+    let key = key();
+    let its = "the beginning of a key";
+    for (connector, name) in [
+        (with_variable("GH", &key), "GH"),
+        (with_variable("ALL", &format!("a={key},b=1")), "ALL"),
+        (with_variable("ARGS", "-e DB_PASSWORD_PROD=hush"), "ARGS"),
+        (
+            with_variable("DB_PASSWORD_PROD", "hush"),
+            "DB_PASSWORD_PROD",
+        ),
+        (with_args(&["-p", &key]), its),
+        (with_args(&["-e", &format!("GH={key}")]), its),
+        (
+            with_args(&["-e", "DB_PASSWORD_PROD=hush"]),
+            "DB_PASSWORD_PROD",
+        ),
+        // All of them, as the user says of the whole argument that it is none.
+        (
+            with_args(&[&format!("a --sort-key=b A_KEY_B=c GH={key}")]),
+            "--sort-key, A_KEY_B, the beginning of a key",
+        ),
+    ] {
+        let all = connector.taken_for_secrets();
+        assert!(all.len() == 1 && all[0].can_be_overruled, "{all:?}");
+        assert_eq!(all[0].name, name);
+        let told = connector.check().unwrap_err();
+        assert!(told.contains(name) && !told.contains("hush"), "{told}");
+        assert_eq!(overruled(connector).check(), Ok(()));
+    }
+    for connector in [
+        // What has no order can be a hash too, and an option says something else of the word.
+        with_variable("REVISION", "0f3a9c1e7b2d4f6a8c0e1b3d5f7a9c2e"),
+        with_variable("LANG", "sk_SK.UTF-8"),
+        with_variable("API_KEY_FILE", "/run/key"),
+        with_args(&["--token-limit=5", "--api-key-env", "GH", "a b=c"]),
+    ] {
+        assert_eq!(connector.check(), Ok(()), "{connector:?}");
+    }
+}
+
+#[test]
+fn a_connector_of_before_is_used_and_given_until_its_form_is_saved() {
+    let temp = Temp::new("before");
+    let kept = temp.kept();
+    let id = kept.add(&program("one")).unwrap();
+    let text = format!(
+        "name = \"one\"\n\n[server.program]\ncommand = \"npx\"\nargs = [\"{0}\"]\n\
+         env = {{ GH = \"{0}\", DB_PASSWORD_PROD = \"a\" }}\n",
+        key()
+    );
+    fs::write(kept.0.file(&id), text).unwrap();
+    let read = kept.all().remove(0).1.unwrap();
+    let mut given = read.clone();
+    given.agents.insert(agent_in_file("acme", "one"));
+    kept.write(&id, &read, &given).unwrap();
+    assert_eq!(kept.all(), [(id, Ok(given.clone()))]);
+    // The form asks about each.
+    assert_eq!(given.taken_for_secrets().len(), 3);
+    assert!(given.check().is_err());
+}
+
 #[test]
 fn all_the_secrets_of_an_argument_are_named_before_it_is_overruled() {
     let line = "tool --sort-key=name --api-key hush MY_TOKEN=hush --sort-key=other";
@@ -711,6 +779,7 @@ fn a_variable_may_be_a_secret_by_its_name_or_by_what_is_in_it() {
         ("DB", "postgres://ana:wo/rd@host/db"),
         ("DB_PASSWORD_PROD", "word"),
         ("GH", "ghp_xxxxxxxxxxxx"),
+        ("ARGS", "-e DB_PASSWORD_PROD=word"),
     ] {
         assert!(may_be_secret_variable(name, value), "{name} {value}");
     }

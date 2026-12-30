@@ -27,7 +27,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::value::RawValue;
 use url::Url;
-use xm_project::{Address, Connector, RealFolder, Server, check_secret_address, looks_like_secret};
+use xm_project::{
+    Address, Connector, KEY_IN_ARGUMENT, RealFolder, Server, check_secret_address,
+    looks_like_secret,
+};
 
 use crate::agent_chat::{ADDRESS_SECRET, check_secret};
 use crate::agent_import::{Table, read_text};
@@ -122,7 +125,14 @@ impl Importable {
                 its(at - 1)
             };
             match its(at).or_else(is_value) {
-                Some(_) if arg.starts_with('-') && !arg.contains(['=', ' ', ':']) => seen(arg),
+                // An option alone, if the key is not in it as in -pKEY.
+                Some(it)
+                    if arg.starts_with('-')
+                        && !arg.contains(['=', ' ', ':'])
+                        && !it.name.contains(KEY_IN_ARGUMENT) =>
+                {
+                    seen(arg)
+                }
                 Some(it) => format!("(not shown: {} looks like a secret)", seen(&it.name)),
                 None => seen(arg),
             }

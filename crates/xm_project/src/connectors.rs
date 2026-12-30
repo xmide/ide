@@ -37,10 +37,12 @@
 //!
 //! Secrets are in the system's keychain, and here only what they are the values of. All headers are
 //! taken for that. What looks like a secret elsewhere is refused, also in a file that was
-//! written by hand. It is told by the name before it, or by its place in an address, so **these
-//! are not noticed**: a key whose name says nothing (`-p`, `--auth`), or that is an argument of
-//! its own after one that does not start with `-`; one that is a part of the path of an address,
-//! as some services give; and a password in an address with a / that is not written as %2F.
+//! written by hand. It is told by the name before it, or by its place in an address. In what is
+//! typed or imported also by how a key begins (`ghp_`), and by a name with more after the word
+//! (`DB_PASSWORD_PROD`); not in a file, so that one of before goes on until it is saved in its form.
+//! So **these are not noticed**: another key whose name says nothing (`-p`, `--auth`), or that is an
+//! argument of its own after one that does not start with `-`; one that is a part of the path of an
+//! address, as some services give; and a password in an address with a / that is not written as %2F.
 //!
 //! The user can overrule it for an argument or a variable. The file then has it once more, whole,
 //! so that it is refused again when its value is another:
@@ -64,10 +66,13 @@ use url::Url;
 use crate::kept_files::{KeptFiles, not_written, text_of, writing};
 use crate::own_agents::is_program_name;
 use crate::secret_names::{
-    has_key, has_secret_name, looks_like_secret, names_address, secret_in_argument,
+    has_key, has_known_key, has_secret_name, looks_like_secret, names_address, secret_in_argument,
+    secret_variables_in_argument,
 };
 
 const NAME_LENGTH: usize = 40;
+/// Stands for the name of a key in an argument, if only the key tells that it is one.
+pub const KEY_IN_ARGUMENT: &str = "the beginning of a key";
 /// Of the word for an address in the keychain.
 const WORD_LENGTH: usize = 100;
 
@@ -151,6 +156,11 @@ impl Connector {
 
     /// All that looks like a secret in the arguments and variables, and was not overruled.
     pub fn taken_for_secrets(&self) -> Vec<TakenForSecret> {
+        self.taken(true)
+    }
+
+    /// Also what is one `in_doubt`, or only what is refused in a file.
+    fn taken(&self, in_doubt: bool) -> Vec<TakenForSecret> {
         let Server::Program {
             args,
             env,
@@ -174,10 +184,11 @@ impl Connector {
         };
         for (at, arg) in args.iter().enumerate() {
             let is_overruled = args_not_secret.contains(&with_its_value(args, at));
-            look(Some(at), secrets_in(arg), arg, is_overruled);
+            look(Some(at), secrets_in(arg, in_doubt), arg, is_overruled);
         }
         for (name, value) in env {
-            let is_one = is_secret_variable(name, value);
+            let is_one =
+                is_secret_variable(name, value) || (in_doubt && is_variable_in_doubt(name, value));
             let is_overruled = env_not_secret.get(name) == Some(value);
             look(None, is_one.then(|| name.clone()), value, is_overruled);
         }
@@ -225,11 +236,16 @@ impl Connector {
         self
     }
 
-    /// Whether it can be kept and given to an agent.
+    /// Whether it can be kept and given to an agent, as the user makes it or a file to import has it.
     ///
     /// # Errors
     /// Why not, for the user, without the value of anything.
     pub fn check(&self) -> Result<(), String> {
+        self.checked(true)
+    }
+
+    /// The same, or without what is `in_doubt`: one in a file, where nobody can be asked.
+    fn checked(&self, in_doubt: bool) -> Result<(), String> {
         check_name(&self.name)?;
         if self.folder.as_ref().is_some_and(|it| !it.is_absolute()) {
             return Err("its folder is not a whole path".into());
@@ -261,7 +277,7 @@ impl Connector {
                          written there"
                     ));
                 }
-                if let Some(one) = self.taken_for_secrets().first() {
+                if let Some(one) = self.taken(in_doubt).first() {
                     return Err(one.why_refused());
                 }
                 if let Some(at) = args.iter().position(|it| it.contains('\0')) {
@@ -329,16 +345,25 @@ fn with_its_value(args: &[String], at: usize) -> String {
 
 /// All the names of secrets in an argument, which can be a whole line of a shell: the user has to
 /// see each before saying that it is none.
-fn secrets_in(arg: &str) -> Option<String> {
-    let mut names = vec![secret_in(arg)?];
-    let options = arg.split_whitespace().filter(|it| it.starts_with('-'));
-    let options = options.filter_map(secret_in_argument);
-    for name in options.chain(named_secrets(arg, &[':', '='])) {
+fn secrets_in(arg: &str, in_doubt: bool) -> Option<String> {
+    let mut all = Vec::new();
+    if let Some(first) = secret_in(arg) {
+        let options = arg.split_whitespace().filter(|it| it.starts_with('-'));
+        let options = options.filter_map(secret_in_argument);
+        all.push(first);
+        all.extend(options.chain(named_secrets(arg, &[':', '='])));
+    }
+    if in_doubt {
+        let key = has_known_key(arg).then_some(KEY_IN_ARGUMENT);
+        all.extend(secret_variables_in_argument(arg).chain(key));
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for name in all {
         if !names.contains(&name) {
             names.push(name);
         }
     }
-    Some(names.join(", "))
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// What is a secret whatever the user says: what an address has before its host, and what follows
@@ -359,6 +384,13 @@ fn is_secret_variable(name: &str, value: &str) -> bool {
     looks_like_secret(name) || secret_in(value).is_some()
 }
 
+/// Whether the form asks about it too, and an import keeps it apart.
+fn is_variable_in_doubt(name: &str, value: &str) -> bool {
+    has_secret_name(name)
+        || has_known_key(value)
+        || secret_variables_in_argument(value).next().is_some()
+}
+
 /// The same where it is only not shown, so it is one in doubt: also what is called an address, as
 /// `DATABASE_URL`, and is not seen to be one of the web, what looks like a key by itself, and an
 /// address with a password that has a `/` or the like in it. In the form it would be asked about.
@@ -366,7 +398,7 @@ pub fn may_be_secret_variable(name: &str, value: &str) -> bool {
     let is_user = |(before, _): (&str, &str)| before.contains(':');
     let address = value.split_once("://").map(|(_, it)| it.rsplit_once('@'));
     is_secret_variable(name, value)
-        || has_secret_name(name)
+        || is_variable_in_doubt(name, value)
         || (names_address(name) && web_address(value).is_err())
         || address.flatten().is_some_and(is_user)
         || has_key(value)
@@ -549,7 +581,9 @@ impl KeptConnectors {
     fn read(&self, id: &str) -> Result<Connector, String> {
         let read = self.0.read(id);
         let connector: Connector = read.map_err(|why| self.wrong(id, &why))?;
-        connector.check().map_err(|why| self.wrong(id, &why))?;
+        connector
+            .checked(false)
+            .map_err(|why| self.wrong(id, &why))?;
         Ok(connector.tidied())
     }
 
@@ -611,7 +645,8 @@ impl KeptConnectors {
 
     /// What is written of one, if it can be kept as `id`, or as a new one.
     fn text_of(&self, id: Option<&str>, connector: &Connector) -> Result<String, String> {
-        connector.check()?;
+        // Not all that the form asks: one of before can be given to one more agent in the list.
+        connector.checked(false)?;
         let known = known_as(&connector.name);
         let all = self.all().into_iter().filter(|it| Some(&*it.0) != id);
         let mut others = all.filter_map(|it| it.1.ok());
