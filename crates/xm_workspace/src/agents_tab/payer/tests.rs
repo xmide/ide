@@ -194,7 +194,8 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
         words.text.to_string(),
         format!(
             "New chats with {one} use the key {key} at {ADDRESS}. Whoever owns the key pays for each \
-             use.\n\nYour subscription is not used in them. {one} and all it runs can read the key."
+             use.\n\nYour subscription is not used in them. {one} and all it runs can read \
+             the key."
         )
     );
     assert!(words.is_for_good && !words.text.contains('\u{202e}'));
@@ -207,6 +208,34 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
              key. You are not asked again for this key when you choose it for a chat with this agent."
         )
     );
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn of_several_addresses_the_page_says_which_one_it_gets(cx: &mut TestAppContext) {
+    let mut both = work();
+    let other = "https://b.example".to_owned();
+    both.ways.insert(ApiKind::OpenaiResponses, other);
+    let (mut page, _) = open("several", &[both], cx);
+    let words = |page: &mut Page| {
+        page.tab.read_with(page.cx, |tab, cx| {
+            let agent = tab.shown(cx).unwrap().0;
+            tab.payers(&agent, cx).remove(1).words
+        })
+    };
+    let pays = "Whoever owns the key pays for each use.";
+    let anthropic = format!("Anthropic, at {ADDRESS}");
+    let all = format!("{anthropic}; or OpenAI, at https://b.example. {pays}");
+    // Until it has run, nobody knows.
+    assert_eq!(words(&mut page), [&*all]);
+    says(&mut page, &[ProviderKind::Anthropic]);
+    assert_eq!(words(&mut page), [format!("{anthropic}. {pays}")]);
+    says(&mut page, &[ProviderKind::OpenAi]);
+    let openai = format!("OpenAI, at https://b.example. {pays}");
+    assert_eq!(words(&mut page), [openai]);
+    assert_eq!(states(&mut page), ["on", "off"]);
+    says(&mut page, &[]);
+    assert_eq!(words(&mut page)[0], all);
     remove_machine(&page.folder);
 }
 
@@ -327,7 +356,8 @@ fn only_what_the_agent_takes_can_be_chosen_once_it_said_that(cx: &mut TestAppCon
         no_key,
     ];
     let (mut page, ids) = open("kinds", &all, cx);
-    let unusable = ["none", "none", "none"];
+    // One with an address for each is for any that takes one of them.
+    let unusable = ["off", "none", "none"];
     let with = |first: [&'static str; 3]| [first, unusable].concat();
     assert_eq!(states(&mut page), with(["on", "off", "off"]));
     assert!(is_drawn_now(&mut page, NOT_KNOWN));

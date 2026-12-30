@@ -259,15 +259,12 @@ fn without_the_key_no_agent_is_started(cx: &mut TestAppContext) {
     none.key = None;
     let mut chat = named("Six");
     chat.ways = [(ApiKind::OpenaiChat, ADDRESS.into())].into();
-    let mut both = named("Seven");
-    both.ways.insert(ApiKind::OpenaiResponses, ADDRESS.into());
     let mut half = named("Half");
     half.half_saved = true;
     for (provider, expected) in [
         (half, "It is being saved, or a save of it did not end"),
         (none, "It has no key, and"),
         (chat, "It has no address of a kind"),
-        (both, "It has several addresses"),
     ] {
         let (said, _, asked) = why(Some(provider), Some("hush"));
         assert!(said.contains(expected) && asked == 0, "{asked} {said}");
@@ -276,6 +273,28 @@ fn without_the_key_no_agent_is_started(cx: &mut TestAppContext) {
     memory.refuse("/key", "reading password failed: -25308");
     let (said, ..) = why(Some(named("Eight")), None);
     assert!(said.contains("The system's keychain is locked."), "{said}");
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn of_several_addresses_the_agent_gets_the_one_that_it_takes(cx: &mut TestAppContext) {
+    let (mut room, _, id) = open_paid("several", &[], cx);
+    let mut both = work().with_new_key();
+    let older = (ApiKind::OpenaiChat, "https://c.example".to_owned());
+    let other = (ApiKind::OpenaiResponses, "https://b.example".to_owned());
+    both.ways.extend([older, other]);
+    room.providers().write(&id, &work(), &both).unwrap();
+    room.keep_key(&id, "hush");
+    // The yes of before was for one of them.
+    room.click("agent-acme-fake");
+    let why = room.is_not_started();
+    assert!(why.contains("was changed since you said yes"), "{why}");
+    room.choose_provider(Some(&id));
+    let both = format!("{ADDRESS} or https://b.example");
+    assert_eq!(room.accepted(&id).unwrap().address, both);
+    room.choose("agent-key-again");
+    room.until(ChatState::Ready);
+    assert_eq!(room.asked_of_providers(), given("hush"));
     remove_machine(&room.folder.0);
 }
 
@@ -670,5 +689,36 @@ fn a_key_that_is_refused_later_is_said_as_such(cx: &mut TestAppContext) {
     assert_eq!(said, SignedIn::Unknown);
     assert_eq!(room.chat(|it| it.ways_in().len()), Some(0));
     assert!(!room.is_drawn_now("agent-account-block"));
+    remove_machine(&room.folder.0);
+}
+
+/// As an xmide wrote it all that knew one address only. If one of these is read in another way, the
+/// users type their keys again, or no chat of theirs starts.
+#[gpui::test]
+fn what_was_saved_before_there_were_several_addresses_counts(cx: &mut TestAppContext) {
+    let (mut room, memory, _) = open_paid("of-before", &[], cx);
+    let (id, mark) = ("01a2c68fab96-5d87-0001", "01a2c68fab95-5d87-0000");
+    let provider = format!(
+        "name = \"Old\"\nkey = \"x-api-key\"\nkey_saved = \"{mark}\"\n\n[ways]\n\
+         anthropic = \"https://api.anthropic.com\"\n"
+    );
+    std::fs::write(room.providers().file(id), provider).unwrap();
+    let whole = format!(
+        "xmide 1 {{\"mark\":\"{mark}\",\"ways\":{{\"anthropic\":\"https://api.anthropic.com\"}}}}\nhush"
+    );
+    memory.whole(&format!("xmide://provider/{id}/key"), Some(&whole));
+    let options = format!(
+        "plugin = \"acme\"\nagent = \"fake\"\n\n[options]\nprovider = \"{id}\"\n\n\
+         [options.accepted]\naddress = \"https://api.anthropic.com\"\nkey_saved = \"{mark}\"\n"
+    );
+    let mut files = std::fs::read_dir(room.sessions.0.join("agents")).unwrap();
+    std::fs::write(files.next().unwrap().unwrap().path(), options).unwrap();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    let asked = room.asked_of_providers();
+    let set = json!({"providerId": "main", "apiType": "anthropic",
+        "baseUrl": "https://api.anthropic.com", "headers": {"x-api-key": "hush"}});
+    assert_eq!(asked[1][1], set);
+    assert_eq!(room.paid_by().as_deref(), Some("Key: Old"));
     remove_machine(&room.folder.0);
 }

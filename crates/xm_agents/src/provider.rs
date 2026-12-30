@@ -59,12 +59,19 @@ pub enum KeyHeader {
 /// given without one.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Provider {
+    /// The agent is given the first that it takes, and no other.
+    ways: Vec<Way>,
+    header: KeyHeader,
+    key: String,
+}
+
+/// An address with its interface. A gateway has one for each kind of agent, and one key for all.
+#[derive(Clone, PartialEq, Eq)]
+struct Way {
     kind: ProviderKind,
     url: Url,
     /// The address as it was written: the protocol takes no other for the same.
     address: String,
-    header: KeyHeader,
-    key: String,
 }
 
 impl Provider {
@@ -83,6 +90,19 @@ impl Provider {
         if !key.chars().all(|it| it.is_ascii_graphic()) {
             return Err("the key has a space or a letter that none can have".into());
         }
+        let one = Self {
+            ways: Vec::new(),
+            header,
+            key: key.into(),
+        };
+        one.with(kind, address)
+    }
+
+    /// The same with one more address, for an agent that takes none of those before.
+    ///
+    /// # Errors
+    /// As of [`Self::new`].
+    pub fn with(mut self, kind: ProviderKind, address: &str) -> Result<Self, String> {
         // A \\ is read as a / here, and by others not, who then find another host.
         let is_other = |it: char| it.is_whitespace() || it.is_control() || it == '\\';
         let is_plain = !address.contains(is_other);
@@ -93,13 +113,12 @@ impl Provider {
         if !url.username().is_empty() || url.password().is_some() {
             return Err("the address of the provider has a user or a password in it".into());
         }
-        Ok(Self {
+        self.ways.push(Way {
             kind,
             url,
             address: address.into(),
-            header,
-            key: key.into(),
-        })
+        });
+        Ok(self)
     }
 
     fn header(&self) -> (&'static str, String) {
@@ -128,21 +147,27 @@ impl Provider {
         let Some(id) = its["providerId"].as_str() else {
             return Err("it did not name its provider of models".into());
         };
-        let (word, name) = (self.kind.word(), self.kind.name());
-        if !takes(its, self.kind) {
-            return Err(format!("it takes no provider with the interface of {name}"));
-        }
+        let Some(way) = self.ways.iter().find(|it| takes(its, it.kind)) else {
+            let names: Vec<_> = self.ways.iter().map(|it| it.kind.name()).collect();
+            let names = names.join(" or ");
+            return Err(format!(
+                "it takes no provider with the interface of {names}"
+            ));
+        };
         let (header, value) = self.header();
-        let headers = json!({header: value});
-        Ok(json!({"providerId": id, "apiType": word, "baseUrl": self.address, "headers": headers}))
+        let (word, headers) = (way.kind.word(), json!({header: value}));
+        Ok(json!({"providerId": id, "apiType": word, "baseUrl": way.address, "headers": headers}))
     }
 
     /// Whether it uses this one, by what it answered to `providers/list` after it took it.
     pub(crate) fn check_used(&self, answer: &Value) -> Result<(), String> {
         let current = &only_one(answer)?["current"];
         let address = current["baseUrl"].as_str().unwrap_or_default();
-        let is_same = address.trim_end_matches('/') == self.address.trim_end_matches('/');
-        match is_same && current["apiType"] == self.kind.word() {
+        let is_it = |it: &Way| {
+            address.trim_end_matches('/') == it.address.trim_end_matches('/')
+                && current["apiType"] == it.kind.word()
+        };
+        match self.ways.iter().any(is_it) {
             true => Ok(()),
             false => Err("it took the provider of models, and does not say that it uses it".into()),
         }
@@ -190,12 +215,12 @@ fn is_here(url: &Url) -> bool {
         }
 }
 
-/// Neither the key, nor of the address more than its host.
+/// Neither the key, nor of an address more than its host.
 impl fmt::Debug for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ways = self.ways.iter().map(|it| (it.kind, it.url.host_str()));
         f.debug_struct("Provider")
-            .field("kind", &self.kind)
-            .field("host", &self.url.host_str())
+            .field("ways", &ways.collect::<Vec<_>>())
             .field("header", &self.header)
             .finish_non_exhaustive()
     }
@@ -282,7 +307,7 @@ mod tests {
         let openai = of(ProviderKind::OpenAi, KeyHeader::Bearer);
         let its = json!([{"providerId": "x", "supported": ["openai"]}]);
         assert_eq!(
-            openai.params(&list(its)),
+            openai.params(&list(its.clone())),
             Ok(json!({"providerId": "x", "apiType": "openai",
                 "baseUrl": "https://a.example/v1/", "headers": {"Authorization": "Bearer hush-1"}}))
         );
@@ -308,7 +333,32 @@ mod tests {
         assert_eq!(kinds(&list(json!([main]))), [ProviderKind::Anthropic]);
         let both = json!([{"providerId": "x", "supported": ["openai", "anthropic"]}]);
         let all = [ProviderKind::Anthropic, ProviderKind::OpenAi];
-        assert_eq!(kinds(&list(both)), all);
+        assert_eq!(kinds(&list(both.clone())), all);
+        // Of several it is given the first that it takes, and is to use one of them.
+        let gateway = anthropic.with(ProviderKind::OpenAi, "https://a.example/v2");
+        let gateway = gateway.unwrap();
+        for (its, kind, address) in [
+            (&json!([main]), "anthropic", "https://a.example/v1/"),
+            (&its, "openai", "https://a.example/v2"),
+            (&both, "anthropic", "https://a.example/v1/"),
+        ] {
+            let given = gateway.params(&list(its.clone())).unwrap();
+            assert_eq!(
+                (&given["apiType"], &given["baseUrl"]),
+                (&json!(kind), &json!(address))
+            );
+            let used = |kind: &str| {
+                let current = json!({"apiType": kind, "baseUrl": address});
+                gateway.check_used(&list(json!([{"providerId": "x", "current": current}])))
+            };
+            assert_eq!(used(kind), Ok(()));
+            assert!(used("bedrock").is_err());
+        }
+        let none = list(json!([{"providerId": "x", "supported": ["bedrock"]}]));
+        let why = gateway.params(&none).unwrap_err();
+        assert!(why.ends_with("of Anthropic or OpenAI"), "{why}");
+        let elsewhere = gateway.with(ProviderKind::OpenAi, "http://a.example");
+        assert!(elsewhere.is_err());
     }
 
     #[test]

@@ -453,7 +453,8 @@ impl Agents {
     /// Whether it takes this one, as far as that is known.
     pub(crate) fn may_take(&self, key: &AgentKey, provider: &ModelProvider) -> bool {
         let kinds = self.takes_providers(key);
-        given_as(provider).is_ok_and(|it| kinds.is_none_or(|all| all.contains(&it.0)))
+        let is_taken = |kind| kinds.is_none_or(|all| all.contains(&kind));
+        given_as(provider).is_ok_and(|(ways, _)| ways.iter().any(|it| is_taken(it.0)))
     }
 
     /// Keeps it: see [`Self::set_takes_tools`].

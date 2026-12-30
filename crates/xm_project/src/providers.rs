@@ -115,6 +115,22 @@ fn check_address(text: &str, has_key: bool) -> Result<(), String> {
     if url.query().is_some() || url.fragment().is_some() {
         return Err("its address has a ? or a #, and nothing can come after them".into());
     }
+    // One that is read as another than it looks: a letter that looks like another or is not seen,
+    // %2e for a dot, 0x7f.1 for 127.0.0.1, or no // at all.
+    let host = url.host_str().unwrap_or_default();
+    let plain = format!("{}://{host}", url.scheme());
+    let begins = text.get(..plain.len());
+    if !text.is_ascii() || !begins.is_some_and(|it| it.eq_ignore_ascii_case(&plain)) {
+        return Err(
+            "its address has letters that can be taken for others, or that change where it \
+                    goes: write it with plain ones, and a name with others as xn--"
+                .into(),
+        );
+    }
+    let is_key = |it: &str| it.get(..3).is_some_and(|it| it.eq_ignore_ascii_case("sk-"));
+    if text.split('/').any(is_key) {
+        return Err("its address has a key in it, for all to read: a key is given apart".into());
+    }
     match has_key && url.scheme() != "https" && !is_here(&url) {
         true => Err("a key is only sent to https://, or to http:// on this computer".into()),
         false => Ok(()),

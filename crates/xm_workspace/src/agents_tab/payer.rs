@@ -108,10 +108,17 @@ impl AgentsTab {
                 (None, was) if was != offered.as_ref().ok() => Some(format!("{CHANGED} {AGAIN}")),
                 _ => None,
             };
-            let at = given.map(|(kind, address, _)| {
-                let kind = kind.name();
-                let address = harmless(address);
-                format!("{kind}, at {address}. Whoever owns the key pays for each use.")
+            let takes = agents.takes_providers(key);
+            let at = given.map(|(ways, _)| {
+                // The one that it is given. If that is not known, or is none, all there are.
+                let first = takes.and_then(|all| ways.iter().find(|it| all.contains(&it.0)));
+                let ways = first.map_or_else(|| ways.clone(), |it| vec![*it]);
+                let ways = ways.iter().map(|(kind, address)| {
+                    let kind = kind.name();
+                    format!("{kind}, at {}", harmless(address))
+                });
+                let ways = ways.collect::<Vec<_>>().join("; or ");
+                format!("{ways}. Whoever owns the key pays for each use.")
             });
             rows.push(Row {
                 id: Some(id.clone()),
@@ -197,9 +204,9 @@ impl AgentsTab {
         let nothing = match takes_none {
             true if is_chosen => None,
             true => Some(format!("{name} says that it takes no key from xmide.")),
-            false => rows.is_empty().then(|| {
-                "Its own sign-in. You have no key of Anthropic or OpenAI that it could use.".into()
-            }),
+            false => rows
+                .is_empty()
+                .then(|| "Its own sign-in. You have no key that it could use.".into()),
         };
         let all = button("agents-payer-all", "Model Providers", cx).on_click(
             cx.listener(|this, _, window, cx| this.open_list::<KeptProviders>(window, cx)),

@@ -123,6 +123,15 @@ fn an_address_that_has_a_secret_or_would_show_the_key_is_refused() {
         (" https://hush.example", "starts with https://"),
         ("https://hush.ex\nample", "starts with https://"),
         ("", "starts with https://"),
+        ("https://\u{430}.hush.example", "taken for others"),
+        ("https://hu\u{ad}sh.example", "taken for others"),
+        ("https://hush.example/v\u{200b}1", "taken for others"),
+        ("https://hush%2eexample", "taken for others"),
+        ("https:/hush.example", "taken for others"),
+        ("https:///hush.example", "taken for others"),
+        ("http://0x7f.1/hush", "taken for others"),
+        ("http://2130706433/hush", "taken for others"),
+        ("https://a.example/SK-hush/v1", "a key in it"),
     ] {
         for key in [key, None] {
             let told = of(url, key).unwrap_err();
@@ -132,6 +141,8 @@ fn an_address_that_has_a_secret_or_would_show_the_key_is_refused() {
     // What is on no network, or has nothing to hide.
     for (url, is_right) in [
         ("https://a.example", true),
+        ("HTTPS://A.example/ask-me/v1", true),
+        ("https://xn--80ak6aa92e.example", true),
         ("http://localhost:4000/v1", true),
         ("http://127.0.0.1", true),
         ("http://[::1]:1/", true),

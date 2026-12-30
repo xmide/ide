@@ -114,14 +114,16 @@ impl fmt::Display for NoKey {
 pub(crate) const CHANGED: &str = "Its key or its address was changed since you said yes.";
 pub(crate) const NOT_YET: &str = "You did not say yet that this agent may use it.";
 
-/// The only address of `provider` that an agent takes, as the protocol names it, and how its key is
-/// sent there. The older interface of `OpenAI` is for none.
+/// Addresses, each with its interface.
+type Ways<'a> = Vec<(ProviderKind, &'a str)>;
+
+/// The addresses of `provider` that agents take, each with its interface as the protocol names it, and
+/// how its key is sent there. The older interface of `OpenAI` is for none. An agent is given the first
+/// that it takes.
 ///
 /// # Errors
 /// Why no agent can be given it, for the user.
-pub(crate) fn given_as(
-    provider: &ModelProvider,
-) -> Result<(ProviderKind, &str, KeyHeader), &'static str> {
+pub(crate) fn given_as(provider: &ModelProvider) -> Result<(Ways<'_>, KeyHeader), &'static str> {
     if provider.half_saved {
         return Err(
             "It is being saved, or a save of it did not end: then type its key again, in Model \
@@ -141,21 +143,27 @@ pub(crate) fn given_as(
         };
         Some((kind, address.as_str()))
     });
-    match ways.collect::<Vec<_>>()[..] {
-        [(kind, address)] => Ok((kind, address, header)),
-        [] => Err("It has no address of a kind that agents take"),
-        _ => Err("It has several addresses, and xmide cannot choose one yet"),
+    match ways.collect::<Vec<_>>() {
+        ways if ways.is_empty() => Err("It has no address of a kind that agents take"),
+        ways => Ok((ways, header)),
     }
 }
 
-/// What the user says yes to with `provider`: where the key goes, and which one it is.
+/// Between the addresses of a provider that has several. No address has a space.
+const OR: &str = " or ";
+
+/// What the user says yes to with `provider`: where the key goes, and which one it is. Of several
+/// addresses all, as which one an agent takes is known for sure only when it is given the key.
 ///
 /// # Errors
 /// As of [`given_as`].
 pub(crate) fn offered(provider: &ModelProvider) -> Result<AcceptedProvider, &'static str> {
-    given_as(provider).map(|(_, address, _)| AcceptedProvider {
-        address: address.to_owned(),
-        key_saved: provider.key_saved.clone(),
+    given_as(provider).map(|(ways, _)| {
+        let all: Vec<_> = ways.into_iter().map(|it| it.1).collect();
+        AcceptedProvider {
+            address: all.join(OR),
+            key_saved: provider.key_saved.clone(),
+        }
     })
 }
 
@@ -195,9 +203,11 @@ async fn read(
     if provider.half_saved {
         return Err(NoKey::HalfSaved);
     }
-    let (kind, address, header) = given_as(provider).map_err(|why| NoKey::Provider(why.into()))?;
-    tell(cx, &|it| it.address = address.to_owned());
-    if accepted != offered(provider).ok() {
+    let unfit = |why: &str| NoKey::Provider(why.into());
+    let (ways, header) = given_as(provider).map_err(unfit)?;
+    let now = offered(provider).map_err(unfit)?;
+    tell(cx, &|it| it.address = now.address.clone());
+    if accepted.as_ref() != Some(&now) {
         return Err(NoKey::NotAccepted(accepted.is_some()));
     }
     let late = cx.background_executor().timer(PATIENCE).shared();
@@ -214,7 +224,13 @@ async fn read(
     let wrong =
         |why: String| NoKey::Provider(format!("What the system's keychain has is wrong: {why}"));
     check_secret("the key", &secret, false).map_err(wrong)?;
-    Provider::new(kind, address, header, secret.expose()).map_err(wrong)
+    let mut ways = ways.into_iter();
+    let (kind, address) = ways.next().ok_or(NoKey::Changed)?;
+    let first = Provider::new(kind, address, header, secret.expose());
+    ways.try_fold(first.map_err(wrong)?, |all, (kind, address)| {
+        all.with(kind, address)
+    })
+    .map_err(wrong)
 }
 
 /// Whether `key` can be given to an agent for all addresses of `provider`.
@@ -223,6 +239,11 @@ async fn read(
 /// Why not, without the key.
 pub(crate) fn check_key(provider: &ModelProvider, key: &Secret) -> Result<(), String> {
     check_secret("the key", key, false)?;
+    // A short one is a word that a server on this computer does not look at.
+    let is_in = |it: &String| key.expose().len() > 11 && it.contains(key.expose());
+    if provider.ways.values().any(is_in) {
+        return Err("the key is in its address, for all to read: it is given apart".into());
+    }
     // Which kind and header it is makes no difference for what can be one.
     let (kind, header) = (ProviderKind::Anthropic, KeyHeader::Bearer);
     let check = |it: &String| Provider::new(kind, it, header, key.expose()).map(drop);
