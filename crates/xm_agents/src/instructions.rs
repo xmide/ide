@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::role::place_of_user;
+use crate::role::place_among;
 
 /// Where the instructions of an agent are, as its plugin says: paths with `/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,17 +104,9 @@ impl InstructionList {
         variable: Result<Option<OsString>, String>,
         roots: &[PathBuf],
     ) -> Self {
-        let folder = |file: &str| Path::new(file).parent().map(Path::to_path_buf);
-        let moved = rules.user.first().and_then(|it| folder(it));
         let of_user = |file: &str| {
             let name = rules.user_variable.as_deref();
-            // One in another folder, as that of another agent, stays where it is.
-            let name = name.filter(|_| folder(file) == moved);
-            let variable = name.map_or(Ok(None), |_| variable.clone());
-            let path = variable
-                .map_err(|why| (file.into(), why))
-                .and_then(|its| place_of_user(file, home, name.zip(its)));
-            match path {
+            match place_among(file, &rules.user, home, name, &variable) {
                 Ok(path) => (look_at(&path, None), path),
                 Err((path, why)) => (InstructionState::Wrong(why), path),
             }

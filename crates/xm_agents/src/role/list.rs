@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use crate::platform::{self, open_in};
+use crate::skills::SkillBeside;
 
 use super::{LONGEST, RoleError, RoleFile, RoleFormat, RoleKeys, RoleValue};
 
@@ -27,6 +28,9 @@ const MOST_FILES: usize = 500;
 const MOST_ENTRIES: usize = 5000;
 /// All files together, in bytes: they are kept in memory.
 const MOST_BYTES: u64 = 16 * 1024 * 1024;
+/// The file of a skill, and how many of the names beside it are kept.
+const SKILL_FILE: &str = "SKILL.md";
+const MOST_BESIDE: usize = 5;
 /// How many folders in each other.
 const DEEPEST_FOLDER: usize = 8;
 
@@ -89,7 +93,7 @@ pub struct RoleFolder {
     pub path: PathBuf,
     pub state: FolderState,
     /// Where it really is, if it was looked in.
-    real: Option<PathBuf>,
+    pub real: Option<PathBuf>,
     /// In the order of their paths, those directly in the folder first.
     pub roles: Vec<Role>,
 }
@@ -191,7 +195,7 @@ impl Stamp {
 ///
 /// # Errors
 /// Why it is not known, for the user, with what is known of it.
-pub(crate) fn place_of_user(
+fn place_of_user(
     path: &str,
     home: Option<&Path>,
     variable: Option<(&str, OsString)>,
@@ -210,6 +214,29 @@ pub(crate) fn place_of_user(
         (None, Some(home)) => Ok(home.join(path)),
         (None, None) => Err((path.into(), "the folder of the user is not known".into())),
     }
+}
+
+/// The same of one of several, where a variable of this `name` has the folder of the first of `all`:
+/// it moves those in that folder. One in another, as that of another agent, stays where it is.
+/// `variable` is its value, or why that is not known.
+///
+/// # Errors
+/// As [`place_of_user`].
+pub(crate) fn place_among(
+    path: &str,
+    all: &[String],
+    home: Option<&Path>,
+    name: Option<&str>,
+    variable: &Result<Option<OsString>, String>,
+) -> Result<PathBuf, (PathBuf, String)> {
+    let is_moved = all
+        .first()
+        .is_some_and(|it| Path::new(it).parent() == Path::new(path).parent());
+    let Some(name) = name.filter(|_| is_moved) else {
+        return place_of_user(path, home, None);
+    };
+    let variable = variable.clone().map_err(|why| (path.into(), why))?;
+    place_of_user(path, home, variable.map(|it| (name, it)))
 }
 
 impl RoleRules {
@@ -248,8 +275,20 @@ impl RoleList {
         roots: &[PathBuf],
         before: Option<&Self>,
     ) -> Self {
+        Self::look_in(rules, user, roots, before, None)
+    }
+
+    /// The same, or if `beside` is given a look for skills ([`crate::SkillList`]), which gets there
+    /// what is beside the file of each. The user can have several folders.
+    pub(crate) fn look_in(
+        rules: &RoleRules,
+        user: impl IntoIterator<Item = Result<PathBuf, (PathBuf, String)>>,
+        roots: &[PathBuf],
+        before: Option<&Self>,
+        mut beside: Option<&mut HashMap<PathBuf, SkillBeside>>,
+    ) -> Self {
         let before = before.filter(|it| it.rules == *rules);
-        let look = |root: Option<&Path>, path: PathBuf| {
+        let mut look = |root: Option<&Path>, path: PathBuf| {
             let same = |it: &&RoleFolder| it.root.as_deref() == root && it.path == path;
             let before = before.and_then(|it| it.folders.iter().find(same));
             let known = before.iter().flat_map(|it| &it.roles);
@@ -262,6 +301,7 @@ impl RoleList {
                 bytes: MOST_BYTES,
                 roles: Vec::new(),
                 more: None,
+                beside: beside.as_deref_mut(),
             };
             let state = walk.start(root, &path);
             RoleFolder {
@@ -273,7 +313,7 @@ impl RoleList {
             }
         };
         let mut folders = Vec::new();
-        folders.extend(user.map(|user| match user {
+        folders.extend(user.into_iter().map(|user| match user {
             Ok(path) => look(None, path),
             Err((path, why)) => RoleFolder {
                 root: None,
@@ -385,7 +425,7 @@ impl RoleList {
 
 impl RoleFolder {
     /// Why it may have a role with this `id`, though none is listed.
-    fn doubt(&self, id: &str) -> Option<RoleDoubt> {
+    pub(crate) fn doubt(&self, id: &str) -> Option<RoleDoubt> {
         let may_be = |it: &&Role| match &it.may_be {
             MayBe::None => false,
             MayBe::This(its) => its == id,
@@ -416,6 +456,8 @@ struct Walk<'a> {
     roles: Vec<Role>,
     /// Why there may be more than was found.
     more: Option<String>,
+    /// In a look for skills, what is beside the file of each.
+    beside: Option<&'a mut HashMap<PathBuf, SkillBeside>>,
 }
 
 /// How a file in AppleDouble begins: what macOS knows of `name.md` is in one, `._name.md`, on a disk
@@ -448,7 +490,11 @@ impl Walk<'_> {
             Err(error) => return FolderState::Wrong(cannot(&error)),
         }
         self.real = Some(folder.clone());
-        if let Err(error) = self.folder(path, &[], &mut vec![folder]) {
+        let looked = match self.beside.is_some() {
+            true => self.skills(path, &folder),
+            false => self.folder(path, &[], &mut vec![folder]),
+        };
+        if let Err(error) = looked {
             return FolderState::Wrong(cannot(&error));
         }
         match self.more.take() {
@@ -470,12 +516,10 @@ impl Walk<'_> {
         self.more.get_or_insert(why);
     }
 
-    /// Looks in the folder at `path`, the last one of `way`, which has the real path of each that
-    /// was gone through. `names` are those from the first to it.
-    fn folder(&mut self, path: &Path, names: &[String], way: &mut Vec<PathBuf>) -> io::Result<()> {
-        let here = way.last().expect("it is in it").clone();
+    /// What is in the folder `here`, in order. Each counts for how much may be looked at.
+    fn names_in(&mut self, here: &Path) -> io::Result<Vec<OsString>> {
         let mut all = Vec::new();
-        for entry in fs::read_dir(&here)? {
+        for entry in fs::read_dir(here)? {
             if self.entries == 0 {
                 self.note_more(format!(
                     "it has more than {MOST_ENTRIES} files and folders: some were not looked at"
@@ -486,24 +530,88 @@ impl Walk<'_> {
             all.push(entry?.file_name());
         }
         all.sort();
+        Ok(all)
+    }
+
+    /// Where `path` leads, if it is a link, and what is there. The folder it is in has none before
+    /// it. `None` if it leads out of the project: what it leads to is not even looked at.
+    fn reach(&self, path: PathBuf) -> Option<(PathBuf, io::Result<fs::Metadata>)> {
+        let about = path.symlink_metadata();
+        if !about.as_ref().is_ok_and(fs::Metadata::is_symlink) {
+            return Some((path, about));
+        }
+        match path.canonicalize() {
+            Ok(target) if self.leads_out(&target) => None,
+            Ok(target) => Some((target.clone(), target.symlink_metadata())),
+            Err(error) => Some((path, Err(error))),
+        }
+    }
+
+    /// Looks for the file of a skill in each folder that is in the one at `path`, which is `here`, and
+    /// no further.
+    fn skills(&mut self, path: &Path, here: &Path) -> io::Result<()> {
+        for name in self.names_in(here)? {
+            let (at, stem) = (path.join(&name), name.to_str());
+            match self.reach(here.join(&name)) {
+                Some((real, Ok(about))) if about.is_dir() => {
+                    self.skill(at.join(SKILL_FILE), &real, stem);
+                }
+                Some((_, Ok(_))) => {}
+                Some((_, Err(error))) => self.not_reached(at, &error, &[], stem),
+                None => self.not_taken(at, LEADS_OUT, stem),
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the file of a skill at `path`, in the folder `here`, which is called `stem`.
+    fn skill(&mut self, path: PathBuf, here: &Path, stem: Option<&str>) {
+        let file = here.join(SKILL_FILE);
+        // Not a skill: others are kept in it, or it was left there.
+        let is_none = file.symlink_metadata();
+        if is_none.is_err_and(|it| it.kind() == io::ErrorKind::NotFound) {
+            return;
+        }
+        let (real, about) = match self.reach(file) {
+            Some((real, Ok(about))) if about.is_file() => (real, about),
+            Some((_, Ok(_))) => return self.not_taken(path, "is not a file", stem),
+            Some((_, Err(error))) => return self.not_reached(path, &error, &[], stem),
+            None => return self.not_taken(path, LEADS_OUT, stem),
+        };
+        let mut others = match self.names_in(here) {
+            Ok(others) => others,
+            Err(error) => return self.not_reached(path, &error, &[], stem),
+        };
+        others.retain(|it| it != SKILL_FILE);
+        let names = others.iter().take(MOST_BESIDE);
+        let beside = SkillBeside {
+            names: names.map(|it| it.to_string_lossy().into_owned()).collect(),
+            count: others.len(),
+        };
+        if let Some(all) = &mut self.beside {
+            all.insert(path.clone(), beside);
+        }
+        self.file(path, &real, &about, &[], stem);
+    }
+
+    fn not_taken(&mut self, path: PathBuf, why: &str, stem: Option<&str>) {
+        let may_be = self.may_be(&[], stem);
+        self.wrong(path, RoleError::new(why), may_be);
+    }
+
+    /// Looks in the folder at `path`, the last one of `way`, which has the real path of each that
+    /// was gone through. `names` are those from the first to it.
+    fn folder(&mut self, path: &Path, names: &[String], way: &mut Vec<PathBuf>) -> io::Result<()> {
+        let here = way.last().expect("it is in it").clone();
         let mut folders = Vec::new();
-        for name in all {
+        for name in self.names_in(&here)? {
             let at = path.join(&name);
             let shown = name.to_string_lossy();
             let ending = self.rules.ending_of(&shown);
-            // Without links, unless it is one.
-            let (mut real, mut about) = (here.join(&name), here.join(&name).symlink_metadata());
-            if about.as_ref().is_ok_and(fs::Metadata::is_symlink) {
-                match real.canonicalize() {
-                    Ok(target) if self.leads_out(&target) => {
-                        // What it leads to is not even looked at.
-                        self.wrong(at, RoleError::new(LEADS_OUT), MayBe::Any);
-                        continue;
-                    }
-                    Ok(target) => (about, real) = (target.symlink_metadata(), target),
-                    Err(error) => about = Err(error),
-                }
-            }
+            let Some((real, about)) = self.reach(here.join(&name)) else {
+                self.wrong(at, RoleError::new(LEADS_OUT), MayBe::Any);
+                continue;
+            };
             // An id has no signs in the place of what is not Unicode.
             let stem = ending.and_then(|it| name.to_str()?.get(..name.len() - it));
             match about {
@@ -521,14 +629,7 @@ impl Walk<'_> {
                     let may_be = self.may_be(names, stem);
                     self.wrong(at, RoleError::new("is not a file"), may_be);
                 }
-                Err(error) if ending.is_some() => {
-                    let may_be = match error.kind() {
-                        // There is nothing for the agent either.
-                        io::ErrorKind::NotFound => MayBe::None,
-                        _ => self.may_be(names, stem),
-                    };
-                    self.wrong(at, RoleError::new(cannot(&error)), may_be);
-                }
+                Err(error) if ending.is_some() => self.not_reached(at, &error, names, stem),
                 Ok(_) | Err(_) => {}
             }
         }
@@ -600,6 +701,21 @@ impl Walk<'_> {
             (RoleId::Path, Some(stem)) => MayBe::This(self.path_id(names, stem)),
             _ => MayBe::Any,
         }
+    }
+
+    fn not_reached(
+        &mut self,
+        path: PathBuf,
+        error: &io::Error,
+        names: &[String],
+        stem: Option<&str>,
+    ) {
+        let may_be = match error.kind() {
+            // There is nothing for the agent either.
+            io::ErrorKind::NotFound => MayBe::None,
+            _ => self.may_be(names, stem),
+        };
+        self.wrong(path, RoleError::new(cannot(error)), may_be);
     }
 
     fn wrong(&mut self, path: PathBuf, problem: RoleError, may_be: MayBe) {

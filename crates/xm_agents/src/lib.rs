@@ -67,6 +67,7 @@ mod secrets;
 mod served;
 mod session;
 mod sessions;
+mod skills;
 mod tool_call;
 mod tool_question;
 mod tools;
@@ -109,6 +110,7 @@ pub use session::{
     SessionState, StopReason,
 };
 pub use sessions::{Change, ForkPoint, News, SessionKey, Sessions, Way};
+pub use skills::{SkillBeside, SkillFirst, SkillList, SkillRules, SkillUse};
 pub use tool_call::{
     ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation, ToolStatus,
 };
