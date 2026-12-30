@@ -3,26 +3,54 @@
 //!
 //! What the user said yes to is kept with the choice: the address, and which key it was, by a mark in
 //! the file of the provider that is another with each. Once either is another the agent gets no key
-//! until they say yes again (`agent_chat/paid_by.rs`).
+//! until they say yes again (`agent_chat/paid_by.rs`). How it is chosen is in
+//! `payer/choose.rs`.
 //!
 //! An agent says which kinds it takes only while it runs. Those it does not take have the reason in
 //! the place of the box.
 
-use gpui::{App, Context, Div, div, prelude::*, px};
+use gpui::{App, Context, Div, FocusHandle, Focusable, Window, div, prelude::*, px};
 use xm_agents::ProviderKind;
 use xm_markdown::harmless;
 use xm_project::KeptProviders;
 
 use super::{AgentsTab, button, column, section, small};
-use crate::DeclaredAgent;
 use crate::agent_chat::{CHANGED, NOT_YET, given_as, offered};
 use crate::agents::shown_name;
 use crate::go_to_file::check_box;
+use crate::{AgentKey, DeclaredAgent};
+
+mod choose;
+
+pub(super) struct PayerPart {
+    /// The row that Enter chooses.
+    chosen: usize,
+    focus: FocusHandle,
+    /// In how many of the next frames the page still goes to that row.
+    to_place: u8,
+    is_asked: bool,
+    /// Why it was not chosen for this agent.
+    problem: Option<(AgentKey, String)>,
+}
+
+impl PayerPart {
+    pub fn new(cx: &mut Context<AgentsTab>) -> Self {
+        Self {
+            chosen: 0,
+            focus: cx.focus_handle(),
+            to_place: 0,
+            is_asked: false,
+            problem: None,
+        }
+    }
+}
 
 const AGAIN: &str = "New chats do not start until you choose it again.";
 
 /// A line of the page.
 struct Row {
+    /// Of the provider. `None` for the agent's own account.
+    id: Option<String>,
     name: String,
     /// What pays now.
     is_on: bool,
@@ -50,6 +78,7 @@ impl AgentsTab {
             return Vec::new();
         };
         let mut rows = vec![Row {
+            id: None,
             name: "Its own sign-in".into(),
             is_on: chosen.is_none(),
             words: vec!["A subscription, if you are signed in with one.".into()],
@@ -88,6 +117,7 @@ impl AgentsTab {
                 format!("{kind}, at {address}. Whoever owns the key pays for each use.")
             });
             rows.push(Row {
+                id: Some(id.clone()),
                 name,
                 is_on,
                 can_be_chosen: why.is_none(),
@@ -102,11 +132,14 @@ impl AgentsTab {
     }
 
     fn render_payer(
-        &self,
+        &mut self,
         at: usize,
         row: Row,
+        has_keyboard: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let is_chosen = has_keyboard && at == self.payer.chosen;
+        let place = is_chosen.then(|| self.put_in_page(false, |it| &mut it.payer.to_place, cx));
         let has_box = row.is_on || row.can_be_chosen;
         let (mark, state) = match (row.is_on, has_box) {
             (true, _) => ("\u{2713}", "on"),
@@ -129,23 +162,33 @@ impl AgentsTab {
         let head = div().flex().items_center().gap_2();
         let head = head.when(!has_box, |it| it.pl(px(22.0)));
         let head = head.children(has_box.then(|| check_box(mark, cx)));
-        xm_theme::popup_row(false, cx)
+        let id = row.id;
+        xm_theme::popup_row(is_chosen, cx)
             .id(("agents-payer", at))
             .debug_selector(move || format!("agents-payer-{at}-{state}"))
+            .relative()
             .flex_none()
             .flex_col()
             .items_start()
             .whitespace_normal()
-            .cursor_default()
+            .when(!has_box, |it| it.cursor_default())
             .py_1()
+            .children(place.flatten())
             .child(head.child(row.name))
             .children(words)
             .children(wrong)
+            .on_click(cx.listener(move |this: &mut Self, _, window, cx| {
+                this.payer.chosen = at;
+                this.payer.focus.focus(window);
+                this.choose_payer(id.clone(), cx);
+                cx.notify();
+            }))
     }
 
     pub(super) fn render_payers(
-        &self,
+        &mut self,
         agent: &DeclaredAgent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let (key, name) = (&agent.key, shown_name(&agent.name));
@@ -165,7 +208,12 @@ impl AgentsTab {
             cx.listener(|this, _, window, cx| this.open_list::<KeptProviders>(window, cx)),
         );
         let all = div().flex().child(all);
+        let has_keyboard = self.payer.focus.is_focused(window);
         if let Some(nothing) = nothing {
+            if has_keyboard {
+                let search = self.query.focus_handle(cx);
+                window.defer(cx, move |window, _| search.focus(window));
+            }
             // Of no use to somebody without a key.
             let line = (!takes_none || !has_none).then(|| line("agents-payer-none", nothing, cx));
             return line.map(|it| section("Who Pays", "", cx).child(it).child(all));
@@ -182,6 +230,13 @@ impl AgentsTab {
                         asked for it apart.";
             line("agents-payer-copied", text.into(), cx)
         });
+        let problem = self.payer.problem.as_ref().filter(|it| it.0 == *key);
+        let problem = problem.map(|(_, why)| {
+            div()
+                .debug_selector(|| "agents-payer-problem".into())
+                .text_color(xm_theme::colors(cx).notification_error)
+                .child(format!("Not chosen: {why}."))
+        });
         let what = format!(
             "How new chats with {name} are paid. A chat that runs keeps what it started with, a key \
              too, until it ends."
@@ -190,11 +245,15 @@ impl AgentsTab {
         let rows: Vec<_> = rows
             .into_iter()
             .enumerate()
-            .map(|(at, row)| self.render_payer(at, row, cx))
+            .map(|(at, row)| self.render_payer(at, row, has_keyboard, cx))
             .collect();
-        let rows = column(0.0).children(rows);
+        let rows = column(0.0)
+            .track_focus(&self.payer.focus)
+            .on_key_down(cx.listener(Self::payer_key))
+            .children(rows);
         Some(
             page.child(rows)
+                .children(problem)
                 .children(not_known)
                 .children(copied)
                 .child(all),
@@ -207,3 +266,6 @@ fn line(selector: &'static str, text: String, cx: &App) -> Div {
         .debug_selector(move || selector.into())
         .child(text)
 }
+
+#[cfg(all(test, unix))]
+mod tests;

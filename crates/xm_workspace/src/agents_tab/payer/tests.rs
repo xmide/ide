@@ -1,0 +1,548 @@
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+
+use gpui::{KeyDownEvent, TestAppContext};
+use xm_project::{
+    AcceptedProvider, AgentOptions, ApiKind, KeptAgentOptions, KeySent, ModelProvider,
+};
+
+use super::super::connectors::tests::{Page, program};
+use super::super::providers::ProvidersChanged;
+use super::super::tests::click;
+use super::choose::in_words;
+use super::*;
+use crate::agents::tests::{agent, key, remove_machine, wait_for_the_look};
+use crate::{CloseActiveTab, Workspace};
+
+const ADDRESS: &str = "https://a.example/v1";
+const WRONG: &str = "agents-payer-wrong";
+const PROBLEM: &str = "agents-payer-problem";
+const NOT_KNOWN: &str = "agents-payer-not-known";
+const NONE: &str = "agents-payer-none";
+const COPIED: &str = "agents-payer-copied";
+
+fn named(name: &str, kinds: &[ApiKind]) -> ModelProvider {
+    ModelProvider {
+        name: name.into(),
+        key: Some(KeySent::Bearer),
+        half_saved: false,
+        key_saved: None,
+        ways: kinds.iter().map(|it| (*it, ADDRESS.into())).collect(),
+    }
+}
+
+fn work() -> ModelProvider {
+    named("Work", &[ApiKind::Anthropic])
+}
+
+/// The page of an agent on a machine with these, and their ids.
+fn open<'a>(
+    name: &str,
+    all: &[ModelProvider],
+    cx: &'a mut TestAppContext,
+) -> (Page<'a>, Vec<String>) {
+    let mut page = Page::new(&format!("payer-{name}"), &[], cx);
+    page.cx.simulate_resize(gpui::size(px(1000.0), px(3000.0)));
+    let kept = page.providers();
+    let ids = all.iter().map(|it| kept.add(it).unwrap()).collect();
+    look_again(&mut page);
+    (page, ids)
+}
+
+fn look_again(page: &mut Page) {
+    click("agents-look-again", page.cx);
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    wait_for_the_look(&agents, page.cx);
+}
+
+/// Whether it is drawn, and not only was.
+fn is_drawn_now(page: &mut Page, selector: &'static str) -> bool {
+    let widths = [1100.0, 1050.0, 1000.0].map(|width| {
+        page.cx.simulate_resize(gpui::size(px(width), px(3000.0)));
+        page.cx.run_until_parked();
+        page.cx.debug_bounds(selector).map(|it| it.size.width)
+    });
+    let [first, second, third] = widths;
+    third.is_some() && first != second && second != third && first != third
+}
+
+/// How each line is drawn.
+fn states(page: &mut Page) -> Vec<&'static str> {
+    let is_there = |page: &mut Page, at: usize, state: &str| {
+        is_drawn_now(page, format!("agents-payer-{at}-{state}").leak())
+    };
+    let state = |page: &mut Page, at: usize| {
+        let all = ["on", "off", "none"];
+        all.into_iter().find(|it| is_there(page, at, it))
+    };
+    (0..).map_while(|at| state(page, at)).collect()
+}
+
+/// What the file of the agent says.
+fn chosen(page: &Page) -> (Option<String>, Option<AcceptedProvider>) {
+    let kept = KeptAgentOptions::new(&page.folder.join("sessions"));
+    let its = kept.read("acme", "one").unwrap();
+    (its.provider, its.accepted)
+}
+
+fn accepted(page: &Page, id: &str) -> Option<AcceptedProvider> {
+    offered(&page.providers().read(id).unwrap()).ok()
+}
+
+fn is_asked(page: &mut Page) -> bool {
+    page.cx.run_until_parked();
+    let workspace = page.tab.read_with(page.cx, |tab, _| tab.workspace.clone());
+    let is_asked = |it: &Workspace, _: &_| it.ssh_question.is_some();
+    workspace.read_with(page.cx, is_asked).unwrap()
+}
+
+/// Answers the question, once it was there for a moment.
+fn answer(page: &mut Page, button: &'static str) {
+    assert!(is_asked(page));
+    let half_second = Duration::from_millis(500);
+    page.cx.executor().advance_clock(half_second);
+    click(button, page.cx);
+    assert!(!is_asked(page));
+}
+
+fn says(page: &mut Page, kinds: &[ProviderKind]) {
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    let folder = page.folder.clone();
+    agents.update(page.cx, |it, cx| {
+        let started = it.launch(&key("acme", "one"), &folder).unwrap();
+        it.set_takes_providers(&key("acme", "one"), &started, kinds.to_vec(), cx);
+    });
+    page.cx.run_until_parked();
+}
+
+fn has_keyboard(page: &mut Page) -> bool {
+    let tab = page.tab.clone();
+    tab.update_in(page.cx, |tab, window, _| tab.payer.focus.is_focused(window))
+}
+
+fn hold(page: &mut Page, key: &str) {
+    for _ in 0..30 {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        page.cx.simulate_event(KeyDownEvent {
+            keystroke,
+            is_held: true,
+        });
+        let moment = Duration::from_millis(50);
+        page.cx.executor().advance_clock(moment);
+        page.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_key_is_chosen_by_a_click_that_says_yes_and_goes_at_once(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("choose", &[work()], cx);
+    assert_eq!(states(&mut page), ["on", "off"]);
+    assert!(!is_drawn_now(&mut page, COPIED) && !is_drawn_now(&mut page, WRONG));
+    let tab = page.tab.clone();
+    tab.update(page.cx, |tab, cx| {
+        tab.choose_payer(Some(ids[0].clone()), cx);
+        tab.choose_payer(Some(ids[0].clone()), cx);
+    });
+    assert!(is_asked(&mut page));
+    // Asked once, and nothing is chosen until it is answered: not by a key, nor by a click that was
+    // meant for what was there before.
+    click("ssh-yes", page.cx);
+    for key in ["enter", "space", "y"] {
+        page.cx.simulate_keystrokes(key);
+        hold(&mut page, key);
+    }
+    assert!(is_asked(&mut page));
+    assert_eq!(chosen(&page), (None, None));
+    answer(&mut page, "ssh-no");
+    assert_eq!(chosen(&page), (None, None));
+    assert_eq!(states(&mut page), ["on", "off"]);
+
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    let yes = (Some(ids[0].clone()), accepted(&page, &ids[0]));
+    assert!(yes.1.as_ref().is_some_and(|it| it.address == ADDRESS));
+    assert_eq!(chosen(&page), yes);
+    assert_eq!(states(&mut page), ["off", "on"]);
+    assert!(is_drawn_now(&mut page, COPIED) && !is_drawn_now(&mut page, WRONG));
+    // It is asked once, as long as it is the same.
+    click("agents-payer-1-on", page.cx);
+    assert!(!is_asked(&mut page));
+    assert_eq!(chosen(&page), yes);
+
+    click("agents-payer-0-off", page.cx);
+    assert!(!is_asked(&mut page));
+    assert_eq!(chosen(&page), (None, None));
+    assert_eq!(states(&mut page), ["on", "off"]);
+    // Nobody looked at the key.
+    assert!(page.memory.take_asked().is_empty());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) {
+    let (page, ids) = open("words", &[named("Wo\u{202e}rk", &[ApiKind::Anthropic])], cx);
+    let mut one = agent("acme", "one");
+    one.name = "O\u{202e}ne".into();
+    let words = in_words(&one, "Wo\u{202e}rk", &accepted(&page, &ids[0]).unwrap());
+    let key = shown_name("Wo\u{202e}rk");
+    let one = shown_name("O\u{202e}ne");
+    assert_eq!(
+        words.text.to_string(),
+        format!(
+            "New chats with {one} use the key {key} at {ADDRESS}. Whoever owns the key pays for each \
+             use.\n\nYour subscription is not used in them. {one} and all it runs can read the key."
+        )
+    );
+    assert!(words.is_for_good && !words.text.contains('\u{202e}'));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn it_is_asked_again_when_the_key_or_the_address_is_another(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("again", &[work()], cx);
+    let id = &ids[0];
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    let other = ModelProvider {
+        ways: [(ApiKind::Anthropic, "https://b.example".into())].into(),
+        ..work()
+    };
+    // Another name is still the same key, also if its file is put back or touched.
+    let named = named("Firm", &[ApiKind::Anthropic]);
+    page.providers().write(id, &work(), &named).unwrap();
+    look_again(&mut page);
+    assert!(!is_drawn_now(&mut page, WRONG));
+    let mut was = named;
+    for now in [work().with_new_key(), other] {
+        let before = chosen(&page);
+        page.providers().write(id, &was, &now).unwrap();
+        was = now;
+        look_again(&mut page);
+        assert!(is_drawn_now(&mut page, WRONG));
+        assert_eq!(states(&mut page), ["off", "on"]);
+        click("agents-payer-1-on", page.cx);
+        answer(&mut page, "ssh-no");
+        assert_eq!(chosen(&page), before);
+        assert!(is_drawn_now(&mut page, WRONG));
+        click("agents-payer-1-on", page.cx);
+        answer(&mut page, "ssh-yes");
+        assert_eq!(chosen(&page), (Some(id.clone()), accepted(&page, id)));
+        assert_ne!(chosen(&page), before);
+        assert!(!is_drawn_now(&mut page, WRONG));
+    }
+    // What changed since the page read it is asked as it is now, and what changes while it is asked
+    // was not said yes to.
+    click("agents-payer-0-off", page.cx);
+    let of_now = work().with_new_key();
+    page.providers().write(id, &was, &of_now).unwrap();
+    click("agents-payer-1-off", page.cx);
+    let asked = accepted(&page, id);
+    assert!(is_asked(&mut page));
+    page.providers().write(id, &of_now, &work()).unwrap();
+    answer(&mut page, "ssh-yes");
+    assert_eq!(chosen(&page), (Some(id.clone()), asked));
+    assert!(is_drawn_now(&mut page, WRONG));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn what_another_xmide_chose_is_what_the_page_starts_from(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("other-xmide", &[work()], cx);
+    let files = KeptAgentOptions::new(&page.folder.join("sessions"));
+    let its = AgentOptions {
+        provider: Some(ids[0].clone()),
+        accepted: accepted(&page, &ids[0]),
+        ..AgentOptions::default()
+    };
+    files.write("acme", "one", &its).unwrap();
+    // Not known here yet: the page says that it is paid by the account, and it is chosen again.
+    click("agents-payer-0-on", page.cx);
+    assert_eq!(chosen(&page), (None, None));
+    files.write("acme", "one", &its).unwrap();
+    let tab = page.tab.clone();
+    tab.update(page.cx, AgentsTab::read_kept::<KeptProviders>);
+    assert_eq!(states(&mut page), ["off", "on"]);
+    assert!(!is_drawn_now(&mut page, WRONG));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_copy_is_asked_for_itself(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("copy", &[work()], cx);
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    let its = chosen(&page);
+    click("agent-duplicate", page.cx);
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    wait_for_the_look(&agents, page.cx);
+    let copy = page.tab.read_with(page.cx, |tab, _| tab.chosen.clone());
+    let copy = copy.unwrap();
+    assert!(copy.is_own() && is_drawn_now(&mut page, WRONG));
+    let of_copy = |page: &mut Page| {
+        agents.read_with(page.cx, |it, _| {
+            (
+                it.provider(&copy).map(str::to_owned),
+                it.accepted(&copy).cloned(),
+            )
+        })
+    };
+    assert_eq!(of_copy(&mut page), (Some(ids[0].clone()), None));
+    let wrong = page.tab.read_with(page.cx, |tab, cx| {
+        let rows = tab.payers(&tab.shown(cx).unwrap().0, cx);
+        rows[1].wrong.clone().unwrap()
+    });
+    assert!(wrong.starts_with("You did not say yet"), "{wrong}");
+    click("agents-payer-1-on", page.cx);
+    answer(&mut page, "ssh-yes");
+    assert_eq!(of_copy(&mut page), its);
+    assert!(!is_drawn_now(&mut page, WRONG));
+    click("agents-payer-0-off", page.cx);
+    assert_eq!(of_copy(&mut page), (None, None));
+    assert_eq!(chosen(&page), its);
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn only_what_the_agent_takes_can_be_chosen_once_it_said_that(cx: &mut TestAppContext) {
+    let mut no_key = named("None", &[ApiKind::Anthropic]);
+    no_key.key = None;
+    let all = [
+        work(),
+        named("Other", &[ApiKind::OpenaiResponses]),
+        named("Both", &[ApiKind::Anthropic, ApiKind::OpenaiResponses]),
+        named("Chat", &[ApiKind::OpenaiChat]),
+        no_key,
+    ];
+    let (mut page, ids) = open("kinds", &all, cx);
+    let unusable = ["none", "none", "none"];
+    let with = |first: [&'static str; 3]| [first, unusable].concat();
+    assert_eq!(states(&mut page), with(["on", "off", "off"]));
+    assert!(is_drawn_now(&mut page, NOT_KNOWN));
+    says(&mut page, &[ProviderKind::Anthropic]);
+    assert_eq!(states(&mut page), with(["on", "off", "none"]));
+    assert!(!is_drawn_now(&mut page, NOT_KNOWN));
+    click("agents-payer-2-none", page.cx);
+    click("agents-payer-5-none", page.cx);
+    assert!(!is_asked(&mut page));
+
+    // One that is chosen stays in sight, with why no chat starts.
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    // What it takes is still known.
+    assert!(!is_drawn_now(&mut page, NOT_KNOWN));
+    says(&mut page, &[ProviderKind::OpenAi]);
+    assert_eq!(states(&mut page), with(["off", "on", "off"]));
+    assert!(is_drawn_now(&mut page, WRONG));
+    click("agents-payer-1-on", page.cx);
+    assert!(!is_asked(&mut page));
+    says(&mut page, &[]);
+    assert!(states(&mut page).starts_with(&["off", "on", "none"]));
+    assert_eq!(chosen(&page).0.as_ref(), Some(&ids[0]));
+    click("agents-payer-0-off", page.cx);
+    assert!(is_drawn_now(&mut page, NONE) && states(&mut page).is_empty());
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_that_is_gone_or_cannot_be_read_can_only_be_left(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("gone", &[work(), named("Other", &[ApiKind::Anthropic])], cx);
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    let (id, kept) = (&ids[0], page.providers());
+    std::fs::write(kept.file(id), "wrong").unwrap();
+    look_again(&mut page);
+    assert_eq!(states(&mut page), ["off", "on", "off"]);
+    assert!(is_drawn_now(&mut page, WRONG));
+    click("agents-payer-1-on", page.cx);
+    assert!(!is_asked(&mut page));
+
+    std::fs::remove_file(kept.file(id)).unwrap();
+    look_again(&mut page);
+    assert_eq!(states(&mut page), ["off", "off", "on"]);
+    assert!(is_drawn_now(&mut page, WRONG));
+    click("agents-payer-2-on", page.cx);
+    assert!(!is_asked(&mut page));
+    assert_eq!(chosen(&page).0.as_ref(), Some(id));
+
+    // Removed since the page read it.
+    std::fs::remove_file(kept.file(&ids[1])).unwrap();
+    click("agents-payer-1-off", page.cx);
+    assert!(!is_asked(&mut page));
+    assert!(is_drawn_now(&mut page, PROBLEM));
+    assert_eq!(chosen(&page).0.as_ref(), Some(id));
+    assert_eq!(states(&mut page), ["off", "on"]);
+    click("agents-payer-0-off", page.cx);
+    assert_eq!(chosen(&page), (None, None));
+    assert!(is_drawn_now(&mut page, NONE) && !is_drawn_now(&mut page, PROBLEM));
+    // An agent that takes none has nothing to say of it.
+    says(&mut page, &[]);
+    assert!(!is_drawn_now(&mut page, NONE));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_that_is_being_saved_or_has_no_key_says_so_and_its_page_is_a_click_away(
+    cx: &mut TestAppContext,
+) {
+    let (mut page, ids) = open("half", &[work()], cx);
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    let half = ModelProvider {
+        half_saved: true,
+        ..work()
+    };
+    let no_key = ModelProvider {
+        key: None,
+        ..work()
+    };
+    let mut was = work();
+    for (now, why) in [
+        (
+            half,
+            "It is being saved, or a save of it did not end: then type its key again",
+        ),
+        (no_key, "It has no key"),
+    ] {
+        page.providers().write(&ids[0], &was, &now).unwrap();
+        was = now;
+        // As the form does it: without a click the page knows.
+        page.cx.update(|_, cx| cx.set_global(ProvidersChanged));
+        assert_eq!(states(&mut page), ["off", "on"]);
+        assert!(is_drawn_now(&mut page, WRONG));
+        let words = page.tab.read_with(page.cx, |tab, cx| {
+            let rows = tab.payers(&tab.shown(cx).unwrap().0, cx);
+            rows[1].words.concat()
+        });
+        assert!(words.starts_with(why), "{words}");
+        click("agents-payer-1-on", page.cx);
+        assert!(!is_asked(&mut page));
+    }
+    for is_with_some in [true, false] {
+        if !is_with_some {
+            page.providers().remove(&ids[0], &Ok(was.clone())).unwrap();
+            look_again(&mut page);
+            click("agents-payer-0-off", page.cx);
+            assert!(is_drawn_now(&mut page, NONE));
+        }
+        click("agents-payer-all", page.cx);
+        let is_open = |tab: &AgentsTab, _: &_| tab.providers.list.is_open;
+        assert!(page.tab.read_with(page.cx, is_open));
+        let drawn = if is_with_some { "agents-payer" } else { NONE };
+        assert!(!is_drawn_now(&mut page, drawn));
+        click("agents-providers-close", page.cx);
+        assert!(is_drawn_now(&mut page, drawn));
+    }
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn the_keys_come_from_the_connectors_and_ask_but_do_not_answer(cx: &mut TestAppContext) {
+    let (mut page, _) = open("keys", &[work()], cx);
+    page.kept.add(&program("github", &[])).unwrap();
+    look_again(&mut page);
+    click("agents-given-0-on", page.cx);
+    page.cx.simulate_keystrokes("down");
+    assert!(has_keyboard(&mut page));
+    page.cx.simulate_keystrokes("up");
+    assert!(!has_keyboard(&mut page));
+    page.cx.simulate_keystrokes("down down");
+    hold(&mut page, "enter");
+    assert!(!is_asked(&mut page));
+    page.cx.simulate_keystrokes("enter");
+    assert!(is_asked(&mut page));
+    page.cx.simulate_keystrokes("enter");
+    assert!(is_asked(&mut page) && chosen(&page).0.is_none());
+    answer(&mut page, "ssh-yes");
+    assert_eq!(states(&mut page), ["off", "on"]);
+    let tab = page.tab.clone();
+    tab.update_in(page.cx, |tab, window, _| tab.payer.focus.focus(window));
+    page.cx.simulate_keystrokes("up space");
+    assert_eq!(states(&mut page), ["on", "off"]);
+
+    // Without connectors they come from the tools.
+    let kept = page.kept.all();
+    for (id, its) in kept {
+        page.kept.remove_unchanged(&id, &its).unwrap();
+    }
+    look_again(&mut page);
+    tab.update_in(page.cx, |tab, window, cx| tab.go_to_given(window, cx));
+    page.cx.run_until_parked();
+    assert!(has_keyboard(&mut page));
+    // It is not left where nothing is drawn. The page reads them by itself, without a click.
+    for (id, its) in page.providers().all() {
+        page.providers().remove(&id, &its).unwrap();
+    }
+    tab.update(page.cx, AgentsTab::read_kept::<KeptProviders>);
+    page.cx.run_until_parked();
+    assert!(!has_keyboard(&mut page));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn the_answer_is_for_the_agent_that_was_asked_about(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("other", &[work()], cx);
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    agents.update(page.cx, |it, cx| it.register(agent("acme", "two"), cx));
+    wait_for_the_look(&agents, page.cx);
+    click("agents-payer-1-off", page.cx);
+    assert!(is_asked(&mut page));
+    let other = key("acme", "two");
+    let tab = page.tab.clone();
+    tab.update(page.cx, |tab, cx| tab.choose(other.clone(), cx));
+    answer(&mut page, "ssh-yes");
+    assert_eq!(chosen(&page).0.as_ref(), Some(&ids[0]));
+    assert_eq!(states(&mut page), ["on", "off"]);
+    let of_other = agents.read_with(page.cx, |it, _| it.provider(&other).map(str::to_owned));
+    assert_eq!(of_other, None);
+    // It cannot be written what the user said yes to, or that they chose the other: that is said,
+    // and what was is still so.
+    tab.update(page.cx, |tab, cx| tab.choose(key("acme", "one"), cx));
+    click("agents-payer-0-off", page.cx);
+    let folder = page.folder.join("sessions/agents");
+    let only_read = |is: bool| {
+        let mode = if is { 0o500 } else { 0o700 };
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    only_read(true);
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    assert!(is_drawn_now(&mut page, PROBLEM));
+    assert_eq!(states(&mut page), ["on", "off"]);
+    // Of this agent alone.
+    tab.update(page.cx, |tab, cx| tab.choose(other.clone(), cx));
+    assert!(!is_drawn_now(&mut page, PROBLEM));
+    tab.update(page.cx, |tab, cx| tab.choose(key("acme", "one"), cx));
+    only_read(false);
+    click("agents-payer-1-off", page.cx);
+    answer(&mut page, "ssh-yes");
+    assert!(!is_drawn_now(&mut page, PROBLEM));
+    only_read(true);
+    click("agents-payer-0-off", page.cx);
+    assert!(is_drawn_now(&mut page, PROBLEM));
+    assert_eq!(states(&mut page), ["off", "on"]);
+    only_read(false);
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_yes_counts_also_if_the_tab_is_closed_before_it(cx: &mut TestAppContext) {
+    let (mut page, ids) = open("closed", &[work()], cx);
+    click("agents-payer-1-off", page.cx);
+    assert!(is_asked(&mut page));
+    let Page {
+        folder, tab, cx, ..
+    } = page;
+    let closed = tab.downgrade();
+    drop(tab);
+    cx.dispatch_action(CloseActiveTab);
+    cx.run_until_parked();
+    assert!(closed.upgrade().is_none());
+    let half_second = Duration::from_millis(500);
+    cx.executor().advance_clock(half_second);
+    click("ssh-yes", cx);
+    let kept = KeptAgentOptions::new(&folder.join("sessions"));
+    let its = kept.read("acme", "one").unwrap();
+    assert_eq!(its.provider.as_ref(), Some(&ids[0]));
+    assert!(its.accepted.is_some());
+    remove_machine(&folder);
+}

@@ -187,7 +187,7 @@ impl AgentsTab {
         match next_row(usable.len(), at, forward, |_| true) {
             Some(next) => self.choose_connector(usable[next].0.clone(), window, cx),
             None if !forward => self.focus_tools(cx),
-            None => {}
+            None => self.go_to_payers(window, cx),
         }
     }
 
@@ -208,6 +208,16 @@ impl AgentsTab {
     pub(super) fn go_to_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((id, _)) = self.usable().into_iter().next() {
             self.choose_connector(id, window, cx);
+        } else {
+            self.go_to_payers(window, cx);
+        }
+    }
+
+    /// The keyboard comes back from who pays.
+    pub(super) fn leave_payers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.usable().pop() {
+            Some((id, _)) => self.choose_connector(id, window, cx),
+            None => self.focus_tools(cx),
         }
     }
 

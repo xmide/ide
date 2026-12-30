@@ -94,6 +94,8 @@ pub(crate) struct AgentsTab {
     tools: tools::ToolsPart,
     /// Which connectors it is given. See `agents_tab/given.rs`.
     given: given::GivenPart,
+    /// What its chats are paid by. See `agents_tab/payer.rs`.
+    payer: payer::PayerPart,
     /// The file whose agents are shown in place of the chosen agent.
     import: Option<import::Import>,
     /// Of its page.
@@ -205,6 +207,7 @@ impl AgentsTab {
             instructions: instructions::InstructionsPart::new(cx),
             tools: tools::ToolsPart::new(cx),
             given: given::GivenPart::new(window, cx),
+            payer: payer::PayerPart::new(cx),
             import: None,
             import_focus: cx.focus_handle(),
             connectors: connectors::ConnectorsPart::new(&search, window, cx),
@@ -747,7 +750,7 @@ impl AgentsTab {
                          with it, if it lets you.",
                     )),
             )
-            .children(self.render_payers(&agent, cx))
+            .children(self.render_payers(&agent, window, cx))
             .children(other)
             .child(section("Arguments", args, cx).child(self.render_field(
                 Part::Args,
