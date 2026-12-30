@@ -259,6 +259,7 @@ impl Agents {
                     env: Default::default(),
                     roles: None,
                     instructions: None,
+                    skills: None,
                     connector_sign_in: None,
                     install: None,
                     adapter: None,

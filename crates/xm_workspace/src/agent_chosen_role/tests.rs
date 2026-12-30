@@ -124,6 +124,15 @@ fn what_a_role_has_is_told_as_it_is_written() {
     let before = SystemTime::now() - Duration::from_secs(60);
     assert_eq!(files.told_at("evil", false, before)[6], changed);
 
+    // Also a key that has a place of its own comes first if it seems not to ask.
+    let of_model = role(
+        "model",
+        "mcpServers: x\nmodel:\n  bypassPermissions: true\n",
+    );
+    files.write("work/.one/agents/model.md", &of_model);
+    let first = &files.told("model", false)[2];
+    assert_eq!(first, "! model: {bypassPermissions: true}");
+
     // The tools it has by what it does not say.
     files.write("work/.one/agents/all.md", &role("all", "tools: []\n"));
     let all = "With an empty list The fake gives this role ALL its tools.";

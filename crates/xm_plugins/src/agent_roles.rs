@@ -1,10 +1,34 @@
-//! What a manifest says of the roles of an agent, as the list of them takes it (decision-128).
+//! What a manifest says of the roles of an agent, and of its skills, as the lists of them take it
+//! (decision-128 and decision-153).
 
 use xm_plugin_api::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleOwner,
-    AgentRolesContribution,
+    AgentRolesContribution, AgentSkillsContribution, AgentSkillsFirst,
 };
-use xm_workspace::{EmptyTools, RoleFormat, RoleId, RoleKeys, RoleRules};
+use xm_workspace::{EmptyTools, RoleFormat, RoleId, RoleKeys, RoleRules, SkillFirst, SkillRules};
+
+fn id(its: AgentRoleId) -> RoleId {
+    match its {
+        AgentRoleId::Name => RoleId::Name,
+        AgentRoleId::Path => RoleId::Path,
+        AgentRoleId::NameOrPath => RoleId::NameOrPath,
+    }
+}
+
+pub(crate) fn skill_rules(its: &AgentSkillsContribution) -> SkillRules {
+    SkillRules {
+        user: its.user.clone(),
+        user_variable: its.user_variable.clone(),
+        project: its.project.clone(),
+        id: id(its.id),
+        first: its.first.map(|it| match it {
+            AgentSkillsFirst::User => SkillFirst::User,
+            AgentSkillsFirst::Project => SkillFirst::Project,
+            AgentSkillsFirst::Both => SkillFirst::Both,
+        }),
+        command: its.command.clone(),
+    }
+}
 
 pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
     RoleRules {
@@ -15,11 +39,7 @@ pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
         user: its.user.clone(),
         user_variable: its.user_variable.clone(),
         project: its.project.clone(),
-        id: match its.id {
-            AgentRoleId::Name => RoleId::Name,
-            AgentRoleId::Path => RoleId::Path,
-            AgentRoleId::NameOrPath => RoleId::NameOrPath,
-        },
+        id: id(its.id),
         name_key: its.keys.name.clone(),
         instructions_key: its.keys.instructions.clone(),
         keys: RoleKeys {

@@ -43,6 +43,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 project: its.project.clone(),
                 project_fallback: its.project_fallback.clone(),
             }),
+            skills: agent.skills.as_ref().map(crate::agent_roles::skill_rules),
             connector_sign_in: agent.connector_sign_in,
             install: agent.install.clone(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
@@ -147,6 +148,14 @@ mod tests {
             project = ["C.md"]
             project-fallback = ["D.md"]
 
+            [contributes.agents.skills]
+            user = [".claude/skills"]
+            user-variable = "CLAUDE_HOME"
+            project = [".claude/skills", ".all/skills"]
+            id = "name-or-path"
+            first = "user"
+            command = "/{id}"
+
             [[contributes.agents]]
             id = "opencode"
             name = "OpenCode"
@@ -231,11 +240,21 @@ mod tests {
             assert_eq!(its.user_variable.as_deref(), Some("CLAUDE_HOME"));
             assert_eq!(its.project, ["C.md"]);
             assert_eq!(its.project_fallback, ["D.md"]);
+            let its = xm_workspace::SkillRules {
+                user: vec![".claude/skills".into()],
+                user_variable: Some("CLAUDE_HOME".into()),
+                project: vec![".claude/skills".into(), ".all/skills".into()],
+                id: xm_workspace::RoleId::NameOrPath,
+                first: Some(xm_workspace::SkillFirst::User),
+                command: Some("/{id}".into()),
+            };
+            assert_eq!(claude.skills, Some(its));
             let open = agents.agent(open).unwrap();
             assert_eq!(open.args, ["acp"]);
             assert_eq!(open.connector_sign_in, Some(false));
             assert_eq!(claude.connector_sign_in, None);
             assert!(open.instructions.as_ref().unwrap().reads_first);
+            assert!(open.skills.is_none());
             assert!(open.adapter.is_none());
             let its = open.own_interface.as_ref().unwrap();
             assert_eq!(its.resume.as_ref().unwrap(), &["chat", "{id}"]);

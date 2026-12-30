@@ -28,7 +28,7 @@ use crate::{DeclaredAgent, NoRoles, Workspace, recent_folder_label};
 
 pub(super) const ROW_HEIGHT: f32 = 28.0;
 /// How many rows are seen without scrolling the list.
-const MOST_SEEN: usize = 12;
+pub(super) const MOST_SEEN: usize = 12;
 /// How many frames it can take until the page is where it goes to.
 pub(super) const PLACINGS: u8 = 4;
 
@@ -114,36 +114,39 @@ pub(crate) fn folder_name(root: &Path) -> String {
 
 /// What is said of whether a role is used, and of why that is not known.
 fn use_of(its: &RoleUse, list: &RoleList, doubts: &mut Vec<String>) -> Option<&'static str> {
-    let shown = |path: &PathBuf| seen(&recent_folder_label(path));
-    let (note, doubt) = match its {
-        RoleUse::Used => return None,
+    match its {
+        RoleUse::Used => None,
         // Some agents join both, so it is not said that only that one is used.
         RoleUse::Hidden(by) => {
             let mut folders = list.folders.iter();
             let of_project = folders.any(|it| it.root.is_some() && by.starts_with(&it.path));
-            return Some(match of_project {
+            Some(match of_project {
                 true => "the project's goes first",
                 false => "yours goes first",
-            });
+            })
         }
-        RoleUse::Unclear(RoleDoubt::Same(_)) => return Some("same name twice here"),
-        RoleUse::Unclear(RoleDoubt::Wrong(path)) => (
-            "may not be used",
-            format!("{} cannot be read, and may have the same name", shown(path)),
-        ),
-        RoleUse::Unclear(RoleDoubt::NotWhole(path)) => (
-            "may not be used",
-            format!("{} was not looked at whole", shown(path)),
-        ),
+        RoleUse::Unclear(doubt) => Some(doubt_in_words(doubt, doubts)),
+    }
+}
+
+/// What is said of one of which it is not known whether it is used. Why goes to `doubts`.
+pub(crate) fn doubt_in_words(doubt: &RoleDoubt, doubts: &mut Vec<String>) -> &'static str {
+    let shown = |path: &PathBuf| seen(&recent_folder_label(path));
+    let doubt = match doubt {
+        RoleDoubt::Same(_) => return "same name twice here",
+        RoleDoubt::Wrong(path) => {
+            format!("{} cannot be read, and may have the same name", shown(path))
+        }
+        RoleDoubt::NotWhole(path) => format!("{} was not looked at whole", shown(path)),
     };
     // One wrong file puts all that come after its folder in doubt: that is said once.
     if !doubts.contains(&doubt) {
         doubts.push(doubt);
     }
-    Some(note)
+    "may not be used"
 }
 
-fn heading(folder: &RoleFolder) -> String {
+pub(crate) fn heading(folder: &RoleFolder) -> String {
     let at = seen(&recent_folder_label(&folder.path));
     match &folder.root {
         None => format!("Yours, in {at}"),

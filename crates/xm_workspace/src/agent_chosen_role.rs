@@ -44,7 +44,7 @@ const ALLOWS: [&str; 7] = [
 ];
 
 /// The letters and numbers of it, as small ones.
-fn joined(text: &str) -> String {
+pub(crate) fn joined(text: &str) -> String {
     let letters = text.chars().filter(|it| it.is_alphanumeric());
     letters.flat_map(char::to_lowercase).collect()
 }
@@ -169,12 +169,45 @@ fn told_of<'a>(file: &'a RoleFile, rules: &RoleRules) -> impl Iterator<Item = &'
     ];
     let left_out = left_out.map(|it| it.map(str::to_owned));
     file.fields().iter().filter(move |it| {
-        let is_text = matches!(
-            it.value,
-            RoleValue::Empty | RoleValue::Text(_) | RoleValue::Other(_)
-        );
-        !(is_text && left_out.iter().flatten().any(|key| *key == it.key))
+        !(is_plain(&it.value) && left_out.iter().flatten().any(|key| *key == it.key))
     })
+}
+
+/// Whether it is no list, table or yes: such a thing is told also of a key that is known.
+pub(crate) fn is_plain(value: &RoleValue) -> bool {
+    matches!(
+        value,
+        RoleValue::Empty | RoleValue::Text(_) | RoleValue::Other(_)
+    )
+}
+
+/// The first of these keys, each with whether it seems to be about not asking or to start programs,
+/// and what is not shown. In that order, and then the others, unless `place` says for one that it
+/// comes elsewhere: 0 is not asking, 1 starting, and 3 the others. At most `most` of them, and
+/// `width` letters of each value.
+pub(crate) fn told_keys<'a>(
+    fields: impl Iterator<Item = &'a RoleField>,
+    (most, width): (usize, usize),
+    place: impl Fn(&str) -> Option<u8>,
+) -> (Vec<(Other, bool)>, Option<String>) {
+    let mut keys: Vec<_> = fields
+        .map(|it| {
+            let value = shown_value(&it.value);
+            let place = match place(&it.key) {
+                _ if seems_unasked([&*it.key, &*value]) => 0,
+                _ if seems_to_allow(&it.key, &it.value) => 0,
+                Some(place) => place,
+                None if seems_to_start(&it.key, &it.value) => 1,
+                None => 3,
+            };
+            (place, (it.key.clone(), value))
+        })
+        .collect();
+    keys.sort_by_key(|it| it.0);
+    let (order, keys): (Vec<_>, Vec<_>) = keys.into_iter().unzip();
+    let (rows, more) = RoleTab::others(&keys, most, width);
+    let seem = order.iter().map(|it| *it < 2);
+    (rows.into_iter().zip(seem).collect(), more)
 }
 
 impl Wanted {
@@ -281,25 +314,13 @@ impl Wanted {
             return told;
         };
         let known = &rules.keys;
-        let mut keys: Vec<_> = told_of(file, rules)
-            .map(|it| {
-                let value = shown_value(&it.value);
-                let place = match Some(&*it.key) {
-                    _ if seems_unasked([&*it.key, &*value]) => 0,
-                    _ if seems_to_allow(&it.key, &it.value) => 0,
-                    key if key == known.tools.as_deref() => 2,
-                    key if key == known.model.as_deref() => 4,
-                    _ if seems_to_start(&it.key, &it.value) => 1,
-                    _ => 3,
-                };
-                (place, (it.key.clone(), value))
-            })
-            .collect();
-        keys.sort_by_key(|it| it.0);
-        let (order, keys): (Vec<_>, Vec<_>) = keys.into_iter().unzip();
-        let (rows, more) = RoleTab::others(&keys, MOST_KEYS, VALUE_LENGTH);
-        let seem = order.iter().map(|it| *it < 2);
-        told.keys = rows.into_iter().zip(seem).collect();
+        let more;
+        let most = (MOST_KEYS, VALUE_LENGTH);
+        (told.keys, more) = told_keys(told_of(file, rules), most, |key| match Some(key) {
+            key if key == known.tools.as_deref() => Some(2),
+            key if key == known.model.as_deref() => Some(4),
+            _ => None,
+        });
         told.notes = more.into_iter().collect();
         if let Some(key) = known.tools.as_deref() {
             let given = file.value(key).map(|it| rules.given_by(it));

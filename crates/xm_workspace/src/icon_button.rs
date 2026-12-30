@@ -80,6 +80,8 @@ impl Render for Tooltip {
         let says = div().debug_selector(|| format!("tooltip: {title}"));
         xm_theme::tooltip(cx)
             .debug_selector(|| "tooltip".into())
+            // A long one goes on in the next line, and not out of the window.
+            .max_w(gpui::px(600.0))
             .text_xs()
             .child(says.child(title.clone()))
     }
