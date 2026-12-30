@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
-use super::agents::check_variable;
-use super::{ManifestError, invalid, is_hidden};
+use super::user_variables::check_user_variables;
+use super::{AgentUserVariables, ManifestError, invalid, is_hidden};
 
 /// How long the path of a folder or a file may be, in characters.
 const LONGEST_PATH: usize = 200;
@@ -28,9 +28,8 @@ pub struct AgentRolesContribution {
     /// Their folder in the user's: names with `/` between them, the last one `agents` or
     /// `agent`.
     pub user: Option<String>,
-    /// The variable of the environment of the agent that has what goes before that last name,
-    /// if it is set.
-    pub user_variable: Option<String>,
+    /// The variables of the environment of the agent that move it, if they are set.
+    pub user_variables: Option<AgentUserVariables>,
     /// Their folders in a project, written as `user`. New ones go to the first, and of two
     /// roles with the same id in two of them that of the one named before is taken for the one the
     /// agent uses.
@@ -120,7 +119,7 @@ pub enum AgentRoleColours {
 pub(super) struct RawRoles {
     format: AgentRoleFormat,
     user: Option<String>,
-    user_variable: Option<String>,
+    user_variable: Option<AgentUserVariables>,
     #[serde(default)]
     project: Vec<String>,
     id: AgentRoleId,
@@ -155,12 +154,8 @@ pub(super) fn check_roles(
     if let Some(folder) = &raw.user {
         check_role_folder(field("user"), folder)?;
     }
-    if let Some(name) = &raw.user_variable {
-        check_variable(field("user-variable"), name)?;
-        if raw.user.is_none() {
-            let message = "moves the folder of the user, and there is none";
-            return Err(invalid(field("user-variable"), message));
-        }
+    if let Some(its) = &raw.user_variable {
+        check_user_variables(field("user-variable"), its, &Vec::from_iter(&raw.user))?;
     }
     if raw.project.len() > MOST_FOLDERS {
         let message = format!("must be at most {MOST_FOLDERS} folders");
@@ -242,7 +237,7 @@ pub(super) fn check_roles(
     Ok(AgentRolesContribution {
         format: raw.format,
         user: raw.user,
-        user_variable: raw.user_variable,
+        user_variables: raw.user_variable,
         project: raw.project,
         id: raw.id,
         path_separator,
@@ -428,7 +423,8 @@ colours = ["red", "blue"]
         let claude = parse(CLAUDE).unwrap();
         assert_eq!(claude.format, AgentRoleFormat::Markdown);
         assert_eq!(claude.user.as_deref(), Some(".claude/agents"));
-        assert_eq!(claude.user_variable.as_deref(), Some("CLAUDE_CONFIG_DIR"));
+        let moved = AgentUserVariables::First("CLAUDE_CONFIG_DIR".into());
+        assert_eq!(claude.user_variables, Some(moved));
         assert_eq!(claude.project, [".claude/agents"]);
         assert_eq!(claude.id, AgentRoleId::Name);
         assert_eq!(claude.first, AgentRoleOwner::Project);

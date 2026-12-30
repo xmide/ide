@@ -20,7 +20,7 @@ pub use manifest::{
     AgentInstructionsContribution, AgentProviderContribution, AgentProviderVariables,
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,
     AgentRoleOwner, AgentRolesContribution, AgentSkillsContribution, AgentSkillsFirst,
-    AttachFields, CONFIGURATION_VARIABLES, Capability, CommandContribution,
+    AgentUserVariables, AttachFields, CONFIGURATION_VARIABLES, Capability, CommandContribution,
     DebugAdapterContribution, DebugConfiguration, DebugRequest, DebuggerContribution,
     EditorContribution, EditorPriority, ExcludesContribution, GrammarContribution, ICONS,
     LanguageContribution, LanguageServerContribution, LaunchFields, MANIFEST_FILE,

@@ -7,8 +7,8 @@
 use serde::Deserialize;
 
 use super::agent_roles::{check_list, check_plain_path};
-use super::agents::check_variable;
-use super::{ManifestError, invalid};
+use super::user_variables::check_user_variables;
+use super::{AgentUserVariables, ManifestError, invalid};
 
 /// How many files a list may name: each is looked for in every folder of the project.
 const MOST_FILES: usize = 8;
@@ -23,9 +23,8 @@ pub struct AgentInstructionsContribution {
     pub user: Vec<String>,
     /// Those of the user that it reads, all of them too, if none of `user` is there.
     pub user_fallback: Vec<String>,
-    /// The variable of the environment of the agent that has the folder of the first of `user`, if it
-    /// is set. The others of the user in that folder move too, and those in another stay.
-    pub user_variable: Option<String>,
+    /// The variables of the environment of the agent that move those of the user, if they are set.
+    pub user_variables: Option<AgentUserVariables>,
     /// Those of a project, read as `user`.
     pub project: Vec<String>,
     pub project_fallback: Vec<String>,
@@ -49,7 +48,7 @@ pub(super) struct RawInstructions {
     user: Vec<String>,
     #[serde(default)]
     user_fallback: Vec<String>,
-    user_variable: Option<String>,
+    user_variable: Option<AgentUserVariables>,
     #[serde(default)]
     project: Vec<String>,
     #[serde(default)]
@@ -81,18 +80,15 @@ pub(super) fn check_instructions(
             return Err(invalid(format!("{}[{at}]", field(key)), message));
         }
     }
-    if let Some(name) = &raw.user_variable {
-        check_variable(field("user-variable"), name)?;
-        if raw.user.is_empty() {
-            let message = "has the folder of the first file of user, and that names none";
-            return Err(invalid(field("user-variable"), message));
-        }
+    if let Some(its) = &raw.user_variable {
+        let all: Vec<_> = raw.user.iter().chain(&raw.user_fallback).collect();
+        check_user_variables(field("user-variable"), its, &all)?;
     }
     Ok(AgentInstructionsContribution {
         reads_first,
         user: raw.user,
         user_fallback: raw.user_fallback,
-        user_variable: raw.user_variable,
+        user_variables: raw.user_variable,
         project: raw.project,
         project_fallback: raw.project_fallback,
     })
@@ -188,7 +184,8 @@ program = "one"
         let claude = claude.unwrap();
         assert_eq!(claude.user, [".claude/CLAUDE.md"]);
         assert!(claude.user_fallback.is_empty());
-        assert_eq!(claude.user_variable.as_deref(), Some("CLAUDE_CONFIG_DIR"));
+        let moved = AgentUserVariables::First("CLAUDE_CONFIG_DIR".into());
+        assert_eq!(claude.user_variables, Some(moved));
         assert_eq!(claude.project.len(), 3);
         assert_eq!(claude.project_fallback, ["AGENTS.md", ".claude/AGENTS.md"]);
         let codex = parse(

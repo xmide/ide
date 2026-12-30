@@ -43,7 +43,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 user_fallback: its.user_fallback.clone(),
                 user_variables: crate::agent_roles::variables(
                     its.user.first(),
-                    its.user_variable.as_deref(),
+                    its.user_variables.as_ref(),
                 ),
                 project: its.project.clone(),
                 project_fallback: its.project_fallback.clone(),
@@ -181,7 +181,7 @@ mod tests {
 
             [contributes.agents.skills]
             user = [".claude/skills"]
-            user-variable = "CLAUDE_HOME"
+            user-variable = { "~" = "ALL_HOME" }
             project = [".claude/skills", ".all/skills"]
             id = "name-or-path"
             first = "user"
@@ -288,7 +288,7 @@ mod tests {
             assert_eq!(its.project_fallback, ["D.md"]);
             let its = xm_workspace::SkillRules {
                 user: vec![".claude/skills".into()],
-                user_variables: home,
+                user_variables: UserVariables::new([("~".into(), "ALL_HOME".into())]),
                 project: vec![".claude/skills".into(), ".all/skills".into()],
                 id: xm_workspace::RoleId::NameOrPath,
                 first: Some(xm_workspace::SkillFirst::User),

@@ -7,8 +7,8 @@
 use serde::Deserialize;
 
 use super::agent_roles::{MOST_FOLDERS, check_folder, check_list};
-use super::agents::check_variable;
-use super::{AgentRoleId, ManifestError, invalid};
+use super::user_variables::check_user_variables;
+use super::{AgentRoleId, AgentUserVariables, ManifestError, invalid};
 
 /// How long the command of a skill may be.
 const LONGEST_COMMAND: usize = 60;
@@ -20,9 +20,8 @@ pub struct AgentSkillsContribution {
     /// Those of the user. Of two skills with the same id the one of the folder named before counts,
     /// also in `project`.
     pub user: Vec<String>,
-    /// The variable of the environment of the agent that has the folder of the first of `user`, if it
-    /// is set. The others in that folder move too, and those in another stay.
-    pub user_variable: Option<String>,
+    /// The variables of the environment of the agent that move those of the user, if they are set.
+    pub user_variables: Option<AgentUserVariables>,
     pub project: Vec<String>,
     /// What the agent knows one by. Its path is the name of its folder.
     pub id: AgentRoleId,
@@ -48,7 +47,7 @@ pub enum AgentSkillsFirst {
 pub(super) struct RawSkills {
     #[serde(default)]
     user: Vec<String>,
-    user_variable: Option<String>,
+    user_variable: Option<AgentUserVariables>,
     #[serde(default)]
     project: Vec<String>,
     id: AgentRoleId,
@@ -77,12 +76,8 @@ pub(super) fn check_skills(
             check_folder(at, it, &["skills"])
         })?;
     }
-    if let Some(name) = &raw.user_variable {
-        check_variable(field("user-variable"), name)?;
-        if raw.user.is_empty() {
-            let message = "has the folder of the first of user, and that names none";
-            return Err(invalid(field("user-variable"), message));
-        }
+    if let Some(its) = &raw.user_variable {
+        check_user_variables(field("user-variable"), its, &Vec::from_iter(&raw.user))?;
     }
     if let Some(command) = &raw.command {
         let is_plain = command.chars().all(|it| it.is_ascii_graphic());
@@ -97,7 +92,7 @@ pub(super) fn check_skills(
     }
     Ok(AgentSkillsContribution {
         user: raw.user,
-        user_variable: raw.user_variable,
+        user_variables: raw.user_variable,
         project: raw.project,
         id: raw.id,
         first: raw.first,
@@ -151,7 +146,8 @@ program = "one"
         );
         let all = all.unwrap();
         assert_eq!(all.user, [".one/skills", ".config/two/skills"]);
-        assert_eq!(all.user_variable.as_deref(), Some("ONE_HOME"));
+        let moved = AgentUserVariables::First("ONE_HOME".into());
+        assert_eq!(all.user_variables, Some(moved));
         assert_eq!(all.project, [".one/skills", ".two/skills"]);
         assert_eq!(all.id, AgentRoleId::Name);
         assert_eq!(all.first, Some(AgentSkillsFirst::Both));

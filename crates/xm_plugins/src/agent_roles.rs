@@ -3,7 +3,7 @@
 
 use xm_plugin_api::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleOwner,
-    AgentRolesContribution, AgentSkillsContribution, AgentSkillsFirst,
+    AgentRolesContribution, AgentSkillsContribution, AgentSkillsFirst, AgentUserVariables,
 };
 use xm_workspace::{
     EmptyTools, RoleFormat, RoleId, RoleKeys, RoleRules, SkillFirst, SkillRules, UserVariables,
@@ -17,18 +17,19 @@ fn id(its: AgentRoleId) -> RoleId {
     }
 }
 
-/// What the variable `name` moves: what is in the folder that the `first` of the user's is in.
-pub(crate) fn variables(first: Option<&String>, name: Option<&str>) -> UserVariables {
-    let its = first.zip(name);
-    its.map_or_else(UserVariables::default, |(first, name)| {
-        UserVariables::beside(first, name)
-    })
+/// What moves those of the user, of which this is the `first`.
+pub(crate) fn variables(first: Option<&String>, its: Option<&AgentUserVariables>) -> UserVariables {
+    match (its, first) {
+        (Some(AgentUserVariables::First(name)), Some(first)) => UserVariables::beside(first, name),
+        (Some(AgentUserVariables::Folders(all)), _) => UserVariables::new(all.clone()),
+        _ => UserVariables::default(),
+    }
 }
 
 pub(crate) fn skill_rules(its: &AgentSkillsContribution) -> SkillRules {
     SkillRules {
         user: its.user.clone(),
-        user_variables: variables(its.user.first(), its.user_variable.as_deref()),
+        user_variables: variables(its.user.first(), its.user_variables.as_ref()),
         project: its.project.clone(),
         id: id(its.id),
         first: its.first.map(|it| match it {
@@ -47,7 +48,7 @@ pub(crate) fn rules(its: &AgentRolesContribution) -> RoleRules {
             AgentRoleFormat::Toml => RoleFormat::Toml,
         },
         user: its.user.clone(),
-        user_variables: variables(its.user.as_ref(), its.user_variable.as_deref()),
+        user_variables: variables(its.user.as_ref(), its.user_variables.as_ref()),
         project: its.project.clone(),
         id: id(its.id),
         name_key: its.keys.name.clone(),

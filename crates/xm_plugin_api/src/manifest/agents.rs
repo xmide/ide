@@ -748,8 +748,9 @@ program = "bin/bridge"
         let (section, _) = section.split_once("\n## ").unwrap();
         let blocks = section.split("```toml\n").skip(1);
         let blocks = blocks.map(|it| it.split_once("```").unwrap().0);
-        // Two have the same table: the one with `reads` is of another agent.
-        let (other, its): (Vec<_>, Vec<_>) = blocks.partition(|it| it.contains("\nreads = "));
+        // Two have the same table: that with `reads`, or with a folder for a variable, is of another agent.
+        let is_other = |it: &&str| it.contains("\nreads = ") || it.contains("\"~\" = ");
+        let (other, its): (Vec<_>, Vec<_>) = blocks.partition(is_other);
         assert_eq!(ids(&its.concat()), both);
         let agent =
             "capabilities = [\"process\"]\n[[contributes.agents]]\nid = \"omp\"\nname = \"O\"";

@@ -207,7 +207,9 @@
 //! format = "toml"              # or "markdown", with a header of YAML
 //! user = ".codex/agents"       # their folder in the user's: names with /, and the last one
 //!                              # is agents or agent
-//! user-variable = "CODEX_HOME"  # optional: the variable that has what is before /agents
+//! user-variable = "CODEX_HOME"  # optional: the variable that has what is before /agents.
+//!                              # Or a table (decision-155): the folder each has, "~" for the
+//!                              # user's own: { ".config" = "XDG_CONFIG_HOME" }
 //! project = [".codex/agents"]  # their folders in a project; one of the two is needed
 //! id = "name"                  # what the agent knows one by: "name", "path" (of the file) or
 //!                              # "name-or-path"
@@ -226,7 +228,7 @@
 //! user = [".codex/AGENTS.override.md"]  # in the user's folder
 //! user-fallback = [".codex/AGENTS.md"]  # optional: read if none of user is there
 //! user-variable = "CODEX_HOME"  # optional: the variable that has the folder of the first of
-//!                              # user; those in another folder stay where they are
+//!                              # user; those in another folder stay where they are. Or a table
 //! project = ["AGENTS.override.md"]  # in a project, as user; one of the two is needed
 //! project-fallback = ["AGENTS.md"]  # optional
 //!
@@ -234,7 +236,7 @@
 //!                              # folder with a SKILL.md
 //! user = [".claude/skills"]    # in the user's folder: names with /, and the last one is skills
 //! user-variable = "CLAUDE_CONFIG_DIR"  # optional: the variable that has the folder of the first
-//!                              # of user; those in another folder stay where they are
+//!                              # of user; those in another folder stay where they are. Or a table
 //! project = [".claude/skills"]  # in a project; one of the two is needed. In each list the first
 //!                              # goes first
 //! id = "name"                  # as of a role; the "path" is the name of the folder
@@ -356,6 +358,7 @@ mod agent_roles;
 mod agent_skills;
 mod agents;
 mod suggestions;
+mod user_variables;
 
 pub use agent_instructions::AgentInstructionsContribution;
 pub use agent_provider::{AgentProviderContribution, AgentProviderVariables};
@@ -366,6 +369,7 @@ pub use agent_roles::{
 pub use agent_skills::{AgentSkillsContribution, AgentSkillsFirst};
 pub use agents::{AgentAdapterContribution, AgentContribution};
 pub use suggestions::SuggestionsContribution;
+pub use user_variables::AgentUserVariables;
 
 /// The name of the manifest file in a plugin's folder.
 pub const MANIFEST_FILE: &str = "xmide-plugin.toml";

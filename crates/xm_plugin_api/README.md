@@ -1335,6 +1335,25 @@ them too, at the files that end in `.md` or `.toml` as `format` says, or in one 
 roles with the same id in two of them that of the one named before is taken for the one the agent
 uses. That was not tried with the tools yet, so put first the one that yours prefers.
 
+`user-variable` is the name of one variable, which has the folder that `user` is in. For one that has
+another folder it is a table, in `roles`, `instructions` and `skills` alike (decision-155): each folder
+with its variable, as a path from the user's folder, or `~` for that itself.
+
+```toml
+[contributes.agents.roles]
+format = "markdown"
+id = "path"
+user = ".config/one/agents"
+user-variable = { "~" = "ONE_CLI_HOME", ".config" = "XDG_CONFIG_HOME", ".config/one" = "ONE_CONFIG_DIR" }
+```
+
+What is in the folder moves with it, so here `ONE_CLI_HOME` leads to `$ONE_CLI_HOME/.config/one/agents`
+and `XDG_CONFIG_HOME` to `$XDG_CONFIG_HOME/one/agents`. If several are set, the one of the deepest
+folder counts. The table has 1 to 4 folders, each with something of `user` in it, and no variable
+twice. The last name of a path never comes from a variable. One that is empty is not set, and for one
+without a whole path the IDE says so, and neither reads nor writes there. An IDE from before the table
+refuses the manifest.
+
 `id` is `"name"`, the key of the file that `keys.name` says; `"path"`, where the file is in the folder
 without its ending, joined with `path-separator` (`/` if it is not there); or `"name-or-path"`, the
 path for a file with no name.
@@ -1367,7 +1386,7 @@ are. It is a table of the agent too, here that of Claude:
 ```toml
 [contributes.agents.instructions]
 user = [".claude/CLAUDE.md"]            # in the user's folder
-user-variable = "CLAUDE_CONFIG_DIR"     # optional: if set, it is the folder of the first of user
+user-variable = "CLAUDE_CONFIG_DIR"     # optional: if set, it is the folder of the first of user; or a table
 project = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]   # in each folder of the project
 project-fallback = ["AGENTS.md", ".claude/AGENTS.md"]   # optional: all read if none of project is there
 ```
@@ -1401,11 +1420,11 @@ page says that the next may be skipped, as agents differ in that.
 
 A file is names with `/` between them, as a folder of `roles`, and ends in `.md`. One of the user is
 in a folder, and none is called `._` and something, as those that macOS adds on some disks. Each list
-has at most 8. `user-variable` has the folder of the first of `user`. It moves all files of the user
-that are in that folder, those of `user-fallback` too, and those in another stay where they are, as
-the `.claude/CLAUDE.md` that Grok Build reads beside its own. So name first one that it moves; if the
-agent's order has another first and it reads only one, leave the variable out. Name also the files
-that other agents read: `AGENTS.md` is in the list of each.
+has at most 8. `user-variable` has the folder of the first of `user`, or is a table as in `roles`. It
+moves all files of the user that are in that folder, those of `user-fallback` too, and those in another
+stay where they are, as the `.claude/CLAUDE.md` that Grok Build reads beside its own. Where the first
+is not one that it moves, use the table. Name also the files that other agents read: `AGENTS.md` is in
+the list of each.
 
 The IDE looks at whether the files are there and how long they are, and opens none by itself. It
 never says that one was used, as there is more that cannot be said here. Leave it out, and do not
@@ -1417,9 +1436,6 @@ name something near it in its place:
 - folders with any number of files, as `.claude/rules` or `.github/instructions`;
 - what a file includes, as with `@path`;
 - what the settings of the agent name, leave out or change, as `project_doc_fallback_filenames`;
-- a second variable, as `XDG_CONFIG_HOME`, which moves the folder of OpenCode as
-  `OPENCODE_CONFIG_DIR` does;
-- a variable that has a folder above that of the file, as `KIRO_HOME`;
 - a third choice where all of a list are read: `reads = "first"` is for lists of which one is.
 
 If it is not known which files of the user there are, or which of a project, leave that list out: the
@@ -1446,7 +1462,7 @@ command = "/{id}"                       # optional: what is written in a chat to
 One of `user` and `project` is needed. A folder is written as those of `roles`, its last name is
 `skills`, and it is in another one. Each list has at most 8, and of two skills with the same id the
 one of the folder named before goes first. `user-variable` moves the folders of the user that are
-beside the first, as with `instructions`. The path of a skill is the name of its folder.
+beside the first, as with `instructions`, or is a table as in `roles`. The path of a skill is the name of its folder.
 
 `first` is for the same id in the user's and in the project's: which of the two the agent takes, or
 `"both"` if it has both. Agents differ in that, so leave it out if it is not known, or if the order
