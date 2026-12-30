@@ -261,6 +261,7 @@ impl Agents {
                     instructions: None,
                     skills: None,
                     connector_sign_in: None,
+                    provider: None,
                     install: None,
                     adapter: None,
                     // Nobody said what opens it: the program can be a node or an npx, which

@@ -82,6 +82,7 @@ fn agent(id: &str, args: &[&str]) -> DeclaredAgent {
         instructions: None,
         skills: None,
         connector_sign_in: None,
+        provider: None,
         install: Some(format!("get {id}")),
         adapter: None,
         // Any program that waits in a terminal.

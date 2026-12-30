@@ -3,11 +3,13 @@
 use std::path::Path;
 
 use gpui::App;
-use xm_plugin_api::{AgentContribution, Manifest};
+use xm_plugin_api::{
+    AgentContribution, AgentProviderContribution, AgentProviderVariables, Manifest,
+};
 use xm_plugin_host::PluginIcon;
 use xm_workspace::{
     AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, InstructionRules,
-    OwnerIcon,
+    KindVariables, OwnerIcon, ProviderKind, ProviderVariables,
 };
 
 use crate::render_image;
@@ -45,6 +47,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             }),
             skills: agent.skills.as_ref().map(crate::agent_roles::skill_rules),
             connector_sign_in: agent.connector_sign_in,
+            provider: agent.provider.as_ref().map(variables),
             install: agent.install.clone(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),
@@ -68,6 +71,29 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             agents.register(declared(agent), cx);
         }
     });
+}
+
+fn variables(its: &AgentProviderContribution) -> ProviderVariables {
+    let of = |its: &AgentProviderVariables| KindVariables {
+        address: its.address.clone(),
+        key: its.key.clone(),
+        bearer_key: its.bearer_key.clone(),
+        model: its.model.clone(),
+        env: its.env.clone(),
+    };
+    // As the ways of a provider are gone through.
+    let all = [
+        (ProviderKind::Anthropic, &its.anthropic),
+        (ProviderKind::OpenAi, &its.openai_responses),
+        (ProviderKind::OpenAiChat, &its.openai_chat),
+    ];
+    let kinds = all
+        .into_iter()
+        .filter_map(|(kind, its)| Some((kind, of(its.as_ref()?))));
+    ProviderVariables {
+        kinds: kinds.collect(),
+        without: its.without.clone(),
+    }
 }
 
 /// Gives the agents of a plugin their icons, by the agent's id.
@@ -165,6 +191,20 @@ mod tests {
             terminal-resume = ["chat", "{id}"]
             connector-sign-in = false
 
+            [contributes.agents.provider]
+            without = ["OPEN_HEADERS"]
+
+            [contributes.agents.provider.openai-chat]
+            address = "OPEN_URL"
+            key = "OPEN_KEY"
+            bearer-key = "OPEN_TOKEN"
+            model = "OPEN_MODEL"
+            env = { OPEN_TYPE = "openai" }
+
+            [contributes.agents.provider.anthropic]
+            address = "OPEN_HOST"
+            key = "OPEN_KEY"
+
             [contributes.agents.instructions]
             reads = "first"
             project = ["C.md", "D.md"]
@@ -253,6 +293,17 @@ mod tests {
             assert_eq!(open.args, ["acp"]);
             assert_eq!(open.connector_sign_in, Some(false));
             assert_eq!(claude.connector_sign_in, None);
+            assert_eq!(claude.provider, None);
+            let its = open.provider.as_ref().unwrap();
+            assert_eq!(its.without, ["OPEN_HEADERS"]);
+            let kinds: Vec<_> = its.kinds.iter().map(|it| (it.0, &*it.1.address)).collect();
+            let anthropic = (ProviderKind::Anthropic, "OPEN_HOST");
+            assert_eq!(kinds, [anthropic, (ProviderKind::OpenAiChat, "OPEN_URL")]);
+            let older = &its.kinds[1].1;
+            assert_eq!(older.key, "OPEN_KEY");
+            assert_eq!(older.bearer_key.as_deref(), Some("OPEN_TOKEN"));
+            assert_eq!(older.model.as_deref(), Some("OPEN_MODEL"));
+            assert_eq!(older.env["OPEN_TYPE"], "openai");
             assert!(open.instructions.as_ref().unwrap().reads_first);
             assert!(open.skills.is_none());
             assert!(open.adapter.is_none());

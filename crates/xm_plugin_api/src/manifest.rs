@@ -191,6 +191,17 @@
 //!                              # command is; the IDE sets it
 //! install = "npm install -g @agentclientprotocol/codex-acp"  # optional
 //!
+//! [contributes.agents.provider]  # optional: how it takes a provider of models of the user, with
+//!                              # its key, if it does not take it through the protocol (decision-154)
+//! without = ["OTHER_KEY"]      # optional: variables it does not have then, as they count more
+//! [contributes.agents.provider.openai-responses]  # one of the kinds, or several: also
+//!                              # openai-chat and anthropic
+//! address = "OTHER_BASE_URL"   # the variable that the address goes in
+//! key = "OTHER_API_KEY"        # the one for the key
+//! bearer-key = "OTHER_TOKEN"   # optional: the one for a key sent as Authorization: Bearer
+//! model = "OTHER_MODEL"        # optional: it has to be told a model too
+//! env = { OTHER_TYPE = "openai" }  # optional: what else goes with an address of this kind
+//!
 //! [contributes.agents.roles]   # optional: the files that describe the subagents of the agent
 //!                              # (decision-128)
 //! format = "toml"              # or "markdown", with a header of YAML
@@ -340,12 +351,14 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 mod agent_instructions;
+mod agent_provider;
 mod agent_roles;
 mod agent_skills;
 mod agents;
 mod suggestions;
 
 pub use agent_instructions::AgentInstructionsContribution;
+pub use agent_provider::{AgentProviderContribution, AgentProviderVariables};
 pub use agent_roles::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,
     AgentRoleOwner, AgentRolesContribution,

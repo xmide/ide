@@ -26,6 +26,8 @@ pub enum ProviderKind {
     Anthropic,
     /// The protocol does not say which of the two that `OpenAI` has. Codex takes `Responses` alone.
     OpenAi,
+    /// Its older one, Chat Completions. The protocol has no word for it.
+    OpenAiChat,
 }
 
 impl ProviderKind {
@@ -34,14 +36,16 @@ impl ProviderKind {
         match self {
             Self::Anthropic => "Anthropic",
             Self::OpenAi => "OpenAI",
+            Self::OpenAiChat => "OpenAI (Chat Completions)",
         }
     }
 
     /// What the protocol calls it.
-    fn word(self) -> &'static str {
+    fn word(self) -> Option<&'static str> {
         match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenAi => "openai",
+            Self::Anthropic => Some("anthropic"),
+            Self::OpenAi => Some("openai"),
+            Self::OpenAiChat => None,
         }
     }
 }
@@ -165,7 +169,7 @@ impl Provider {
         let address = current["baseUrl"].as_str().unwrap_or_default();
         let is_it = |it: &Way| {
             address.trim_end_matches('/') == it.address.trim_end_matches('/')
-                && current["apiType"] == it.kind.word()
+                && it.kind.word().is_some_and(|it| current["apiType"] == it)
         };
         match self.ways.iter().any(is_it) {
             true => Ok(()),
@@ -193,7 +197,7 @@ pub(crate) fn kinds(answer: &Value) -> Vec<ProviderKind> {
 
 fn takes(its: &Value, kind: ProviderKind) -> bool {
     let mut supported = its["supported"].as_array().into_iter().flatten();
-    supported.any(|it| it == kind.word())
+    supported.any(|it| kind.word().is_some_and(|word| it == word))
 }
 
 /// With another beside it, that one could go on with the user's account.

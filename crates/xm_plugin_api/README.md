@@ -1226,6 +1226,43 @@ secret. Say either only if its maker does or you tried it, and leave it out if n
 it, the form tells that it is not known of this one. A version of the IDE from before this key
 refuses the manifest and names it.
 
+The user can have an agent paid by a key of their own, or work with a server on their computer: a
+provider of models (decision-150). An agent takes it through the protocol if it says so
+(`providers`), as the adapters of Claude and Codex do, and then its plugin says nothing. For one that
+takes it only in variables of its environment, `provider` names them (decision-154), for each kind of
+address that it can work with: `anthropic` (Messages), `openai-responses` and `openai-chat` (Chat
+Completions). It is a table of the agent, so it goes after its `[[contributes.agents]]`:
+
+```toml
+[contributes.agents.provider]
+without = ["ACME_HEADERS"]     # optional: see below
+
+[contributes.agents.provider.openai-responses]
+address = "ACME_BASE_URL"      # the variable that the address goes in
+key = "ACME_API_KEY"           # the one for the key
+bearer-key = "ACME_TOKEN"      # optional: the one for a key that is sent as Authorization: Bearer,
+                               # if that is another
+model = "ACME_MODEL"           # optional: only if the agent has to be told a model
+env = { ACME_TYPE = "openai" } # optional: what else goes with an address of this kind
+```
+
+The agent has them in the chats that the user pays with a provider, and in no other: not in its own
+interface in a terminal, nor when it signs in. They count more than a variable of the same name that
+the user gave the agent or has in the shell, and those of the other kinds are taken away. `without`
+is for the rest: what would count more than these, as a file or a command that gives a key, or would
+go beside them, as headers with another key. A plugin never sees the key.
+
+With `model` the agent is not given a provider for which the user wrote no model. Leave it out if the
+agent starts without one and the user can choose it in the chat.
+
+A name has capitals, digits and `_`. That of the address has `URL`, `HOST`, `BASE`, `ENDPOINT`,
+`ADDRESS` or `URI` in it, that of the key `KEY`, `TOKEN` or `AUTH`, and that of the model `MODEL`.
+One that can change more than what the agent works with (`PATH`, `HOME`, `NODE_OPTIONS`, `DYLD_...`,
+`..._PROXY`) is refused, and so is one that is in `env` or `command-env`. Name a variable only if the
+maker of the agent does, and only if it counts when the agent speaks the protocol. If the agent has a
+file of a project say where a key goes, over the variable, do not name any. A version of the IDE from
+before this key refuses the manifest and names it.
+
 `install` is one line of at most 200 characters. Unlike that of a language server it must be a
 command, right on every platform, and not words about one: the user is offered to run it in a
 terminal, after seeing all of it (decision-133). It runs in their shell and home folder. An agent

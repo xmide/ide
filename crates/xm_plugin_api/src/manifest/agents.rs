@@ -1,6 +1,6 @@
 //! `contributes.agents`: the coding agents a plugin makes known (decision-122).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -8,6 +8,7 @@ use serde::Deserialize;
 use super::agent_instructions::{
     AgentInstructionsContribution, RawInstructions, check_instructions,
 };
+use super::agent_provider::{AgentProviderContribution, RawProvider, check_provider};
 use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
 use super::agent_skills::{AgentSkillsContribution, RawSkills, check_skills};
 use super::{
@@ -45,6 +46,8 @@ pub struct AgentContribution {
     /// Whether it can sign in by itself to the service of a connector with an address. `None` if its
     /// plugin does not say.
     pub connector_sign_in: Option<bool>,
+    /// The variables by which it takes a provider of models, if it takes one so.
+    pub provider: Option<AgentProviderContribution>,
     /// The command that gets the program, one line, shown to the user.
     pub install: Option<String>,
     /// The program that speaks the protocol for an agent whose own does not.
@@ -128,6 +131,7 @@ pub(super) struct RawAgent {
     skills: Option<RawSkills>,
     #[serde(rename = "connector-sign-in")]
     connector_sign_in: Option<bool>,
+    provider: Option<RawProvider>,
     install: Option<String>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
@@ -217,6 +221,14 @@ fn check_agent(
         check_adapter(&field, adapter)
     });
     let adapter = adapter.transpose()?;
+    let provider = agent.provider.map(|provider| {
+        let field = |key: &str| field(&format!("provider.{key}"));
+        let command_env = adapter.as_ref().map(|it| &it.command_env);
+        let its = adapter.as_ref().map_or(&env, |it| &it.env);
+        let set: BTreeSet<_> = its.keys().chain(command_env).map(|it| &**it).collect();
+        check_provider(&field, provider, &set)
+    });
+    let provider = provider.transpose()?;
     let mut own_interface = match agent.terminal {
         Some(command) => check_interface(&field("terminal"), command, &agent.program)?,
         // The command alone. One that speaks the protocol with no arguments and no adapter does
@@ -249,6 +261,7 @@ fn check_agent(
         instructions,
         skills,
         connector_sign_in: agent.connector_sign_in,
+        provider,
         install: agent.install,
         adapter,
         own_interface,
@@ -334,7 +347,7 @@ fn check_args(field: &str, args: &[String]) -> Result<(), ManifestError> {
 }
 
 /// `env`, the table at `field`, must be one a process can be started with.
-fn check_env(field: &str, env: &BTreeMap<String, String>) -> Result<(), ManifestError> {
+pub(super) fn check_env(field: &str, env: &BTreeMap<String, String>) -> Result<(), ManifestError> {
     for (name, value) in env {
         check_variable(field.into(), name)?;
         if value.contains('\0') {

@@ -77,6 +77,8 @@ pub struct DeclaredAgent {
     /// Whether it can sign in by itself to the service of a connector with an address, if that is
     /// said.
     pub connector_sign_in: Option<bool>,
+    /// The variables by which it takes a provider of models, if its plugin names them.
+    pub provider: Option<xm_agents::ProviderVariables>,
     /// The command that gets the program.
     pub install: Option<String>,
     pub adapter: Option<DeclaredAdapter>,
@@ -978,6 +980,7 @@ pub(crate) mod tests {
             instructions: None,
             skills: None,
             connector_sign_in: None,
+            provider: None,
             install: None,
             adapter: None,
             own_interface: Some(DeclaredInterface::default()),

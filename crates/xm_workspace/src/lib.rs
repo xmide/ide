@@ -439,8 +439,8 @@ pub use user_snippets::{
 pub use window_place::saved_window_place;
 // What a plugin says of the files of its agent.
 pub use xm_agents::{
-    EmptyTools, InstructionRules, RoleFormat, RoleId, RoleKeys, RoleRules, RoleWriteError,
-    SkillFirst, SkillRules,
+    EmptyTools, InstructionRules, KindVariables, ProviderKind, ProviderVariables, RoleFormat,
+    RoleId, RoleKeys, RoleRules, RoleWriteError, SkillFirst, SkillRules,
 };
 pub use xm_tests::{
     FileCoverage, RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState,
