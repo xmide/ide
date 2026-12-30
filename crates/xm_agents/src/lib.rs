@@ -77,6 +77,7 @@ mod tool_question;
 mod tools;
 mod usage;
 mod user_servers;
+mod user_variables;
 
 pub use accounts::{Account, Accounts};
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
@@ -124,5 +125,6 @@ pub use tool_question::{PATIENCE, ToolQuestion};
 pub use tools::{Tool, ToolRequest, ToolRequestId, ToolSet};
 pub use usage::{Cost, Usage};
 pub use user_servers::{AddressKind, Given, LeftOut, Reached, UserServer, WhyLeftOut};
+pub use user_variables::{SetVariables, UserVariables};
 pub use xm_process::rpc::{RequestError, RequestId, ResponseError};
 pub use xm_process::{Exit, STOP_TIMEOUT, SearchPath, StartError, UserShell};
