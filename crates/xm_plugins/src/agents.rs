@@ -186,6 +186,8 @@ mod tests {
             project = [".claude/skills", ".all/skills"]
             id = "name-or-path"
             first = "user"
+            order-known = false
+            others = "every folder with a dot"
             command = "/{id}"
 
             [[contributes.agents]]
@@ -293,6 +295,8 @@ mod tests {
                 project: vec![".claude/skills".into(), ".all/skills".into()],
                 id: xm_workspace::RoleId::NameOrPath,
                 first: Some(xm_workspace::SkillFirst::User),
+                is_order_known: false,
+                others: Some("every folder with a dot".into()),
                 command: Some("/{id}".into()),
             };
             assert_eq!(claude.skills, Some(its));

@@ -10,13 +10,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::role::{Role, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RoleRules, RoleUse};
+use crate::role::{
+    Role, RoleDoubt, RoleFolder, RoleFormat, RoleId, RoleKeys, RoleList, RoleRules, RoleUse,
+};
 use crate::user_variables::{SetVariables, UserVariables};
 
 /// Where the skills of an agent are, as its plugin says: folders with `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillRules {
-    /// Those in the user's folder. In each list the first goes first.
+    /// Those in the user's folder. In each list the first goes first, if [`Self::is_order_known`].
     pub user: Vec<String>,
     /// The variables that move them, if they are set.
     pub user_variables: UserVariables,
@@ -25,6 +27,11 @@ pub struct SkillRules {
     pub id: RoleId,
     /// Which counts where the user and the project have one with the same id, if that is known.
     pub first: Option<SkillFirst>,
+    /// Whether it is known which folder of a list goes before which.
+    pub is_order_known: bool,
+    /// Where the agent looks too, in words for the user: folders that cannot be named, so there may
+    /// be a skill in them that none of these is.
+    pub others: Option<String>,
     /// What the user writes in a chat to have one used, with `{id}` for its id, if the agent has it.
     pub command: Option<String>,
 }
@@ -42,6 +49,7 @@ pub enum SkillFirst {
 pub struct SkillList {
     found: RoleList,
     first: Option<SkillFirst>,
+    is_order_known: bool,
     beside: HashMap<PathBuf, SkillBeside>,
 }
 
@@ -104,6 +112,7 @@ impl SkillList {
         Self {
             found: RoleList::look_in(&as_roles, user, roots, before, Some(&mut beside)),
             first: rules.first,
+            is_order_known: rules.is_order_known,
             beside,
         }
     }
@@ -125,35 +134,71 @@ impl SkillList {
         root: Option<&Path>,
     ) -> Vec<(&'a RoleFolder, &'a Role, Option<SkillUse>)> {
         let all = self.found.of_root(root);
-        let mut same: HashMap<&str, Vec<(bool, &Path)>> = HashMap::new();
+        let mut same: HashMap<&str, Vec<(&RoleFolder, &Path)>> = HashMap::new();
         for (folder, skill, _) in &all {
             if let Some(id) = &skill.id {
-                let its = (folder.root.is_none(), &*skill.path);
-                same.entry(id).or_default().push(its);
+                same.entry(id).or_default().push((folder, &skill.path));
             }
         }
         let its = all.into_iter().map(|(folder, skill, its)| {
             let others = skill.id.as_ref().and_then(|id| same.get(&**id));
-            let mut others = others.into_iter().flatten().filter(|it| it.1 != skill.path);
-            let its = its.map(|its| match self.first {
-                Some(SkillFirst::User | SkillFirst::Project) => SkillUse::Ordered(its),
-                Some(SkillFirst::Both) => match others.next() {
-                    Some(other) => SkillUse::Both(other.1.to_path_buf()),
-                    None => SkillUse::Ordered(RoleUse::Used),
-                },
-                None => match others.find(|it| it.0 != folder.root.is_none()) {
-                    Some(other) => SkillUse::NotKnown(other.1.to_path_buf()),
-                    // One of the user that cannot be read may be the same, and go first.
-                    None if its == RoleUse::Used && folder.root.is_some() => {
-                        let mut own = self.folders().iter().filter(|it| it.root.is_none());
-                        let doubt = own.find_map(|it| it.doubt(skill.id.as_ref()?));
-                        SkillUse::Ordered(doubt.map_or(its, RoleUse::Unclear))
-                    }
-                    None => SkillUse::Ordered(its),
-                },
-            });
+            let others = others.into_iter().flatten().filter(|it| it.1 != skill.path);
+            let its = its.map(|its| self.use_of(folder, skill, its, &others.collect::<Vec<_>>()));
             (folder, skill, its)
         });
         its.collect()
+    }
+
+    /// Whether `skill` counts, which does or not by the order of the folders. `others` have its id.
+    fn use_of(
+        &self,
+        folder: &RoleFolder,
+        skill: &Role,
+        by_order: RoleUse,
+        others: &[&(&RoleFolder, &Path)],
+    ) -> SkillUse {
+        let is_own = |it: &RoleFolder| it.root.is_none();
+        let first = match self.first {
+            Some(SkillFirst::Both) => {
+                return match others.first() {
+                    Some(other) => SkillUse::Both(other.1.to_path_buf()),
+                    None => SkillUse::Ordered(RoleUse::Used),
+                };
+            }
+            Some(first) => Some(first == SkillFirst::User),
+            None => None,
+        };
+        // One in the place that goes first is before all of the other, whatever the order there.
+        let is_before = |it: &RoleFolder| is_own(it) != is_own(folder) && first == Some(is_own(it));
+        if others.iter().any(|it| is_before(it.0)) {
+            return SkillUse::Ordered(by_order);
+        }
+        // Whether one there could go before this one, and it is not known.
+        let may_be = |it: &RoleFolder| match is_own(it) == is_own(folder) {
+            true => !self.is_order_known && it.path != folder.path,
+            false => first.is_none(),
+        };
+        // That one of the project which cannot be read may go before is not lost over another of the
+        // user's.
+        let is_doubted = matches!(
+            by_order,
+            RoleUse::Unclear(RoleDoubt::Wrong(_) | RoleDoubt::NotWhole(_))
+        );
+        let counts = |it: &RoleFolder| !is_doubted || is_own(it) != is_own(folder);
+        let mut others = others.iter().filter(|it| may_be(it.0) && counts(it.0));
+        if let Some(other) = others.next() {
+            return SkillUse::NotKnown(other.1.to_path_buf());
+        }
+        if by_order != RoleUse::Used {
+            return SkillUse::Ordered(by_order);
+        }
+        // One that cannot be read may be the same, and go first. For one of the user, the project was
+        // asked about with the order.
+        let is_near = |it: &&RoleFolder| is_own(it) || it.root == folder.root;
+        let is_other = |it: &&RoleFolder| it.real.is_none() || it.real != folder.real;
+        let all = self.folders().iter().filter(is_near).filter(is_other);
+        let mut all = all.filter(|it| may_be(it));
+        let doubt = all.find_map(|it| it.doubt(skill.id.as_ref()?));
+        SkillUse::Ordered(doubt.map_or(by_order, RoleUse::Unclear))
     }
 }

@@ -110,6 +110,15 @@ impl SkillRow {
     }
 }
 
+/// Where the agent looks for skills too, if its plugin says that it does in what it cannot name.
+pub(crate) fn others_in_words(rules: &SkillRules) -> Option<String> {
+    let others = rules.others.as_ref()?;
+    Some(format!(
+        "The agent has skills from other folders too, which are not looked in: {}",
+        seen(others)
+    ))
+}
+
 /// The folder that the skill at `path` is in with others.
 fn folder_of(path: &Path) -> String {
     let folder = path.ancestors().nth(2).unwrap_or(path);

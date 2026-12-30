@@ -12,7 +12,7 @@ use xm_theme::OneLine;
 
 use super::roles::{PLACINGS, ROW_HEIGHT, next_row};
 use super::{AgentsTab, Held, column, section, small};
-use crate::agent_skills::{FoundSkills, SkillRow, rows_of};
+use crate::agent_skills::{FoundSkills, SkillRow, others_in_words, rows_of};
 use crate::agents_panel::role::GUESS;
 use crate::icon_button::Tooltip;
 use crate::shown_folder::seen;
@@ -215,7 +215,7 @@ impl AgentsTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        agent.skills.as_ref()?;
+        let rules = agent.skills.as_ref()?;
         let held = self.skills.held.as_ref();
         let held = held.filter(|it| it.0 == agent.key)?;
         let all = section(
@@ -226,7 +226,11 @@ impl AgentsTab {
              Open one to read what it tells the agent.",
             cx,
         )
-        .debug_selector(|| "agents-skills".into());
+        .debug_selector(|| "agents-skills".into())
+        .children(others_in_words(rules).map(|it| {
+            let others = small(cx).debug_selector(|| "agents-skills-others".into());
+            others.child(it)
+        }));
         match held.1.read(cx).found() {
             None => return Some(all.child(small(cx).child("Looking for them..."))),
             Some(Err(NoRoles::Elsewhere(why))) => {

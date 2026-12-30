@@ -37,6 +37,8 @@ pub(crate) fn skill_rules(its: &AgentSkillsContribution) -> SkillRules {
             AgentSkillsFirst::Project => SkillFirst::Project,
             AgentSkillsFirst::Both => SkillFirst::Both,
         }),
+        is_order_known: its.is_order_known,
+        others: its.others.clone(),
         command: its.command.clone(),
     }
 }

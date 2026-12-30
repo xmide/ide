@@ -25,6 +25,8 @@ fn with_skills(first: Option<SkillFirst>) -> DeclaredAgent {
         project: own(&[".one/skills", ".all/skills"]),
         id: RoleId::Name,
         first,
+        is_order_known: true,
+        others: None,
         command: Some("/${id}".into()),
     });
     agent
@@ -184,6 +186,26 @@ fn it_is_said_what_is_not_known_of_which_counts(cx: &mut TestAppContext) {
     room.declare(with_skills(Some(SkillFirst::Both)));
     let its = said(&tab, &mut room);
     assert_eq!(its[1], format!("same|x|also in {SITE}: the agent has both"));
+    // Of two in one place too, and that it looks in more than can be named.
+    assert!(!room.is_drawn("agents-skills-others"));
+    let mut agent = with_skills(Some(SkillFirst::Project));
+    let rules = agent.skills.as_mut().unwrap();
+    (rules.is_order_known, rules.others) = (false, Some("every one with a dot".into()));
+    let others = "The agent has skills from other folders too, which are not looked in: every one with \
+                  a dot";
+    assert_eq!(others_in_words(rules).as_deref(), Some(others));
+    room.put("site/.all/skills/b/SKILL.md", &text);
+    room.declare(agent);
+    let its = said(&tab, &mut room);
+    let first = format!("same|x|the one in {SITE} goes first");
+    let [here, there] =
+        [SITE, "site/.all/skills"].map(|it| format!("same|x|also in {it}: {not_known}"));
+    assert!(
+        [first, here, there].iter().all(|it| its.contains(it)),
+        "{its:?}"
+    );
+    assert!(room.is_drawn("agents-skills-others"));
+    fs::remove_dir_all(room.folder.0.join("site/.all")).unwrap();
     // One that cannot be read may have the name, which is said once with why.
     room.declare(with_skills(Some(SkillFirst::Project)));
     room.put(&format!("{SITE}/b/SKILL.md"), "---\nname: [\n---\n");

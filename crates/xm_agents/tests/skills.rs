@@ -102,6 +102,8 @@ fn rules(first: Option<SkillFirst>) -> SkillRules {
         project: own([".one/skills", ".all/skills"]),
         id: RoleId::Name,
         first,
+        is_order_known: true,
+        others: None,
         command: None,
     }
 }
@@ -164,6 +166,78 @@ fn which_counts_goes_by_the_order_that_the_plugin_says() {
     let ids = disk.said(&disk.look(&by_path));
     let ids: Vec<_> = ids.iter().map(|it| &it.1[..1]).collect();
     assert_eq!(ids, ["b", "a", "c", "a", "a"]);
+}
+
+#[test]
+fn of_two_in_one_place_it_can_be_that_the_order_is_not_known() {
+    let disk = Disk::new("no-order");
+    let skill = |path: &str, name: &str| disk.skill(path, &format!("name: {name}"));
+    let [one, all] = ["site/.one/skills/a", "site/.all/skills/a"];
+    let [mine, other] = ["home/.one/skills/a", "home/.all/skills/a"];
+    for path in [one, all, mine] {
+        skill(path, "same");
+    }
+    let said = |first| {
+        let rules = SkillRules {
+            is_order_known: false,
+            ..rules(first)
+        };
+        let its = disk.said(&disk.look(&rules));
+        let of = |path| its.iter().find(|it| it.0 == path).map(|it| it.1.clone());
+        [one, all, mine, other].map(|it| of(it).unwrap_or_default())
+    };
+    // Both of the project are named, and that of the user goes after them all the same.
+    let project = [
+        "same, or site/.all/skills/a",
+        "same, or site/.one/skills/a",
+        "same, not site/.one/skills/a",
+        "",
+    ];
+    assert_eq!(said(Some(SkillFirst::Project)), project);
+    let not_mine = "same, not home/.one/skills/a";
+    let user = [not_mine, not_mine, "same", ""];
+    assert_eq!(said(Some(SkillFirst::User)), user);
+    let [first, second, third, _] = said(None);
+    assert_eq!(first, "same, or site/.all/skills/a");
+    assert_eq!(second, "same, or site/.one/skills/a");
+    assert_eq!(third, "same, or site/.one/skills/a");
+    // The agent has all: no order is needed for that.
+    assert_eq!(
+        said(Some(SkillFirst::Both))[0],
+        "same, both site/.all/skills/a"
+    );
+    skill(other, "same");
+    let of_user = said(Some(SkillFirst::User));
+    assert_eq!(of_user[2], "same, or home/.all/skills/a");
+    assert_eq!(of_user[3], "same, or home/.one/skills/a");
+    assert_eq!(of_user[0], not_mine);
+
+    // One that cannot be read may be the same: also in the folder after, but not in the place that
+    // goes after.
+    skill(other, "other");
+    skill(all, "[");
+    skill(mine, "mine");
+    assert_eq!(
+        said(Some(SkillFirst::Project))[0],
+        "same, wrong site/.all/skills/a"
+    );
+    assert_eq!(said(None)[0], "same, wrong site/.all/skills/a");
+    assert_eq!(said(Some(SkillFirst::User))[2], "mine");
+    skill(one, "[");
+    skill(all, "same");
+    assert_eq!(
+        said(Some(SkillFirst::Project))[1],
+        "same, wrong site/.one/skills/a"
+    );
+    assert_eq!(said(Some(SkillFirst::Both))[1], "same");
+    // Which of two of the user's it is matters less than that it may be one of the project.
+    disk.write("site/.all/skills/a/SKILL.md", "---\nname: else\n---\n");
+    for path in [mine, other] {
+        skill(path, "same");
+    }
+    for first in [None, Some(SkillFirst::Project)] {
+        assert_eq!(said(first)[2], "same, wrong site/.one/skills/a");
+    }
 }
 
 #[test]

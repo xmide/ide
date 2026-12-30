@@ -241,6 +241,9 @@
 //!                              # of user; those in another folder stay where they are. Or a table
 //! project = [".claude/skills"]  # in a project; one of the two is needed. In each list the first
 //!                              # goes first
+//! order-known = false          # optional: if that is a guess, and not what the maker says
+//! others = "every folder with a dot"  # optional: where it looks too, if that cannot be named: at
+//!                              # most 160 characters, for the user
 //! id = "name"                  # as of a role; the "path" is the name of the folder
 //! first = "user"               # optional: which counts when both have it: "user", "project", or
 //!                              # "both" if the agent has the two. Without it that is not known

@@ -16,6 +16,8 @@ pub(crate) fn rules(first: Option<SkillFirst>) -> SkillRules {
         project: folders(&[".one/skills", ".all/skills"]),
         id: RoleId::Name,
         first,
+        is_order_known: true,
+        others: None,
         command: Some("/${id}".into()),
     }
 }

@@ -1458,6 +1458,8 @@ user-variable = "CLAUDE_CONFIG_DIR"     # optional: if set, it is the folder of 
 project = [".claude/skills"]            # in each folder of the project
 id = "name"                             # what the agent knows one by: or "path", or "name-or-path"
 first = "user"                          # optional: or "project", or "both"
+order-known = true                      # optional: false if the order of a list is a guess
+others = "every folder with a dot"      # optional: where it looks too, if that cannot be named
 command = "/{id}"                       # optional: what is written in a chat to have one used
 ```
 
@@ -1468,17 +1470,27 @@ beside the first, as with `instructions`, or is a table as in `roles`. The path 
 
 `first` is for the same id in the user's and in the project's: which of the two the agent takes, or
 `"both"` if it has both. Agents differ in that, so leave it out if it is not known, or if the order
-goes across the two lists: the page then says that it is not known. `command` starts with `/`, has
-`{id}` once, and is at most 60 letters and marks without spaces. It is only shown.
+goes across the two lists: the page then says that it is not known.
+
+If the maker names several folders and not which goes first, name them all and write
+`order-known = false`. Of two with the same id in one list it is then said that it is not known which
+goes first. A folder left out would hide the skills of the project that are in it. `others` is for what
+a list cannot have, as every folder that begins with a dot, or `skills` in the project itself: one line
+of at most 160 characters, which goes on after "The agent has skills from other folders too, which are
+not looked in:". With it a chat does not say of a command that it is a skill of the user's alone, unless
+theirs go first.
+
+`command` starts with `/`, has `{id}` once, and is at most 60 letters and marks without spaces. It is
+only shown.
 
 The IDE reads the `SKILL.md` that is in a folder of a named one, and no deeper, and runs nothing. In
 a project it follows no link out of it. Of a skill of the project the page shows all that is in the
 header, as that can let tools run without asking, and what is beside the file. It says that there may
-be more, so do not name something near it for what cannot be said here: folders above the project,
-those of plugins or of the settings of the agent, and commands that are single files.
+be more, so `others` is not for what is so with most agents: folders above the project, those of
+plugins or of the settings of the agent, and commands that are single files.
 
-A version of the IDE from before this table refuses the manifest and names the key, so the plugin
-does not load there.
+A version of the IDE from before this table, or before `order-known` and `others`, refuses the manifest
+and names the key, so the plugin does not load there.
 
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.

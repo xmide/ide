@@ -8,17 +8,19 @@ use serde::Deserialize;
 
 use super::agent_roles::{MOST_FOLDERS, check_folder, check_list};
 use super::user_variables::check_user_variables;
-use super::{AgentRoleId, AgentUserVariables, ManifestError, invalid};
+use super::{AgentRoleId, AgentUserVariables, ManifestError, check_seen, check_title, invalid};
 
 /// How long the command of a skill may be.
 const LONGEST_COMMAND: usize = 60;
+/// How many characters what is said of the other folders may have: it is one short line.
+const LONGEST_OTHERS: usize = 160;
 
 /// Where an agent looks for skills. The folders are paths with `/`, from that of the user or of a
 /// project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentSkillsContribution {
     /// Those of the user. Of two skills with the same id the one of the folder named before counts,
-    /// also in `project`.
+    /// also in `project`, if [`Self::is_order_known`].
     pub user: Vec<String>,
     /// The variables of the environment of the agent that move those of the user, if they are set.
     pub user_variables: Option<AgentUserVariables>,
@@ -28,6 +30,11 @@ pub struct AgentSkillsContribution {
     /// Which counts when the user and the project have one with the same id. `None` if it is not
     /// known.
     pub first: Option<AgentSkillsFirst>,
+    /// Whether the maker says which folder of a list goes before which.
+    pub is_order_known: bool,
+    /// Where the agent looks for skills too that cannot be named here, for the user. `None` if
+    /// nothing is known of such.
+    pub others: Option<String>,
     /// What the user writes to have one used, with [`Self::ID`] for its id. `None` if the agent has
     /// no such command.
     pub command: Option<String>,
@@ -52,6 +59,8 @@ pub(super) struct RawSkills {
     project: Vec<String>,
     id: AgentRoleId,
     first: Option<AgentSkillsFirst>,
+    order_known: Option<bool>,
+    others: Option<String>,
     command: Option<String>,
 }
 
@@ -79,6 +88,14 @@ pub(super) fn check_skills(
     if let Some(its) = &raw.user_variable {
         check_user_variables(field("user-variable"), its, &Vec::from_iter(&raw.user))?;
     }
+    if let Some(others) = &raw.others {
+        check_title(field("others"), others)?;
+        check_seen(&field("others"), others)?;
+        if others.chars().count() > LONGEST_OTHERS {
+            let message = format!("must be at most {LONGEST_OTHERS} characters");
+            return Err(invalid(field("others"), message));
+        }
+    }
     if let Some(command) = &raw.command {
         let is_plain = command.chars().all(|it| it.is_ascii_graphic());
         let is_one = command.matches(AgentSkillsContribution::ID).count() == 1;
@@ -96,6 +113,8 @@ pub(super) fn check_skills(
         project: raw.project,
         id: raw.id,
         first: raw.first,
+        is_order_known: raw.order_known.unwrap_or(true),
+        others: raw.others,
         command: raw.command,
     })
 }
@@ -130,6 +149,30 @@ program = "one"
                 (key.unwrap_or(&field).to_owned(), message)
             }
             other => panic!("{text}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn what_is_not_known_of_the_folders_is_said() {
+        let of_user = |more: &str| parse(&format!("user = ['.one/skills', '.a/skills']\n{more}"));
+        let its = of_user("").unwrap();
+        assert_eq!((its.is_order_known, its.others), (true, None));
+        assert!(of_user("order-known = true").unwrap().is_order_known);
+        let others = "x".repeat(LONGEST_OTHERS);
+        let its = of_user(&format!("order-known = false\nothers = '{others}'")).unwrap();
+        assert_eq!((its.is_order_known, its.others), (false, Some(others)));
+        for (others, why) in [
+            ("' '".to_owned(), "not be empty"),
+            (r#""a\nb""#.into(), "one line"),
+            (r#""a\u202eb""#.into(), "U+202E"),
+            (
+                format!("'{}'", "x".repeat(LONGEST_OTHERS + 1)),
+                "at most 160",
+            ),
+        ] {
+            let (field, message) = refused(&format!("user = ['.one/skills']\nothers = {others}"));
+            assert_eq!(field, "others");
+            assert!(message.contains(why), "{message}");
         }
     }
 
