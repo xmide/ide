@@ -171,6 +171,8 @@
 //!                              # line of at most 200 characters
 //! terminal = ["opencode"]      # optional: the command of its own interface, if it is not the
 //!                              # program alone; [] if it has none (decision-132)
+//! connector-sign-in = false    # optional: whether it can sign in by itself to the service of a
+//!                              # connector (decision-148); without it that is not known
 //!
 //! [[contributes.agents]]       # one whose command does not speak the protocol: it has no args
 //! id = "codex"                 # and no env, and says the program that does

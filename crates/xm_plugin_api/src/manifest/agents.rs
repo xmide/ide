@@ -39,6 +39,9 @@ pub struct AgentContribution {
     pub roles: Option<AgentRolesContribution>,
     /// The files with instructions that it reads by itself, if its plugin names them.
     pub instructions: Option<AgentInstructionsContribution>,
+    /// Whether it can sign in by itself to the service of a connector with an address. `None` if its
+    /// plugin does not say.
+    pub connector_sign_in: Option<bool>,
     /// The command that gets the program, one line, shown to the user.
     pub install: Option<String>,
     /// The program that speaks the protocol for an agent whose own does not.
@@ -113,6 +116,8 @@ pub(super) struct RawAgent {
     env: Option<BTreeMap<String, String>>,
     roles: Option<RawRoles>,
     instructions: Option<RawInstructions>,
+    #[serde(rename = "connector-sign-in")]
+    connector_sign_in: Option<bool>,
     install: Option<String>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
@@ -214,6 +219,7 @@ fn check_agent(
         env,
         roles,
         instructions,
+        connector_sign_in: agent.connector_sign_in,
         install: agent.install,
         adapter,
         own_interface,
@@ -405,6 +411,23 @@ program = "bin/bridge"
         let alone = || Some(AgentInterfaceContribution::default());
         assert_eq!(own.collect::<Vec<_>>(), [alone(), alone(), alone(), None]);
         assert!(bridge.args.is_empty() && bridge.env.is_empty() && bridge.install.is_none());
+    }
+
+    /// Without the key it is not known, which is neither of the two.
+    #[test]
+    fn an_agent_can_say_whether_it_can_sign_in_to_the_service_of_a_connector() {
+        let codex = "program = \"codex\"\n";
+        let of = |line: &str| {
+            let text = changed(codex, &format!("{codex}{line}\n"));
+            let of_codex = |it: Manifest| it.agents[1].connector_sign_in;
+            Manifest::parse(&text).map(of_codex)
+        };
+        assert_eq!(of("connector-sign-in = true").unwrap(), Some(true));
+        assert_eq!(of("connector-sign-in = false").unwrap(), Some(false));
+        assert_eq!(of("").unwrap(), None);
+        for other in ["connector-sign-in = 'no'", "connector_sign_in = true"] {
+            assert!(of(other).is_err(), "{other}");
+        }
     }
 
     #[test]

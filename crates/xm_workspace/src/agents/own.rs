@@ -259,6 +259,7 @@ impl Agents {
                     env: Default::default(),
                     roles: None,
                     instructions: None,
+                    connector_sign_in: None,
                     install: None,
                     adapter: None,
                     // Nobody said what opens it: the program can be a node or an npx, which

@@ -71,6 +71,9 @@ pub struct DeclaredAgent {
     pub roles: Option<xm_agents::RoleRules>,
     /// Where the files with instructions that it reads by itself are, if that is said.
     pub instructions: Option<xm_agents::InstructionRules>,
+    /// Whether it can sign in by itself to the service of a connector with an address, if that is
+    /// said.
+    pub connector_sign_in: Option<bool>,
     /// The command that gets the program.
     pub install: Option<String>,
     pub adapter: Option<DeclaredAdapter>,
@@ -891,6 +894,7 @@ pub(crate) mod tests {
             env: BTreeMap::new(),
             roles: None,
             instructions: None,
+            connector_sign_in: None,
             install: None,
             adapter: None,
             own_interface: Some(DeclaredInterface::default()),

@@ -264,6 +264,38 @@ impl ConnectorTab {
         })
     }
 
+    /// Of the agents that are ticked, those that cannot sign in to a service, and those of which that
+    /// is not known, once it is of any. Nothing if it has a secret, as a token, or for one that takes
+    /// no address, which is said at its box.
+    fn no_sign_in(&self, cx: &App) -> [Option<String>; 2] {
+        if self.form.kind == Kind::Program || !self.secret_names(cx).is_empty() {
+            return [None, None];
+        }
+        let agents = self.agents.read(cx);
+        let listed: Vec<_> = agents.listed().into_iter().map(|it| it.1).collect();
+        // As long as no plugin says it, that not every agent can is all there is to say.
+        let is_said = listed.iter().any(|it| it.connector_sign_in.is_some());
+        let its = listed.into_iter().filter(|it| {
+            let id = agent_in_file(&it.key.owner, &it.key.id);
+            self.form.agents.contains(&id) && agents.takes_addresses(&it.key) != Some(false)
+        });
+        let its: Vec<_> = its.collect();
+        let who = |says: Option<bool>| {
+            let its = its.iter().filter(|it| it.connector_sign_in == says);
+            let names: Vec<_> = its.map(|it| shown_name(&it.name)).collect();
+            (!names.is_empty()).then(|| draw::and(&names))
+        };
+        let cannot = who(Some(false)).map(|who| {
+            format!(
+                "{who} cannot sign in. If the service wants that, get a token on its website and add \
+                 it as a secret."
+            )
+        });
+        let not_known = who(None).filter(|_| is_said);
+        let not_known = not_known.map(|who| format!("Whether {who} can sign in is not known."));
+        [cannot, not_known]
+    }
+
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: false,

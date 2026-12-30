@@ -43,6 +43,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 project: its.project.clone(),
                 project_fallback: its.project_fallback.clone(),
             }),
+            connector_sign_in: agent.connector_sign_in,
             install: agent.install.clone(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),
@@ -151,6 +152,7 @@ mod tests {
             program = "opencode"
             args = ["acp"]
             terminal = ["bin/open", "chat"]
+            connector-sign-in = false
 
             [contributes.agents.instructions]
             reads = "first"
@@ -229,6 +231,8 @@ mod tests {
             assert_eq!(its.project_fallback, ["D.md"]);
             let open = agents.agent(open).unwrap();
             assert_eq!(open.args, ["acp"]);
+            assert_eq!(open.connector_sign_in, Some(false));
+            assert_eq!(claude.connector_sign_in, None);
             assert!(open.instructions.as_ref().unwrap().reads_first);
             assert!(open.adapter.is_none());
             let its = open.own_interface.as_ref().unwrap();

@@ -1189,6 +1189,7 @@ args = ["acp"]               # optional: what makes it speak the protocol
 env = { NAME = "value" }     # optional: added to its environment when it does
 install = "npm install -g opencode-ai" # optional: the command that gets the program
 terminal = ["opencode"]      # optional: the command of its own interface; see below
+connector-sign-in = false    # optional: whether it can sign in to a connector's service; see below
 ```
 
 `program` is the command of the agent, the one its user types. Put in `args` only what makes it
@@ -1203,6 +1204,16 @@ When the first of the list is the same as `program` it is the command of the use
 chose another in the IDE. `args` and `env`, those of the adapter too, are not given to it. No shell
 reads the list. The page of the agent shows it, and only that page: a terminal can be opened from
 other places without it. A character that is not seen is refused.
+
+The user can give an agent connectors (MCP servers, decision-148). A service at an address can want
+the user to sign in, and it is the agent that does that, or cannot. `connector-sign-in` says which,
+for the agent as the IDE starts it: with an adapter, what works through that. It is `true` if a chat
+in the IDE is enough: the agent has the page of the service opened (OAuth) and goes on once the user
+is back. It is `false` if it cannot, also if it can only in its own terminal or for the servers of
+its own list. Then the form of the connector names the agent, so that the user adds a token as a
+secret. Say either only if its maker does or you tried it, and leave it out if not: where others say
+it, the form tells that it is not known of this one. A version of the IDE from before this key
+refuses the manifest and names it.
 
 `install` is one line of at most 200 characters. Unlike that of a language server it must be a
 command, right on every platform, and not words about one: the user is offered to run it in a

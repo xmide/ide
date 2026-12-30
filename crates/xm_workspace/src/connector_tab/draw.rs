@@ -247,10 +247,16 @@ impl ConnectorTab {
         let part = if is_secret { Part::Word } else { Part::Url };
         let is_open = !is_secret && is_open_address(self.form.text(Part::Url));
         let is_open = is_open.then(|| Self::warn_of_http(cx));
+        let [cannot, not_known] = self.no_sign_in(cx);
+        let cannot = cannot.map(|it| Self::warning("connector-no-sign-in", it, cx));
+        let not_known = not_known.map(|it| {
+            let not_known = small(cx).child(it);
+            not_known.debug_selector(|| "connector-sign-in-not-known".into())
+        });
         let field = self.render_field(part, at, window, cx);
         let secret = self.render_secret_address(at, cx);
-        let all = section("Address", what, cx).child(field);
-        all.children(is_open).child(secret)
+        let all = section("Address", what, cx).child(field).children(is_open);
+        all.children(cannot).children(not_known).child(secret)
     }
 
     fn render_folder(&mut self, at: usize, cx: &mut Context<Self>) -> Div {

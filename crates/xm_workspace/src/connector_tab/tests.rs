@@ -1241,3 +1241,86 @@ fn why_it_would_not_be_given_is_said_before(cx: &mut TestAppContext) {
     assert!(page.is_drawn("connector-http"));
     crate::agents::tests::remove_machine(&page.folder);
 }
+
+/// As the plugin of each says, and only where it makes a difference.
+#[gpui::test]
+fn the_agents_that_cannot_sign_in_are_named(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-sign-in", &[], cx);
+    let form = new_form(&mut page);
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    let said = |page: &mut Page| {
+        page.cx.run_until_parked();
+        form.read_with(page.cx, |it, cx| {
+            it.no_sign_in(cx).map(Option::unwrap_or_default)
+        })
+    };
+    let nothing = [String::new(), String::new()];
+    // As long as no plugin says it, not of each that it is not known.
+    click("connector-kind-Http", page.cx);
+    let has = form.read_with(page.cx, |it, _| it.form.agents.len());
+    assert!(has > 0);
+    assert_eq!(said(&mut page), nothing);
+    click("connector-kind-Program", page.cx);
+    let says = [
+        ("two", Some(false)),
+        ("three", Some(true)),
+        ("four", Some(false)),
+        ("five", Some(false)),
+        ("six", None),
+    ];
+    for (id, says) in says {
+        let mut its = agent("acme", id);
+        its.connector_sign_in = says;
+        agents.update(page.cx, |it, cx| it.register(its, cx));
+    }
+    // Their order is another until all were looked for.
+    wait_for_the_look(&agents, page.cx);
+    let tick = |ids: &[&str], page: &mut Page| {
+        form.update(page.cx, |it, cx| {
+            it.form.agents = ids.iter().map(|id| agent_in_file("acme", id)).collect();
+            cx.notify();
+        });
+        page.cx.run_until_parked();
+    };
+    let cannot = |who: &str| {
+        format!(
+            "{who} cannot sign in. If the service wants that, get a token on its website and add it \
+             as a secret."
+        )
+    };
+    let not_known = |who: &str| format!("Whether {who} can sign in is not known.");
+    tick(&["one", "two", "three", "four", "six"], &mut page);
+    // A program does not ask for it.
+    assert_eq!(said(&mut page), nothing);
+    click("connector-kind-Http", page.cx);
+    // Not the one that is not ticked, nor the one that can.
+    let all = [cannot("four and two"), not_known("one and six")];
+    assert_eq!(said(&mut page), all);
+    let [warning, small] = ["connector-no-sign-in", "connector-sign-in-not-known"];
+    assert!(page.is_drawn(warning) && page.is_drawn(small));
+    tick(&["two"], &mut page);
+    assert_eq!(said(&mut page), [cannot("two"), String::new()]);
+    tick(&["three"], &mut page);
+    assert_eq!(said(&mut page), nothing);
+
+    // One that takes no address at all is told at its box.
+    tick(&["one"], &mut page);
+    let key = agent("acme", "one").key;
+    let folder = page.folder.clone();
+    agents.update(page.cx, |it, cx| {
+        let started = it.launch(&key, &folder).unwrap();
+        it.set_takes_addresses(&key, &started, false, cx);
+    });
+    assert_eq!(said(&mut page), nothing);
+    // Nor with a secret of its own, as a token or the whole address.
+    tick(&["two"], &mut page);
+    click("connector-address-secret", page.cx);
+    assert_eq!(said(&mut page), nothing);
+    click("connector-address-secret", page.cx);
+    assert_eq!(said(&mut page), [cannot("two"), String::new()]);
+    click("connector-secret-add", page.cx);
+    assert_eq!(said(&mut page), [cannot("two"), String::new()]);
+    write("connector-secret-0-name", "Authorization", page.cx);
+    assert_eq!(said(&mut page), nothing);
+    crate::agents::tests::remove_machine(&page.folder);
+}
