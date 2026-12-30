@@ -726,3 +726,50 @@ fn a_yes_for_the_chat_is_for_its_subagents_in_the_same_folder(cx: &mut TestAppCo
     room.until_wants(1);
     assert_eq!(done().len(), 5);
 }
+
+#[gpui::test]
+fn a_value_that_is_not_shown_is_a_new_question_by_its_name_and_never_told(cx: &mut TestAppContext) {
+    let with = |value: &str| {
+        let mut it = step("Server", "serve");
+        it.variables = vec![
+            ("API_KEY".into(), value.into()),
+            ("MODE".into(), "plain".into()),
+        ];
+        of_test(|its| its.plan = Some(Ok(vec![it])));
+    };
+    with("hush-one");
+    let mut room = open_chat("deed-value", &["--tools"], cx);
+    room.until_wanted("use act", 1);
+    let card = |room: &mut Room| {
+        room.panel.read_with(room.cx, |it, _| {
+            let request = it.question.as_ref().expect("a card").request();
+            let quotes = request.parts.iter().flat_map(|it| &it.quotes);
+            quotes.map(|it| it.text.to_string()).collect::<Vec<_>>()
+        })
+    };
+    let shown = ["Server", "serve", "/work/site", "MODE=plain", "API_KEY"];
+    assert_eq!(card(&mut room), shown);
+    // Each click goes on to what was not in view.
+    let agree = |room: &mut Room, answer| {
+        let is_gone = |room: &mut Room| {
+            room.give(answer);
+            room.waiting_now() == 0
+        };
+        assert!((0..20).any(|_| is_gone(room)));
+    };
+    agree(&mut room, FOR_CHAT);
+    room.until(ChatState::Ready);
+    room.run("use act");
+    assert_eq!(done().len(), 2);
+
+    with("hush-two");
+    room.until_wanted("use act", 1);
+    assert_eq!(card(&mut room), shown);
+    let says =
+        "The variables of what runs were changed (API_KEY) since you saw this or said yes to it.";
+    assert_eq!(room.deed_card().1, [says]);
+    agree(&mut room, ONCE);
+    room.until(ChatState::Ready);
+    assert_eq!(done().len(), 3);
+    assert!(!room.copy_all().contains("hush"));
+}

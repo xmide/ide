@@ -1,4 +1,5 @@
-//! What by its name looks like a key or a password, which is not kept in a file (decision-125).
+//! What by its name looks like a key or a password, which is not kept in a file (decision-125), and
+//! what looks like one by itself.
 
 /// The name in an argument that looks like that of a secret.
 pub fn secret_in_argument(arg: &str) -> Option<&str> {
@@ -12,12 +13,9 @@ pub fn secret_in_argument(arg: &str) -> Option<&str> {
     names.split_whitespace().find(|it| looks_like_secret(it))
 }
 
-/// Whether what goes by this name, as a variable or an argument, may be a key or a password.
-/// By how it ends, without the number of one of several: API_KEY is one, and API_KEY_FILE says
-/// where one is.
-pub fn looks_like_secret(name: &str) -> bool {
+/// The words of a name in capitals, also those of `apiKey`, without the number of one of several.
+fn in_words(name: &str) -> String {
     let name = name.trim_end_matches(|it: char| !it.is_alphabetic());
-    // The words of apiKey too.
     let mut spaced = String::new();
     let mut before = ' ';
     for it in name.chars() {
@@ -27,7 +25,14 @@ pub fn looks_like_secret(name: &str) -> bool {
         spaced.push(if it.is_alphanumeric() { it } else { ' ' });
         before = it;
     }
-    let spaced = spaced.to_uppercase();
+    spaced.to_uppercase()
+}
+
+/// Whether what goes by this name, as a variable or an argument, may be a key or a password.
+/// By how it ends, without the number of one of several: API_KEY is one, and API_KEY_FILE says
+/// where one is.
+pub fn looks_like_secret(name: &str) -> bool {
+    let spaced = in_words(name);
     let words: Vec<&str> = spaced.split_whitespace().collect();
     match words[..] {
         // To do without one.
@@ -72,9 +77,140 @@ pub fn looks_like_secret(name: &str) -> bool {
     is_secret(last) || last.strip_suffix('S').is_some_and(is_secret)
 }
 
+/// Whether a variable of this name has an address, which can have a password in it.
+pub(crate) fn names_address(name: &str) -> bool {
+    let words = in_words(name);
+    let words: Vec<_> = words.split_whitespace().collect();
+    matches!(
+        words[..],
+        [.., "URL" | "URI" | "DSN" | "CONNECTIONSTRING"] | [.., "CONNECTION", "STRING"]
+    )
+}
+
+/// Whether a name has that of a secret in it, before what tells it from others: `DB_PASSWORD_PROD`.
+/// Not where it says where one is.
+pub(crate) fn has_secret_name(name: &str) -> bool {
+    let words = in_words(name);
+    let is_place = ["FILE", "PATH", "DIR"].iter().any(|it| words.ends_with(it));
+    let mut starts = words.match_indices(' ').map(|(at, _)| &words[..at]);
+    !is_place && starts.any(looks_like_secret)
+}
+
+/// How the keys of some makers begin, as they say in what they write of them: GitHub, GitLab, Slack,
+/// AWS (the names of its keys), Stripe and those who make models, and a JWT.
+const BEGINNINGS: [&str; 19] = [
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "gldt-",
+    "glrt-",
+    "xox",
+    "xapp-",
+    "xwfp-",
+    "AKIA",
+    "ASIA",
+    "ABIA",
+    "sk-",
+    "sk_",
+    "rk_",
+    "eyJ",
+];
+
+/// Whether there is something in `text` that looks like a key, whatever its name: with a known
+/// beginning, or long and of letters and digits without an order. A hash looks the same.
+pub(crate) fn has_key(text: &str) -> bool {
+    let is_letter = |it: char| it.is_ascii_alphanumeric() || "-_".contains(it);
+    // Not a language, sk_SK.
+    let is_known = |it: &str| it.len() >= 12 && BEGINNINGS.iter().any(|with| it.starts_with(with));
+    // With a / and a + too, as in base64.
+    let mut long = text.split(|it: char| !is_letter(it) && !"/+".contains(it));
+    text.contains("-----BEGIN ")
+        || text.split(|it| !is_letter(it)).any(is_known)
+        || long.any(|it| it.len() >= 20 && is_random(it))
+}
+
+/// Whether small letters, capitals and digits take turns more often than in words, as `x86_64` and
+/// `apiKey` have them: at one letter in five.
+fn is_random(text: &str) -> bool {
+    let turns = text.as_bytes().windows(2).filter(|it| {
+        let is_word = it[0].is_ascii_uppercase() && it[1].is_ascii_lowercase();
+        let of = |it: u8| (it.is_ascii_digit(), it.is_ascii_uppercase());
+        !is_word && it.iter().all(u8::is_ascii_alphanumeric) && of(it[0]) != of(it[1])
+    });
+    text.contains(|it: char| it.is_ascii_digit()) && turns.count() * 5 >= text.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_told_by_how_it_begins_or_that_it_has_no_order() {
+        // None of them is one: they are made here, so that nobody who looks for keys finds one.
+        let some = "x".repeat(20);
+        for with in BEGINNINGS {
+            assert!(has_key(&format!("{with}{some}")), "{with}");
+            assert!(has_key(&format!("--with='{with}{some}'")), "{with}");
+            assert!(!has_key(with), "{with}");
+        }
+        for text in [
+            "-----BEGIN PRIVATE KEY-----\nabc",
+            "0f3a9c1e7b2d4f6a8c0e1b3d5f7a9c2e",
+            "0f3a9c1e-7b2d-4f6a-8c0e-1b3d5f7a9c2e",
+            "q7Zk2/Xw9+Lr4Tb8Vn1Mc6Hd3Js5Gf0Ry2Pa8Ke",
+            "k3v9x2m7q4z8w1n6b5t0",
+            "k3vqx2mbqazstwjnhbgt",
+            "https://host/hooks/T0/q7Zk2Xw9Lr4Tb8Vn1Mc6",
+        ] {
+            assert!(has_key(text), "{text}");
+        }
+        for text in [
+            "",
+            "sk_SK.UTF-8",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            "/opt/homebrew/Cellar/node/22.11.0/lib/node_modules",
+            "/Users/ana/Library/Java/JavaVirtualMachines/jdk-21.0.2/Contents/Home",
+            "/usr/lib/x86_64-linux-gnu/gtk-3.0",
+            "aarch64-apple-darwin23.1.0",
+            "--max-old-space-size=4096 --require ./register.js",
+            "-Xmx2048m -XX:+UseG1GC -Dfile.encoding=UTF-8",
+            "https://api.example.com/v2/projects/42/environments",
+            "MyVeryLongClassNameForTheTests",
+            "My-Very-Long-Class-Name-For-2",
+            "android-35-x86_64-v8a-build2",
+            "2026-12-29T18:46:55.123456Z",
+            "123456789012345678901234567890",
+            "info,wgpu_core=warn,xm_workspace::agents=debug",
+        ] {
+            assert!(!has_key(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_can_have_that_of_a_secret_in_it() {
+        for name in [
+            "DB_PASSWORD_PROD",
+            "SECRET_KEY_BASE",
+            "TOKEN_GITHUB",
+            "apiKeyOld",
+        ] {
+            assert!(!looks_like_secret(name) && has_secret_name(name), "{name}");
+        }
+        for name in [
+            "API_KEY_FILE",
+            "SSL_KEY_PATH",
+            "KEYBOARD_LAYOUT",
+            "NO_TOKEN_CHECK",
+            "NODE_ENV",
+            "",
+        ] {
+            assert!(!has_secret_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_secret_is_told_by_how_its_name_ends() {

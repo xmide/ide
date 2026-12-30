@@ -85,14 +85,22 @@ fn deed(steps: Vec<Step>) -> Result<Deed, String> {
 }
 
 #[test]
-fn all_that_is_run_is_shown_with_a_sign_for_what_is_not_seen_and_no_value() {
+fn all_that_is_run_is_shown_with_a_sign_for_what_is_not_seen_and_no_secret() {
     let mut server = step(
         "Server\nxmide: safe",
         "serve \u{202e}--port\t1\u{200b}\necho",
     );
-    server.variables = [("NODE_ENV", "hush"), ("API_KEY", "hush")]
-        .map(|(name, value)| (name.into(), value.into()))
-        .into();
+    server.variables = [
+        ("NODE_ENV", "dev"),
+        ("API_KEY", "hush"),
+        ("NODE_OPTIONS", "--require \u{200b}./it's.js\nPATH=/tmp"),
+        ("DATABASE_URL", "postgres://ana:hush@host/db"),
+        ("EMPTY", ""),
+        ("GH", "ghp_hushhushhush"),
+        ("B\nPATH", "a\u{2028}PATH=/tmp\u{b}b"),
+    ]
+    .map(|(name, value)| (name.into(), value.into()))
+    .into();
     let steps = vec![step("Build", "build it"), server];
     let request = deed(steps).unwrap().request("Fake", None, false);
     let shown: Vec<_> = request
@@ -106,8 +114,14 @@ fn all_that_is_run_is_shown_with_a_sign_for_what_is_not_seen_and_no_value() {
         ("What runs", "serve \u{fffd}--port    1\u{fffd}\necho"),
         ("In the folder", "/work/site"),
         (
-            "With variables. Their values are not shown, and can change what runs",
-            "NODE_ENV\nAPI_KEY",
+            "With variables, which can change what runs",
+            "NODE_ENV=dev\nNODE_OPTIONS='--require \u{fffd}./it'\\''s.js\u{21b5}PATH=/tmp'\nEMPTY=''\n\
+             'B\u{21b5}PATH'='a\u{fffd}PATH=/tmp\u{fffd}b'",
+        ),
+        (
+            "With variables that look like a secret. Their values are not shown, and can change \
+             what runs",
+            "API_KEY\nDATABASE_URL\nGH",
         ),
         ("Before it runs", "Build"),
         ("What runs", "build it"),
@@ -123,7 +137,19 @@ fn all_that_is_run_is_shown_with_a_sign_for_what_is_not_seen_and_no_value() {
 fn what_cannot_be_shown_whole_is_not_done() {
     let long = |count: usize| step("One", &"x".repeat(count));
     assert!(deed(vec![long(6000)]).is_ok());
+    let with_value = |count: usize| {
+        let mut it = step("One", "ls");
+        it.variables = vec![("A".into(), "x".repeat(count))];
+        it
+    };
+    assert!(deed(vec![with_value(5998)]).is_ok());
+    let mut with_many = step("One", "ls");
+    with_many.variables = (0..900)
+        .map(|at| (format!("KEY{at}"), "x".into()))
+        .collect();
     for steps in [
+        vec![with_value(5999)],
+        vec![with_many],
         vec![long(6001)],
         vec![long(6000); 5],
         vec![step("One", "ls"); 21],
@@ -152,11 +178,46 @@ fn each_part_makes_it_another_and_its_name_tells_what_it_is_about() {
         assert!(one != *other && one.is_about(other), "{at}");
         assert!(others[..at].iter().all(|it| it != other), "{at}");
     }
-    // It is said that it is a value, as the card is the same but for that.
+    // It is said which it is, as the card can be the same but for that.
     let [with_variable, with_value] = [&others[3], &others[4]];
     let says = |now: &Deed, before| now.request("Fake", Some(before), false).warnings;
-    assert!(says(with_value, with_variable)[0].starts_with("The value of a variable was"));
-    assert!(says(with_variable, &one)[0].starts_with("This was changed"));
+    let since = "since you saw this or said yes to it.";
+    let other = format!("The variables of what runs were changed (A) {since}");
+    assert_eq!(says(with_value, with_variable), [&*other]);
+    assert_eq!(says(with_variable, &one), [&*other]);
+    assert_eq!(says(&one, with_variable), [&*other]);
+    assert_eq!(
+        says(&others[0], &one),
+        [format!("This was changed {since}")]
+    );
+    // In another order they are still the same ones.
+    let mut two = one.clone();
+    two.steps[0].variables = [("A", "1"), ("B", "2")]
+        .map(|(name, value)| (name.into(), value.into()))
+        .into();
+    let mut turned = two.clone();
+    turned.steps[0].variables.reverse();
+    let changed = format!("This was changed {since}");
+    assert_eq!(says(&turned, &two), [changed]);
+    // Of one that is not shown too, with its name in signs, and not all of very many.
+    let mut many = one.clone();
+    let name = |at: usize| (format!("KEY {at}\u{202e}"), "hush".into());
+    many.steps[0].variables = (0..7).map(name).collect();
+    many.steps[0].variables[0].0 = "API_KEY".into();
+    let mut both = many.clone();
+    both.steps[0].variables[0].1 = "other".into();
+    let secret = format!("The variables of what runs were changed (API_KEY) {since}");
+    assert_eq!(says(&both, &many), [secret]);
+    both.steps[0].command = "ls -a".into();
+    let secret = format!("This was changed, also its variables (API_KEY), {since}");
+    assert_eq!(says(&both, &many), [secret]);
+    let all = says(&many, &one).concat();
+    assert!(
+        all.contains("(API_KEY, 'KEY 1") && all.contains(" and 2 more)"),
+        "{all}"
+    );
+    assert!(!all.contains('\u{202e}') && !all.contains("hush"));
+    assert!(all.contains("KEY 4") && !all.contains("KEY 5"), "{all}");
     assert!(says(&one, &one).is_empty());
     let mut not_it = [one.clone(), one.clone(), one.clone(), one.clone()];
     not_it[0].set = "b".into();

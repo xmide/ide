@@ -63,7 +63,9 @@ use url::Url;
 
 use crate::kept_files::{KeptFiles, not_written, text_of, writing};
 use crate::own_agents::is_program_name;
-use crate::secret_names::{looks_like_secret, secret_in_argument};
+use crate::secret_names::{
+    has_key, has_secret_name, looks_like_secret, names_address, secret_in_argument,
+};
 
 const NAME_LENGTH: usize = 40;
 /// Of the word for an address in the keychain.
@@ -175,7 +177,7 @@ impl Connector {
             look(Some(at), secrets_in(arg), arg, is_overruled);
         }
         for (name, value) in env {
-            let is_one = looks_like_secret(name) || secret_in(value).is_some();
+            let is_one = is_secret_variable(name, value);
             let is_overruled = env_not_secret.get(name) == Some(value);
             look(None, is_one.then(|| name.clone()), value, is_overruled);
         }
@@ -350,6 +352,24 @@ fn secret_in(text: &str) -> Option<&str> {
     secret_in_argument(text)
         .or_else(|| named_secrets(text, &[':', '=']).next())
         .or_else(|| secret_in_address(text))
+}
+
+/// Whether the value of a variable looks like a secret, by its name or by what is in it.
+fn is_secret_variable(name: &str, value: &str) -> bool {
+    looks_like_secret(name) || secret_in(value).is_some()
+}
+
+/// The same where it is only not shown, so it is one in doubt: also what is called an address, as
+/// `DATABASE_URL`, and is not seen to be one of the web, what looks like a key by itself, and an
+/// address with a password that has a `/` or the like in it. In the form it would be asked about.
+pub fn may_be_secret_variable(name: &str, value: &str) -> bool {
+    let is_user = |(before, _): (&str, &str)| before.contains(':');
+    let address = value.split_once("://").map(|(_, it)| it.rsplit_once('@'));
+    is_secret_variable(name, value)
+        || has_secret_name(name)
+        || (names_address(name) && web_address(value).is_err())
+        || address.flatten().is_some_and(is_user)
+        || has_key(value)
 }
 
 /// The names of secrets that have their value after one of `marks`, wherever in the text: a header

@@ -53,7 +53,7 @@ pub use breakpoints::{
 };
 pub use connectors::{
     Address, Connector, KeptConnectors, Server, TakenForSecret, agent_in_file,
-    check_secret_address, is_same_name,
+    check_secret_address, is_same_name, may_be_secret_variable,
 };
 pub use excludes::Excludes;
 pub use file::{

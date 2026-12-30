@@ -690,3 +690,39 @@ fn a_file_of_a_newer_xmide_is_told_as_one() {
     assert!(told.contains("unknown field `url_in_the_cloud`"), "{told}");
     assert!(told.ends_with("or a newer xmide wrote it"), "{told}");
 }
+
+#[test]
+fn a_variable_may_be_a_secret_by_its_name_or_by_what_is_in_it() {
+    for (name, value) in [
+        ("API_KEY", "a"),
+        ("A", "postgres://ana:word@host/db"),
+        ("A", "https://word@host"),
+        ("A", "Server=host;Password=word"),
+        ("A", "Authorization: Bearer word"),
+        ("A", "--token=word"),
+        // Nobody says of these what is in them.
+        ("DATABASE_URL", "postgres://ana@host/db"),
+        ("DATABASE_URL", ""),
+        ("REDIS_URL_2", "host:6379,word"),
+        ("mongoUri", "word"),
+        ("SENTRY_DSN", "https://word@host/1"),
+        ("DB_CONNECTION_STRING", "word"),
+        ("API_URL", "https://host/?api_key=word"),
+        ("DB", "postgres://ana:wo/rd@host/db"),
+        ("DB_PASSWORD_PROD", "word"),
+        ("GH", "ghp_xxxxxxxxxxxx"),
+    ] {
+        assert!(may_be_secret_variable(name, value), "{name} {value}");
+    }
+    for (name, value) in [
+        ("PATH", "/a:/b"),
+        ("NODE_OPTIONS", "--require ./a.js"),
+        ("API_URL", "http://localhost:3000/a?b=1"),
+        ("API_KEY_FILE", "/run/key"),
+        ("REPO", "ssh://git@host:22/a"),
+        ("CURL", "a"),
+        ("PORT", "3000"),
+    ] {
+        assert!(!may_be_secret_variable(name, value), "{name} {value}");
+    }
+}
