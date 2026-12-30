@@ -313,3 +313,30 @@ fn a_model_is_kept_as_it_is_called_and_is_no_key() {
     let text = fs::read_to_string(kept.file(&id)).unwrap();
     assert!(!text.contains("model"), "{text}");
 }
+
+#[test]
+fn one_is_on_this_computer_if_all_its_addresses_are() {
+    let is_here = |ways: &[(ApiKind, &str)]| {
+        let one = provider("Mine", None, ways);
+        assert_eq!(one.check(), Ok(()));
+        one.is_on_this_computer()
+    };
+    let (older, own) = (ApiKind::OpenaiChat, ApiKind::Anthropic);
+    for address in [
+        "http://localhost:11434/v1",
+        "http://127.0.0.1:1",
+        "http://[::1]:1",
+        "https://localhost",
+    ] {
+        assert!(is_here(&[(older, address)]), "{address}");
+    }
+    for address in [
+        "https://a.example",
+        "http://localhost.a.example",
+        "http://192.168.1.2:11434",
+        "http://0.0.0.0:11434",
+    ] {
+        assert!(!is_here(&[(older, address)]), "{address}");
+        assert!(!is_here(&[(own, "http://localhost:1"), (older, address)]));
+    }
+}

@@ -127,7 +127,13 @@ impl AgentsTab {
                     format!("{kind}, at {}", harmless(address))
                 });
                 let ways = ways.collect::<Vec<_>>().join("; or ");
-                format!("{ways}{model}. Whoever owns the key pays for each use.")
+                let pays = match its.as_ref().is_ok_and(|it| it.key.is_none()) {
+                    true => {
+                        "It has no key: nothing is paid here, but what answers there can send it on"
+                    }
+                    false => "Whoever owns the key pays for each use",
+                };
+                format!("{ways}{model}. {pays}.")
             });
             rows.push(Row {
                 id: Some(id.clone()),

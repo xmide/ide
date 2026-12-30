@@ -20,7 +20,6 @@ use crate::agent_chat::{KEY_SECRET, key_owner, key_saved_for};
 use crate::agents::shown_name;
 use crate::connector_tab::and;
 use crate::kept_secrets::Store;
-use crate::provider_tab::has_form;
 use crate::secrets::{SavedFor, SecretError, SecretOwner};
 use crate::shown_folder::seen;
 use crate::{Agents, Workspace};
@@ -185,7 +184,7 @@ impl Listed for KeptProviders {
 
     fn edit(tab: &mut AgentsTab, at: usize, window: &mut Window, cx: &mut Context<AgentsTab>) {
         let kept = Self::list(tab).kept.as_ref().and_then(|it| it.get(at));
-        if let Some((id, Ok(it))) = kept.cloned().filter(|it| it.1.as_ref().is_ok_and(has_form)) {
+        if let Some((id, Ok(it))) = kept.cloned() {
             let open = |workspace: &mut Workspace, cx: &mut Context<_>| {
                 workspace.open_provider(Some((id, it)), window, cx);
             };
@@ -242,9 +241,7 @@ impl AgentsTab {
     ) -> Stateful<Div> {
         let said = its.as_ref().map(|it| {
             let agents = used_in_words(id, self.agents.read(cx));
-            let no_key = it.key.is_none().then(|| {
-                "It has no key, and xmide cannot give an agent one like that yet".to_owned()
-            });
+            let no_key = it.key.is_none().then(|| "It has no key".to_owned());
             let half_saved = it.half_saved.then(|| {
                 let half_saved = div().w_full();
                 half_saved
@@ -259,8 +256,7 @@ impl AgentsTab {
             let words = all.map(|text| small(cx).w_full().child(text));
             (seen(&it.name), words.chain(half_saved).collect())
         });
-        let has_form = its.as_ref().is_ok_and(has_form);
-        self.render_kept::<KeptProviders>(at, said.unwrap_or_default(), has_form, window, cx)
+        self.render_kept::<KeptProviders>(at, said.unwrap_or_default(), its.is_ok(), window, cx)
     }
 
     /// That agents have a provider which is not there, as when it was removed.
@@ -314,7 +310,7 @@ impl AgentsTab {
             .child(
                 "A key of Anthropic or OpenAI, or of a gateway or server of your own, for agents to \
                  use in place of their own sign-in. Its owner pays for each use, whatever \
-                 subscription there is.",
+                 subscription there is. A server on this computer can be without a key.",
             )
             .child(small(cx).child(
                 "You choose one on the page of each agent, under Who Pays. An agent that you choose \

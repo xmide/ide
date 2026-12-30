@@ -17,6 +17,7 @@ const KEY: &str = "provider-key";
 const ADDRESS: &str = "provider-address-0";
 const OTHER: &str = "provider-address-1";
 const MODEL: &str = "provider-model";
+const OLDER: &str = "provider-address-2";
 const STRANGER: &str = "provider-somebody-else";
 
 impl Page<'_> {
@@ -195,7 +196,7 @@ fn the_key_is_replaced_and_the_rest_is_changed_without_it(cx: &mut TestAppContex
     page.choose(Some(&id));
     let said = form.read_with(page.cx, |it, cx| it.said(cx));
     assert_eq!(said, [expected_said, not_tried]);
-    // One without a key is changed in its file.
+    // One without a key has a form too.
     page.add(&ModelProvider {
         key: None,
         ..provider("Mine")
@@ -203,7 +204,11 @@ fn the_key_is_replaced_and_the_rest_is_changed_without_it(cx: &mut TestAppContex
     page.cx.dispatch_action(crate::OpenModelProviders);
     page.cx.run_until_parked();
     let [one, other] = ["agents-provider-0-edit", "agents-provider-1-edit"];
-    assert!(page.is_drawn(one) && !page.is_drawn(other));
+    assert!(page.is_drawn(one) && page.is_drawn(other));
+    click(other, page.cx);
+    // There is nothing in it to press for a key.
+    let [none, header] = ["provider-sent-No Key", "provider-sent-x-api-key"];
+    assert!(page.is_drawn(none) && !page.is_drawn(header));
     remove_machine(&page.folder);
 }
 
@@ -426,7 +431,7 @@ fn put(field: &'static str, text: &str, page: &mut Page) {
 
 /// What is said of an address that is not of the service.
 fn stranger(kind: ApiKind, address: &str) -> Option<String> {
-    of_somebody_else((&kind, &address.to_owned()))
+    of_somebody_else((&kind, &address.to_owned()), true)
 }
 
 #[gpui::test]
@@ -596,5 +601,69 @@ fn a_key_of_before_stays_when_only_the_name_is_changed(cx: &mut TestAppContext) 
         assert!(page.memory.asked().is_empty());
         std::fs::remove_file(file).unwrap();
     }
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn one_on_this_computer_needs_no_key_and_stays_without(cx: &mut TestAppContext) {
+    let mut page = Page::new("provider-local", &[], cx);
+    let form = page.new_provider();
+    let field = |page: &mut Page| form.read_with(page.cx, |it, _| it.key.is_some());
+    click("provider-service-2", page.cx);
+    write(NAME, "Mine", page.cx);
+    page.type_key("hush");
+    click("provider-sent-No Key", page.cx);
+    // What was typed is gone, and there is no field for it.
+    assert!(!field(&mut page));
+    let refused = |address: &str, why: &str, page: &mut Page| {
+        put(OLDER, address, page);
+        click(SAVE, page.cx);
+        let (said, _) = state(&form, page.cx);
+        assert!(said.contains(why), "{said}");
+        assert!(page.providers().all().is_empty());
+    };
+    for far in [
+        "https://a.example/v1",
+        "http://192.168.1.2:11434/v1",
+        "https://api.openai.com/v1",
+    ] {
+        refused(
+            far,
+            "only an address on this computer can be without",
+            &mut page,
+        );
+    }
+    // One with a key is asked for it again.
+    click("provider-sent-Authorization: Bearer", page.cx);
+    assert!(field(&mut page));
+    refused(
+        "http://localhost:11434/v1",
+        "type or paste its key",
+        &mut page,
+    );
+    click("provider-sent-No Key", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    let (id, kept) = page.first_provider();
+    let ways = [(ApiKind::OpenaiChat, "http://localhost:11434/v1".to_owned())];
+    assert_eq!(
+        (&kept.ways, kept.key, &kept.key_saved),
+        (&ways.into(), None, &None)
+    );
+    assert!(page.memory.asked().is_empty());
+    // It stays without: there is nothing to press for a key. Its address is changed at once.
+    assert!(!field(&mut page));
+    form.read_with(page.cx, |it, _| assert!(it.is_without()));
+    put(OLDER, "http://127.0.0.1:8080/v1", &mut page);
+    click(SAVE, page.cx);
+    assert_eq!(state(&form, page.cx), (String::new(), false));
+    let (its, kept) = page.first_provider();
+    assert_eq!(
+        (its, &*kept.ways[&ApiKind::OpenaiChat]),
+        (id, "http://127.0.0.1:8080/v1")
+    );
+    // Opened again from the list it is the same form.
+    let other = page.edit_provider();
+    assert!(other == form);
     remove_machine(&page.folder);
 }

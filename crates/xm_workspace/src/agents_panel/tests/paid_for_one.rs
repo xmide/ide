@@ -196,7 +196,7 @@ fn only_what_the_agent_takes_can_be_chosen(cx: &mut TestAppContext) {
     room.providers().add(&none).unwrap();
     room.see_providers();
     room.click(LINE);
-    // One without a key is never there; what it takes is known once it has run.
+    // One without a key that is elsewhere is never there; what it takes is known once it has run.
     assert!(room.is_drawn_now("agent-paid-by-2") && !room.is_drawn_now("agent-paid-by-3"));
     room.click(LINE);
     room.starts();

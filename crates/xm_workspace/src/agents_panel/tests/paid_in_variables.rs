@@ -212,3 +212,37 @@ fn one_that_knows_the_protocol_by_now_gets_no_variables(cx: &mut TestAppContext)
     );
     remove_machine(&room.folder.0);
 }
+
+#[gpui::test]
+fn one_without_a_key_is_given_a_word_and_nothing_says_that_it_is_used(cx: &mut TestAppContext) {
+    let (mut room, memory, id) = open_paid("variables-local", &[], cx);
+    room.name_variables();
+    change_options("fake", &mut room, |it| {
+        it.args = Some(Vec::new());
+        it.given_to = Some("fake".into());
+    });
+    let local = ModelProvider {
+        name: "Mine".into(),
+        key: None,
+        ways: [(ApiKind::Anthropic, "http://localhost:11434".into())].into(),
+        ..work()
+    };
+    room.providers().write(&id, &work(), &local).unwrap();
+    room.choose_provider(Some(&id));
+    memory.take_asked();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    let word = "no-key-is-needed-here";
+    let given = json!([
+        "http://localhost:11434",
+        null,
+        word,
+        null,
+        "anthropic",
+        null
+    ]);
+    assert_eq!(room.has_variables(false), Ok(given));
+    assert_eq!(room.paid_by().as_deref(), Some("Given the provider Mine"));
+    assert!(memory.take_asked().is_empty());
+    remove_machine(&room.folder.0);
+}

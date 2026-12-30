@@ -259,15 +259,12 @@ fn without_the_key_no_agent_is_started(cx: &mut TestAppContext) {
     assert!(said.contains("the key has a space"), "{said}");
 
     // Nothing is asked of the keychain for one that is given to nobody anyway.
-    let mut none = named("Five");
-    none.key = None;
     let mut chat = named("Six");
     chat.ways = [(ApiKind::OpenaiChat, ADDRESS.into())].into();
     let mut half = named("Half");
     half.half_saved = true;
     for (provider, expected) in [
         (half, "It is being saved, or a save of it did not end"),
-        (none, "It has no key, and"),
         (chat, "It has no address of a kind"),
     ] {
         let (said, _, asked) = why(Some(provider), Some("hush"));
@@ -743,5 +740,61 @@ fn what_was_saved_before_there_were_several_addresses_counts(cx: &mut TestAppCon
         "baseUrl": "https://api.anthropic.com", "headers": {"x-api-key": "hush"}});
     assert_eq!(asked[1][1], set);
     assert_eq!(room.paid_by().as_deref(), Some("Key: Old"));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn one_on_this_computer_is_given_without_a_key_and_with_a_word_in_its_place(
+    cx: &mut TestAppContext,
+) {
+    let (mut room, memory, _) = open_paid("local", &[], cx);
+    let address = "http://localhost:11434";
+    let local = ModelProvider {
+        name: "Mine".into(),
+        key: None,
+        ways: [(ApiKind::Anthropic, address.into())].into(),
+        ..work()
+    };
+    let id = room.providers().add(&local).unwrap();
+    room.choose_provider(Some(&id));
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    let asked = room.asked_of_providers();
+    // Never without a header: the agent would send the login of the user there.
+    let set = json!({"providerId": "main", "apiType": "anthropic", "baseUrl": address,
+        "headers": {"Authorization": "Bearer no-key-is-needed-here"}});
+    assert_eq!(asked[1][1], set);
+    assert_eq!(room.paid_by().as_deref(), Some("Provider: Mine"));
+    assert!(memory.take_asked().is_empty());
+    room.say_and_leave("exceed {}");
+    room.until_chat("the refusal", |it| it.problem().is_some());
+    let used_up = "The fake refused the prompt: the quota of the provider Mine is used up.";
+    assert!(room.problem().starts_with(used_up), "{}", room.problem());
+    // At another address the user is asked again.
+    let other = ModelProvider {
+        ways: [(ApiKind::Anthropic, "http://127.0.0.1:1".into())].into(),
+        ..local.clone()
+    };
+    room.providers().write(&id, &local, &other).unwrap();
+    room.leave_anyway();
+    room.click("agent-acme-fake");
+    let why = room.is_not_started();
+    assert!(
+        why.contains("it cannot be given the provider Mine. Its key or its address was"),
+        "{why}"
+    );
+    // One that is anywhere else is no such: somebody changed its file.
+    let file = room.providers().file(&id);
+    let far = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("127.0.0.1:1", "a.example");
+    std::fs::write(&file, far).unwrap();
+    room.leave_anyway();
+    room.click("agent-acme-fake");
+    let why = room.is_not_started();
+    assert!(
+        why.contains("only an address on this computer can be without"),
+        "{why}"
+    );
     remove_machine(&room.folder.0);
 }

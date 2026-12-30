@@ -29,6 +29,13 @@ use crate::{AgentKey, AgentTrust, Agents, SessionStore};
 /// What the key of a provider is called in the keychain.
 pub(crate) const KEY_SECRET: &str = "key";
 
+/// What an agent is given as the key of a provider on this computer that has none: with nothing it may
+/// send its own login there.
+const NO_KEY: &str = "no-key-is-needed-here";
+
+pub(crate) const NO_KEY_AND_FAR: &str =
+    "It has no key, and only an address on this computer can be without";
+
 /// Whose the key of the provider `id` is.
 pub(crate) fn key_owner(id: &str) -> SecretOwner {
     SecretOwner {
@@ -38,9 +45,11 @@ pub(crate) fn key_owner(id: &str) -> SecretOwner {
 }
 
 /// What the key of `provider` was saved for: its addresses, each with its kind, and the mark that it
-/// got then. So neither another address nor a file from before gets it.
+/// got then. So neither another address nor a file from before gets it. One without a key has nothing
+/// that an address could be right or wrong for.
 pub(crate) fn key_saved_for(provider: &ModelProvider) -> SavedFor {
-    SavedFor::new(json!({"mark": provider.key_saved, "ways": provider.ways}))
+    let ways = provider.key.map(|_| &provider.ways);
+    SavedFor::new(json!({"mark": provider.key_saved, "ways": ways}))
 }
 
 #[derive(Default)]
@@ -65,6 +74,8 @@ pub(super) struct Key {
     address: String,
     /// The agent is given it in variables, and says nothing of it.
     is_unseen: bool,
+    /// It has none, as it is on this computer.
+    is_without: bool,
     /// Whether the keychain takes long to give it.
     is_waited_for: bool,
     /// Whether it could not be given, so that no agent was started.
@@ -155,7 +166,9 @@ pub(crate) fn given_as(
     let header = match provider.key {
         Some(KeySent::XApiKey) => KeyHeader::ApiKey,
         Some(KeySent::Bearer) => KeyHeader::Bearer,
-        None => return Err("It has no key, and xmide cannot give an agent one like that yet"),
+        // What it is given for it is no key.
+        None if provider.is_on_this_computer() => KeyHeader::Bearer,
+        None => return Err(NO_KEY_AND_FAR),
     };
     let ways = provider.ways.iter().filter_map(|(kind, address)| {
         let kind = match kind {
@@ -189,7 +202,8 @@ pub(crate) fn offered(
         AcceptedProvider {
             address: all.join(OR),
             key_saved: provider.key_saved.clone(),
-            in_variables,
+            // Of one without a key the same is said however it is given.
+            in_variables: in_variables && provider.key.is_some(),
         }
     })
 }
@@ -230,6 +244,7 @@ async fn read(
     tell(cx, &|it| {
         it.name = Some(provider.name.clone());
         it.is_unseen = in_variables;
+        it.is_without = provider.key.is_none();
     });
     if provider.half_saved {
         return Err(NoKey::HalfSaved);
@@ -241,12 +256,17 @@ async fn read(
     if let Some(why) = not_accepted(accepted.as_ref(), &now) {
         return Err(NoKey::NotAccepted(why));
     }
-    let late = cx.background_executor().timer(PATIENCE).shared();
-    let is_waiting = |cx: &mut AsyncApp| tell(cx, &|it| it.is_waited_for = true);
-    let saved_for = key_saved_for(provider);
-    let secret = read_secret(&owner, KEY_SECRET, &saved_for, &late, is_waiting, cx).await;
-    tell(cx, &|it| it.is_waited_for = false);
-    let secret = secret.ok_or(NoKey::NoAnswer)?.map_err(NoKey::Secret)?;
+    let secret = match provider.key {
+        None => Secret::new(NO_KEY.into()),
+        Some(_) => {
+            let late = cx.background_executor().timer(PATIENCE).shared();
+            let is_waiting = |cx: &mut AsyncApp| tell(cx, &|it| it.is_waited_for = true);
+            let saved_for = key_saved_for(provider);
+            let secret = read_secret(&owner, KEY_SECRET, &saved_for, &late, is_waiting, cx).await;
+            tell(cx, &|it| it.is_waited_for = false);
+            secret.ok_or(NoKey::NoAnswer)?.map_err(NoKey::Secret)?
+        }
+    };
     // The user had time to change it, and the key can be for the address that it has now.
     let now = cx.background_spawn(async move { look() }).await;
     if now != looked {
@@ -300,11 +320,23 @@ impl Chat {
         Some(shown_name(self.key()?.name.as_deref()?))
     }
 
+    /// The same in a sentence.
+    pub(super) fn key_in_words(&self) -> Option<String> {
+        let what = match self.key()?.is_without {
+            true => "provider",
+            false => "key",
+        };
+        Some(format!("the {what} {}", self.key_name()?))
+    }
+
     /// Whose quota it is that is used up, as far as that is known.
     pub(super) fn whose_quota(&self) -> String {
-        match (self.key_name(), self.key().is_some_and(|it| it.is_unseen)) {
-            (Some(name), false) => format!("the key {name}"),
-            (Some(name), true) => format!("the key {name} or of its own account"),
+        match (
+            self.key_in_words(),
+            self.key().is_some_and(|it| it.is_unseen),
+        ) {
+            (Some(key), false) => key,
+            (Some(key), true) => format!("{key} or of its own account"),
             (None, _) => "your account".into(),
         }
     }
@@ -325,9 +357,10 @@ impl Chat {
             PaidBy::AccountHere => Some("Its own sign-in, for this chat".into()),
             PaidBy::Key(key) => Some(match (self.key_name(), &self.problem) {
                 // That it uses it nobody says.
-                (Some(name), _) if key.is_unseen && self.running.is_some() => {
-                    format!("Given the key {name}")
+                (Some(_), _) if key.is_unseen && self.running.is_some() => {
+                    format!("Given {}", self.key_in_words()?)
                 }
+                (Some(name), _) if key.is_without => format!("Provider: {name}"),
                 (Some(name), _) => format!("Key: {name}"),
                 (None, Some(_)) => "Key: not known".into(),
                 (None, None) => "Key: \u{2026}".into(),
@@ -354,17 +387,16 @@ impl Chat {
 
     /// That the agent refused something, if it can be for its key.
     pub(super) fn refused_with_key(&self, error: &ResponseError) -> Option<Problem> {
-        let key = self.key_name().filter(|_| error.code == AUTH_REQUIRED)?;
-        let text = format!(
-            "{} did not go on: the key {key} may have been refused.",
-            self.name
-        );
+        let key = self
+            .key_in_words()
+            .filter(|_| error.code == AUTH_REQUIRED)?;
+        let text = format!("{} did not go on: {key} may have been refused.", self.name);
         Some(Problem::said(text, &error.to_string()))
     }
 
     /// The same of an agent that did not start or make a session.
     pub(super) fn failed_with_key(&self, failure: &Failure) -> Option<Problem> {
-        let (name, key) = (&self.name, self.key_name()?);
+        let (name, key) = (&self.name, self.key_in_words()?);
         let is_ready = self.running.as_ref()?.sessions.agent().details().is_some();
         match failure {
             // The error is ours, or what it answered when it was given the key.
@@ -373,7 +405,7 @@ impl Chat {
                     true => "did not start with",
                     false => "was not given",
                 };
-                let text = format!("{name} {what} the key {key}, so there is no chat.");
+                let text = format!("{name} {what} {key}, so there is no chat.");
                 Some(Problem::said(text, exit.error.as_deref()?))
             }
             Failure::Refused(error) => self.refused_with_key(error),
@@ -507,9 +539,13 @@ impl AgentChat {
 
 impl Chat {
     fn has_no_key(&mut self, why: &NoKey) {
-        let which = self.key_name().map_or(String::new(), |it| format!(" {it}"));
+        let which = match self.key() {
+            Some(key) if key.is_without => self.key_in_words(),
+            _ => self.key_name().map(|it| format!("its key {it}")),
+        };
+        let which = which.unwrap_or_else(|| "its key".into());
         self.problem = Some(format!(
-            "{} was not started, as it cannot be given its key{which}. {why}",
+            "{} was not started, as it cannot be given {which}. {why}",
             self.name
         ));
         if let PaidBy::Key(key) = &mut self.paid_by {
@@ -548,6 +584,7 @@ impl PaidBy {
                 name: None,
                 address: String::new(),
                 is_unseen: false,
+                is_without: false,
                 is_waited_for: false,
                 is_missing: false,
             })

@@ -1250,7 +1250,8 @@ The agent has them in the chats that the user pays with a provider, and in no ot
 interface in a terminal, nor when it signs in. They count more than a variable of the same name that
 the user gave the agent or has in the shell, and those of the other kinds are taken away. `without`
 is for the rest: what would count more than these, as a file or a command that gives a key, or would
-go beside them, as headers with another key. A plugin never sees the key.
+go beside them, as headers with another key. A plugin never sees the key. For a server on the
+computer of the user that needs none, the variable of the key has a word that is no key.
 
 With `model` the agent is not given a provider for which the user wrote no model. Leave it out if the
 agent starts without one and the user can choose it in the chat.

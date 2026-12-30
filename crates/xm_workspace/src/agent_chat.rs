@@ -75,7 +75,8 @@ pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
 pub(crate) use in_terminal::{Ended, InTerminal};
 pub(crate) use paid_by::{
-    KEY_SECRET, OR, check_key, given_as, key_owner, key_saved_for, not_accepted, offered,
+    KEY_SECRET, NO_KEY_AND_FAR, OR, check_key, given_as, key_owner, key_saved_for, not_accepted,
+    offered,
 };
 pub(crate) use past::{Aim, PastRow, title_of};
 pub(crate) use there_and_back::Away;

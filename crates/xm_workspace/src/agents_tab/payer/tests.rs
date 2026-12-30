@@ -10,12 +10,13 @@ use xm_project::{
 use super::super::connectors::tests::{Page, program};
 use super::super::providers::ProvidersChanged;
 use super::super::tests::click;
-use super::choose::in_words;
+use super::choose::{in_words, without_key_in_words};
 use super::*;
 use crate::agents::tests::{agent, key, remove_machine, wait_for_the_look};
 use crate::{Agents, CloseActiveTab, Workspace};
 
 const ADDRESS: &str = "https://a.example/v1";
+const LOCAL: &str = "http://localhost:11434";
 const STRANGER: &str = " This is not the address of Anthropic or OpenAI: whoever answers there gets the key, \
                         and all that you and the agent write.";
 const WRONG: &str = "agents-payer-wrong";
@@ -248,6 +249,45 @@ fn the_question_says_who_pays_and_who_can_read_the_key(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn one_without_a_key_is_asked_about_as_what_it_is(cx: &mut TestAppContext) {
+    let mut local = work();
+    (local.key, local.ways) = (None, [(ApiKind::Anthropic, LOCAL.into())].into());
+    let (mut page, ids) = open("local", &[local], cx);
+    let words = page.tab.read_with(page.cx, |tab, cx| {
+        let agent = tab.shown(cx).unwrap().0;
+        tab.payers(&agent, cx).remove(1).words
+    });
+    let pays = "It has no key: nothing is paid here, but what answers there can send it on.";
+    assert_eq!(words, [format!("Anthropic, at {LOCAL}. {pays}")]);
+    let accepted = accepted(&mut page, &ids[0]).unwrap();
+    let expected = |uses: &str, it: &str| {
+        format!(
+            "{uses} the provider Work at {LOCAL}, on this computer. It has no key.\n\nAny program here \
+             can answer there, and send on what you and the agent write: xmide does not know which one \
+             does, nor whether One works with it as it is told. Your subscription is not to be used in {it}."
+        )
+    };
+    let words = |is_for_one| {
+        without_key_in_words("One", "Work", &accepted, is_for_one)
+            .text
+            .to_string()
+    };
+    assert_eq!(words(false), expected("New chats with One use", "them"));
+    assert_eq!(words(true), expected("Your next chat with One uses", "it"));
+    click("agents-payer-1-off", page.cx);
+    let workspace = page.tab.read_with(page.cx, |tab, _| tab.workspace.clone());
+    let said = |it: &Workspace, _: &_| it.ssh_question_shown().unwrap().0.to_string();
+    let said = workspace.read_with(page.cx, said).unwrap();
+    assert!(
+        said.contains("It has no key.") && !said.contains("can read the key"),
+        "{said}"
+    );
+    answer(&mut page, "ssh-yes");
+    assert_eq!(chosen(&page), (Some(ids[0].clone()), Some(accepted)));
+    remove_machine(&page.folder);
+}
+
+#[gpui::test]
 fn of_several_addresses_the_page_says_which_one_it_gets(cx: &mut TestAppContext) {
     let mut both = work();
     let other = "https://b.example".to_owned();
@@ -382,6 +422,7 @@ fn a_copy_is_asked_for_itself(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn only_what_the_agent_takes_can_be_chosen_once_it_said_that(cx: &mut TestAppContext) {
+    // It is not on this computer.
     let mut no_key = named("None", &[ApiKind::Anthropic]);
     no_key.key = None;
     let all = [
@@ -580,7 +621,7 @@ fn one_that_is_gone_or_cannot_be_read_can_only_be_left(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn one_that_is_being_saved_or_has_no_key_says_so_and_its_page_is_a_click_away(
+fn one_that_is_being_saved_or_is_for_no_agent_says_so_and_its_page_is_a_click_away(
     cx: &mut TestAppContext,
 ) {
     let (mut page, ids) = open("half", &[work()], cx);
@@ -590,17 +631,14 @@ fn one_that_is_being_saved_or_has_no_key_says_so_and_its_page_is_a_click_away(
         half_saved: true,
         ..work()
     };
-    let no_key = ModelProvider {
-        key: None,
-        ..work()
-    };
+    let older = named("Work", &[ApiKind::OpenaiChat]);
     let mut was = work();
     for (now, why) in [
         (
             half,
             "It is being saved, or a save of it did not end: then type its key again",
         ),
-        (no_key, "It has no key"),
+        (older, "It has no address of a kind that agents take"),
     ] {
         page.providers().write(&ids[0], &was, &now).unwrap();
         was = now;

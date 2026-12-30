@@ -27,7 +27,13 @@ fn in_words(payer: Option<&Payer>, agent: &str, cx: &App) -> String {
     let provider = sessions.and_then(|it| KeptProviders::new(&it.0).read(&payer.provider).ok());
     let address = harmless(&payer.address);
     match provider {
-        Some(provider) => format!("{address}, paid by the key {}", shown_name(&provider.name)),
+        Some(provider) => {
+            let how = match provider.key {
+                Some(_) => "paid by the key",
+                None => "without a key, by the provider",
+            };
+            format!("{address}, {how} {}", shown_name(&provider.name))
+        }
         None => format!("{address}, paid by a key that is not there any more"),
     }
 }

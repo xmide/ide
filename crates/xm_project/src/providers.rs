@@ -12,8 +12,9 @@
 //!
 //! The key itself is never here: `key` says how it is sent, and that it is in the keychain of the
 //! system, under the id of the provider, which is the name of its file. Without `key` there is none,
-//! as with a model on this computer. One provider can have several ways, as a gateway has one address
-//! for each kind of agent and one key for all. `model` is only for agents that have to be told one.
+//! as with a model on this computer, and it is given to no agent if it is anywhere else. One provider
+//! can have several ways, as a gateway has one address for each kind of agent and one key for all.
+//! `model` is only for agents that have to be told one.
 //!
 //! Which agents use it is not here either: that is kept with the agent.
 
@@ -82,6 +83,12 @@ impl ModelProvider {
             key_saved: Some(one_more()),
             ..self
         }
+    }
+
+    /// Whether nothing that is sent to it leaves this computer by itself.
+    pub fn is_on_this_computer(&self) -> bool {
+        let is_here = |it: &String| Url::parse(it).is_ok_and(|it| is_here(&it));
+        self.ways.values().all(is_here)
     }
 
     /// Whether it can be kept and given to an agent.

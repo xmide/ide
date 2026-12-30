@@ -125,11 +125,24 @@ pub(crate) fn ask_for_key(
         // As it is now, and not when it was read to be shown.
         let its = cx.background_spawn(async move {
             let provider = kept.read(&id)?;
-            Ok::<_, String>((offered(&provider, in_variables)?, provider.name))
+            Ok::<_, String>((
+                offered(&provider, in_variables)?,
+                provider.name,
+                provider.key.is_some(),
+            ))
         });
-        let (offered, key) = its.await?;
-        let words = in_words(&agent, &key, &offered, is_for_one, in_variables);
-        let buttons = ["Do Not Use It", "Use This Key"];
+        let (offered, key, has_key) = its.await?;
+        let (words, yes) = match has_key {
+            true => (
+                in_words(&agent, &key, &offered, is_for_one, in_variables),
+                "Use This Key",
+            ),
+            false => (
+                without_key_in_words(&agent, &key, &offered, is_for_one),
+                "Use It",
+            ),
+        };
+        let buttons = ["Do Not Use It", yes];
         let kind = QuestionKind::YesOrNo;
         let asked = cx.update(|cx| {
             let workspace = workspace.upgrade()?;
@@ -141,6 +154,32 @@ pub(crate) fn ask_for_key(
         };
         Ok(answer.filter(|it| it == "yes").map(|_| offered))
     })
+}
+
+/// The question whether a provider on this computer may be used, which has no key.
+pub(super) fn without_key_in_words(
+    name: &str,
+    provider: &str,
+    offered: &AcceptedProvider,
+    is_for_one: bool,
+) -> Words {
+    let (uses, in_it) = match is_for_one {
+        true => (format!("Your next chat with {name} uses"), "it"),
+        false => (format!("New chats with {name} use"), "them"),
+    };
+    let text = format!(
+        "{uses} the provider {} at {}, on this computer. It has no key.\n\nAny program here can answer \
+         there, and send on what you and the agent write: xmide does not know which one does, nor \
+         whether {name} works with it as it is told. Your subscription is not to be used in {in_it}.",
+        shown_name(provider),
+        harmless(&offered.address)
+    );
+    Words {
+        title: "Use a provider on this computer?".into(),
+        folder: None,
+        is_for_good: true,
+        text: text.into(),
+    }
 }
 
 /// The question whether the key may be used.
