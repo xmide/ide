@@ -29647,7 +29647,7 @@ fn open_fake_container<'a>(
     let script = r#"#!/bin/sh
 here=${0%/*}
 [ "$1" = inspect ] && { [ -e "$here/gone" ] || echo true; exit; }
-case "$*" in *"kill -s KILL"*)
+case "$7 $8" in "xmide-program-"*" KILL")
   echo asked >> "$here/stops"
   i=0; while [ -e "$here/wait" ] && [ $i -lt 1400 ]; do sleep 0.01; i=$((i + 1)); done;;
 esac

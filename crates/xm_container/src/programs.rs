@@ -6,7 +6,7 @@
 //! Ending the `docker exec` of this side does not end the program in the container. So
 //! the script notes its process group in a file of its own, and stopping the program
 //! ends that group with another command in the container, as on a machine reached with
-//! ssh (decision-54).
+//! ssh (decision-54). Where it cannot have a group, those it started are looked for.
 
 use std::path::Path;
 use std::process::Command;
@@ -15,30 +15,115 @@ use xm_process::{End, Pipes, Program, Programs, StartError, is_variable, token};
 
 use crate::Docker;
 
-/// Goes to `$1`, notes where it runs in `$2`, and runs the rest of its words: how they
-/// end is how it ends, also when all are interrupted (`trap`, which is not for the words).
-/// Then the file is left: one of those it started may go on, and be ended with [`STOP`].
-const RUN: &str = r#"cd -- "$1" || exit 126
-file=${TMPDIR:-/tmp}/$2
-shift 2
+/// Becomes `$1`, which is [`RUN`], with the rest of its words, so that all it starts can be
+/// found: in a group of its own. Some runtimes start it in one, and some in none that the
+/// container knows of; then `setsid` makes one. This leads no group then, so `setsid` does not
+/// start another process for it: number, streams and end stay the same.
+///
+/// Where there is no `setsid` it is `alone`, and what it starts is known by its parent, or, as
+/// that may have ended, by the variable `XMIDE_PROGRAM`, which only then is there.
+///
+/// The number of a process is given to another once it has ended. So the time at which this
+/// one started, the 22nd field of its `stat`, goes with it. And that of the first process: in a
+/// container that was started again the numbers are given from the start again, to others.
+const START: &str = r#"run=$1 group=$$ since=- first=-
+shift
+first() { first=${20}; }
+read -r stat 2>/dev/null < /proc/1/stat && first ${stat##*) }
+about() { group=$3 since=${20}; }
+read -r stat 2>/dev/null < "/proc/$$/stat" && about ${stat##*) }
+where="$$ $since $first"
+[ "$group" = $$ ] && exec sh -c "$run" sh "group $where" "$@"
+command -v setsid >/dev/null && exec setsid sh -c "$run" sh "group $where" "$@"
+export XMIDE_PROGRAM="$2"
+exec sh -c "$run" sh "alone $where" "$@""#;
+
+/// Goes to `$2`, notes in `$3` where it runs, which is `$1`, and runs the rest of its words:
+/// how they end is how it ends, also when all are interrupted (`trap`, which is not for the
+/// words). Then the file is left: one of those it started may go on, and be ended with [`END`].
+/// If that came first, nothing is run.
+const RUN: &str = r#"cd -- "$2" || exit 126
+where=$1 file=${TMPDIR:-/tmp}/$3
+shift 3
 trap xmide_interrupted=1 INT
-(umask 077; echo $$ > "$file")
+(umask 077; echo "$where" > "$file")
+if [ -e "$file.stop" ] || [ -n "$xmide_interrupted" ]; then
+    rm -f "$file" "$file.stop"
+    exit 130
+fi
 "$@"
 code=$?
 [ -n "$xmide_interrupted" ] || rm -f "$file"
 exit $code"#;
 
-/// Ends by force the group noted in `$1`, or the process alone. No file: it ended by
-/// itself. The signal is given with `-s`: dash takes no `--` after `-KILL`.
-const STOP: &str = r#"file=${TMPDIR:-/tmp}/$1
-p=$(cat "$file" 2>/dev/null) || exit 0
-kill -s KILL -- "-$p" 2>/dev/null || kill -s KILL "$p" 2>/dev/null
-rm -f "$file""#;
-
-/// Interrupts the group noted in `$1`, as Ctrl-C does in a terminal.
-const INTERRUPT: &str = r#"p=$(cat "${TMPDIR:-/tmp}/$1" 2>/dev/null) || exit 0
-kill -s INT -- "-$p" 2>/dev/null
+/// Gives the signal `$2`, `KILL` or `INT`, as Ctrl-C does in a terminal, to what is noted in
+/// `$1` and all that it started. `$3` is the `TMPDIR` that the program was given, if it was. The
+/// signal is given with `-s`: dash takes no `--` after `-KILL`.
+///
+/// With nothing noted it ended by itself, or is just starting: that is told by a file, which
+/// [`RUN`] looks for once it has noted itself, so that one of the two sees the other. Nobody
+/// may come for it: then this ends with [`IS_TOLD`], and [`FORGET`] takes it away. Not something
+/// that this leaves behind: its parent would be the first process of the container, and few of
+/// those take note of the end of what they did not start.
+///
+/// Those of one that is `alone` are looked for until there is no other. Each is held first, and
+/// starts nothing more. Never is it the first process of the container, nor one that has
+/// got the number since.
+const END: &str = r#"exec 2>/dev/null
+file=${3:-${TMPDIR:-/tmp}}/$1 name=$1 signal=$2
+noted() {
+    # Without the end of its line it is not all there.
+    read -r how p since first < "$file" || return 1
+    case $how in group | alone) ;; *) return 1 ;; esac
+    case $p in '' | *[!0-9]* | 0* | 1) return 1 ;; esac
+}
+if ! noted; then
+    (set -C; : > "$file.stop")
+    if ! noted; then
+        [ -e "$file.stop" ] && exit 3
+        exit 0
+    fi
+    rm -f "$file.stop"
+fi
+[ "$signal" = KILL ] && rm -f "$file"
+about() { now=${20}; }
+now=-
+read -r stat < /proc/1/stat && about ${stat##*) }
+[ "$now" = "$first" ] || exit 0
+now=
+read -r stat < "/proc/$p/stat" && about ${stat##*) }
+[ "${now:-$since}" = "$since" ] || p=
+if [ "$how" = group ]; then
+    [ -n "$p" ] && { kill -s "$signal" -- "-$p" || kill -s "$signal" "$p"; }
+    exit 0
+fi
+all=" "
+[ -n "$now" ] && [ -n "$p" ] && kill -s STOP "$p" && all=" $p "
+more=yes
+while [ -n "$more" ]; do
+    more=
+    marked=$(grep -ls "XMIDE_PROGRAM=$name" /proc/[0-9]*/environ | tr / ' ')
+    for it in /proc/[0-9]*; do
+        it=${it#/proc/} parent=none
+        [ "$it" = 1 ] && continue
+        case $all in *" $it "*) continue ;; esac
+        while read -r key value; do
+            [ "$key" = PPid: ] && parent=$value && break
+        done < "/proc/$it/status"
+        case "$all/$marked" in
+        *" $parent "*/* | */*" $it "*) kill -s STOP "$it" && all="$all$it " more=yes ;;
+        esac
+    done
+done
+for it in $all; do kill -s "$signal" "$it"; done
+for it in $all; do kill -s CONT "$it"; done
 exit 0"#;
+
+/// How [`END`] ends if a program that is just starting was told not to.
+const IS_TOLD: i32 = 3;
+
+/// Takes away what tells the program `$1` not to start, once it would have.
+const FORGET: &str = r#"sleep 10; rm -f "${2:-${TMPDIR:-/tmp}}/$1.stop""#;
 
 /// What a terminal in a container is: notes where it runs in `$1`, goes to `$2` and
 /// becomes the shell `$3`, or with none the one the container names in `SHELL`, or bash
@@ -172,19 +257,30 @@ impl Programs for ContainerPrograms {
         for (name, value) in env {
             command.arg("-e").arg(format!("{name}={value}"));
         }
-        command.args([&self.container, "sh", "-c", RUN, "sh", folder, &file]);
+        command.args([&self.container, "sh", "-c", START, "sh", RUN, folder, &file]);
         command.arg(program).args(args);
 
         let (docker, container) = (self.docker.clone(), self.container.clone());
+        let mut its = env.iter().rev();
+        let folder = its.find(|(name, _)| name == "TMPDIR");
+        let folder = folder.map_or(String::new(), |(_, value)| value.clone());
         let there = move |end| {
-            let script = match end {
-                End::Interrupt => INTERRUPT,
-                End::Kill => STOP,
+            let signal = match end {
+                End::Interrupt => "INT",
+                End::Kill => "KILL",
             };
             // Also on the thread of the window: it may not go on for long.
-            let stop = docker.script(&container, script, &[&file], false);
+            let stop = docker.script(&container, END, &[&file, signal, &folder], false);
             match docker.ask(stop, docker.times.answer) {
                 Ok(stopped) if stopped.status.success() => Ok(()),
+                Ok(told) if told.status.code() == Some(IS_TOLD) => {
+                    let mut forget = Command::new(&docker.program);
+                    forget.args(["exec", "-d", &container, "sh", "-c", FORGET, "sh"]);
+                    forget.args([&file, &folder]);
+                    // If it cannot be, an empty file is left there.
+                    let _ = docker.ask(forget, docker.times.answer);
+                    Ok(())
+                }
                 _ => Err(
                     "It may still be running in the container, which could not be asked to stop it."
                         .to_owned(),
@@ -367,27 +463,58 @@ mod tests {
 
     #[test]
     fn stopping_a_program_in_a_container_ends_it_with_those_it_started() {
-        stopping_a_program_in_a_container_ends_it_with_those_it_started_on(IMAGE);
+        stopping_a_program_in_a_container_ends_it_with_those_it_started_on(IMAGE, true);
     }
 
     #[test]
     fn stopping_a_program_in_a_container_ends_it_with_those_it_started_with_other_tools() {
-        stopping_a_program_in_a_container_ends_it_with_those_it_started_on(DEBIAN);
+        stopping_a_program_in_a_container_ends_it_with_those_it_started_on(DEBIAN, true);
     }
 
-    fn stopping_a_program_in_a_container_ends_it_with_those_it_started_on(image: &str) {
-        let Some(container) = Running::start_on("stop", image) else {
+    #[test]
+    fn stopping_a_program_in_a_container_ends_it_with_those_it_started_without_setsid() {
+        for image in [IMAGE, DEBIAN] {
+            stopping_a_program_in_a_container_ends_it_with_those_it_started_on(image, false);
+        }
+    }
+
+    /// Takes `setsid` out of the container, as if its image had none.
+    fn without_setsid(container: &Running) {
+        container.run(&["sh", "-c", "rm \"$(command -v setsid)\""]);
+        let left = container.run(&["sh", "-c", "command -v setsid"]);
+        assert_eq!(left, "");
+    }
+
+    fn stopping_a_program_in_a_container_ends_it_with_those_it_started_on(
+        image: &str,
+        setsid: bool,
+    ) {
+        let name = if setsid { "stop" } else { "stop-alone" };
+        let Some(container) = Running::start_on(name, image) else {
             return;
         };
+        if !setsid {
+            without_setsid(&container);
+        }
         let programs = ContainerPrograms::new(&crate::test_container::command(), &container.0);
-        // It ignores its closed input, and starts another that does too.
+        // Another program of xmide, and one that has nothing to do with it.
+        let others = "sleep 32234.25";
+        container.leave_running(&["sleep", "32234.25"]);
+        let words = ["32234.25".to_owned()];
+        let other = programs.start("sleep", &words, &[], Path::new("/"));
+        let (other, _other_pipes) = other.unwrap();
+        // With the shell of one of them.
+        let all_others = running(&container, others, |found| found >= 3);
+        assert_eq!(all_others, 3, "they run there");
+
+        // It ignores its closed input, and starts others that do too: one that has nothing of
+        // its variables, and one whose parent is gone.
         let mark = "sleep 31234.25";
-        let args = ["-c".to_owned(), format!("{mark} & {mark}")];
+        let script = format!("env -i {mark} & ({mark} &); {mark}; :");
+        let args = ["-c".to_owned(), script];
         let (program, _pipes) = programs.start("sh", &args, &[], Path::new("/")).unwrap();
-        assert!(
-            running(&container, mark, |found| found >= 2) >= 2,
-            "it runs there"
-        );
+        // The two shells have it among their words.
+        assert_eq!(running(&container, mark, |found| found >= 5), 5);
         program.set_stopping();
         program.kill();
         let exit = program.wait_for_exit();
@@ -419,6 +546,32 @@ mod tests {
         assert_eq!(program.wait_for_exit().error, None);
         assert_eq!(running(&container, mark, |found| found == 0), 0);
 
+        // Stopped at any moment of its start.
+        for moment in 0..12 {
+            let started = programs.start("sh", &args, &[], Path::new("/"));
+            let (program, _pipes) = started.unwrap();
+            std::thread::sleep(Duration::from_millis(moment * 15));
+            program.kill();
+            assert_eq!(program.wait_for_exit().error, None);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(running(&container, mark, |found| found == 0), 0);
+
+        // Its variables can say another place for what is noted.
+        let own = [("TMPDIR".to_owned(), "/var/tmp".to_owned())];
+        let (program, _pipes) = programs.start("sh", &args, &own, Path::new("/")).unwrap();
+        assert_eq!(running(&container, mark, |found| found >= 5), 5);
+        program.kill();
+        assert_eq!(program.wait_for_exit().error, None);
+        assert_eq!(running(&container, mark, |found| found == 0), 0);
+        assert_eq!(container.run(&["ls", "/var/tmp"]), "");
+
+        // The others went on all the time.
+        assert_eq!(running(&container, others, |found| found == 3), 3);
+        other.kill();
+        assert_eq!(other.wait_for_exit().error, None);
+        assert_eq!(running(&container, others, |found| found == 1), 1);
+
         // The container goes first: it cannot be stopped there, and its end says so.
         let (program, _pipes) = programs.start("sh", &args, &[], Path::new("/")).unwrap();
         assert!(
@@ -432,6 +585,160 @@ mod tests {
             why.starts_with("It may still be running in the container"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn those_listed_before_what_started_them_are_ended_too_in_a_container_without_setsid() {
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_on("chain", image) else {
+                continue;
+            };
+            without_setsid(&container);
+            let programs = ContainerPrograms::new(&crate::test_container::command(), &container.0);
+            // Each started by the one before, with nothing of its variables. The container is
+            // new, so they are numbered up to some more than 100, which is listed before 99.
+            let mark = "sleep 34234.25";
+            let chain = format!("[ $1 = 0 ] || env -i sh /chain $(($1 - 1)) & exec {mark}");
+            container.run(&["sh", "-c", "echo \"$0\" > /chain", &chain]);
+            let words = ["/chain".to_owned(), "99".to_owned()];
+            let started = programs.start("sh", &words, &[], Path::new("/"));
+            let (program, _pipes) = started.unwrap();
+            assert_eq!(running(&container, mark, |found| found == 100), 100);
+            program.kill();
+            assert_eq!(program.wait_for_exit().error, None);
+            assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+        }
+    }
+
+    /// Starts `touch /ran` as `file` in the container: how it is noted while it runs, and
+    /// whether it ran.
+    fn start_as(container: &Running, before: &[&str], file: &str) -> (String, bool) {
+        let words = ["sh", "-c", START, "sh", RUN, "/", file];
+        let runs = ["sh", "-c", "touch /ran; cat \"/tmp/$0\"", file];
+        let noted = container.run(&[before, &words, &runs].concat());
+        (noted, !container.run(&["rm", "-v", "/ran"]).is_empty())
+    }
+
+    #[test]
+    fn a_program_in_a_container_is_in_a_group_if_it_can_and_does_not_start_once_it_was_ended() {
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_on("starting", image) else {
+                continue;
+            };
+            let (noted, ran) = start_as(&container, &[], "one");
+            assert!(ran && noted.starts_with("group "), "{image}: {noted}");
+            // With a runtime that starts it in one.
+            let (noted, ran) = start_as(&container, &["setsid"], "one");
+            assert!(ran && noted.starts_with("group "), "{image}: {noted}");
+            for signal in ["KILL", "INT"] {
+                container.run(&["sh", "-c", END, "sh", "one", signal]);
+                assert_eq!(start_as(&container, &[], "one"), (String::new(), false));
+                // It is as if it had not been.
+                assert_eq!(container.run(&["ls", "/tmp"]), "", "{image}");
+                assert!(start_as(&container, &[], "one").1);
+            }
+            without_setsid(&container);
+            let (noted, ran) = start_as(&container, &[], "one");
+            assert!(ran && noted.starts_with("alone "), "{image}: {noted}");
+        }
+    }
+
+    /// It is asked to end when it has ended: nothing of that may stay in the container.
+    #[test]
+    fn a_program_that_ended_by_itself_leaves_nothing_in_a_container() {
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_on("ended", image) else {
+                continue;
+            };
+            let programs = ContainerPrograms::new(&crate::test_container::command(), &container.0);
+            let (program, _pipes) = programs.start("true", &[], &[], Path::new("/")).unwrap();
+            program.end_all();
+            assert_eq!(program.wait_for_exit().error, None);
+            // What forgets it is no child of the first process, which may never look after it.
+            let all = "cat /proc/[0-9]*/status 2>/dev/null | grep -c \"^PPid:.1$\"";
+            assert_eq!(container.run(&["sh", "-c", all]), "0\n", "{image}");
+            assert_eq!(running(&container, "sleep 10", |found| found >= 2), 2);
+            // It takes about as long as is looked at once.
+            running(&container, "sleep 10", |found| found == 0);
+            assert_eq!(running(&container, "sleep 10", |found| found == 0), 0);
+            assert_eq!(container.run(&["ls", "/tmp"]), "", "{image}");
+            // Where it cannot be written nothing goes wrong.
+            let end = [
+                "env",
+                "TMPDIR=/none",
+                "sh",
+                "-c",
+                "sh -c \"$0\" \"$@\"; echo $?",
+                END,
+            ];
+            assert_eq!(
+                container.run(&[&end[..], &["sh", "one", "KILL"]].concat()),
+                "0\n"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_no_program_of_xmide_is_never_ended_in_a_container() {
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_on("wrong", image) else {
+                continue;
+            };
+            let mark = "sleep 33234.25";
+            let itself = "echo $$ > /id; exec sleep 33234.25";
+            container.leave_running(&["setsid", "sh", "-c", itself]);
+            assert_eq!(running(&container, mark, |found| found == 1), 1);
+            let id = container.run(&["cat", "/id"]);
+            let id = id.trim_end();
+            let since = |id: &str| format!("$(cut -d ' ' -f 22 /proc/{id}/stat)");
+            let (first, its) = (since("1"), since(id));
+            let of = |how: &str, id: &str, since: &str, first: &str| {
+                format!("{how} {id} {since} {first}\\n")
+            };
+            let mut all: Vec<_> = [
+                "",
+                "0",
+                "1",
+                "group",
+                "group 0 -",
+                "group 1 -",
+                "alone 0 -",
+                "alone 1 -",
+                "group -1 -",
+                "group 00 -",
+                "group x -",
+            ]
+            .map(|it| format!("{it}\\n"))
+            .into();
+            all.push(of("other", id, &its, &first));
+            for how in ["group", "alone"] {
+                all.push(of(how, "1", &first, &first));
+                all.extend(["0", "-1", "00"].map(|id| of(how, id, "-", &first)));
+                // The number was given again, and the container was started again.
+                all.push(of(how, id, "5", &first));
+                all.push(of(how, id, &its, "5"));
+                // It is not all written.
+                all.push(of(how, id, &its, &first).replace("\\n", ""));
+            }
+            for noted in all {
+                for signal in ["INT", "KILL"] {
+                    let write = format!("printf \"{noted}\" > /tmp/one");
+                    container.run(&["sh", "-c", &write]);
+                    // In a group of its own: a signal to group 0 would stay in it.
+                    container.run(&["setsid", "sh", "-c", END, "sh", "one", signal]);
+                    assert_eq!(
+                        running(&container, mark, |found| found == 1),
+                        1,
+                        "{image}: {noted}"
+                    );
+                }
+            }
+            // So it is not for something else that it goes on.
+            let write = format!("printf \"{}\" > /tmp/one", of("group", id, &its, &first));
+            container.run(&["sh", "-c", &write]);
+            container.run(&["sh", "-c", END, "sh", "one", "KILL"]);
+            assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+        }
     }
 
     #[test]

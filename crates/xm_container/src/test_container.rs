@@ -65,6 +65,13 @@ impl Running {
         let _ = command.stderr(Stdio::null()).status();
     }
 
+    /// Has a command run in it by itself.
+    pub fn leave_running(&self, command: &[&str]) {
+        let mut exec = Command::new(program());
+        exec.args(["exec", "-d", &self.0]).args(command);
+        assert!(exec.stdout(Stdio::null()).status().unwrap().success());
+    }
+
     /// What a command prints in it.
     pub fn run(&self, command: &[&str]) -> String {
         let mut exec = Command::new(program());
