@@ -61,19 +61,25 @@ pub(crate) struct Step {
 /// How many variables that changed are named.
 const MOST_NAMES: usize = 5;
 
-/// One word, so that it is seen where it ends and that it is one line.
+/// A program and its arguments as the user is shown them, and the agent.
+pub(crate) fn command_of(program: &str, args: &[String]) -> String {
+    let words = std::iter::once(program).chain(args.iter().map(String::as_str));
+    words.map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// One word, so that it is seen where it ends.
 fn word(text: &str) -> String {
     let is_plain = |it: char| it.is_alphanumeric() || "-_=+./:,@%".contains(it);
     match !text.is_empty() && text.chars().all(is_plain) {
         true => text.to_owned(),
-        false => {
-            let text = text.replace('\'', r"'\''");
-            format!(
-                "'{}'",
-                text.replace("\r\n", "\n").replace(['\n', '\r'], "\u{21b5}")
-            )
-        }
+        false => format!("'{}'", text.replace('\'', r"'\''")),
     }
+}
+
+/// The same in one line.
+fn line(text: &str) -> String {
+    let line = word(text).replace("\r\n", "\n");
+    line.replace(['\n', '\r'], "\u{21b5}")
 }
 
 /// All that is done after one yes. Two that are equal do the same.
@@ -136,7 +142,7 @@ impl Deed {
         let (now, before) = (all(self), all(before));
         let names: BTreeSet<_> = now.symmetric_difference(&before).map(|it| &it.1).collect();
         let shown = names.iter().take(MOST_NAMES);
-        let shown: Vec<_> = shown.map(|it| shown_name(&word(it))).collect();
+        let shown: Vec<_> = shown.map(|it| shown_name(&line(it))).collect();
         match names.len().saturating_sub(MOST_NAMES) {
             0 => shown.join(", "),
             more => format!("{} and {more} more", shown.join(", ")),
@@ -161,14 +167,14 @@ impl Deed {
             quotes.push(("In the folder", step.folder.display().to_string()));
             if !shown.is_empty() {
                 let lines = shown.iter();
-                let lines = lines.map(|(name, value)| format!("{}={}", word(name), word(value)));
+                let lines = lines.map(|(name, value)| format!("{}={}", line(name), line(value)));
                 quotes.push((
                     "With variables, which can change what runs",
                     lines.collect::<Vec<_>>().join("\n"),
                 ));
             }
             if !hidden.is_empty() {
-                let names: Vec<_> = hidden.iter().map(|it| word(&it.0)).collect();
+                let names: Vec<_> = hidden.iter().map(|it| line(&it.0)).collect();
                 quotes.push((
                     "With variables that look like a secret. Their values are not shown, and can \
                      change what runs",

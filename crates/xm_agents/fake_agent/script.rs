@@ -17,7 +17,7 @@
 //! - `complete <id>`: says that what it asked the user with this name is finished.
 //! - `withdraw`: does not want to know any more what it asked last.
 //! - `start`: starts the programs that it was given as servers, as one that does when it needs them.
-//! - `use <name>`: uses this tool of the first server the session was lent, and says the answer. If
+//! - `use <name> <json>`: uses this tool, with these arguments if there are any, of the first server the session was lent, and says the answer. If
 //!   that is a program, it says which session it is, as OpenCode does.
 //! - `use-as <session> <name>`: the same of a program, as this session, or `-` to say none.
 //! - `folder`: says the folder of the session.
@@ -487,7 +487,7 @@ impl Sessions {
                     } else {
                         named.into()
                     };
-                    session.use_program(&named, name);
+                    session.use_program(&named, name, &json!({}));
                 }
                 "folder" => session.say("agent_message_chunk", &session.folder.to_string()),
                 "links" => session.say("agent_message_chunk", &json!(session.links).to_string()),
@@ -614,24 +614,26 @@ impl Session {
     }
 
     /// Uses a tool of a program as the session `named`, and waits for the answer.
-    fn use_program(&mut self, named: &Value, name: &str) {
+    fn use_program(&mut self, named: &Value, name: &str, arguments: &Value) {
         let meta = json!({"ai.opencode/sessionID": named, "progressToken": 1});
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": name, "arguments": {}, "_meta": meta}});
+            "params": {"name": name, "arguments": arguments, "_meta": meta}});
         let answers = self.programs[0].carry(&[call], 1);
         self.say("agent_message_chunk", &json!(answers).to_string());
     }
 
-    fn use_tool(&mut self, name: &str) {
+    fn use_tool(&mut self, what: &str) {
+        let (name, arguments) = what.split_once(' ').unwrap_or((what, "{}"));
+        let arguments: Value = serde_json::from_str(arguments).expect("the arguments");
         if !self.programs.is_empty() {
-            return self.use_program(&self.id.clone().into(), name);
+            return self.use_program(&self.id.clone().into(), name, &arguments);
         }
         let id = format!("{}-{}", self.id, self.lines.len());
         let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientCapabilities": {}});
         let server = &self.params["mcpServers"][0]["serverId"];
         let params = json!({"serverId": server, "requestId": id, "method": "tools/call",
-            "params": {"name": name, "arguments": {}, "_meta": meta}});
+            "params": {"name": name, "arguments": arguments, "_meta": meta}});
         send(&json!({"jsonrpc": "2.0", "id": id, "method": "mcp/message", "params": params}));
         self.asked.push(id.clone());
         self.waits = Some(id);

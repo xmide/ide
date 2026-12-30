@@ -11,6 +11,7 @@ use crate::{Agents, GoToAgentTools};
 
 const ON: &str = "agents-tools-xmide-editor-on";
 const OFF: &str = "agents-tools-xmide-editor-off";
+const RUNS_OFF: &str = "agents-tools-xmide-runs-off";
 const NONE: &str = "agents-tools-none";
 const NOT_KNOWN: &str = "agents-tools-not-known";
 const BY_PROGRAM: &str = "agents-tools-by-program";
@@ -63,7 +64,8 @@ fn a_set_is_switched_with_the_keyboard_and_the_mouse(cx: &mut TestAppContext) {
         text.contains("[options.tools]\nxmide-editor = false"),
         "{text}"
     );
-    // There is one row, and it stays the chosen one.
+    // The one that can run something is off, and is another row.
+    assert!(room.is_drawn_now(RUNS_OFF));
     room.cx.simulate_keystrokes("down up space");
     assert!(room.is_drawn_now(ON) && !room.is_drawn_now(OFF));
     assert!(room.kept().is_none());
@@ -80,6 +82,9 @@ fn a_set_is_switched_with_the_keyboard_and_the_mouse(cx: &mut TestAppContext) {
     room.cx.simulate_click(at, Modifiers::default());
     assert!(room.is_drawn_now(OFF));
     tab.read_with(room.cx, |it, _| assert_eq!(it.tools.problem, None));
+    room.cx.simulate_keystrokes("down enter");
+    assert!(room.is_drawn_now("agents-tools-xmide-runs-on") && room.is_drawn_now(OFF));
+    assert!(room.kept().unwrap().1.contains("xmide-runs = true"));
 }
 
 #[gpui::test]

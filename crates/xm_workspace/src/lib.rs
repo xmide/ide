@@ -56,6 +56,7 @@ mod agent_question;
 mod agent_quota;
 mod agent_request;
 mod agent_roles;
+mod agent_runs;
 mod agent_terminal;
 mod agent_text;
 mod agent_things;

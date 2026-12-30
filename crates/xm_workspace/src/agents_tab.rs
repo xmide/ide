@@ -1098,7 +1098,7 @@ pub(crate) mod tests {
         declared: Vec<DeclaredAgent>,
         cx: &'a mut TestAppContext,
     ) -> (Entity<AgentsTab>, &'a mut VisualTestContext) {
-        open_in(px(1800.0), folder, declared, cx)
+        open_in(px(2200.0), folder, declared, cx)
     }
 
     /// The same in a window this high.
@@ -1173,7 +1173,7 @@ pub(crate) mod tests {
             .map(|at| agent("acme", &format!("a{at}")))
             .collect();
         all.push(agent("acme", "zed"));
-        let (tab, cx) = open(&folder, all, cx);
+        let (tab, cx) = open_in(px(1800.0), &folder, all, cx);
         let rows = tab.read_with(cx, |tab, cx| tab.rows(cx));
         assert_eq!(rows.len(), 63);
         let of = |id: &str| Row::Agent(key("acme", id));

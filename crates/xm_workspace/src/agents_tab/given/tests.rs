@@ -127,7 +127,7 @@ fn the_keys_go_from_the_tools_to_the_connectors_and_back(cx: &mut TestAppContext
     tab.update(page.cx, to_tools);
     page.cx.run_until_parked();
     assert!(!has_keyboard(&mut page));
-    page.cx.simulate_keystrokes("down down");
+    page.cx.simulate_keystrokes("down down down");
     assert!(has_keyboard(&mut page));
     page.cx.simulate_keystrokes("space");
     assert_eq!(given(&page), ["github"]);

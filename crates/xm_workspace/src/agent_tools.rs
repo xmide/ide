@@ -10,10 +10,11 @@
 //! what the user said, nothing is lent.
 //!
 //! A set can have tools that do something ([`Acts`]). Of each use of one the user is asked first, in
-//! the chat (`agent_chat/deeds.rs`). None has yet.
+//! the chat (`agent_chat/deeds.rs`). None has yet. The set of what can be run is in `agent_runs.rs`.
 //!
-//! There are two tools: which files are open, and what is wrong in the files (`agent_problems.rs`),
-//! which has to ask the disk first and is answered a moment later. An agent is told of those of its session's folder, by
+//! The one of the editor has two tools: which files are open, and what is wrong in the files
+//! (`agent_problems.rs`), which has to ask the disk first and is answered a moment later. An agent is
+//! told of those of its session's folder, by
 //! where they really are, which is what the user trusted (decision-123). Of others it is told
 //! nothing, not even that there are any. A subagent can work in a folder of its own, which is what
 //! the agent says of it and nobody trusted: it is told of that one if it is in the session's, as a
@@ -32,6 +33,7 @@ use crate::agent_deed::{Acts, Deed};
 use crate::agent_problems::{
     Looked, PROBLEMS, look, name_in, problems_tool, room_of, that_fit, written,
 };
+use crate::agent_runs::{RUNS, runs_set};
 use crate::file_tab::OpenFile;
 use crate::{AgentKey, Agents, SessionStore, Workspace};
 
@@ -118,7 +120,7 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
         input: json!({"type": "object", "additionalProperties": false}),
         only_reads: true,
     };
-    let sets = vec![LentSet {
+    let editor = LentSet {
         set: ToolSet {
             name: EDITOR.into(),
             tools: vec![open_files, problems_tool()],
@@ -129,7 +131,8 @@ pub(crate) fn lent_sets() -> Vec<LentSet> {
             words can have parts of the code, also of what is not saved.",
         starts_on: true,
         acts: None,
-    }];
+    };
+    let sets = vec![editor, runs_set()];
     #[cfg(test)]
     let sets = crate::agent_deed::tests::with_those_of_a_test(sets);
     sets
@@ -219,6 +222,10 @@ impl Workspace {
                         Err(why) => Err(why.to_owned()),
                     }
                 }
+                (RUNS, _, Some(trusted)) if is_in(trusted, &asked.folder) => {
+                    self.list_runs(&asked.folder, cx)
+                }
+                (RUNS, _, Some(_)) => Err(OUTSIDE.to_owned()),
                 _ => Err("xmide does not have this tool any more.".to_owned()),
             };
             let answer = answer.map(|text| vec![Content::Text(text)]);
@@ -358,7 +365,7 @@ impl Workspace {
 }
 
 /// Whether `path` is `folder` or in it, as it is written.
-fn is_in(folder: &Path, path: &Path) -> bool {
+pub(crate) fn is_in(folder: &Path, path: &Path) -> bool {
     path.starts_with(folder) && path.components().all(|it| it != Component::ParentDir)
 }
 
