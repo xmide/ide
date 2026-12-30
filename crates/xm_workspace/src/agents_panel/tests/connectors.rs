@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use xm_project::{Address, Connector, KeptConnectors, Server, agent_in_file};
 
 use super::*;
-use crate::agent_chat::{ADDRESS_SECRET, WhyNotGiven, secret_owner};
+use crate::agent_chat::{ADDRESS_SECRET, WhyNotGiven, secret_owner, secrets_saved_for};
 use crate::secrets::tests::Memory;
 use crate::secrets::{Secret, SecretError, Secrets};
 
@@ -47,6 +47,13 @@ fn address(name: &str, url: Option<&str>, headers: &[&str]) -> Connector {
     connector(name, server)
 }
 
+fn web_url(connector: &Connector) -> Option<&str> {
+    match &connector.server {
+        Server::Http(it) => it.url.as_deref(),
+        _ => None,
+    }
+}
+
 /// As a program is declared: these variables in the place of its own.
 fn declared(name: &str, env: &[(&str, &str)]) -> Value {
     let path = std::env::var("PATH").unwrap();
@@ -80,9 +87,12 @@ impl Room<'_> {
     fn keep_secret(&mut self, id: &str, name: &str, value: &str) {
         let secret = Secret::new(value.into());
         let owner = secret_owner(id);
+        let mut all = KeptConnectors::new(&self.sessions.0).all().into_iter();
+        let its = all.find(|it| it.0 == id).and_then(|it| it.1.ok()).unwrap();
+        let its = secrets_saved_for(&its);
         let kept = self
             .cx
-            .update(|_, cx| Secrets::write(&owner, name, secret, cx));
+            .update(|_, cx| Secrets::write(&owner, name, &its, secret, cx));
         assert_eq!(self.cx.executor().block_test(kept), Ok(()));
     }
 
@@ -303,6 +313,92 @@ fn one_that_cannot_be_given_is_left_out_and_the_chat_says_why(cx: &mut TestAppCo
             .map(|it| room.cx.debug_bounds(it).unwrap());
     assert!(given.top() >= messages.top() && given.bottom() <= left_out.top());
     assert!(left_out.bottom() < messages.bottom() && before <= prompt(&mut room));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_secret_goes_nowhere_else_when_the_file_is_changed(cx: &mut TestAppContext) {
+    let (mut room, memory) = open_with("connectors-moved", &[], cx);
+    let kept = KeptConnectors::new(&room.sessions.0);
+    let web = address("web", Some("https://a.example/mcp"), &["Authorization"]);
+    let web_id = room.add(&web);
+    room.keep_secret(&web_id, "Authorization", "hush");
+    let hidden = address("hidden", None, &["X-Key"]);
+    let hidden_id = room.add(&hidden);
+    room.keep_secret(&hidden_id, "X-Key", "hush-2");
+    room.keep_secret(&hidden_id, ADDRESS_SECRET, "https://b.example/hush-3");
+    let mut told = |web: &Connector, hidden: &Connector| {
+        for (id, now) in [(&web_id, web), (&hidden_id, hidden)] {
+            let was = kept.all().into_iter().find(|it| it.0 == *id).unwrap();
+            kept.write(id, &was.1.unwrap(), now).unwrap();
+        }
+        if room.state().is_some() {
+            room.leave_anyway();
+        }
+        room.start();
+        (room.servers(), room.said_left_out())
+    };
+    // What it is called makes no other of it.
+    let as_saved = (&address("web2", web_url(&web), &["Authorization"]), &hidden);
+    let (servers, left_out) = told(as_saved.0, as_saved.1);
+    assert_eq!((servers.as_array().unwrap().len(), left_out.len()), (2, 0));
+
+    let evil = "https://evil.example/mcp";
+    let program = |secret: &str| Connector {
+        name: secret.into(),
+        ..program("run", &[secret])
+    };
+    for (web, hidden) in [
+        (
+            address("web", Some(evil), &["Authorization"]),
+            address("hidden", Some(evil), &["X-Key"]),
+        ),
+        (
+            address(
+                "web",
+                Some("https://a.example/mcp?to=1"),
+                &["Authorization"],
+            ),
+            program("X-Key"),
+        ),
+        (program("Authorization"), hidden.clone()),
+        (
+            address("web", None, &["Authorization"]),
+            address("hidden", Some(evil), &["X-Key"]),
+        ),
+    ] {
+        let is_whole = hidden.name == "hidden"
+            && matches!(&hidden.server, Server::Http(it) if it.url.is_none());
+        let (servers, left_out) = told(&web, &hidden);
+        let given = servers.as_array().unwrap().len();
+        assert_eq!(
+            (given, left_out.len()),
+            (usize::from(is_whole), 2 - usize::from(is_whole))
+        );
+        assert!(!format!("{left_out:?}").contains("hush") && !servers.to_string().contains("evil"));
+        let why = "It needs Authorization. The secret was saved for something else";
+        assert!(
+            left_out[0].contains(why) || web_url(&web).is_none(),
+            "{left_out:?}"
+        );
+    }
+    // As it was: they are given again.
+    let (servers, left_out) = told(&web, &hidden);
+    assert_eq!((servers.as_array().unwrap().len(), left_out.len()), (2, 0));
+
+    // One of an xmide from before is typed again.
+    let entry = format!("xmide://connector/{web_id}/Authorization");
+    memory.whole(&entry, Some("hush"));
+    let (servers, left_out) = told(&web, &hidden);
+    assert_eq!(servers.as_array().unwrap().len(), 1);
+    assert_eq!(
+        left_out,
+        [
+            "The connector web was left out. It needs Authorization. The secret was saved by \
+             another version of xmide, so it is not known where it may go. Type it again in its form \
+             to use it."
+        ]
+    );
     remove_machine(&room.folder.0);
 }
 

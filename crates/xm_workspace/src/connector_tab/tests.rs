@@ -6,7 +6,7 @@ use xm_project::{Server, agent_in_file};
 
 use super::*;
 use crate::CloseActiveTab;
-use crate::agent_chat::{ADDRESS_SECRET, secret_names, secret_owner};
+use crate::agent_chat::{ADDRESS_SECRET, secret_names, secret_owner, secrets_saved_for};
 use crate::agents::tests::{agent, wait_for_the_look, write_program};
 use crate::agents_tab::connectors::tests::{Page, address, program};
 use crate::agents_tab::tests::{click, write};
@@ -536,8 +536,12 @@ const VALUE: &str = "connector-secret-0-value";
 
 /// What the keychain has of the first connector.
 fn secret(page: &mut Page, name: &str) -> Option<String> {
-    let owner = secret_owner(&page.kept.all().remove(0).0);
-    let read = page.cx.update(|_, cx| Secrets::read(&owner, name, cx));
+    let (id, its) = page.kept.all().remove(0);
+    let (owner, its) = (secret_owner(&id), secrets_saved_for(&its.unwrap()));
+    // As a chat asks for it.
+    let read = page
+        .cx
+        .update(|_, cx| Secrets::read(&owner, name, &its, cx));
     let read = page.cx.executor().block_test(read);
     read.ok().map(|it| it.expose().to_owned())
 }
@@ -748,6 +752,132 @@ fn one_whose_save_did_not_end_says_so_until_it_is_saved(cx: &mut TestAppContext)
     });
     assert_eq!(says, Some(0));
     assert_eq!(secret_names(&page.first()), ["A", "C"]);
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_kept_secret_goes_along_to_an_address_that_is_changed_in_the_form(cx: &mut TestAppContext) {
+    let one = address("mail", Some("https://a.example/mcp"));
+    let mut page = Page::new("connector-moved", &[one], cx);
+    let form = edit(&mut page);
+    let entry = format!("xmide://connector/{}/X-Key", page.kept.all()[0].0);
+    let url = "connector-field-Url";
+    let goes = "You changed the address. What is kept is sent to the new one from now on: X-Key.";
+    let says = |page: &mut Page| {
+        let said = form.read_with(page.cx, |it, cx| it.said(cx));
+        said.iter().any(|it| it == goes)
+    };
+    assert!(!says(&mut page));
+    write(NAME, "post", page.cx);
+    assert!(!says(&mut page));
+    write(url, "no address", page.cx);
+    assert!(!says(&mut page));
+    write(url, "https://b.example/mcp", page.cx);
+    assert!(says(&mut page));
+    // One that is typed is not kept as before.
+    click("connector-secret-0-replace", page.cx);
+    page.cx.simulate_input("new");
+    assert!(!says(&mut page));
+    click("connector-secret-0-keep", page.cx);
+    assert!(says(&mut page));
+    // The keychain gives nothing: all is as it was.
+    let was = page.first();
+    page.memory
+        .refuse("/X-Key", "reading password failed: -128");
+    click(SAVE, page.cx);
+    assert_eq!(
+        wrong(&form, page.cx),
+        "Not saved: X-Key cannot be kept for the new address. The system's keychain did not allow it."
+    );
+    assert_eq!(page.first(), was);
+    page.memory.refuse("nothing", "");
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert_eq!(secret(&mut page, "X-Key").as_deref(), Some("hush"));
+    assert!(
+        page.memory
+            .whole(&entry, None)
+            .contains("https://b.example/mcp")
+    );
+    assert!(!says(&mut page) && page.first().half_saved.is_empty());
+
+    // The keychain is not asked for what goes nowhere else.
+    page.memory.take_asked();
+    write(NAME, "mail", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(
+        (wrong(&form, page.cx), page.memory.asked().len()),
+        (String::new(), 0)
+    );
+
+    // Changed by hand, the form does not make it right: not as it is, nor with one more address.
+    let was = page.first();
+    let mut evil = was.clone();
+    evil.server = address("", Some("https://evil.example")).server;
+    let id = page.kept.all().remove(0).0;
+    page.kept.write(&id, &was, &evil).unwrap();
+    form.update(page.cx, |it, cx| it.read(cx));
+    page.cx.run_until_parked();
+    write(NAME, "post", page.cx);
+    click(SAVE, page.cx);
+    assert_eq!(
+        (wrong(&form, page.cx), secret(&mut page, "X-Key")),
+        (String::new(), None)
+    );
+    write(url, "https://c.example", page.cx);
+    click(SAVE, page.cx);
+    let why = wrong(&form, page.cx);
+    assert!(
+        why.starts_with("Not saved: X-Key cannot be kept for the new address. The secret was saved for something"),
+        "{why}"
+    );
+    assert!(!why.contains("hush") && secret(&mut page, "X-Key").is_none());
+    click("connector-secret-0-replace", page.cx);
+    page.cx.simulate_input("new");
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert_eq!(secret(&mut page, "X-Key").as_deref(), Some("new"));
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
+#[gpui::test]
+fn a_kept_secret_that_goes_to_a_secret_address_is_told_too(cx: &mut TestAppContext) {
+    let mut page = Page::new("connector-moved-secret", &[address("mail", None)], cx);
+    let form = edit(&mut page);
+    let says = |page: &mut Page| {
+        let said = form.read_with(page.cx, |it, cx| it.said(cx));
+        said.iter().any(|it| it.contains("from now on: X-Key."))
+    };
+    assert!(!says(&mut page));
+    let names = form.read_with(page.cx, |it, cx| it.secret_names(cx));
+    assert_eq!(names, [ADDRESS_SECRET, "X-Key"]);
+    click("connector-secret-0-replace", page.cx);
+    assert!(!says(&mut page));
+    page.cx.simulate_input("https://b.example/hush-2");
+    assert!(says(&mut page));
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert_eq!(
+        secret(&mut page, ADDRESS_SECRET).as_deref(),
+        Some("https://b.example/hush-2")
+    );
+    assert_eq!(secret(&mut page, "X-Key").as_deref(), Some("hush"));
+    assert!(!says(&mut page));
+    // Written in the open from now on.
+    click("connector-address-secret", page.cx);
+    write("connector-field-Url", "https://c.example/mcp", page.cx);
+    assert!(says(&mut page));
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert_eq!(secret(&mut page, "X-Key").as_deref(), Some("hush"));
+    // And the other way round.
+    click("connector-address-secret", page.cx);
+    click("connector-secret-1-value", page.cx);
+    page.cx.simulate_input("https://d.example/hush-3");
+    assert!(says(&mut page));
+    click(SAVE, page.cx);
+    assert_eq!(wrong(&form, page.cx), "");
+    assert_eq!(secret(&mut page, "X-Key").as_deref(), Some("hush"));
     crate::agents::tests::remove_machine(&page.folder);
 }
 

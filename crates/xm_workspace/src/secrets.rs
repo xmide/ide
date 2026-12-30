@@ -1,10 +1,14 @@
 //! Secrets of the user, as the token of a connector: kept only in the keychain of the system,
 //! each as an entry of its own. A file of xmide has the name of a secret, never its value.
+//!
+//! Any program of the user can write that file, and so change where a secret goes. So what it was
+//! saved for is kept with it in its entry, and it is given for nothing else: see [`SavedFor`].
 
 use std::ffi::OsString;
 use std::fmt;
 
 use gpui::{App, AppContext as _, Global, Task};
+use serde_json::Value;
 use url::form_urlencoded::byte_serialize;
 
 /// The account of every entry. One name for all: Linux makes a second entry of the same secret
@@ -71,6 +75,47 @@ impl SecretOwner {
     }
 }
 
+/// The first line of an entry, before what it was saved for. The secret is all that comes after that
+/// line. The number is another once this is written in another way.
+const VERSION: &str = "xmide 1 ";
+
+/// What a secret was saved for, as the address that it goes to. It is no secret, and is in no error
+/// either.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedFor(Value);
+
+impl SavedFor {
+    /// Two are the same if all that is in `what` is. To be made in the same way for ever, or the
+    /// secrets there are have to be typed again.
+    pub fn new(what: Value) -> Self {
+        Self(what)
+    }
+
+    /// What the keychain is given.
+    fn with(&self, secret: &Secret) -> Secret {
+        // In one line: a line break in a text is written as two letters.
+        let what = self.0.to_string();
+        let parts = [VERSION, &what, "\n", secret.expose()];
+        // Nothing of it stays in memory of before it grew.
+        let mut whole = String::with_capacity(parts.iter().map(|it| it.len()).sum());
+        whole.extend(parts);
+        Secret(whole)
+    }
+
+    /// The secret in what the keychain gave, if it is for this.
+    fn open(&self, whole: &Secret) -> Result<Secret, SecretError> {
+        let its = whole.expose().strip_prefix(VERSION);
+        let (what, secret) = its
+            .and_then(|it| it.split_once('\n'))
+            .ok_or(SecretError::ForNothing)?;
+        // Not as text, in which the same can be in another order.
+        match serde_json::from_str::<Value>(what) {
+            Ok(what) if what == self.0 => Ok(Secret(secret.to_owned())),
+            _ => Err(SecretError::ForAnother),
+        }
+    }
+}
+
 /// Why the keychain did not do what it was asked. Nothing of the value is in it, nor any text of
 /// the system.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +128,10 @@ pub enum SecretError {
     Refused,
     Locked,
     NotText,
+    /// It is there, but was not saved for what it is asked for now.
+    ForAnother,
+    /// Nothing says what it was saved for, as of an xmide from before or a later one.
+    ForNothing,
     TooLarge,
     /// Something else, with the number that the system gives it, if any.
     Other(Option<String>),
@@ -122,6 +171,15 @@ impl fmt::Display for SecretError {
             Self::Refused => "The system's keychain did not allow it.",
             Self::Locked => "The system's keychain is locked. Unlock it and try again.",
             Self::NotText => "What the system's keychain has for this secret is not text.",
+            Self::ForAnother => {
+                "The secret was saved for something else than what its file says now, as another \
+                 address. If you did not change that, another program did. Look at where it goes in \
+                 its form, and type it again there only if that is right."
+            }
+            Self::ForNothing => {
+                "The secret was saved by another version of xmide, so it is not known where it may \
+                 go. Type it again in its form to use it."
+            }
             Self::TooLarge => "The secret is too large for the system's keychain.",
             Self::Other(None) => "The system's keychain could not be used.",
             Self::Other(Some(code)) => {
@@ -181,14 +239,17 @@ impl Secrets {
         &secrets.expect("only the application sets the keychain").0
     }
 
-    /// Keeps `secret`, in the place of the one that `owner` had with this name.
+    /// Keeps `secret` for this and nothing else, in the place of the one that `owner` had with this
+    /// name.
     pub fn write(
         owner: &SecretOwner,
         name: &str,
+        saved_for: &SavedFor,
         secret: Secret,
         cx: &App,
     ) -> Task<Result<(), SecretError>> {
-        let (entry, value) = (owner.entry(name), secret.expose().as_bytes());
+        let (entry, whole) = (owner.entry(name), saved_for.with(&secret));
+        let value = whole.expose().as_bytes();
         if value.len() > crate::platform::LARGEST_SECRET {
             return Task::ready(Err(SecretError::TooLarge));
         }
@@ -201,9 +262,15 @@ impl Secrets {
         cx.background_spawn(async move { written.await.map_err(SecretError::of_system) })
     }
 
-    /// The secret `name` of `owner`. The system may ask the user first, so it can take long.
-    pub fn read(owner: &SecretOwner, name: &str, cx: &App) -> Task<Result<Secret, SecretError>> {
-        let entry = owner.entry(name);
+    /// The secret `name` of `owner`, if it was saved for this. The system may ask the user first, so
+    /// it can take long.
+    pub fn read(
+        owner: &SecretOwner,
+        name: &str,
+        saved_for: &SavedFor,
+        cx: &App,
+    ) -> Task<Result<Secret, SecretError>> {
+        let (entry, saved_for) = (owner.entry(name), saved_for.clone());
         let read = match Self::keychain(cx) {
             Keychain::System => cx.read_credentials(&entry),
             Keychain::Off => is_off(),
@@ -213,7 +280,7 @@ impl Secrets {
         cx.background_spawn(async move {
             let read = read.await.map_err(SecretError::of_system)?;
             let (_, value) = read.ok_or(SecretError::NotGiven)?;
-            Secret::from_keychain(value)
+            saved_for.open(&Secret::from_keychain(value)?)
         })
     }
 

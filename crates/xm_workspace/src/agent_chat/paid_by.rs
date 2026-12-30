@@ -13,6 +13,7 @@ use std::fmt;
 
 use futures::FutureExt;
 use gpui::{AppContext, AsyncApp, Context, WeakEntity};
+use serde_json::json;
 use xm_agents::{
     AUTH_REQUIRED, Failure, KeyHeader, Provider, ProviderKind, ResponseError, Session,
 };
@@ -21,7 +22,7 @@ use xm_project::{AcceptedProvider, ApiKind, KeptProviders, KeySent, ModelProvide
 use super::connectors::{PATIENCE, check_secret, read_secret};
 use super::{AgentChat, Chat, ChatState, Problem};
 use crate::agents::shown_name;
-use crate::secrets::{Secret, SecretError, SecretOwner};
+use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner};
 use crate::shown_folder::folder_name;
 use crate::{AgentTrust, Agents, SessionStore};
 
@@ -34,6 +35,12 @@ pub(crate) fn key_owner(id: &str) -> SecretOwner {
         kind: "provider",
         id: id.to_owned(),
     }
+}
+
+/// What the key of `provider` was saved for: its addresses, each with its kind, and the mark that it
+/// got then. So neither another address nor a file from before gets it.
+pub(crate) fn key_saved_for(provider: &ModelProvider) -> SavedFor {
+    SavedFor::new(json!({"mark": provider.key_saved, "ways": provider.ways}))
 }
 
 #[derive(Default)]
@@ -192,7 +199,8 @@ async fn read(
     }
     let late = cx.background_executor().timer(PATIENCE).shared();
     let is_waiting = |cx: &mut AsyncApp| tell(cx, &|it| it.is_waited_for = true);
-    let secret = read_secret(&owner, KEY_SECRET, &late, is_waiting, cx).await;
+    let saved_for = key_saved_for(provider);
+    let secret = read_secret(&owner, KEY_SECRET, &saved_for, &late, is_waiting, cx).await;
     tell(cx, &|it| it.is_waited_for = false);
     let secret = secret.ok_or(NoKey::NoAnswer)?.map_err(NoKey::Secret)?;
     // The user had time to change it, and the key can be for the address that it has now.

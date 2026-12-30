@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, AsyncApp};
 
-use crate::secrets::{Secret, SecretError, SecretOwner, Secrets};
+use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner, Secrets};
 use crate::shown_folder::{seen, shortened};
 
 /// How wide the reason is at most why one cannot be used, and the names of its secrets: they are as
@@ -63,6 +63,9 @@ pub(crate) trait Store: Clone + Send + 'static {
 
     /// The names of all that it can have in the keychain, as far as they are known.
     fn secrets(one: &Result<Self::One, String>) -> Vec<String>;
+
+    /// What the secrets of `one` are given for, and for nothing else.
+    fn saved_for(one: &Self::One) -> SavedFor;
 
     /// What the user reads for the secret with this name.
     fn call(name: &str) -> String {
@@ -131,6 +134,38 @@ async fn write<S: Store>(
     written.await
 }
 
+/// The secrets of what `was` that stay in `one` and were not typed, though they were saved for
+/// something else, as an address that the user changed: they go along, as the form says.
+///
+/// # Errors
+/// Why one cannot, as when it was not saved for what the file had.
+async fn going_along<S: Store>(
+    (id, was): &Kept<S>,
+    one: &S::One,
+    typed: &[(String, Secret)],
+    cx: &AsyncApp,
+) -> Result<Vec<(String, Secret)>, String> {
+    let (its, mut all) = (S::saved_for(was), Vec::new());
+    if its == S::saved_for(one) {
+        return Ok(all);
+    }
+    let mut names = S::secrets(&Ok(was.clone()));
+    let now = S::secrets(&Ok(one.clone()));
+    names.retain(|name| now.contains(name) && typed.iter().all(|it| it.0 != *name));
+    for name in names {
+        let read = cx.update(|cx| Secrets::read(&S::owner(id), &name, &its, cx));
+        let read = read.map_err(|_| "xmide is quitting".to_owned())?.await;
+        let secret = read.map_err(|why| {
+            format!(
+                "{} cannot be kept for the new address. {why}",
+                S::call(&name)
+            )
+        })?;
+        all.push((name, secret));
+    }
+    Ok(all)
+}
+
 /// Keeps `one` with the secrets that were `typed`, and takes those out of the keychain that it
 /// had and has not now.
 ///
@@ -140,7 +175,7 @@ pub(crate) async fn keep<S: Store>(
     files: S,
     was: Option<Kept<S>>,
     one: S::One,
-    typed: Vec<(String, Secret)>,
+    mut typed: Vec<(String, Secret)>,
     cx: &AsyncApp,
 ) -> Result<Kept<S>, NotKept<S>> {
     let names = S::secrets(&Ok(one.clone()));
@@ -150,6 +185,10 @@ pub(crate) async fn keep<S: Store>(
     let not_written = |why| (why, None);
     let alone = was.as_ref().map(|it| Changing::of(&it.0)).transpose();
     let alone = alone.map_err(not_written)?;
+    if let Some(was) = &was {
+        let along = going_along::<S>(was, &one, &typed, cx).await;
+        typed.extend(along.map_err(not_written)?);
+    }
     if typed.is_empty() && gone.is_empty() {
         return write(&files, was, one, cx).await.map_err(not_written);
     }
@@ -167,9 +206,10 @@ pub(crate) async fn keep<S: Store>(
             Some(Box::new(between.clone())),
         )
     };
+    let saved_for = S::saved_for(&one);
     let (mut is_changed, mut not_done) = (false, None);
     for (name, secret) in typed {
-        let written = cx.update(|cx| Secrets::write(&owner, &name, secret, cx));
+        let written = cx.update(|cx| Secrets::write(&owner, &name, &saved_for, secret, cx));
         if let Err(why) = written.map_err(is_quitting)?.await {
             not_done = Some(format!("{} was not kept. {why}", S::call(&name)));
             break;

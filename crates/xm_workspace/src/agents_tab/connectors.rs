@@ -18,11 +18,11 @@ use xm_project::{Connector, KeptConnectors, Server};
 use self::import::FromFile;
 use super::kept_list::{Kept, KeptList, Listed};
 use super::{AgentsTab, button, column, small};
-use crate::agent_chat::{secret_names, secret_owner};
+use crate::agent_chat::{secret_names, secret_owner, secrets_saved_for};
 use crate::agents::shown_name;
 use crate::connector_tab::{has_form, held};
 use crate::kept_secrets::{Store, in_words};
-use crate::secrets::{SecretError, SecretOwner};
+use crate::secrets::{SavedFor, SecretError, SecretOwner};
 use crate::shown_folder::{folder_name, seen};
 use crate::{Agents, Workspace};
 
@@ -161,6 +161,10 @@ impl Store for KeptConnectors {
 
     fn secrets(one: &Result<Connector, String>) -> Vec<String> {
         one.as_ref().map(secret_names).unwrap_or_default()
+    }
+
+    fn saved_for(one: &Connector) -> SavedFor {
+        secrets_saved_for(one)
     }
 
     fn not_deleted(left: Vec<(String, SecretError)>) -> String {

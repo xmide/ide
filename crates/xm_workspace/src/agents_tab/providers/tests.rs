@@ -33,7 +33,9 @@ impl Page<'_> {
     pub(crate) fn add(&mut self, provider: &ModelProvider) -> String {
         let id = self.providers().add(provider).unwrap();
         let (owner, key) = (key_owner(&id), Secret::new("hush".into()));
-        let written = |_: &mut Window, cx: &mut App| Secrets::write(&owner, KEY_SECRET, key, cx);
+        let its = key_saved_for(provider);
+        let written =
+            |_: &mut Window, cx: &mut App| Secrets::write(&owner, KEY_SECRET, &its, key, cx);
         let written = self.cx.update(written);
         assert_eq!(self.cx.executor().block_test(written), Ok(()));
         self.memory.take_asked();

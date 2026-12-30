@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use gpui::TestAppContext;
+use serde_json::json;
 
 use super::*;
 
@@ -87,6 +88,16 @@ impl Memory {
         entries
     }
 
+    /// What an entry has, and what it has `now` if that is said.
+    pub(crate) fn whole(&self, entry: &str, now: Option<&str>) -> String {
+        let entries = &mut self.0.lock().unwrap().entries;
+        let was = entries.get(entry).cloned().unwrap_or_default();
+        if let Some(now) = now {
+            entries.insert(entry.to_owned(), now.into());
+        }
+        String::from_utf8(was).unwrap()
+    }
+
     pub(crate) fn refuse(&self, end: &'static str, text: &'static str) {
         self.0.lock().unwrap().refuses = Some((end, text));
     }
@@ -124,14 +135,28 @@ fn owner(id: &str) -> SecretOwner {
     SecretOwner { kind, id }
 }
 
+/// What the secrets here are saved for, unless it is said.
+fn mine() -> SavedFor {
+    SavedFor::new(json!({"address": "https://a.example/mcp"}))
+}
+
 fn write(cx: &mut TestAppContext, id: &str, name: &str, value: &str) -> Result<(), SecretError> {
     let secret = Secret::new(value.to_owned());
-    let written = cx.update(|cx| Secrets::write(&owner(id), name, secret, cx));
+    let written = cx.update(|cx| Secrets::write(&owner(id), name, &mine(), secret, cx));
     cx.executor().block_test(written)
 }
 
 fn read(cx: &mut TestAppContext, id: &str, name: &str) -> Result<String, SecretError> {
-    let read = cx.update(|cx| Secrets::read(&owner(id), name, cx));
+    read_for(&mine(), cx, id, name)
+}
+
+fn read_for(
+    saved_for: &SavedFor,
+    cx: &mut TestAppContext,
+    id: &str,
+    name: &str,
+) -> Result<String, SecretError> {
+    let read = cx.update(|cx| Secrets::read(&owner(id), name, saved_for, cx));
     let read = cx.executor().block_test(read);
     read.map(|secret| secret.expose().to_owned())
 }
@@ -160,6 +185,51 @@ fn a_secret_is_written_read_replaced_and_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_secret_is_given_only_for_what_it_was_saved_for(cx: &mut TestAppContext) {
+    let memory = Memory::set(cx);
+    let entry = "xmide://connector/7f/TOKEN";
+    // Its own line breaks stay.
+    assert_eq!(write(cx, "7f", "TOKEN", "one\ntwo\n"), Ok(()));
+    let whole = "xmide 1 {\"address\":\"https://a.example/mcp\"}\none\ntwo\n";
+    assert_eq!(memory.whole(entry, None), whole);
+    assert_eq!(read(cx, "7f", "TOKEN").as_deref(), Ok("one\ntwo\n"));
+    for other in [
+        json!({"address": "https://a.example/mcp2"}),
+        json!({"address": "https://a.example/mcp", "mark": "1"}),
+        json!({"address": null}),
+        json!({}),
+    ] {
+        let other = SavedFor::new(other);
+        let read = read_for(&other, cx, "7f", "TOKEN");
+        assert_eq!(read, Err(SecretError::ForAnother), "{other:?}");
+    }
+    // One of before, of another version, or that ends too early.
+    for wrong in ["hush", "", "one\ntwo", "xmide 1 {}", "xmide 2 {}\nhush"] {
+        memory.whole(entry, Some(wrong));
+        let read = read(cx, "7f", "TOKEN");
+        assert_eq!(read, Err(SecretError::ForNothing), "{wrong}");
+    }
+    memory.whole(entry, Some("xmide 1 hush\nhush"));
+    assert_eq!(read(cx, "7f", "TOKEN"), Err(SecretError::ForAnother));
+
+    // What is said of it is the same in another order, and cannot end the line.
+    let both = SavedFor::new(json!({"a": "1\n2", "b": [1, 2]}));
+    memory.whole(entry, Some("xmide 1 {\"b\":[1,2],\"a\":\"1\\n2\"}\nhush"));
+    assert_eq!(read_for(&both, cx, "7f", "TOKEN").as_deref(), Ok("hush"));
+    assert_eq!(
+        both.with(&Secret::new(VALUE.into()))
+            .expose()
+            .lines()
+            .count(),
+        2
+    );
+    // Nor is what is there in an error.
+    for error in [SecretError::ForAnother, SecretError::ForNothing] {
+        assert!(!format!("{error} {error:?}").contains("hush"));
+    }
+}
+
+#[gpui::test]
 fn secrets_that_look_alike_are_not_mixed_up(cx: &mut TestAppContext) {
     let memory = Memory::set(cx);
     let all = [
@@ -183,7 +253,7 @@ fn secrets_that_look_alike_are_not_mixed_up(cx: &mut TestAppContext) {
 fn nothing_is_done_while_the_window_waits(cx: &mut TestAppContext) {
     let memory = Memory::set(cx);
     let secret = Secret::new(VALUE.to_owned());
-    let written = cx.update(|cx| Secrets::write(&owner("7f"), "TOKEN", secret, cx));
+    let written = cx.update(|cx| Secrets::write(&owner("7f"), "TOKEN", &mine(), secret, cx));
     assert_eq!(memory.entries(), [""; 0]);
     cx.run_until_parked();
     assert_eq!(memory.entries().len(), 1);
@@ -215,6 +285,8 @@ fn a_keychain_that_says_no_is_an_error_of_writing_and_reading(cx: &mut TestAppCo
 fn a_value_that_is_too_large_or_not_text_is_refused(cx: &mut TestAppContext) {
     let memory = Memory::set(cx);
     let largest = crate::platform::LARGEST_SECRET;
+    // With what it was saved for.
+    let largest = largest - mine().with(&Secret::new(String::new())).expose().len();
     let large = "x".repeat(largest + 1);
     assert_eq!(write(cx, "7f", "TOKEN", &large), Err(SecretError::TooLarge));
     assert_eq!(memory.entries(), [""; 0]);

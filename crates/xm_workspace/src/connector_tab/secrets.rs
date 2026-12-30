@@ -9,7 +9,7 @@ use xm_project::{Connector, Server};
 
 use super::ConnectorTab;
 use super::form::{Kind, Part};
-use crate::agent_chat::{ADDRESS_SECRET, check_secret, secret_names};
+use crate::agent_chat::{ADDRESS_SECRET, check_secret, secret_names, secrets_saved_for};
 use crate::agents_tab::{column, section, small};
 use crate::kept_form::KeptForm;
 use crate::secret_field::{KEPT, REPLACED, SecretField, SecretTyped};
@@ -76,6 +76,26 @@ impl ConnectorTab {
     pub(super) fn secret_names(&self, cx: &App) -> Vec<String> {
         let names = self.counting(cx).map(|it| self.name_of(it, cx));
         names.filter(|it| !it.is_empty()).collect()
+    }
+
+    /// Those that are kept and go to another address than before once this is saved.
+    pub(super) fn going_along(&self, cx: &App) -> Vec<String> {
+        let Some((_, was)) = &self.sheet.kept else {
+            return Vec::new();
+        };
+        // One that cannot be saved goes nowhere.
+        let Ok(now) = self.form.connector(secret_names(was)) else {
+            return Vec::new();
+        };
+        // One that is a secret itself is not in what the others were saved for.
+        let mut all = self.counting(cx);
+        let is_typed = all.any(|it| it.name(cx) == ADDRESS_SECRET && it.is_typed(cx));
+        if !is_typed && secrets_saved_for(was) == secrets_saved_for(&now) {
+            return Vec::new();
+        }
+        let kept = self.counting(cx);
+        let kept = kept.filter(|it| matches!(it.name, Name::Kept(_)) && !it.is_typed(cx));
+        kept.map(|it| it.name(cx)).collect()
     }
 
     /// The name that `row` is kept by. A header that takes the place of one with the same name in

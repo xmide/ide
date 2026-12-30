@@ -16,12 +16,12 @@ use xm_project::{ApiKind, KeptProviders, ModelProvider};
 
 use super::kept_list::{Kept, KeptList, Listed};
 use super::{AgentsTab, button, column, small};
-use crate::agent_chat::{KEY_SECRET, key_owner};
+use crate::agent_chat::{KEY_SECRET, key_owner, key_saved_for};
 use crate::agents::shown_name;
 use crate::connector_tab::and;
 use crate::kept_secrets::Store;
 use crate::provider_tab::has_form;
-use crate::secrets::{SecretError, SecretOwner};
+use crate::secrets::{SavedFor, SecretError, SecretOwner};
 use crate::shown_folder::seen;
 use crate::{Agents, Workspace};
 
@@ -127,6 +127,10 @@ impl Store for KeptProviders {
     /// say that there is none in the keychain.
     fn secrets(_: &Result<ModelProvider, String>) -> Vec<String> {
         vec![KEY_SECRET.into()]
+    }
+
+    fn saved_for(one: &ModelProvider) -> SavedFor {
+        key_saved_for(one)
     }
 
     fn not_deleted(left: Vec<(String, SecretError)>) -> String {

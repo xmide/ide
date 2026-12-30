@@ -40,8 +40,16 @@ impl ConnectorTab {
         let agents = agents.filter(|(id, _)| form.agents.contains(id));
         let agents: Vec<_> = agents.map(|(_, name)| name).collect();
         let secrets = self.secret_names(cx);
+        let along = self.going_along(cx);
+        let along = (!along.is_empty()).then(|| {
+            let names = in_words(&along);
+            format!(
+                "You changed the address. What is kept is sent to the new one from now on: {names}."
+            )
+        });
         if agents.is_empty() {
-            return vec!["No agent has it: tick those that should.".into()];
+            let none = "No agent has it: tick those that should.".to_owned();
+            return [none].into_iter().chain(along).collect();
         }
         let who = and(&agents);
         let place = match &form.folder {
@@ -75,7 +83,8 @@ impl ConnectorTab {
                 in_words(&secrets)
             )
         });
-        [does].into_iter().chain(secrets).collect()
+        let all = [does].into_iter().chain(secrets);
+        all.chain(along).collect()
     }
 
     fn render_field(

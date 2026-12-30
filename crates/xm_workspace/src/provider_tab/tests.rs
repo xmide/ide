@@ -2,7 +2,7 @@ use futures::FutureExt as _;
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::agent_chat::key_owner;
+use crate::agent_chat::{key_owner, key_saved_for};
 use crate::agents::tests::remove_machine;
 use crate::agents_tab::connectors::tests::Page;
 use crate::agents_tab::providers::tests::provider;
@@ -45,7 +45,10 @@ impl Page<'_> {
     }
 
     fn key_of(&mut self, id: &str) -> Option<String> {
-        let read = |_: &mut Window, cx: &mut App| Secrets::read(&key_owner(id), KEY_SECRET, cx);
+        // As a chat asks for it.
+        let its = key_saved_for(&self.providers().read(id).unwrap());
+        let owner = key_owner(id);
+        let read = |_: &mut Window, cx: &mut App| Secrets::read(&owner, KEY_SECRET, &its, cx);
         let read = self.cx.update(read);
         let read = self.cx.executor().block_test(read).ok();
         read.map(|it| it.expose().to_owned())
@@ -298,6 +301,7 @@ fn a_key_never_goes_with_an_address_that_was_not_seen(cx: &mut TestAppContext) {
     let mut page = Page::new("provider-address", &[], cx);
     let id = page.add(&provider("Work"));
     let form = page.edit_provider();
+    assert!(!page.is_drawn("provider-somebody-else"));
     click("provider-key-replace", page.cx);
     page.cx.simulate_input("other");
     // By hand, while the key is typed: that is told before anything is written.
@@ -317,9 +321,11 @@ fn a_key_never_goes_with_an_address_that_was_not_seen(cx: &mut TestAppContext) {
         assert!(matches!(it.sheet.news, Some(News::Changed(_))));
     });
     click("provider-load", page.cx);
-    // The address is the one of the file, and the key of before is still for it alone.
+    // Nobody types a key for it without being told.
+    assert!(page.is_drawn("provider-somebody-else"));
+    // The address is the one of the file, and the key of before is not for it.
     form.read_with(page.cx, |it, _| assert!(it.key.is_none()));
-    assert_eq!(page.key_of(&id).as_deref(), Some("hush"));
+    assert_eq!(page.key_of(&id), None);
 
     // While the keychain is asked: what somebody else wrote is not written over.
     let silent = page.memory.ignore("/key");

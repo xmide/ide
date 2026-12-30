@@ -65,7 +65,8 @@ impl<'a> Page<'a> {
             let owner = secret_owner(&kept.add(connector).unwrap());
             for name in secret_names(connector) {
                 let secret = Secret::new("hush".into());
-                let written = cx.update(|cx| Secrets::write(&owner, &name, secret, cx));
+                let its = secrets_saved_for(connector);
+                let written = cx.update(|cx| Secrets::write(&owner, &name, &its, secret, cx));
                 assert_eq!(cx.executor().block_test(written), Ok(()));
             }
         }

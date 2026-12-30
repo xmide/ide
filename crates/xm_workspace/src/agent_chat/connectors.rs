@@ -25,12 +25,13 @@ use std::time::{Duration, SystemTime};
 use futures::FutureExt;
 use futures::future::{Either, Shared, select};
 use gpui::{App, AppContext, AsyncApp, Context, Task};
+use serde_json::json;
 use xm_agents::{AddressKind, LeftOut, Reached, Session, UserServer, WhyLeftOut};
 use xm_process::find_program;
 use xm_project::{Address, Connector, KeptConnectors, Server, check_secret_address};
 
 use super::{AgentChat, Aim, Chat};
-use crate::secrets::{Secret, SecretError, SecretOwner, Secrets};
+use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner, Secrets};
 use crate::{AgentKey, Agents, SessionStore};
 
 /// How many a chat is given at most: a model reads what all their tools are for.
@@ -69,6 +70,21 @@ pub(crate) fn secret_owner(id: &str) -> SecretOwner {
         kind: "connector",
         id: id.to_owned(),
     }
+}
+
+/// What the secrets of `connector` were saved for: the address that they go to. Whoever changes that
+/// in the file does not get them.
+///
+/// - Of an address that is a secret itself it is only said that it is one, for it and for the headers
+///   beside it: they go where the keychain says, and the file cannot change that.
+/// - Of a program too it is only said that it is one. Who changes its file has another program run,
+///   and that gets the secrets: this does not keep them from it (decision-148).
+pub(crate) fn secrets_saved_for(connector: &Connector) -> SavedFor {
+    SavedFor::new(match &connector.server {
+        Server::Program { .. } => json!({"program": true}),
+        // `null` if it is a secret.
+        Server::Http(it) | Server::Sse(it) => json!({"address": it.url}),
+    })
 }
 
 /// A connector that a chat was not given.
@@ -298,11 +314,12 @@ fn put(server: &mut UserServer, name: String, secret: &Secret) -> Result<(), Why
 pub(super) async fn read_secret(
     owner: &SecretOwner,
     name: &str,
+    saved_for: &SavedFor,
     late: &Shared<Task<()>>,
     is_waiting: impl FnOnce(&mut AsyncApp),
     cx: &mut AsyncApp,
 ) -> Option<Result<Secret, SecretError>> {
-    let read = cx.update(|cx| Secrets::read(owner, name, cx));
+    let read = cx.update(|cx| Secrets::read(owner, name, saved_for, cx));
     let read = read.unwrap_or_else(|_| Task::ready(Err(SecretError::Other(None))));
     let moment = cx.background_executor().timer(MOMENT);
     match select(read, moment).await {
@@ -327,13 +344,14 @@ async fn fill(
 ) -> Result<UserServer, WhyNotGiven> {
     let mut server = found.server;
     let owner = secret_owner(&found.id);
+    let saved_for = secrets_saved_for(&found.connector);
     for name in found.secrets {
         // The user did not answer one question: they are not asked another.
         if late.clone().now_or_never().is_some() {
             return Err(WhyNotGiven::NoAnswer);
         }
         let is_waiting = |cx: &mut AsyncApp| is_waiting(&server.name, cx);
-        let read = read_secret(&owner, &name, late, is_waiting, cx).await;
+        let read = read_secret(&owner, &name, &saved_for, late, is_waiting, cx).await;
         let read = read.ok_or(WhyNotGiven::NoAnswer)?;
         let secret = read.map_err(|why| WhyNotGiven::Secret(name.clone(), why))?;
         put(&mut server, name, &secret)?;

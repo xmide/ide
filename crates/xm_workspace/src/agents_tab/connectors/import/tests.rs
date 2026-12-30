@@ -5,7 +5,7 @@ use xm_project::agent_in_file;
 
 use super::super::tests::{Page, program};
 use super::*;
-use crate::agent_chat::{ADDRESS_SECRET, secret_names, secret_owner};
+use crate::agent_chat::{ADDRESS_SECRET, secret_names, secret_owner, secrets_saved_for};
 use crate::agents::tests::remove_machine;
 use crate::agents_tab::import::NOT_YET;
 use crate::agents_tab::tests::{click, write};
@@ -59,8 +59,11 @@ impl Page<'_> {
     }
 
     fn value(&mut self, at: usize, name: &str) -> Option<String> {
-        let owner = secret_owner(&self.kept.all()[at].0);
-        let read = self.cx.update(|_, cx| Secrets::read(&owner, name, cx));
+        let (id, its) = self.kept.all().remove(at);
+        let (owner, its) = (secret_owner(&id), secrets_saved_for(&its.unwrap()));
+        let read = self
+            .cx
+            .update(|_, cx| Secrets::read(&owner, name, &its, cx));
         let read = self.cx.executor().block_test(read);
         read.ok().map(|it| it.expose().to_owned())
     }

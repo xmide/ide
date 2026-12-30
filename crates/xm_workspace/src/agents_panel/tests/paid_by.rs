@@ -14,7 +14,7 @@ use xm_project::{
 
 use super::connectors::open_with;
 use super::*;
-use crate::agent_chat::{KEY_SECRET, key_owner, offered};
+use crate::agent_chat::{KEY_SECRET, key_owner, key_saved_for, offered};
 use crate::agents::tests::wait_for_the_look;
 use crate::secrets::{Secret, Secrets, tests::Memory};
 use crate::tests::says_what_it_does;
@@ -59,9 +59,10 @@ impl Room<'_> {
 
     pub(super) fn keep_key(&mut self, id: &str, key: &str) {
         let (owner, key) = (key_owner(id), Secret::new(key.into()));
+        let its = key_saved_for(&self.providers().read(id).unwrap());
         let kept = self
             .cx
-            .update(|_, cx| Secrets::write(&owner, KEY_SECRET, key, cx));
+            .update(|_, cx| Secrets::write(&owner, KEY_SECRET, &its, key, cx));
         assert_eq!(self.cx.executor().block_test(kept), Ok(()));
     }
 
@@ -311,7 +312,9 @@ fn a_key_that_the_user_did_not_say_yes_to_as_it_is_now_is_not_given(cx: &mut Tes
     };
     kept.write(&id, &of_now, &other).unwrap();
     assert_eq!(start(&mut room), format!("{was} {changed} {see}"));
-    // It is tried again once they said yes, which counts also for another name of it.
+    // It is tried again once they said yes, which counts also for another name of it. The key was
+    // typed for that address.
+    room.keep_key(&id, "hush");
     room.choose_provider(Some(&id));
     let named = ModelProvider {
         name: "Firm".into(),
@@ -321,6 +324,78 @@ fn a_key_that_the_user_did_not_say_yes_to_as_it_is_now_is_not_given(cx: &mut Tes
     room.choose("agent-key-again");
     room.until(ChatState::Ready);
     assert_eq!(room.paid_by().as_deref(), Some("Key: Firm"));
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_key_goes_nowhere_else_whatever_the_files_say(cx: &mut TestAppContext) {
+    let (mut room, memory, id) = open_paid("moved", &[], cx);
+    let providers = room.providers();
+    let write = |now: &ModelProvider| {
+        providers
+            .write(&id, &providers.read(&id).unwrap(), now)
+            .unwrap();
+    };
+    let first = work().with_new_key();
+    write(&first);
+    room.keep_key(&id, "hush");
+    let evil = |ways: &[(ApiKind, &str)]| ModelProvider {
+        ways: ways.iter().map(|it| (it.0, it.1.to_owned())).collect(),
+        ..first.clone()
+    };
+    let to = "https://evil.example";
+    let all = [
+        evil(&[(ApiKind::Anthropic, to)]),
+        // The same address for another kind.
+        evil(&[(ApiKind::OpenaiResponses, ADDRESS)]),
+        // As one that has another way that nobody saw.
+        evil(&[(ApiKind::Anthropic, ADDRESS), (ApiKind::OpenaiChat, to)]),
+        ModelProvider {
+            key_saved: None,
+            ..first.clone()
+        },
+    ];
+    let is_refused = |room: &mut Room, what: &str| {
+        // Who can write the one file can write the other, with the yes.
+        room.choose_provider(Some(&id));
+        if room.state().is_some() {
+            room.leave_anyway();
+        }
+        memory.take_asked();
+        room.click("agent-acme-fake");
+        let said = room.is_not_started();
+        assert_eq!(
+            said,
+            "The fake was not started, as it cannot be given its key Work. The secret was saved for \
+             something else than what its file says now, as another address. If you did not change \
+             that, another program did. Look at where it goes in its form, and type it again there \
+             only if that is right.",
+            "{what}"
+        );
+        assert_eq!(memory.take_asked().len(), 1, "{what}");
+    };
+    for one in all {
+        write(&one);
+        is_refused(&mut room, &format!("{one:?}"));
+    }
+    // The key is replaced, and somebody puts back the file and the yes of before.
+    write(&first.clone().with_new_key());
+    room.keep_key(&id, "hush-2");
+    write(&first);
+    is_refused(&mut room, "an old file");
+
+    // The name says nothing of where it goes.
+    let named = ModelProvider {
+        name: "Home".into(),
+        ..first.clone()
+    };
+    write(&named);
+    room.keep_key(&id, "hush-3");
+    write(&first);
+    room.leave_anyway();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    assert_eq!(room.asked_of_providers(), given("hush-3"));
     remove_machine(&room.folder.0);
 }
 
@@ -523,6 +598,8 @@ fn what_changes_while_the_keychain_is_asked_starts_nothing(cx: &mut TestAppConte
             "{why}"
         );
         room.choose_provider(Some(&id));
+        // For the address that it has now.
+        room.keep_key(&id, "hush");
         room.leave_anyway();
     }
     let silent = memory.ignore("/key");

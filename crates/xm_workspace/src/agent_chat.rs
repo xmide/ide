@@ -66,12 +66,14 @@ pub(crate) use account::Login;
 pub(crate) use children::{DESCRIPTION_LENGTH, FAILED, Heading, NAME_LENGTH, Name, Subagent};
 pub(crate) use connectors::{
     ADDRESS_SECRET, LARGEST_SECRET, MOST_CONNECTORS, WhyNotGiven, check_secret, secret_names,
-    secret_owner,
+    secret_owner, secrets_saved_for,
 };
 pub(crate) use edit::{Edit, ToEdit};
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
-pub(crate) use paid_by::{CHANGED, KEY_SECRET, NOT_YET, check_key, given_as, key_owner, offered};
+pub(crate) use paid_by::{
+    CHANGED, KEY_SECRET, NOT_YET, check_key, given_as, key_owner, key_saved_for, offered,
+};
 pub(crate) use past::{Aim, PastRow, title_of};
 
 /// How long what the agent says is taken in before others have their turn on this thread.

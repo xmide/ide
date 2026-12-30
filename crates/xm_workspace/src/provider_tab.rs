@@ -10,6 +10,7 @@ use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, Subscription, WeakEntity,
     Window, div, prelude::*, px,
 };
+use url::Url;
 use xm_editor::{Editor, EditorEvent};
 use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
 
@@ -41,6 +42,23 @@ const SERVICES: [(&str, ApiKind, &str, KeySent); 2] = [
         KeySent::Bearer,
     ),
 ];
+
+/// What to know of an address that is not of the service whose interface it has: only somebody who
+/// wrote the file put it there, and the form cannot change it.
+fn of_somebody_else((kind, address): (&ApiKind, &String)) -> Option<String> {
+    let (whose, own) = match kind {
+        ApiKind::Anthropic => ("Anthropic", "api.anthropic.com"),
+        ApiKind::OpenaiResponses | ApiKind::OpenaiChat => ("OpenAI", "api.openai.com"),
+    };
+    let url = Url::parse(address).ok()?;
+    (url.host_str() != Some(own)).then(|| {
+        format!(
+            "This is not the address of {whose}, which is {own}: whoever has it gets the key. If you \
+             did not write it in the file yourself, type no key here. Remove this provider, and make \
+             a new one."
+        )
+    })
+}
 
 /// What is written in the form, but for the key.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -155,7 +173,9 @@ impl ProviderTab {
             let what = "A key is of one of the two, so this stays what it is. For the other, make a \
                         new provider.";
             let ways = kept.ways.iter().map(|it| div().child(what_it_is(it)));
-            return section(title, what, cx).children(ways);
+            let others = kept.ways.iter().filter_map(of_somebody_else);
+            let others = others.map(|it| Self::warning("provider-somebody-else", it, cx));
+            return section(title, what, cx).children(ways).children(others);
         }
         let what = "An agent is given the key for their address and for no other. Not every agent \
                     takes keys of both, or any: who made it says which.";
