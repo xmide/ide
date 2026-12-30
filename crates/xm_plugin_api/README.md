@@ -1502,6 +1502,32 @@ plugins or of the settings of the agent, and commands that are single files.
 A version of the IDE from before this table, or before `order-known` and `others`, refuses the manifest
 and names the key, so the plugin does not load there.
 
+An agent can get old without the user knowing, as when new models need a newer version. Say where the
+newest one is found, and the IDE tells the user when they open a chat with the agent (decision-158):
+
+```toml
+[contributes.agents.updates]
+npm = "@anthropic-ai/claude-code"       # the package of npm that has `program`
+channel = "latest"                      # optional: the tag of npm that has the newest version
+run = ["update"]                        # optional: `claude update`, with which it updates itself
+blocked-by = "DISABLE_UPDATES"          # optional: the variable with which the user blocks updates
+```
+
+`npm` is the name of a package, `name` or `@scope/name`, and there is no key for an address: the IDE
+asks npm itself, at most once a day, and sends nothing but that name. It is the package of `program`,
+not that of the adapter. An agent that is in no package of npm has no `updates` yet. Only versions of
+three numbers are compared, both that of npm and the one that `program --version` prints.
+
+`run` has the arguments with which the agent's own program updates itself, 1 to 10 of them. The IDE
+runs the program that the chat uses with these and nothing else, in a terminal, after the user saw the
+whole command and said yes. Give it only if the agent finds out by itself how it was installed, or says
+that it cannot: many users have it from Homebrew or a script. Without it the user is told of the new
+version, and that they update it as they installed it.
+
+If the variable of `blocked-by` is in the environment of the agent, and not empty, `0` or `false`,
+nothing is asked or said. A version of the IDE from before this table refuses the manifest and names
+it.
+
 The icons are given like the plugin's own, and one that is missing or wrong keeps the plugin from
 loading. Most are trademarks: check that you may ship them.
 

@@ -251,6 +251,13 @@
 //!                              # "both" if the agent has the two. Without it that is not known
 //! command = "/{id}"            # optional: what the user writes in a chat to have one used
 //!
+//! [contributes.agents.updates]  # optional: where the newest version of the agent's command is
+//!                              # found, and how it is updated (decision-158)
+//! npm = "@openai/codex"        # its package. Only its name is sent, to npm
+//! channel = "latest"           # optional: the tag of npm that has the newest version
+//! run = ["update"]             # optional: with these arguments its own program updates itself
+//! blocked-by = "NO_UPDATES"    # optional: if the user has this variable, nothing is asked
+//!
 //! [contributes.decorations]    # optional, once: the files whose text the plugin decorates
 //!                              # in the text editor (decision-33), by language, by name or both
 //! languages = ["rust"]         # ids of languages, of this plugin or of any other
@@ -363,6 +370,7 @@ mod agent_instructions;
 mod agent_provider;
 mod agent_roles;
 mod agent_skills;
+mod agent_updates;
 mod agents;
 mod suggestions;
 mod user_variables;
@@ -374,6 +382,7 @@ pub use agent_roles::{
     AgentRoleOwner, AgentRolesContribution,
 };
 pub use agent_skills::{AgentSkillsContribution, AgentSkillsFirst};
+pub use agent_updates::AgentUpdatesContribution;
 pub use agents::{AgentAdapterContribution, AgentContribution};
 pub use suggestions::SuggestionsContribution;
 pub use user_variables::AgentUserVariables;

@@ -11,6 +11,7 @@ use super::agent_instructions::{
 use super::agent_provider::{AgentProviderContribution, RawProvider, check_provider};
 use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
 use super::agent_skills::{AgentSkillsContribution, RawSkills, check_skills};
+use super::agent_updates::{AgentUpdatesContribution, RawUpdates, check_updates};
 use super::{
     Capability, ManifestError, check_icon, check_install, check_line, check_local_id,
     check_program, check_seen, check_title, invalid, program_path,
@@ -54,6 +55,8 @@ pub struct AgentContribution {
     /// What it does without asking the user first, as it comes, in the words of its plugin: one line
     /// of plain text. `None` if its plugin does not say, which is not that it asks.
     pub unasked: Option<String>,
+    /// Where its newest version is found and how it is updated, if its plugin says it.
+    pub updates: Option<AgentUpdatesContribution>,
     /// The command that gets the program, one line, shown to the user.
     pub install: Option<String>,
     /// The program that speaks the protocol for an agent whose own does not.
@@ -139,6 +142,7 @@ pub(super) struct RawAgent {
     connector_sign_in: Option<bool>,
     provider: Option<RawProvider>,
     unasked: Option<String>,
+    updates: Option<RawUpdates>,
     install: Option<String>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
@@ -226,6 +230,11 @@ fn check_agent(
         check_skills(&field, its)
     });
     let skills = skills.transpose()?;
+    let updates = agent.updates.map(|its| {
+        let field = |key: &str| field(&format!("updates.{key}"));
+        check_updates(&field, its)
+    });
+    let updates = updates.transpose()?;
     let adapter = agent.adapter.map(|adapter| {
         let field = |key: &str| field(&format!("adapter.{key}"));
         check_adapter(&field, adapter)
@@ -273,6 +282,7 @@ fn check_agent(
         connector_sign_in: agent.connector_sign_in,
         provider,
         unasked: agent.unasked,
+        updates,
         install: agent.install,
         adapter,
         own_interface,
