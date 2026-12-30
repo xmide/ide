@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 
 use gpui::Context;
 
+use crate::agent_runs::ForAgent;
 use crate::profilers::ProfileChoice;
+use crate::running::Whose;
 use crate::user_run_configurations::USER_RUN_OWNER;
-use crate::{Notification, NotificationLevel, RunStatus, Workspace, notify};
+use crate::{Notification, NotificationLevel, RunConfiguration, RunStatus, Workspace, notify};
 
 /// What a `[[run]]` of the user's file names in `before`: its name, and theirs.
 pub type RunBefore = (String, Vec<String>);
@@ -28,6 +30,25 @@ pub(crate) enum ThenDo {
     Debug,
     /// It is recorded as the user chose.
     Profile(Box<ProfileChoice>),
+    /// It is run for an agent. The user was shown all of these, so they are what is started,
+    /// whatever is said of them by then.
+    RunFor(ForAgent, Vec<RunConfiguration>),
+}
+
+impl ThenDo {
+    /// Whether it was for an agent whose chat is stopped or over.
+    fn is_unwanted(&self) -> bool {
+        matches!(self, Self::RunFor(agent, _) if agent.until.is_closed())
+    }
+
+    /// The configuration `id` as an agent is to have it, and that agent.
+    fn asked(&self, id: &str) -> Option<(RunConfiguration, Whose)> {
+        let Self::RunFor(agent, all) = self else {
+            return None;
+        };
+        let its = all.iter().find(|it| it.id == id)?;
+        Some((its.clone(), Whose::Agent(agent.clone())))
+    }
 }
 
 /// A configuration whose start waits for what runs before it.
@@ -105,6 +126,14 @@ impl Workspace {
         owner == USER_RUN_OWNER && self.run_chains.iter().any(is_it)
     }
 
+    /// The configurations that wait for another to end, for the agent of a chat.
+    pub(crate) fn waits_for_agent(&self) -> impl Iterator<Item = (&ForAgent, &Path, &str)> {
+        self.run_chains.iter().filter_map(|it| match &it.then {
+            ThenDo::RunFor(agent, _) => Some((agent, &*it.root, &*it.target)),
+            _ => None,
+        })
+    }
+
     /// Starts what runs before the configuration `id`, if it names something, with the
     /// configuration to follow, for `then`. `None` if nothing runs before it; else whether
     /// it was started: not if it already waits.
@@ -116,7 +145,14 @@ impl Workspace {
         then: ThenDo,
         cx: &mut Context<Self>,
     ) -> Option<bool> {
-        let mut waiting: VecDeque<String> = self.runs_before(owner, root, id).into();
+        let mut waiting: VecDeque<String> = match &then {
+            // They are what the user was shown, in order, and the configuration itself is the last.
+            ThenDo::RunFor(_, all) => all.iter().map(|it| it.id.clone()).collect(),
+            _ => self.runs_before(owner, root, id).into(),
+        };
+        if let ThenDo::RunFor(..) = then {
+            waiting.pop_back();
+        }
         let current = waiting.pop_front()?;
         if self.waits_to_run(owner, root, id) {
             return Some(false);
@@ -124,18 +160,49 @@ impl Workspace {
         self.run_chains.push(RunChain {
             root: root.to_path_buf(),
             target: id.to_owned(),
-            then,
+            then: then.clone(),
             current: current.clone(),
             waiting,
         });
-        self.start_link(root, id, &current, cx);
+        self.start_link(root, id, &current, &then, cx);
         cx.notify();
         Some(true)
     }
 
+    /// The run of the configuration `id` is taken away, to be started again by the user: it is
+    /// theirs then, and as the file says now. So nothing follows it that an agent had asked for,
+    /// which was shown to the user with another before it.
+    pub(crate) fn end_agents_after(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let is_after = |it: &&RunChain| {
+            it.root == root && it.current == id && matches!(it.then, ThenDo::RunFor(..))
+        };
+        let after = self.run_chains.iter().filter(is_after);
+        let after: Vec<_> = after.map(|it| it.target.clone()).collect();
+        for target in after.iter().filter(|_| owner == USER_RUN_OWNER) {
+            let why = format!("{id}, which runs before it, was started again by you.");
+            self.end_chain(root, target, Some(why), cx);
+        }
+    }
+
     /// Starts `link`, which runs before `target`. If it cannot be, that ends it.
-    fn start_link(&mut self, root: &Path, target: &str, link: &str, cx: &mut Context<Self>) {
-        let started = self.start_run_alone(USER_RUN_OWNER, root, link, cx);
+    fn start_link(
+        &mut self,
+        root: &Path,
+        target: &str,
+        link: &str,
+        then: &ThenDo,
+        cx: &mut Context<Self>,
+    ) {
+        let started = match then.asked(link) {
+            Some((its, whose)) => self.start_this(USER_RUN_OWNER, root, its, whose, cx),
+            None => self.start_run_alone(USER_RUN_OWNER, root, link, cx),
+        };
         let status = self.run_status_alone(USER_RUN_OWNER, root, link);
         let why = match (started, status) {
             (true, Some(RunStatus::Failed(reason))) => format!("could not be started: {reason}"),
@@ -186,6 +253,8 @@ impl Workspace {
         let mut steps = Vec::new();
         for chain in self.run_chains.iter_mut().filter(is_it) {
             let next = match status {
+                // The chat is stopped or over since.
+                _ if chain.then.is_unwanted() => Err(None),
                 RunStatus::Exited(Some(0)) => Ok(chain.waiting.pop_front()),
                 RunStatus::Exited(Some(code)) => Err(Some(format!("ended with the code {code}"))),
                 RunStatus::Exited(None) => Err(Some("ended without an exit code".to_owned())),
@@ -200,7 +269,7 @@ impl Workspace {
         }
         for (target, then, next) in steps {
             match next {
-                Ok(Some(next)) => self.start_link(root, &target, &next, cx),
+                Ok(Some(next)) => self.start_link(root, &target, &next, &then, cx),
                 Ok(None) => {
                     self.end_chain(root, &target, None, cx);
                     self.start_after(root, &target, then, cx);
@@ -217,6 +286,12 @@ impl Workspace {
     fn start_after(&mut self, root: &Path, target: &str, then: ThenDo, cx: &mut Context<Self>) {
         if matches!(then, ThenDo::Run) {
             self.start_run_alone(USER_RUN_OWNER, root, target, cx);
+            return;
+        }
+        if let ThenDo::RunFor(..) = then {
+            if let Some((its, whose)) = then.asked(target) {
+                self.start_this(USER_RUN_OWNER, root, its, whose, cx);
+            }
             return;
         }
         // In the window, after what is going on now.

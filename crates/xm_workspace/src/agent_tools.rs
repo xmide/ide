@@ -10,7 +10,7 @@
 //! what the user said, nothing is lent.
 //!
 //! A set can have tools that do something ([`Acts`]). Of each use of one the user is asked first, in
-//! the chat (`agent_chat/deeds.rs`). None has yet. The set of what can be run is in `agent_runs.rs`.
+//! the chat (`agent_chat/deeds.rs`). The set that runs something is in `agent_runs.rs`.
 //!
 //! The one of the editor has two tools: which files are open, and what is wrong in the files
 //! (`agent_problems.rs`), which has to ask the disk first and is answered a moment later. An agent is
@@ -24,7 +24,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use gpui::{App, AppContext, EntityId, Global, Task};
+use gpui::{App, AppContext, Context, EntityId, Global, Task};
 use serde_json::{Map, Value, json};
 use xm_agents::{Content, Session, Sessions, Tool, ToolRequest, ToolRequestId, ToolSet, ToolsDoor};
 use xm_project::{AgentOptions, OwnFiles, RealFolder};
@@ -33,7 +33,7 @@ use crate::agent_deed::{Acts, Deed};
 use crate::agent_problems::{
     Looked, PROBLEMS, look, name_in, problems_tool, room_of, that_fit, written,
 };
-use crate::agent_runs::{RUNS, runs_set};
+use crate::agent_runs::{ChatId, ForAgent, RUNS, runs_set};
 use crate::file_tab::OpenFile;
 use crate::{AgentKey, Agents, SessionStore, Workspace};
 
@@ -199,6 +199,7 @@ impl Workspace {
         &mut self,
         key: &AgentKey,
         sessions: &mut Sessions,
+        chat: ChatId,
         cx: &mut App,
     ) -> (Vec<AskedLater>, Vec<(ToolRequest, Deed)>) {
         let (mut later, mut deeds) = (Vec::new(), Vec::new());
@@ -246,7 +247,7 @@ impl Workspace {
                     }
                 }
                 (RUNS, _, Some(trusted)) if is_in(trusted, &asked.folder) => {
-                    self.list_runs(&asked.folder, cx)
+                    self.answer_about_runs(&asked, chat, cx)
                 }
                 (RUNS, _, Some(_)) => Err(OUTSIDE.to_owned()),
                 _ => Err("xmide does not have this tool any more.".to_owned()),
@@ -282,12 +283,13 @@ impl Workspace {
         &mut self,
         key: &AgentKey,
         deed: &Deed,
-        cx: &mut App,
+        agent: &ForAgent,
+        cx: &mut Context<Self>,
     ) -> Task<Result<String, String>> {
         let acts = acts_of(&deed.set, &deed.tool).ok_or(GONE);
         // It can be switched off since the yes.
         match is_lent(&deed.set, key, cx).and(acts) {
-            Ok(acts) => (acts.act)(self, deed, cx),
+            Ok(acts) => (acts.act)(self, deed, agent, cx),
             Err(why) => Task::ready(Err(why.into())),
         }
     }
@@ -410,7 +412,7 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
-    use gpui::{Context, Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
     use xm_agents::{AgentEvent, AgentSpec};
     use xm_project::LocalFiles;
 
@@ -642,7 +644,9 @@ mod tests {
         sessions: &mut Sessions,
         cx: &mut VisualTestContext,
     ) {
-        let (later, _) = workspace.update(cx, |it, cx| it.answer_agent_tools(key, sessions, cx));
+        let chat = (workspace.entity_id(), 1);
+        let (later, _) =
+            workspace.update(cx, |it, cx| it.answer_agent_tools(key, sessions, chat, cx));
         for asked in later {
             let known = cx.executor().block_test(asked.known);
             workspace.update(cx, |it, cx| {
@@ -914,10 +918,11 @@ mod tests {
             "params": {"name": PROBLEMS, "arguments": {}, "_meta": meta}});
         let asked = json!({"method": "mcp/message", "params": used, "id": "off"});
         sessions.agent().request("_ask", asked, |_| {});
+        let chat = (workspace.entity_id(), 1);
         let later = loop {
             sessions.receive(news.recv_timeout(Duration::from_secs(20)).unwrap());
             let ask = |it: &mut Workspace, cx: &mut Context<Workspace>| {
-                it.answer_agent_tools(&its, &mut sessions, cx).0.pop()
+                it.answer_agent_tools(&its, &mut sessions, chat, cx).0.pop()
             };
             if let Some(asked) = workspace.update(cx, ask) {
                 break asked;

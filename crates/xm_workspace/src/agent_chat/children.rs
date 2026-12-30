@@ -800,6 +800,12 @@ impl AgentChat {
         {
             running.sessions.cancel_with_children(key);
             chat.deeds.forget_yeses();
+            // With the chat itself ends all, also what was for a subagent that is not known to be
+            // under it.
+            let ended = running.sessions.descendants(key);
+            let is_whole = running.key == Some(key);
+            chat.deeds
+                .end_for(|it| is_whole || *it == key || ended.contains(it));
             self.refresh(cx);
         }
     }

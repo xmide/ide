@@ -4,17 +4,26 @@
 //! it (`xm_run`) in the configuration's folder, shows what it prints in an output channel
 //! of its own, `Run: <label>`, and knows how it stands: running, or how it ended. Several
 //! can run at once, each configuration once. They are the window's: all are stopped when
-//! another folder is opened or the window closes.
+//! another folder is opened or the window closes. One that an agent had started ends with its
+//! chat too (`agent_runs.rs`).
 
 use std::path::{Path, PathBuf};
 
 use async_channel::Receiver;
-use gpui::{App, Context, SharedString, Task};
+use gpui::{App, AppContext as _, Context, SharedString, Task};
 use xm_run::{RunEvent, RunSpec, Running};
 
+use crate::agent_runs::ForAgent;
+use crate::agents::shown_name;
 use crate::problem_patterns::OutputReader;
 use crate::run_before::ThenDo;
-use crate::{OutputChannels, RunConfiguration, RunConfigurations, Workspace};
+use crate::{
+    Notification, NotificationLevel, OutputChannels, RunConfiguration, RunConfigurations,
+    Workspace, notify,
+};
+
+/// How many pieces of what a program prints (`xm_run`) wait to be read at most.
+const MOST_NEWS: usize = 64;
 
 /// How a run stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,12 +57,18 @@ pub struct RunState {
     pub status: RunStatus,
 }
 
+/// Who had a run started.
+pub(crate) enum Whose {
+    User,
+    /// It builds what is to be debugged, and is of no configuration (see `debug_builds.rs`).
+    Build,
+    Agent(ForAgent),
+}
+
 pub(crate) struct Run {
     state: RunState,
     channel: SharedString,
-    /// Whether it builds what is to be debugged, and is of no configuration (see
-    /// `debug_builds.rs`).
-    is_build: bool,
+    whose: Whose,
     /// Which start of the workspace it is: what a program reports is for its own.
     serial: u64,
     /// It is started again when it has ended.
@@ -69,9 +84,19 @@ pub(crate) struct Run {
     reader: OutputReader,
     folder: PathBuf,
     _news: Option<Task<()>>,
+    /// Ends it with the chat of the agent it is for.
+    _until: Option<Task<()>>,
 }
 
 impl Run {
+    /// The agent that had it started.
+    pub(crate) fn agent(&self) -> Option<&ForAgent> {
+        match &self.whose {
+            Whose::Agent(agent) => Some(agent),
+            Whose::User | Whose::Build => None,
+        }
+    }
+
     fn is(&self, owner: &str, root: &Path, id: &str) -> bool {
         self.state.owner == owner && self.state.root == root && self.state.id == id
     }
@@ -134,6 +159,29 @@ impl Workspace {
         Some(&run.state.status)
     }
 
+    /// The last run of a configuration, if it was started.
+    pub(crate) fn run_of(&self, owner: &str, root: &Path, id: &str) -> Option<&Run> {
+        self.runs.iter().find(|run| run.is(owner, root, id))
+    }
+
+    /// The chat of the agent that this start was for is stopped or over: it ends too, and the user
+    /// is told.
+    fn end_with_chat(&mut self, serial: u64, cx: &mut Context<Self>) {
+        let run = self.runs.iter_mut().find(|run| run.serial == serial);
+        let Some(run) = run.filter(|run| run.state.status == RunStatus::Running) else {
+            return;
+        };
+        run.stop();
+        let agent = run.agent().map(|it| shown_name(&it.name));
+        let text = format!(
+            "{} was stopped: {} had it started, and was stopped or its chat is over.",
+            run.state.label,
+            agent.unwrap_or_default()
+        );
+        notify(Notification::new(NotificationLevel::Info, "Run", text), cx);
+        cx.notify();
+    }
+
     /// Starts the configuration `id` that `owner` found in `root`: its program, in its
     /// folder, printing to its output channel, which is emptied first. Whether it was:
     /// not if there is no such configuration, or it is already running. What it says runs
@@ -167,6 +215,20 @@ impl Workspace {
         let Some(configuration) = found.cloned() else {
             return false;
         };
+        self.start_this(owner, root, configuration, Whose::User, cx)
+    }
+
+    /// Starts `configuration` as it is, whatever is said of it now. Whether it was: not if it is
+    /// already running.
+    pub(crate) fn start_this(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        configuration: RunConfiguration,
+        whose: Whose,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = &configuration.id;
         let last = self.runs.iter().position(|run| run.is(owner, root, id));
         if let Some(last) = last {
             if self.runs[last].state.status.is_going() {
@@ -174,7 +236,7 @@ impl Workspace {
             }
             self.runs.remove(last);
         }
-        self.start(owner, root, configuration, cx);
+        self.start(owner, root, configuration, whose, cx);
         true
     }
 
@@ -212,16 +274,23 @@ impl Workspace {
             return true;
         }
         // Dropped, the program is killed; what it still reports is for no run.
-        self.forget_run(owner, root, id);
+        self.forget_run(owner, root, id, cx);
         let started = self.start_run(owner, root, id, cx);
         cx.notify();
         started
     }
 
     /// Takes the run of a configuration off the list. If it goes, its program is killed.
-    pub(crate) fn forget_run(&mut self, owner: &str, root: &Path, id: &str) {
+    pub(crate) fn forget_run(
+        &mut self,
+        owner: &str,
+        root: &Path,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.stop_before(owner, root, id);
         self.runs.retain(|run| !run.is(owner, root, id));
+        self.end_agents_after(owner, root, id, cx);
     }
 
     /// Run Last: what was started last in this window is started again, its run ended
@@ -237,7 +306,8 @@ impl Workspace {
     /// What Run Last would start, if there is something.
     pub(crate) fn last_run(&self, cx: &App) -> Option<RunState> {
         // The runs are in the order they were started.
-        let mut runs = self.runs.iter().rev().filter(|run| !run.is_build);
+        let runs = self.runs.iter().rev();
+        let mut runs = runs.filter(|run| matches!(run.whose, Whose::User));
         let last = runs.next()?.state.clone();
         let all = cx.try_global::<RunConfigurations>()?;
         let said = all.of(&last.owner, &last.root)?;
@@ -263,11 +333,26 @@ impl Workspace {
         owner: &str,
         root: &Path,
         configuration: RunConfiguration,
+        whose: Whose,
         cx: &mut Context<Self>,
     ) {
-        let Some((serial, news)) = self.launch(owner, root, configuration, false, cx) else {
+        let until = match &whose {
+            Whose::Agent(agent) => Some(agent.until.clone()),
+            Whose::User | Whose::Build => None,
+        };
+        let Some((serial, news)) = self.launch(owner, root, configuration, whose, cx) else {
             return;
         };
+        let until = until.map(|until| {
+            cx.spawn(async move |this, cx| {
+                // Nothing comes: it is closed.
+                let _ = until.recv().await;
+                let _ = this.update(cx, |this, cx| this.end_with_chat(serial, cx));
+            })
+        });
+        if let Some(run) = self.runs.iter_mut().find(|run| run.serial == serial) {
+            run._until = until;
+        }
         let news = cx.spawn(async move |workspace, cx| {
             while let Ok(event) = news.recv().await {
                 let told = workspace.update(cx, |workspace, cx| {
@@ -276,6 +361,9 @@ impl Workspace {
                 if told.is_err() {
                     break;
                 }
+                // Behind what waits for this thread, as a frame or a click on Stop: a program can
+                // print without end.
+                cx.background_spawn(async {}).await;
             }
         });
         self.follow_run(serial, news);
@@ -296,7 +384,7 @@ impl Workspace {
         owner: &str,
         root: &Path,
         configuration: RunConfiguration,
-        is_build: bool,
+        whose: Whose,
         cx: &mut Context<Self>,
     ) -> Option<(u64, Receiver<RunEvent>)> {
         // On another machine it runs there, which needs a connection.
@@ -317,14 +405,18 @@ impl Workspace {
         let channel = format!("run:{}:{owner}:{}:{id}", cx.entity_id(), root.display());
         let channel = SharedString::from(channel);
         let channels = cx.default_global::<OutputChannels>();
-        let title = match is_build {
-            true => label.clone(),
-            false => format!("Run: {label}"),
+        let title = match &whose {
+            Whose::Build => label.clone(),
+            Whose::User => format!("Run: {label}"),
+            Whose::Agent(agent) => format!("Run: {label} (for {})", shown_name(&agent.name)),
         };
         channels.open(channel.clone(), title);
         channels.clear(&channel);
-        // The user sees that something happens, and what a short program printed.
-        self.show_output(channel.clone(), cx);
+        // The user sees that something happens, and what a short program printed. What an agent
+        // starts takes the place of nothing that they look at.
+        if !matches!(whose, Whose::Agent(_)) {
+            self.show_output(channel.clone(), cx);
+        }
 
         let cwd = cwd.unwrap_or_else(|| root.to_path_buf());
         self.runs_started += 1;
@@ -338,7 +430,7 @@ impl Workspace {
                 status: RunStatus::Running,
             },
             channel,
-            is_build,
+            whose,
             serial,
             again: false,
             process: None,
@@ -347,6 +439,7 @@ impl Workspace {
             reader: self.output_reader(&cwd, cx),
             folder: cwd.clone(),
             _news: None,
+            _until: None,
         };
         // What is run, as the user would type it.
         let mut command = vec![program.clone()];
@@ -359,8 +452,9 @@ impl Workspace {
             cwd,
             env,
         };
-        // The program reports on threads of its own, which cannot touch the workspace.
-        let (sender, news) = async_channel::unbounded();
+        // The program reports on threads of its own, which cannot touch the workspace. One that
+        // prints faster than it is read waits, and does not fill the memory.
+        let (sender, news) = async_channel::bounded(MOST_NEWS);
         let report = move |event| {
             let _ = sender.send_blocking(event);
         };

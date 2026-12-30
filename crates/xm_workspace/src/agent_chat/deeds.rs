@@ -9,18 +9,20 @@
 //! - One that comes when no call waits is kept, and it is done when the agent calls again. So what
 //!   comes out is of then, and somebody hears it.
 //! - All are forgotten when the user stops something or leaves the chat, and with the agent. They are
-//!   nowhere but here.
+//!   nowhere but here. What was done for a session and goes on ends then too ([`ForAgent::until`]).
 
 use std::collections::HashMap;
 
+use async_channel::{Receiver, Sender, bounded};
 use gpui::{Context, Task};
-use xm_agents::{Asked, Content, Session, ToolQuestion, ToolRequest, ToolRequestId};
+use xm_agents::{Asked, Content, Session, SessionKey, ToolQuestion, ToolRequest, ToolRequestId};
 use xm_project::RealFolder;
 
 use super::{AgentChat, Chat, ChatState};
 use crate::NotificationLevel;
 use crate::agent_deed::{Deed, DeedAnswer};
 use crate::agent_request::Request;
+use crate::agent_runs::ForAgent;
 use crate::agent_terminal::tell;
 use crate::agent_tools::OUTSIDE;
 use crate::agents::shown_name;
@@ -32,6 +34,8 @@ pub(super) struct Deeds {
     yeses: Vec<Yes>,
     /// Tells the calls that waited long enough to come again.
     late: Option<Task<()>>,
+    /// What was done for a session lasts until this is dropped.
+    lasts: HashMap<SessionKey, (Sender<()>, Receiver<()>)>,
 }
 
 struct Shown {
@@ -74,6 +78,11 @@ impl Deeds {
             changes: 0,
         };
         self.shown.insert(id, shown);
+    }
+
+    /// Ends what goes on for the sessions of which `is_ended` is so.
+    pub fn end_for(&mut self, is_ended: impl Fn(&SessionKey) -> bool) {
+        self.lasts.retain(|it, _| !is_ended(it));
     }
 
     /// What is still asked, as by the chat when only a subagent was stopped, stays.
@@ -149,7 +158,7 @@ impl AgentChat {
             {
                 deeds.yeses[at].is_due = false;
                 deeds.yeses.retain(|it| it.once.is_none() || it.is_due);
-                allowed.push((request.id, deed));
+                allowed.push((request, deed));
                 continue;
             }
             let session = running.sessions.get(request.session);
@@ -158,8 +167,8 @@ impl AgentChat {
                 deeds.show(question.request().id, deed);
             }
         }
-        for (id, deed) in allowed {
-            self.act(id, deed, cx);
+        for (request, deed) in allowed {
+            self.act(&request, deed, cx);
         }
         self.tell_late(cx);
         self.refresh(cx);
@@ -274,7 +283,7 @@ impl AgentChat {
                 return;
             };
             if is_waited_for {
-                done.extend(running.sessions.allow_tool(id).map(|it| it.id));
+                done.extend(running.sessions.allow_tool(id));
             } else {
                 // Nobody hears this: the question goes, and the yes is kept.
                 running.sessions.answer_tool(id, Err(String::new()));
@@ -290,19 +299,26 @@ impl AgentChat {
         if is_due {
             self.look_at_trust(cx);
         }
-        for id in done {
-            self.act(id, deed.clone(), cx);
+        for request in done {
+            self.act(&request, deed.clone(), cx);
         }
         self.refresh(cx);
     }
 
     /// Does it if agents may still work here and the one that asks does, wherever links lead, and tells
     /// the agent what came out.
-    fn act(&mut self, id: ToolRequestId, deed: Deed, cx: &mut Context<Self>) {
-        let Some(chat) = &self.chat else {
+    fn act(&mut self, request: &ToolRequest, deed: Deed, cx: &mut Context<Self>) {
+        let id = request.id;
+        let Some(chat) = &mut self.chat else {
             return;
         };
         let (number, folder) = (chat.number, chat.folder.clone());
+        let lasts = chat.deeds.lasts.entry(request.session);
+        let asks = ForAgent {
+            name: chat.name.clone(),
+            chat: (cx.entity_id(), number),
+            until: lasts.or_insert_with(|| bounded(1)).1.clone(),
+        };
         let workspace = self.workspace.clone();
         cx.spawn(async move |this, cx| {
             let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
@@ -322,7 +338,7 @@ impl AgentChat {
                 }
                 let agent = &running.agent;
                 workspace
-                    .update(cx, |it, cx| it.do_deed(agent, &deed, cx))
+                    .update(cx, |it, cx| it.do_deed(agent, &deed, &asks, cx))
                     .ok()
             });
             let answer = acting.ok()??.await.map(|text| vec![Content::Text(text)]);

@@ -11,6 +11,7 @@ use gpui::{Context, Window};
 use xm_run::RunEvent;
 
 use crate::debug_sessions::DebugCandidate;
+use crate::running::Whose;
 use crate::{
     BuildStep, Notification, NotificationLevel, RunConfiguration, RunStatus, Workspace, notify,
 };
@@ -68,8 +69,8 @@ impl Workspace {
             env,
             debug: None,
         };
-        self.forget_run(&build.owner, &root, &name);
-        let Some((serial, news)) = self.launch(&build.owner, &root, step, true, cx) else {
+        self.forget_run(&build.owner, &root, &name, cx);
+        let Some((serial, news)) = self.launch(&build.owner, &root, step, Whose::Build, cx) else {
             let status = self.run_status(&build.owner, &root, &name);
             let reason = match status {
                 Some(RunStatus::Failed(reason)) => reason.as_str(),

@@ -19447,7 +19447,7 @@ fn what_can_be_run_in_the_project_roots_is_asked_of_its_providers_and_kept(
 }
 
 /// Has the window an Output panel, as the application gives it.
-fn add_output_panel(cx: &mut gpui::VisualTestContext) {
+pub(crate) fn add_output_panel(cx: &mut gpui::VisualTestContext) {
     cx.update(|_, cx| {
         let panels = cx.default_global::<BottomPanelRegistry>();
         let logs = xm_icons::Icon::Logs;
@@ -19458,7 +19458,7 @@ fn add_output_panel(cx: &mut gpui::VisualTestContext) {
 }
 
 /// The title of the channel on screen, while the bottom dock shows the Output panel.
-fn output_on_screen(
+pub(crate) fn output_on_screen(
     workspace: &Entity<Workspace>,
     cx: &mut gpui::VisualTestContext,
 ) -> Option<String> {

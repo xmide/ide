@@ -17,6 +17,7 @@ use serde_json::Value;
 use xm_project::DebugSessionId;
 use xm_run::RunEvent;
 
+use crate::running::Whose;
 use crate::{
     BuildStep, Notification, NotificationLevel, RunConfiguration, RunDebug, RunStatus, Workspace,
     notify,
@@ -121,8 +122,8 @@ impl Workspace {
         if status.is_some_and(RunStatus::is_going) {
             return Err(format!("{label} is running: stop it first."));
         }
-        self.forget_run(owner, root, &id);
-        let Some((serial, news)) = self.launch(owner, root, run, false, cx) else {
+        self.forget_run(owner, root, &id, cx);
+        let Some((serial, news)) = self.launch(owner, root, run, Whose::User, cx) else {
             let reason = match self.run_status_alone(owner, root, &id) {
                 Some(RunStatus::Failed(reason)) => reason.clone(),
                 _ => "it could not be started".into(),

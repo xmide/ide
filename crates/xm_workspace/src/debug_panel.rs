@@ -354,6 +354,12 @@ impl DebugPanel {
             Some(RunStatus::Stopped) => "stopped".into(),
             Some(RunStatus::Failed(_)) => "could not start".into(),
         };
+        let agent = self.workspace.upgrade();
+        let agent = agent.and_then(|it| it.read(cx).run_agent(owner, root, id));
+        let says = match agent {
+            Some(agent) => format!("{says} for {agent}"),
+            None => says,
+        };
         let running = status.as_ref().is_some_and(RunStatus::is_going);
         type Act = fn(&mut Workspace, &str, &Path, &str, &mut Window, &mut Context<Workspace>);
         let button = |what: &str, title: &str, drawing: Icon, act: Act| {
@@ -427,7 +433,10 @@ impl DebugPanel {
                     .flex()
                     .gap_2()
                     .child(label.clone())
-                    .child(div().text_color(colors.text_muted).child(says)),
+                    .child(
+                        // Whose it is can be too long for the row.
+                        div().min_w_0().text_color(colors.text_muted).one_line(says),
+                    ),
             )
             .children(buttons)
             .into_any_element()

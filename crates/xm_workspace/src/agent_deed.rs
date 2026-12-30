@@ -12,14 +12,14 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use gpui::{App, Task};
+use gpui::{App, Context, Task};
 use xm_agents::ToolRequest;
 use xm_icons::Icon;
 use xm_project::may_be_secret_variable;
 
 use crate::Workspace;
 use crate::agent_request::Request;
-use crate::agent_runs::Place;
+use crate::agent_runs::{ForAgent, Place};
 use crate::agents::shown_name;
 
 /// The answers there are, and what each does. No is where the keys start, and what counts for longest
@@ -37,6 +37,9 @@ pub(crate) enum DeedAnswer {
     ForChat,
 }
 
+type Act =
+    fn(&mut Workspace, &Deed, &ForAgent, &mut Context<Workspace>) -> Task<Result<String, String>>;
+
 /// How the tools of a set do something that the user is asked about.
 #[derive(Clone, Copy)]
 pub(crate) struct Acts {
@@ -47,7 +50,7 @@ pub(crate) struct Acts {
     /// What it would do now, or why not, in words for the agent. Nothing is done here.
     pub plan: fn(&mut Workspace, &ToolRequest, &App) -> Result<Vec<Step>, String>,
     /// Does it, and says what came out.
-    pub act: fn(&mut Workspace, &Deed, &mut App) -> Task<Result<String, String>>,
+    pub act: Act,
 }
 
 /// One thing that is run.

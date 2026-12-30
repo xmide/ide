@@ -57,7 +57,7 @@ pub(crate) fn with_those_of_a_test(mut sets: Vec<LentSet>) -> Vec<LentSet> {
         tools: &["act", "other"],
         folders: |_, _, _| Vec::new(),
         plan: |_, _, _| of_test(|it| it.plan.clone().unwrap()),
-        act: |_, deed, _| {
+        act: |_, deed, _, _| {
             let commands: Vec<_> = deed.steps.iter().map(Step::command).collect();
             let count = of_test(|it| {
                 it.done.push(commands.join(" && "));

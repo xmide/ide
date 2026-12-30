@@ -868,16 +868,21 @@ impl AgentChat {
                 false => None,
             };
         }
+        let is_over = running.has_exited;
         match chat {
             Some(chat) => {
+                if is_over {
+                    chat.deeds = deeds::Deeds::default();
+                }
                 chat.print(&printed);
                 chat.react();
                 // What the agent asked of the tools it was lent (decision-127).
                 if let Some(running) = &mut chat.running {
                     let (agent, sessions) = (&running.agent, &mut running.sessions);
+                    let of = (cx.entity_id(), number);
                     let later = self
                         .workspace
-                        .update(cx, |it, cx| it.answer_agent_tools(agent, sessions, cx));
+                        .update(cx, |it, cx| it.answer_agent_tools(agent, sessions, of, cx));
                     let (later, deeds) = later.unwrap_or_default();
                     wanted = deeds;
                     for asked in later {
@@ -1245,6 +1250,7 @@ impl AgentChat {
             return;
         }
         chat.making = None;
+        chat.deeds = deeds::Deeds::default();
         // Nothing that it asked can be answered any more.
         if let Some(key) = running.key {
             running.sessions.cancel_with_children(key);
