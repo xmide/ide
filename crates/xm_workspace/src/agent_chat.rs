@@ -72,7 +72,7 @@ pub(crate) use connectors::{
 pub(crate) use edit::{Edit, ToEdit};
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
-pub(crate) use in_terminal::InTerminal;
+pub(crate) use in_terminal::{Ended, InTerminal};
 pub(crate) use paid_by::{
     CHANGED, KEY_SECRET, NOT_YET, OR, check_key, given_as, key_owner, key_saved_for, offered,
 };

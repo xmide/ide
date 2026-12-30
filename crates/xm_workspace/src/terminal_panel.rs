@@ -35,7 +35,7 @@ use xm_terminal::{
 };
 use xm_theme::{ActiveTheme, ThemeColors};
 
-use crate::agent_chat::InTerminal;
+use crate::agent_chat::{Ended, InTerminal};
 use crate::agent_install::Purpose;
 use crate::agent_terminal::AgentProgram;
 use crate::agent_trust::AgentsAsked;
@@ -245,6 +245,8 @@ impl TerminalPanel {
                 if let Some(at) = self.sessions.iter().position(its) {
                     self.sessions[at] = Session::new(again, Some(agent));
                     self.select(at, cx);
+                } else if let Purpose::Chat(chat) = agent.purpose {
+                    chat.over(Ended::Closed, cx);
                 }
             }
         }
@@ -264,7 +266,7 @@ impl TerminalPanel {
                 terminal.end();
             }
             if let Some(chat) = session.chat() {
-                chat.over(cx);
+                chat.over(Ended::WithXmide, cx);
             }
         }
     }
@@ -275,7 +277,7 @@ impl TerminalPanel {
         let ended = cx.background_spawn(async move { terminal.map(Terminal::end) });
         cx.spawn(async move |cx| {
             ended.await;
-            let _ = cx.update(|cx| chat.over(cx));
+            let _ = cx.update(|cx| chat.over(Ended::Closed, cx));
         })
         .detach();
     }
@@ -317,6 +319,17 @@ impl TerminalPanel {
             })
             .detach();
         }
+    }
+
+    fn place_of(&self, chat: &Rc<InTerminal>) -> Option<usize> {
+        let is_it = |it: &Session| it.chat().is_some_and(|it| Rc::ptr_eq(&it, chat));
+        self.sessions.iter().position(is_it)
+    }
+
+    /// Shows the terminal with this chat. Whether there is one.
+    pub(crate) fn select_chat(&mut self, chat: &Rc<InTerminal>, cx: &mut Context<Self>) -> bool {
+        let place = self.place_of(chat);
+        place.inspect(|at| self.select(*at, cx)).is_some()
     }
 
     /// Shows the terminal at `index` in the list.

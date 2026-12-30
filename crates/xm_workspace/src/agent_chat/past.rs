@@ -84,7 +84,8 @@ const ENDING: InUse = [
 const CHANGING: InUse = ["Busy", "It is being renamed or deleted from another chat."];
 const IN_TERMINAL: InUse = [
     "In a terminal",
-    "It is open in a terminal tab. It can be used here once that is closed or its program has ended.",
+    "It is open in a terminal tab: choosing it goes there. It can be used here once that is closed or \
+     its program has ended.",
 ];
 
 /// The title in one line: it is often what the user wrote first. Empty if there is none.

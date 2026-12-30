@@ -16,7 +16,7 @@ use gpui::{
 };
 use xm_ssh::QuestionKind;
 
-use crate::agent_chat::InTerminal;
+use crate::agent_chat::{Ended, InTerminal};
 use crate::agent_request::is_turned;
 use crate::agent_terminal::{AgentProgram, tell};
 use crate::agents::shown_name;
@@ -44,7 +44,7 @@ impl Purpose {
     pub fn over(&self, code: Option<i32>, cx: &mut App) {
         match self {
             Self::Interface => {}
-            Self::Chat(it) => it.over(cx),
+            Self::Chat(it) => it.over(Ended::Itself(code), cx),
             Self::SignIn(tell) | Self::Install(tell) => {
                 let _ = tell.try_send(code == Some(0));
             }

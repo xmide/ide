@@ -27,7 +27,7 @@ use xm_theme::ThemeColors;
 use super::AgentsPanel;
 use super::children::Whole;
 use super::choice::{Choice, link};
-use crate::agent_chat::{Aim, Chat, ChatState, Name, PastRow, Problem, title_of};
+use crate::agent_chat::{Aim, Chat, ChatState, InTerminal, Name, PastRow, Problem, title_of};
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::icon_button::{row_button, sign_row_button};
@@ -272,6 +272,11 @@ impl AgentsPanel {
         let past = self.past_rows(cx).get(at).map(|it| &it.past);
         if let Some(there) = past.and_then(|it| chat.open_here(own, it, cx)) {
             return self.go_to_open(there.entity_id(), window, cx);
+        }
+        let agent = chat.chat().map(|it| &it.agent);
+        let there = agent.zip(past);
+        if let Some(its) = there.and_then(|(agent, it)| InTerminal::of(agent, it, cx)) {
+            return its.show(cx);
         }
         self.chat.update(cx, |it, cx| it.open_past(at, cx));
         window.focus(&self.focus_handle(cx));

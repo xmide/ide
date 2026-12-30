@@ -129,8 +129,13 @@ fn one_goes_on_in_a_terminal_and_nowhere_else_meanwhile(cx: &mut TestAppContext)
     assert_eq!(word, "In a terminal");
     assert!(why.contains("open in a terminal tab"), "{why}");
     room.go_by(Duration::from_secs(1));
+    // A click goes to it, from wherever the terminal is.
+    room.workspace
+        .update(room.cx, |it, cx| it.toggle_bottom_dock(cx));
     room.click(ROW);
-    assert!(room.is_listing() && room.told().contains("open in a terminal tab"));
+    assert!(room.is_listing() && room.told().is_empty());
+    let is_seen = |it: &Workspace, _: &App| it.bottom_dock.is_visible();
+    assert!(room.workspace.read_with(room.cx, is_seen));
     room.cx.update(|window, cx| {
         let chat = room.panel.read(cx).chat.clone();
         chat.update(cx, |it, cx| it.ask_to_open_in_terminal(0, window, cx));
