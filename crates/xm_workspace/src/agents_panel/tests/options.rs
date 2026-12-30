@@ -650,6 +650,28 @@ fn a_mode_that_is_not_in_the_list_is_shown_and_can_be_left(cx: &mut TestAppConte
     room.until_buttons("Mode: Ask, Model: Small");
 }
 
+/// Codex and Claude Code begin so.
+#[gpui::test]
+fn a_chat_that_begins_in_auto_has_the_warning_and_no_news(cx: &mut TestAppContext) {
+    let values = [("read-only", "Read-only"), ("agent", "Auto review")];
+    let mut mode = list("mode", "Mode", "agent", &values);
+    mode["category"] = "mode".into();
+    let efforts = [("auto", "Auto"), ("high", "High")];
+    let models = [("auto", "Auto"), ("b", "Big")];
+    let options = json!({"configOptions": [list("model", "Model", "auto", &models), mode,
+        list("effort", "Effort", "auto", &efforts)]});
+    let mut room = open_with("auto", &options, &[], cx);
+    // The same word is no warning of a model.
+    let shown = "! Mode: Auto review, Model: Auto, Effort: Auto";
+    assert_eq!(room.buttons(), shown);
+    room.run("say on");
+    assert_eq!((room.buttons(), room.told()), (shown.into(), String::new()));
+    assert!(room.cx.debug_bounds("agent-option-news").is_none());
+    room.click("agent-option-0");
+    assert!(room.cx.debug_bounds("agent-value-unasked-0").is_none());
+    assert!(room.cx.debug_bounds("agent-value-unasked-1").is_some());
+}
+
 #[gpui::test]
 fn options_that_are_left_out_are_said_also_when_there_is_no_second_row(cx: &mut TestAppContext) {
     let same = vec![mode("ask"); 60];

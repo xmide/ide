@@ -25,7 +25,7 @@ use super::children::NAME_LENGTH;
 use super::paid_before::can_pay_again;
 use super::{AgentChat, Aim, Chat, ChatState, Name};
 use crate::AgentKey;
-use crate::agent_options::asks_less;
+use crate::agent_options::may_be_set_back;
 use crate::agents::shown_name;
 use crate::ssh_question::Words;
 
@@ -314,9 +314,9 @@ impl Chat {
             if session.options().asked(&option.id).is_some() {
                 return;
             }
-            // The user may have chosen in the terminal that it asks: only they take that back.
+            // The user may have chosen in the terminal that it asks more: only they take that back.
             let now = session.options().get(&option.id);
-            if is_back && now.is_some_and(|now| asks_less(option, now)) {
+            if is_back && now.is_some_and(|now| !may_be_set_back(option, now)) {
                 continue;
             }
             let tries = self.begun.tries.entry(option.id.clone()).or_default();

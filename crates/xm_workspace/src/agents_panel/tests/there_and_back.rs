@@ -742,7 +742,13 @@ fn a_mode_that_is_not_as_it_was_is_said(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_never_asks_less_by_itself(cx: &mut TestAppContext) {
-    use super::edit::{mode, told};
+    use super::edit::told;
+    let mode = |now: &str| {
+        let all = ["ask", "plan", "all", "auto", "build"];
+        let all = all.map(|it| json!({"value": it, "name": if it == "all" { "YOLO" } else { it }}));
+        json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": now, "options": all})
+    };
     let ask = format!("--options={}", json!({"configOptions": [mode("ask")]}));
     let (mut room, there) = open_said("less", &turn("one"), &[&ask], cx);
     let now = |room: &mut Room| {
@@ -757,16 +763,20 @@ fn it_never_asks_less_by_itself(cx: &mut TestAppContext) {
     room.end_there("0");
     assert_eq!((&*now(&mut room), others(&mut room)), ("plan", 0));
 
-    // It did all without asking, and comes back as one that asks: that may be of the user.
-    room.go_by(Duration::from_secs(1));
-    room.click("agent-prompt");
-    room.run(&told(&[mode("all")]));
-    room.go_by(Duration::from_secs(1));
-    fs::write(there.0.join("log"), "").unwrap();
-    room.go(&there);
-    room.end_there("0");
-    assert_eq!((&*now(&mut room), others(&mut room)), ("ask", 1));
-    assert!(room.is_drawn_now("agent-not-as-before"));
+    // It did all without asking, or decided itself, and comes back as one that asks: that may be of
+    // the user. Of the last it is not known what it asks.
+    for before in ["all", "auto", "build"] {
+        room.go_by(Duration::from_secs(1));
+        room.click("agent-prompt");
+        room.run(&told(&[mode(before)]));
+        room.go_by(Duration::from_secs(1));
+        fs::write(there.0.join("log"), "").unwrap();
+        room.go(&there);
+        room.end_there("0");
+        let its = (&*now(&mut room), others(&mut room));
+        assert_eq!(its, ("ask", 1), "{before}");
+        assert!(room.is_drawn_now("agent-not-as-before"));
+    }
 }
 
 #[gpui::test]

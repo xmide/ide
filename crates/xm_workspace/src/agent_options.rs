@@ -42,6 +42,8 @@ use xm_icons::{Icon, icon};
 use xm_markdown::is_hidden;
 use xm_theme::{OneLine, ThemeColors};
 
+mod asking;
+
 use crate::Workspace;
 use crate::activity_bar::PanelDock;
 use crate::agent_chat::{AgentChat, Chat, Problem};
@@ -72,12 +74,13 @@ const BUTTON_LENGTH: usize = 40;
 
 /// What is said, without what is between its letters, of a mode in which an agent acts without
 /// asking.
-const UNASKED: [&str; 32] = [
+const UNASKED: [&str; 33] = [
     "bypass",
     "yolo",
     "danger",
     "unrestricted",
     "autonomous",
+    "unattended",
     "autopilot",
     "fullaccess",
     "fullauto",
@@ -108,7 +111,8 @@ const UNASKED: [&str; 32] = [
 ];
 
 /// Whether what an agent says of a value seems to be that it acts without asking. It is a guess:
-/// other words, and other languages, are not known.
+/// other words, and other languages, are not known. The word auto alone is not here, as it is said of
+/// models and efforts too: [`asking`] knows it.
 pub(crate) fn seems_unasked<'a>(said: impl IntoIterator<Item = &'a str>) -> bool {
     said.into_iter().any(|said| {
         let letters = said
@@ -169,15 +173,18 @@ impl Row {
     }
 }
 
+/// Whether the agent seems not to ask, or to decide itself what to ask, at this value.
+fn is_unasked(option: &SessionOption, value: &OptionValue) -> bool {
+    if option.is_switch {
+        let said = [option.name.as_deref(), option.description.as_deref()];
+        return value.id == SessionOption::ON && seems_unasked(said.into_iter().flatten());
+    }
+    let more = value.description.as_deref();
+    seems_unasked([&*value.id, &*value.name].into_iter().chain(more))
+        || asking::is_auto(option, value)
+}
+
 fn rows(option: &SessionOption) -> Vec<Row> {
-    let of_option = [option.name.as_deref(), option.description.as_deref()];
-    let its_words = |value: &OptionValue| match option.is_switch {
-        true => value.id == SessionOption::ON && seems_unasked(of_option.into_iter().flatten()),
-        false => {
-            let more = value.description.as_deref();
-            seems_unasked([&*value.id, &*value.name].into_iter().chain(more))
-        }
-    };
     let rows = option.values.iter().map(|value| Row {
         id: value.id.clone(),
         name: value_name(option.is_switch, value),
@@ -190,7 +197,7 @@ fn rows(option: &SessionOption) -> Vec<Row> {
             .group
             .as_ref()
             .map(|it| one_line(it, NAME_LENGTH).0.into()),
-        is_unasked: its_words(value),
+        is_unasked: is_unasked(option, value),
     });
     let mut rows: Vec<Row> = rows.collect();
     let mut names = HashMap::<SharedString, usize>::new();
@@ -221,6 +228,13 @@ impl Button {
         let rows = rows(option);
         let current = rows.iter().find(|it| it.id == option.current);
         let value = current.map_or_else(|| its("", &option.current), Row::whole);
+        // One that is not among them says no more than its id.
+        let unknown = || OptionValue {
+            id: option.current.clone(),
+            name: String::new(),
+            description: None,
+            group: None,
+        };
         let is_known = current.map(|it| it.is_unasked);
         Self {
             id: option.id.clone(),
@@ -228,7 +242,7 @@ impl Button {
             value,
             is_asked,
             is_mode: option.is_mode,
-            is_unasked: is_known.unwrap_or_else(|| seems_unasked([&*option.current])),
+            is_unasked: is_known.unwrap_or_else(|| is_unasked(option, &unknown())),
         }
     }
 }
@@ -263,10 +277,19 @@ fn in_words(agent: &str, news: &OptionNews, is_switch: bool) -> Vec<Said> {
     }
 }
 
-/// Whether it seems that the agent asks less with `one` than with `other`.
-pub(crate) fn asks_less(one: &SessionOption, other: &SessionOption) -> bool {
-    let [one, other] = [one, other].map(|it| Button::of(it, false).is_unasked);
-    one && !other
+/// Whether it seems that the agent does more without asking with `one` than with `other`.
+fn asks_less(one: &SessionOption, other: &SessionOption) -> bool {
+    asking::asks_less(one, other).unwrap_or_else(|| {
+        let [one, other] = [one, other].map(|it| Button::of(it, false).is_unasked);
+        one && !other
+    })
+}
+
+/// Whether what was chosen (`was`) can be asked for again, with nobody asked, where the agent is at
+/// another value `now`, which the user may have chosen in a terminal. How much it asks may not
+/// become less, nor be something of which that is not known.
+pub(crate) fn may_be_set_back(was: &SessionOption, now: &SessionOption) -> bool {
+    asking::surely_asks(was, now).unwrap_or_else(|| !asks_less(was, now))
 }
 
 /// What a chat is compared with.
@@ -288,11 +311,9 @@ pub(crate) fn not_as_before(
         Before::Terminal => ("Not as before the terminal:", "then."),
     };
     let said = all.iter().map(|(was, now)| {
+        let asks = !now.is_some_and(|now| asks_less(now, was));
         let was = Button::of(was, false);
         let now = now.map(|it| Button::of(it, false));
-        let asks = !now
-            .as_ref()
-            .is_some_and(|it| it.is_unasked && !was.is_unasked);
         let mut said = vec![ours(where_), was.name];
         match now {
             None => said.extend([ours("was"), was.value, ours("there, and is not here.")]),
