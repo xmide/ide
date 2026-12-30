@@ -53,6 +53,7 @@ use serde_json::{Value, json};
 use xm_process::rpc::{RequestError, RequestId, ResponseError};
 use xm_process::{Exit, LocalPrograms, Programs, StartError};
 
+use crate::accounts::Accounts;
 use crate::agent::{Agent, AgentEvent, AgentSpec, Call, ELICIT, REQUEST_PERMISSION};
 use crate::auth::{Attempt, Auth, AuthWork, SignedIn};
 use crate::carried::{Carried, ToolsDoor};
@@ -143,9 +144,9 @@ enum Kind {
     OptionSet(SessionKey, u64, Result<Value, RequestError>),
     /// The answer to `authenticate` or `logout`, with the number of the attempt.
     AuthDone(u64, Result<Value, RequestError>),
-    /// The answer to `auth/status`, or its update. Who the user is was in it, and is left out here
-    /// already: this can be printed. With whether it is an update, as when it is another account.
-    AuthStatus(SignedIn, bool),
+    /// The answer to `auth/status`, or its update, with who the user is, which is not printed with
+    /// this. With whether it is an update, as when it is another account.
+    AuthStatus(SignedIn, Option<Accounts>, bool),
     /// An update of the quota, and the answer to `quota/status`, with the number it was asked with.
     /// `None` if there was an error.
     Quota(Quota),
@@ -261,7 +262,13 @@ impl Sessions {
         let agent = Agent::start_through(programs, spec, move |event| {
             events(News(match event {
                 AgentEvent::Notification { method, params } if method == "auth/status_update" => {
-                    Kind::AuthStatus(SignedIn::read(&params), true)
+                    Kind::AuthStatus(SignedIn::read(&params), Accounts::read(&params), true)
+                }
+                // The same from before the protocol had it. Some agents send both, and nobody reads
+                // this one: who the user is goes no further.
+                AgentEvent::Notification { method, .. } if method == "_auth/status_update" => {
+                    let params = Value::Null;
+                    Kind::Agent(AgentEvent::Notification { method, params })
                 }
                 AgentEvent::Notification { method, params } if method == "quota/status_update" => {
                     Kind::Quota(Quota::read(&params))
@@ -873,7 +880,8 @@ impl Sessions {
             self.agent.request("auth/status", json!({}), move |answer| {
                 // An error says nothing of it.
                 if let Ok(status) = answer {
-                    send(News(Kind::AuthStatus(SignedIn::read(&status), false)));
+                    let (said, who) = (SignedIn::read(&status), Accounts::read(&status));
+                    send(News(Kind::AuthStatus(said, who, false)));
                 }
             });
         }
@@ -935,6 +943,13 @@ impl Sessions {
     /// The kinds it takes, none if it takes no provider. Once each time it said it.
     pub fn take_provider_kinds(&mut self) -> Option<Vec<ProviderKind>> {
         self.provider_kinds.take()
+    }
+
+    /// Has what the agent said of who the user is gone, as it ends or is told to.
+    pub fn forget_who(&mut self) {
+        if self.auth.forget_who() {
+            self.changes.insert(Change::Auth);
+        }
     }
 
     /// The user is signed out or in, or the agent is gone.
@@ -1134,8 +1149,10 @@ impl Sessions {
                     self.forget_quota();
                 }
             }
-            Kind::AuthStatus(said, is_update) => {
-                self.auth.hear(said);
+            Kind::AuthStatus(said, who, is_update) => {
+                // One that was told to end can say it still. Nobody is to hold it then.
+                let who = who.filter(|_| !self.agent.is_closing());
+                self.auth.hear_who(said, who);
                 self.changes.insert(Change::Auth);
                 if is_update {
                     self.forget_quota();
@@ -1689,6 +1706,7 @@ impl Sessions {
 
     /// Ends the sessions that are not over, or of which it was not known why.
     fn end_all(&mut self, over: impl Fn() -> Over) {
+        self.forget_who();
         for (key, session) in &mut self.sessions {
             if session.over.is_none() || session.is_disconnected() {
                 let entries = session.end(over()).into_iter();

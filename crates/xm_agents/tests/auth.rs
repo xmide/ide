@@ -1,6 +1,7 @@
 //! Signing in to an agent, with the fake agent of `../fake_agent/`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -354,6 +355,67 @@ fn an_agent_that_knows_is_asked_and_says_when_it_changes() {
         assert_eq!(owner.sessions.auth().said(), said);
         assert_eq!(owner.sessions.take_auth_said(), Some(said));
     }
+}
+
+#[test]
+fn who_the_user_is_is_known_while_the_agent_runs_and_says_it() {
+    let mut owner = start(&account("who"), &["--auth-status"]);
+    let known = |owner: &Owner| {
+        let accounts = owner.sessions.auth().accounts()?;
+        let email = |it: &xm_agents::Account| it.email.clone();
+        Some(accounts.all().iter().filter_map(email).collect::<Vec<_>>())
+    };
+    let tell = |owner: &mut Owner, method: &str, state: &str, email: &str| {
+        let accounts = json!([{"label": "Pro", "email": email}]);
+        let params = json!({"state": state, "accounts": accounts});
+        owner.ask("_tell", json!({"method": method, "params": params}));
+    };
+    let update = "auth/status_update";
+    tell(&mut owner, update, "authenticated", "a@b.c");
+    assert_eq!(known(&owner).unwrap(), ["a@b.c"]);
+    // Whoever shows it does not lose it if the agent only says the same again.
+    let held = Arc::downgrade(owner.sessions.auth().accounts().unwrap());
+    tell(&mut owner, update, "authenticated", "a@b.c");
+    assert_eq!(held.strong_count(), 1);
+    assert!(!format!("{:?}", owner.sessions.auth()).contains("a@b.c"));
+    tell(&mut owner, update, "authenticated", "d@b.c");
+    assert_eq!(known(&owner).unwrap(), ["d@b.c"]);
+    assert_eq!(held.strong_count(), 0);
+    for state in ["unauthenticated", "not_required", "unknown"] {
+        tell(&mut owner, update, "authenticated", "a@b.c");
+        tell(&mut owner, update, state, "a@b.c");
+        assert_eq!(known(&owner), None, "{state}");
+    }
+    // The way of before is not read, nor printed.
+    tell(&mut owner, "_auth/status_update", "authenticated", "a@b.c");
+    assert_eq!(known(&owner), None);
+
+    tell(&mut owner, update, "authenticated", "a@b.c");
+    owner.sessions.take_changes();
+    owner.sessions.agent().end();
+    // Fails if it is known for longer.
+    owner.until(|it| it.auth().accounts().is_none());
+    assert!(owner.sessions.take_changes().contains(&Change::Auth));
+}
+
+#[test]
+fn who_the_user_is_is_not_taken_from_an_agent_that_was_told_to_end() {
+    let mut owner = start(&account("who-late"), &["--auth-status"]);
+    let accounts = json!([{"label": "Pro", "email": "a@b.c"}]);
+    let params = json!({"state": "authenticated", "accounts": accounts});
+    let late = json!({"method": "auth/status_update", "params": params});
+    owner.sessions.agent().request("_tell", late, |_| {});
+    owner.sessions.forget_who();
+    owner.sessions.agent().close();
+    let mut is_over = false;
+    while !is_over {
+        let news = owner.news.recv_timeout(WAIT).expect("it ends");
+        let event = owner.sessions.receive(news);
+        assert!(owner.sessions.auth().accounts().is_none());
+        is_over = matches!(event, Some(xm_agents::AgentEvent::Exited(_)));
+    }
+    // It did say it.
+    assert_eq!(owner.sessions.auth().said(), SignedIn::Yes);
 }
 
 #[test]

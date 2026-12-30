@@ -8,6 +8,7 @@
 //!   it can do and how one signs in to it.
 //! - `provider`: a key of the user's own, which an agent is given in place of its account.
 //! - `auth`: whether the user is signed in to it, and signing in and out.
+//! - `accounts`: who they are signed in as.
 //! - `sessions`: the sessions of an agent, the model that a view draws: made, prompted,
 //!   cancelled and closed. How a view follows it is said there.
 //! - `early`: what is said of a session before it is known to be there.
@@ -40,6 +41,7 @@
 //! A message is JSON-RPC on a line of its own. The conversation, and how an agent's process is
 //! run, are those of `xm_process`, shared with language servers and debug adapters.
 
+mod accounts;
 mod agent;
 mod auth;
 mod carried;
@@ -74,6 +76,7 @@ mod tools;
 mod usage;
 mod user_servers;
 
+pub use accounts::{Account, Accounts};
 pub use agent::{Agent, AgentEvent, AgentSpec, Call};
 pub use auth::{AUTH_REQUIRED, Auth, AuthWork, SignedIn};
 pub use carried::ToolsDoor;

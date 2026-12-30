@@ -32,6 +32,7 @@
 //! - `exceed <json>`: answers the prompt with the error that the quota is used up, with this as its
 //!   data and its `message`, if it has one, and does nothing more.
 //! - `quota <json>`: sends this `quota/status_update`.
+//! - `account <json>`: says that the user is signed in with these accounts (`auth/status_update`).
 //! - `settle`: does what it was asked with `session/set_config_option` or `session/set_mode` and
 //!   held, with `--set=hold`.
 //! - `print <n>`: prints a line of so many letters on its standard error.
@@ -528,6 +529,11 @@ impl Sessions {
                     "quota/status_update",
                     serde_json::from_str(rest).expect("a quota"),
                 ),
+                "account" => {
+                    let accounts: Value = serde_json::from_str(rest).expect("accounts");
+                    let said = json!({"state": "authenticated", "accounts": accounts});
+                    notify("auth/status_update", said);
+                }
                 "print" => eprintln!("{}", "x".repeat(rest.parse().expect("a number"))),
                 "write" | "delete" | "rename" => session.change_file(word, rest),
                 "exit" => process::exit(3),

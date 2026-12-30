@@ -6,9 +6,12 @@
 //! ([`AuthKind::Terminal`](crate::AuthKind)) is not of here: whoever has the terminal runs it,
 //! and then starts the agent again.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 use xm_process::rpc::{RequestError, ResponseError};
 
+use crate::accounts::Accounts;
 use crate::agent::Call;
 
 /// The code an agent refuses something with when the user has to sign in to it first.
@@ -27,7 +30,7 @@ pub enum SignedIn {
 }
 
 impl SignedIn {
-    /// Reads the answer to `auth/status`, or its update. Of who the user is nothing is kept.
+    /// Reads the answer to `auth/status`, or its update.
     pub(crate) fn read(status: &Value) -> Self {
         match status["state"].as_str() {
             Some("authenticated") => Self::Yes,
@@ -57,6 +60,8 @@ pub(crate) struct Attempt {
 #[derive(Debug, Default)]
 pub struct Auth {
     said: SignedIn,
+    /// Who the user is signed in as, if the agent said it with that.
+    accounts: Option<Arc<Accounts>>,
     /// Whether it was said since this was last asked.
     is_said: bool,
     /// What signs the user in or out now.
@@ -72,6 +77,12 @@ impl Auth {
     /// What the agent said last.
     pub fn said(&self) -> SignedIn {
         self.said
+    }
+
+    /// Who the user is signed in as, if the agent says it. Not to be held by anybody else: see
+    /// [`Accounts`].
+    pub fn accounts(&self) -> Option<&Arc<Accounts>> {
+        self.accounts.as_ref()
     }
 
     /// What the agent does now. Signing in can take as long as the user does in a browser.
@@ -142,7 +153,23 @@ impl Auth {
 
     /// What the agent says now takes the place of all that it said.
     pub(crate) fn hear(&mut self, said: SignedIn) {
+        self.hear_who(said, None);
+    }
+
+    /// The same, with who the user is signed in as. It stays the same one while nothing of it is
+    /// another.
+    pub(crate) fn hear_who(&mut self, said: SignedIn, accounts: Option<Accounts>) {
         (self.said, self.is_said) = (said, true);
+        let accounts = accounts.filter(|_| said == SignedIn::Yes);
+        if self.accounts.as_deref() != accounts.as_ref() {
+            self.accounts = accounts.map(Arc::new);
+        }
+    }
+
+    /// The agent ends: nobody can say any more who the user is signed in as. Returns whether that was
+    /// known.
+    pub(crate) fn forget_who(&mut self) -> bool {
+        self.accounts.take().is_some()
     }
 
     /// A session or a prompt was refused with `error`. Returns whether that is news of this.
