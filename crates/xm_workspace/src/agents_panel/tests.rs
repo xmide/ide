@@ -52,6 +52,7 @@ mod questions;
 mod quota;
 mod runs;
 mod several;
+mod skills;
 mod there_and_back;
 mod things;
 mod unsaved;

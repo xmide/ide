@@ -35,8 +35,6 @@ pub(crate) struct WhoseSkills {
     pub unread: Option<String>,
 }
 
-// The next part shows the files and the notes.
-#[allow(dead_code)]
 #[derive(Debug, PartialEq)]
 pub(crate) struct Whose {
     /// After the name.
@@ -46,8 +44,6 @@ pub(crate) struct Whose {
     pub notes: Vec<String>,
 }
 
-// The next part shows the files and the notes.
-#[allow(dead_code)]
 #[derive(Debug, PartialEq)]
 pub(crate) struct SkillFile {
     pub path: PathBuf,
@@ -57,6 +53,12 @@ pub(crate) struct SkillFile {
     pub can_open: bool,
     /// What it has beside its name and what it is for.
     pub has: Vec<SkillRow>,
+}
+
+impl Whose {
+    pub fn may_be_of_project(&self) -> bool {
+        self.says == MAY_BE
+    }
 }
 
 type Found<'a> = (&'a RoleFolder, &'a Role, Option<SkillUse>);

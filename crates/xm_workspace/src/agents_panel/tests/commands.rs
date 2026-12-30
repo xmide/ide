@@ -38,13 +38,13 @@ fn open_with<'a>(name: &str, commands: &[Value], cx: &'a mut TestAppContext) -> 
 
 impl Room<'_> {
     /// The agent says that it has these commands. The prompt stays as it is.
-    fn tell(&mut self, commands: &[Value]) {
+    pub(super) fn tell(&mut self, commands: &[Value]) {
         self.say_and_leave(&told(commands));
         self.until(ChatState::Ready);
         self.cx.run_until_parked();
     }
 
-    fn pass_time(&mut self) {
+    pub(super) fn pass_time(&mut self) {
         self.cx.executor().advance_clock(HALF_SECOND);
         self.cx.run_until_parked();
     }
@@ -64,14 +64,14 @@ impl Room<'_> {
     }
 
     /// Writes this in place of all there is, and returns what is offered.
-    fn write(&mut self, text: &str) -> String {
+    pub(super) fn write(&mut self, text: &str) -> String {
         self.type_keys("cmd-a backspace");
         self.cx.simulate_input(text);
         self.offered()
     }
 
     /// Enter as it is pressed: it is up again after.
-    fn enter(&mut self) {
+    pub(super) fn enter(&mut self) {
         self.type_keys("enter");
         self.cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),

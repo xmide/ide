@@ -1,6 +1,6 @@
-//! Whose skills the commands of a chat are, for the list over the prompt
-//! (`agent_skill_commands.rs`, decision-156). Nothing is asked: the trust of the folder covers its
-//! skills, and the agent can use one by itself.
+//! That a command which is written in the prompt is a skill of the project, and what that has, under
+//! the box and before it is sent (`agent_skill_commands.rs`, decision-156). Nothing is asked: the
+//! trust of the folder covers its skills, and the agent can use one by itself.
 //!
 //! The files are read anew when a `/` is written at the start, when the agent has other commands, and
 //! when the name of one is whole, and while it is written on as one can change meanwhile. Until that is
@@ -8,15 +8,19 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Task};
+use gpui::{Context, Div, FontWeight, Stateful, Task, Window, div, prelude::*, px};
+use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
+use super::role::GUESS;
 use crate::Agents;
 use crate::agent_chat::Chat;
 use crate::agent_commands::first_word;
+use crate::agent_options::{its, ours};
 use crate::agent_roles::AgentFiles;
 use crate::agent_skill_commands::{Whose, WhoseSkills, whose_all};
-use crate::agent_skills::FoundSkills;
+use crate::agent_skills::{FoundSkills, SkillRow};
+use crate::icon_button::Tooltip;
 
 /// How old what was read is at most when a letter is written.
 const OLD: Duration = Duration::from_secs(2);
@@ -99,5 +103,98 @@ impl AgentsPanel {
                 }
             });
         }));
+    }
+
+    /// The command that is written, if it is or may be a skill of the project.
+    fn written_skill(&self, cx: &gpui::App) -> Option<(String, &Whose)> {
+        let text = self.prompt.read(cx).buffer().text();
+        let name = first_word(&text)?.0;
+        let its = self.skills.whose(name)?;
+        (!its.files.is_empty() || its.may_be_of_project()).then(|| (name.to_owned(), its))
+    }
+
+    pub(super) fn render_skill(
+        &self,
+        colors: &ThemeColors,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (name, whose) = self.written_skill(cx).filter(|_| !self.is_tight(window))?;
+        let note = |it: String| div().text_color(colors.text_muted).child(it);
+        let is_several = whose.files.len() > 1;
+        let files = whose.files.iter().enumerate().map(|(at, file)| {
+            let has = file.has.iter().enumerate().map(|(row, it)| {
+                let seems = matches!(it, SkillRow::Key(_, true));
+                let is_key = matches!(it, SkillRow::Key(..));
+                div()
+                    .id(("agent-skill-has", (at << 16) | row))
+                    .debug_selector(move || format!("agent-skill-has-{at}-{row}"))
+                    .max_w_full()
+                    .when(is_key, |it| it.font_family(self.code_font.clone()))
+                    .when(!is_key, |it| it.text_color(colors.text_muted))
+                    .when(seems, |it| {
+                        let it = it.text_color(colors.notification_warning);
+                        it.tooltip(|_, cx| cx.new(|_| Tooltip(GUESS.into())).into())
+                    })
+                    .child(it.whole())
+            });
+            let path = file.path.clone();
+            let open = file.can_open.then(|| {
+                div()
+                    .id(("agent-skill-open", at))
+                    .debug_selector(move || format!("agent-skill-open-{at}"))
+                    .flex_none()
+                    .cursor_pointer()
+                    .text_color(colors.accent)
+                    .hover(|it| it.underline())
+                    .child("Open File")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let path = path.clone();
+                        this.in_main_window(cx, move |it, window, cx| {
+                            it.open_file(path, window, cx);
+                        });
+                    }))
+            });
+            let shown = note(file.shown.clone()).max_w_full();
+            let place = div().flex().flex_wrap().gap_x_2();
+            let place = place.child(shown.font_family(self.code_font.clone()));
+            // What matters most is in view, also in a low window, but of several it is said first which
+            // one it is of.
+            let mut has = has.collect::<Vec<_>>().into_iter();
+            let first = if is_several { None } else { has.next() };
+            let block = div().children(first).child(place.children(open));
+            block.children(has)
+        });
+        // In a low window the box and the buttons stay in view, and so does the first of what it has.
+        let height = (window.viewport_size().height * 0.2).clamp(px(80.0), px(180.0));
+        let says = [
+            its(&format!("/{name}"), ""),
+            ours(format!("{}.", whose.says)),
+        ];
+        let notes = whose.notes.iter().map(|it| note(format!("{it}.")));
+        let block = div()
+            .id("agent-skill")
+            .debug_selector(|| "agent-skill".into())
+            .max_h(height)
+            .overflow_y_scroll()
+            // The keyboard stays where the user writes.
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
+        let says = self.sentence(says).font_weight(FontWeight::MEDIUM);
+        Some(block.child(says).children(files).children(notes))
+    }
+
+    /// What is said of the command that is written, in lines.
+    #[cfg(test)]
+    pub(super) fn skill_in_words(&self, cx: &gpui::App) -> Vec<String> {
+        let Some((name, whose)) = self.written_skill(cx) else {
+            return Vec::new();
+        };
+        let mut lines = vec![format!("/{name} {}", whose.says)];
+        for file in &whose.files {
+            lines.push(file.shown.clone());
+            lines.extend(file.has.iter().map(SkillRow::whole));
+        }
+        lines.extend(whose.notes.iter().cloned());
+        lines
     }
 }

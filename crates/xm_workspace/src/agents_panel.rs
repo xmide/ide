@@ -1026,6 +1026,7 @@ impl AgentsPanel {
             .one_line(said);
         let news = self.render_option_news(name, colors, window, cx);
         let role = self.render_role(colors, window, cx);
+        let skill = self.render_skill(colors, window, cx);
         let [first, others] = self.render_options(name, colors, window, cx);
         let (usage, usage_line) = match self.is_tight(window) {
             true => (None, None),
@@ -1053,6 +1054,8 @@ impl AgentsPanel {
         root.children(self.render_attached(name, colors, window, cx))
             .child(field)
             .children(self.render_files(height, colors, window, cx))
+            // The nearest to what is written.
+            .children(skill)
             .children(news)
             .children(role)
             .children(others)
