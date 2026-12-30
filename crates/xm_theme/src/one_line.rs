@@ -8,7 +8,7 @@
 
 use gpui::{
     App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ParentElement, Pixels, ShapedLine, SharedString, Style, Styled,
+    IntoElement, LayoutId, ParentElement, Pixels, Point, ShapedLine, SharedString, Style, Styled,
     TextAlign, Window, point, px, size,
 };
 
@@ -35,6 +35,15 @@ fn on_one_line(text: SharedString) -> SharedString {
 }
 
 struct LineOfText(SharedString);
+
+/// A line as it is painted. All of it is known before that: while the pointer is over an element
+/// whose `hover` has any style of texts, as a colour, GPUI paints what is in it without the other
+/// ones of that element, as its size and line height, and the line would be drawn too low.
+struct PlacedLine {
+    line: ShapedLine,
+    origin: Point<Pixels>,
+    height: Pixels,
+}
 
 /// `text` in the style of what it is in.
 fn shape(text: SharedString, window: &Window) -> ShapedLine {
@@ -78,7 +87,7 @@ impl IntoElement for LineOfText {
 
 impl Element for LineOfText {
     type RequestLayoutState = ShapedLine;
-    type PrepaintState = ShapedLine;
+    type PrepaintState = PlacedLine;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -117,28 +126,32 @@ impl Element for LineOfText {
         line: &mut ShapedLine,
         window: &mut Window,
         cx: &mut App,
-    ) -> ShapedLine {
-        cut(std::mem::take(line), bounds.size.width, window, cx)
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut ShapedLine,
-        line: &mut ShapedLine,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    ) -> PlacedLine {
+        let line = cut(std::mem::take(line), bounds.size.width, window, cx);
         let left = bounds.size.width - line.width;
         let left = match window.text_style().text_align {
             TextAlign::Left => px(0.0),
             TextAlign::Center => left / 2.0,
             TextAlign::Right => left,
         };
-        let origin = bounds.origin + point(left.max(px(0.0)), px(0.0));
-        let height = line_height(window);
+        PlacedLine {
+            line,
+            origin: bounds.origin + point(left.max(px(0.0)), px(0.0)),
+            height: line_height(window),
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut ShapedLine,
+        placed: &mut PlacedLine,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (line, origin, height) = (&placed.line, placed.origin, placed.height);
         // One that cannot be drawn is not: the rest of the window is.
         let _ = line.paint_background(origin, height, window, cx);
         let _ = line.paint(origin, height, window, cx);
@@ -147,7 +160,10 @@ impl Element for LineOfText {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Context, InteractiveElement, Modifiers, Render, TestAppContext, div};
 
     use super::*;
 
@@ -176,5 +192,93 @@ mod tests {
             }
         });
         assert_eq!(on_one_line("a\r\nb\nc".into()), "a b c");
+    }
+
+    /// A line of text that tells the line height around it while it is painted, and its own.
+    struct Watched(LineOfText, Rc<Cell<[Pixels; 2]>>);
+
+    impl IntoElement for Watched {
+        type Element = Self;
+
+        fn into_element(self) -> Self {
+            self
+        }
+    }
+
+    impl Element for Watched {
+        type RequestLayoutState = ShapedLine;
+        type PrepaintState = PlacedLine;
+
+        fn id(&self) -> Option<ElementId> {
+            None
+        }
+
+        fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+            None
+        }
+
+        fn request_layout(
+            &mut self,
+            id: Option<&GlobalElementId>,
+            inspector: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (LayoutId, ShapedLine) {
+            self.0.request_layout(id, inspector, window, cx)
+        }
+
+        fn prepaint(
+            &mut self,
+            id: Option<&GlobalElementId>,
+            inspector: Option<&InspectorElementId>,
+            bounds: Bounds<Pixels>,
+            line: &mut ShapedLine,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> PlacedLine {
+            self.0.prepaint(id, inspector, bounds, line, window, cx)
+        }
+
+        fn paint(
+            &mut self,
+            id: Option<&GlobalElementId>,
+            inspector: Option<&InspectorElementId>,
+            bounds: Bounds<Pixels>,
+            line: &mut ShapedLine,
+            placed: &mut PlacedLine,
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.1.set([line_height(window), placed.height]);
+            self.0
+                .paint(id, inspector, bounds, line, placed, window, cx);
+        }
+    }
+
+    struct Entry(Rc<Cell<[Pixels; 2]>>);
+
+    impl Render for Entry {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let line = Watched(LineOfText("Explorer".into()), Rc::clone(&self.0));
+            div()
+                .size(px(100.0))
+                .text_size(px(11.0))
+                .line_height(px(13.0))
+                .hover(|style| style.text_color(gpui::white()))
+                .child(line)
+        }
+    }
+
+    #[gpui::test]
+    fn a_text_stays_in_its_place_under_the_pointer(cx: &mut TestAppContext) {
+        let heights = Rc::default();
+        let (_, cx) = cx.add_window_view(|_, _| Entry(Rc::clone(&heights)));
+        cx.simulate_mouse_move(point(px(150.0), px(5.0)), None, Modifiers::none());
+        assert_eq!(heights.get(), [px(13.0); 2]);
+        cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::none());
+        let [around, own] = heights.get();
+        // What the element says is lost while it is painted, and the line does not go by it.
+        assert!(around > px(13.0), "{around}");
+        assert_eq!(own, px(13.0));
     }
 }
