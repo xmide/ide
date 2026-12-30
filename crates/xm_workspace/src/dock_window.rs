@@ -27,12 +27,12 @@ use crate::icon_button::icon_button;
 use crate::nowhere::is_keyboard_kept;
 use crate::window_frame::frame_background;
 use crate::{
-    AddPictures, AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow, DeleteEntry,
-    FindInFiles, HideBottomPanel, Minimise, NewAgentChat, NewFile, NewFolder, NewTerminal,
-    NextAgentChat, PreviousAgentChat, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles,
-    RunTestsWithCoverage, ShowAgentConversation, ShowAgentUsage, ShowAgents, ShowBottomPanel,
-    ShowSubagents, StartDebugging, StartDebuggingWith, StopAllAgents, StopWatchingTests,
-    ToggleCommandPalette, ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
+    AddPictures, AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow,
+    CopyAgentChat, DeleteEntry, FindInFiles, HideBottomPanel, Minimise, NewAgentChat, NewFile,
+    NewFolder, NewTerminal, NextAgentChat, PreviousAgentChat, RefreshExplorer, RefreshTests,
+    RenameEntry, ReplaceInFiles, RunTestsWithCoverage, ShowAgentConversation, ShowAgentUsage,
+    ShowAgents, ShowBottomPanel, ShowSubagents, StartDebugging, StartDebuggingWith, StopAllAgents,
+    StopWatchingTests, ToggleCommandPalette, ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -215,6 +215,9 @@ impl Render for DockWindow {
                 });
                 let root = on::<NewAgentChat>(root, &workspace, |it, w, cx| {
                     it.start_agent_chat(w, cx);
+                });
+                let root = on::<CopyAgentChat>(root, &workspace, |it, w, cx| {
+                    it.copy_agent_chat(w, cx);
                 });
                 let root = on::<StopAllAgents>(root, &workspace, |it, _, cx| it.stop_agents(cx));
                 let root = on::<ShowAgentConversation>(root, &workspace, |it, w, cx| {

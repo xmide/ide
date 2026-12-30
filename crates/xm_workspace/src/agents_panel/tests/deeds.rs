@@ -4,6 +4,7 @@
 use serde_json::json;
 use xm_agents::PATIENCE;
 
+use super::edit::{open_past, script};
 use super::*;
 use crate::agent_deed::DeedAnswer;
 use crate::agent_deed::tests::{of_test, step};
@@ -277,6 +278,39 @@ fn keep_a_yes<'a>(name: &str, answer: &'static str, cx: &'a mut TestAppContext) 
     assert_eq!(room.copy_all().matches("done 1").count(), 1);
     assert!(!room.copy_all().contains("started before you called"));
     room
+}
+
+/// It takes a prompt, but what is asked would be of the first one only.
+#[gpui::test]
+fn a_chat_is_not_copied_while_xmide_asks_something_in_it(cx: &mut TestAppContext) {
+    plan("serve");
+    let args = ["--tools", "--fork=all", "--kept=[]"];
+    let mut room = open_chat("deed-copy", &args, cx);
+    room.run("say hello");
+    assert!(room.can_copy());
+    room.until_wanted("use act\nsay end", 1);
+    room.time_goes(PATIENCE);
+    room.until(ChatState::Ready);
+    assert!(room.waiting_now() == 1 && !room.can_copy());
+    room.give(NO);
+    assert!(room.can_copy());
+}
+
+#[gpui::test]
+fn a_yes_for_the_chat_is_not_for_a_copy_of_it(cx: &mut TestAppContext) {
+    plan("serve");
+    let mut room = open_past("deed", &script(""), &["--tools", "--fork=all"], cx);
+    room.click("agent-prompt");
+    room.until_wanted("use act", 1);
+    room.give(FOR_CHAT);
+    room.until(ChatState::Ready);
+    room.run("use act");
+    assert_eq!(done().len(), 2);
+    room.copy_to_new();
+    room.until(ChatState::Ready);
+    room.time_goes(HALF_SECOND);
+    room.until_wanted("use act", 1);
+    assert_eq!(done().len(), 2);
 }
 
 #[gpui::test]

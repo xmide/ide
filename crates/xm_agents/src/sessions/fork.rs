@@ -1,5 +1,5 @@
-//! A session that is made as the copy of another one, up to a message of the user, to go on from
-//! there in another way (TASK-291). The other one stays as it is, whatever it does meanwhile.
+//! A session that is made as the copy of another one, up to a message of the user or whole, to go on
+//! from there in another way (TASK-291). The other one stays as it is, whatever it does meanwhile.
 //!
 //! Only the agent knows where a copy can end, and says so with its cursors
 //! (`conversation/cursors.rs`): [`Sessions::point_before`] is of one that it gave for this session.
@@ -15,6 +15,10 @@
 //!    that it did not give. So what the user said in the copy is compared with what they said before
 //!    the message and after it. No point is given where that would not tell.
 //!
+//! A whole one is copied only while nothing goes on in it, as agents differ in what they copy of that.
+//! The agent is told the place of its end if it named that one, and else none, which is the same. All
+//! that the user said has to be in the copy.
+//!
 //! Until then nothing of the copy is seen, and if anything fails nothing is. The agent is told to
 //! close it, and not to delete it: what it named may be something else than a copy.
 
@@ -23,7 +27,7 @@ use std::path::Path;
 use serde_json::Value;
 use xm_process::rpc::RequestError;
 
-use super::{Kind, News, SessionKey, Sessions};
+use super::{Kind, News, SessionKey, SessionState, Sessions};
 use crate::conversation::{Conversation, Said};
 use crate::session::{Failure, Loading, Over};
 use crate::user_servers::Given;
@@ -31,14 +35,24 @@ use crate::user_servers::Given;
 const NOT_COPIED: &str =
     "the agent did not copy the chat up to the message, or it cannot be told whether it did";
 
-/// Where a session can be forked: before one message of the user.
+const NOT_ALL_COPIED: &str = "the agent did not copy all that you said in the chat";
+
+/// Where a session can be forked: before one message of the user, or at its end.
 #[derive(Clone)]
 pub struct ForkPoint {
     /// How the agent names itself, and its names for the session and for the place.
     agent: Option<String>,
     session: String,
-    cursor: String,
+    /// `None` for all of it, if the agent named no place at the end.
+    cursor: Option<String>,
     said: Said,
+}
+
+impl ForkPoint {
+    /// Whether it is at the end.
+    pub fn is_whole(&self) -> bool {
+        self.said.is_whole()
+    }
 }
 
 /// A copy that is not there yet, or failed.
@@ -70,7 +84,26 @@ impl Sessions {
         Some(ForkPoint {
             agent: self.agent_name(),
             session: session.id.clone()?,
-            cursor: cursor.to_owned(),
+            cursor: Some(cursor.to_owned()),
+            said,
+        })
+    }
+
+    /// Where to fork a session so that all of it is in the copy. `None` if the agent cannot do it,
+    /// while anything goes on in the session, or if it would not be known whether all is there.
+    ///
+    /// It looks at the whole conversation, so it is not for each frame.
+    pub fn point_at_end(&self, key: SessionKey) -> Option<ForkPoint> {
+        let session = self.get(key).filter(|_| self.can_fork())?;
+        let is_at_rest = session.state() == SessionState::Idle && !session.may_go_on();
+        if session.child.is_some() || session.lacks_history || !is_at_rest {
+            return None;
+        }
+        let (cursor, said) = session.conversation.cursor_at_end()?;
+        Some(ForkPoint {
+            agent: self.agent_name(),
+            session: session.id.clone()?,
+            cursor: cursor.map(str::to_owned),
             said,
         })
     }
@@ -103,7 +136,8 @@ impl Sessions {
         Some(key)
     }
 
-    fn can_fork(&self) -> bool {
+    /// Whether the agent can copy a session, and open the copy.
+    pub fn can_fork(&self) -> bool {
         let details = self.agent.details();
         details
             .is_some_and(|it| it.supports("sessionCapabilities.fork") && it.supports("loadSession"))
@@ -126,7 +160,9 @@ impl Sessions {
         fork.asked = params.clone();
         let source = fork.point.session.clone();
         params["sessionId"] = source.clone().into();
-        params["cursorId"] = fork.point.cursor.clone().into();
+        if let Some(cursor) = &fork.point.cursor {
+            params["cursorId"] = cursor.clone().into();
+        }
         let send = self.send.clone();
         self.agent.request("session/fork", params, move |answer| {
             send(News(Kind::Forked(key, source, secrets.hide_in(answer))));
@@ -181,9 +217,13 @@ impl Sessions {
     pub(super) fn check_copy(&self, key: SessionKey) -> Result<(), Failure> {
         let session = self.get(key);
         let fork = session.and_then(|it| Some((it, it.fork.as_ref()?)));
-        match fork.is_none_or(|(it, fork)| it.conversation.is_copy(&fork.point.said)) {
-            true => Ok(()),
-            false => Err(Failure::Broken(NOT_COPIED.into())),
+        match fork {
+            Some((it, fork)) if !it.conversation.is_copy(&fork.point.said) => {
+                let is_whole = fork.point.is_whole();
+                let why = if is_whole { NOT_ALL_COPIED } else { NOT_COPIED };
+                Err(Failure::Broken(why.into()))
+            }
+            _ => Ok(()),
         }
     }
 

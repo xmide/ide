@@ -45,6 +45,10 @@ fn open_in_words(chat: &Chat, was: Result<Option<Payer>, String>, cx: &App) -> W
     };
     let now = in_words(chat.payer().as_ref(), &agent, cx);
     let (title, sent) = match chat.begins_from() {
+        Some(it) if it.is_whole() => (
+            "Copy this chat to another account?",
+            format!("If it is copied, {agent} sends all of it"),
+        ),
         Some(_) => (
             "Copy this chat to another account?",
             format!("If it is copied, {agent} sends what was said before your message"),
@@ -122,10 +126,10 @@ impl AgentChat {
         else {
             return false;
         };
+        let how_it_is = chat.begins_from().map_or("", |it| it.copy_in_words().1);
         chat.problem = Some(format!(
             "The chat was not copied, as {} is paid by another account here and you have not said \
-             yes. Start it again to be asked again. Your text is in the box, and the other chat is \
-             as it was.",
+             yes. Start it again to be asked again. {how_it_is}",
             chat.name
         ));
         let words = open_in_words(chat, Ok(was), cx);

@@ -352,6 +352,58 @@ fn a_fork_that_is_not_right_is_over_with_nothing_in_it() {
 }
 
 #[test]
+fn a_whole_session_is_forked_only_while_nothing_goes_on_in_it() {
+    // The agent named the place of the end, or not.
+    let of_child = said("user", "h0", "do it").replacen("update", "in helper", 1);
+    let named = script() + &place_after("9", "m2") + &of_child;
+    let less = script() + &place_after("5", "m2");
+    let refused = |it: Option<&Failure>| it.map(ToString::to_string);
+    for (script, how, why) in [
+        (&named, "cut", None),
+        (&script(), "all", None),
+        (
+            &less,
+            "cut",
+            Some("the agent did not copy all that you said in"),
+        ),
+    ] {
+        let how = format!("--fork={how}");
+        let (first, key) = opened(script, &[&how]);
+        let point = first.sessions.point_at_end(key).expect("it can");
+        assert!(point.is_whole() && !first.point(key, 4).is_whole());
+        let mut second = started(script, &[&how]);
+        let copy = second.fork(&point);
+        second.until(|it| it.get(copy).unwrap().state() != SessionState::Starting);
+        let failure = refused(second.sessions.get(copy).unwrap().failure());
+        match why {
+            None => assert_eq!((second.lines(copy), failure), (first.lines(key), None)),
+            Some(why) => {
+                assert!(failure.unwrap().starts_with(why));
+                assert!(second.lines(copy).is_empty());
+            }
+        }
+        // What a child was told is not the user's.
+        let (its, _) = first.sessions.children(key).next().unwrap();
+        assert!(first.sessions.point_at_end(its).is_none());
+    }
+    let (cannot, key) = opened(&script(), &[]);
+    assert!(!cannot.sessions.can_fork() && cannot.sessions.point_at_end(key).is_none());
+
+    let (mut first, key) = opened(&script(), &["--fork=all"]);
+    first.prompt(
+        key,
+        "ask {\"toolCallId\": \"t\", \"title\": \"Run it\"}\nsay done",
+    );
+    assert!(first.sessions.point_at_end(key).is_none());
+    first.until_state(key, SessionState::WaitingForUser);
+    assert!(first.sessions.point_at_end(key).is_none());
+    let id = first.sessions.get(key).unwrap().permissions()[0].id;
+    first.sessions.refuse(key, id);
+    first.until_state(key, SessionState::Idle);
+    assert!(first.sessions.point_at_end(key).is_some());
+}
+
+#[test]
 fn a_fork_that_is_closed_before_it_is_there_is_closed_at_the_agent() {
     let (first, key) = opened(&script(), &["--fork=cut"]);
     let point = first.point(key, 2);

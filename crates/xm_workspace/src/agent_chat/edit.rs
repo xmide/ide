@@ -1,6 +1,6 @@
 //! A chat that goes on from a message of the user in another one, which they edit
 //! (`agents_panel/edit.rs`): a copy of what was said before it, made by the agent, or a new chat if
-//! that was the first.
+//! that was the first. Or a copy of all of the other one, with nothing in the box.
 //!
 //! - It is begun as a new chat is: the folder is trusted anew, and its agent is given the tools and
 //!   connectors of now. Nothing is done to the other chat, which goes on.
@@ -67,7 +67,7 @@ pub(super) struct Begun {
     is_used: bool,
 }
 
-/// What the user wrote and is to be edited.
+/// What a chat that goes on from another is begun with, and what the user wrote and is to be edited.
 pub(crate) struct ToEdit {
     pub agent: AgentKey,
     pub edit: Edit,
@@ -95,6 +95,22 @@ impl Edit {
 
     pub fn is_copy(&self) -> bool {
         self.point.is_some()
+    }
+
+    /// Whether it is a copy of all of the other chat.
+    pub fn is_whole(&self) -> bool {
+        self.point.as_ref().is_some_and(ForkPoint::is_whole)
+    }
+
+    /// What the agent is to do, and how things are if it does not.
+    pub fn copy_in_words(&self) -> (&'static str, &'static str) {
+        match self.is_whole() {
+            true => ("copy the chat", "The other chat is as it was."),
+            false => (
+                "copy the chat up to your message",
+                "Your text is in the box, and the other chat is as it was.",
+            ),
+        }
     }
 }
 
@@ -167,7 +183,34 @@ impl Chat {
         if !message.sent {
             text = harmless(&text).into_owned();
         }
-        let options = session.options();
+        self.begun_with(point, (text, pictures))
+    }
+
+    /// Whether all of it may be copied to a new chat, as far as that is known without looking at all
+    /// that was said: only while nothing goes on in it.
+    pub fn can_copy(&self) -> bool {
+        let is_at_rest = self.state() == ChatState::Ready && self.waiting() == 0;
+        let is_at_rest = is_at_rest && !self.may_go_on() && !self.has_subagents_at_work();
+        let running = self.running.as_ref().filter(|_| is_at_rest);
+        running.is_some_and(|it| it.sessions.can_fork())
+            && !self.is_agent_gone()
+            && !self.is_fresh()
+            && !self.lacks_history()
+    }
+
+    /// All that the chat that is a copy of this one is begun with.
+    pub fn to_copy(&self) -> Option<ToEdit> {
+        let running = self.running.as_ref().filter(|_| self.can_copy())?;
+        let point = running.sessions.point_at_end(running.key?)?;
+        self.begun_with(Some(point), Default::default())
+    }
+
+    fn begun_with(
+        &self,
+        point: Option<ForkPoint>,
+        written: (String, Vec<Picture>),
+    ) -> Option<ToEdit> {
+        let options = self.session()?.options();
         let chosen = |it: &SessionOption| {
             let mut it = it.clone();
             if let Some(asked) = options.asked(&it.id) {
@@ -183,7 +226,7 @@ impl Chat {
                 options: options.iter().map(chosen).collect(),
                 payer: self.payer(),
             },
-            written: (text, pictures),
+            written,
         })
     }
 

@@ -242,6 +242,8 @@ impl Workspace {
         let root = on::<NextAgentChat>(root, several, next, cx);
         let root = on::<PreviousAgentChat>(root, several, previous, cx);
         let root = on::<NewAgentChat>(root, true, |it, w, cx| it.start_agent_chat(w, cx), cx);
+        let copy: Act = |it, w, cx| it.copy_agent_chat(w, cx);
+        let root = on::<CopyAgentChat>(root, self.can_copy_agent_chat(cx), copy, cx);
         let stop: Act = |it, _, cx| it.stop_agents(cx);
         let root = on::<StopAllAgents>(root, self.can_stop_agents(cx), stop, cx);
         let usage: Act = |it, w, cx| it.show_agent_usage(w, cx);

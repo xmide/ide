@@ -8,15 +8,19 @@
 //!   until something is sent.
 //! - What is written is in that box from the start, so that nothing is lost if the agent cannot do
 //!   it.
+//!
+//! A command copies all of a chat to a new one, while nothing goes on in it. It has no button, as the
+//! head of the chat has no room for one, and it asks nothing: the new chat can be left, and the other
+//! one stays.
 
 use std::collections::HashMap;
 
-use gpui::{AsyncApp, Context, Div, Entity, Stateful, Window, div, prelude::*, px};
+use gpui::{App, AsyncApp, Context, Div, Entity, Stateful, Window, div, prelude::*, px};
 use xm_ssh::QuestionKind;
 use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
-use crate::agent_chat::{Chat, ChatState, Edit};
+use crate::agent_chat::{Chat, ChatState, Edit, ToEdit};
 use crate::agent_messages::{Of, Voice};
 use crate::agent_options::{Said, not_as_before};
 use crate::agent_terminal::tell;
@@ -28,6 +32,9 @@ use crate::{NotificationLevel, Workspace};
 
 /// What the names of the buttons start with.
 pub(crate) const EDIT: &str = "agent-edit-";
+
+const COPIED: &str = "This chat is a copy of another one, which stays as it is. Both chats work on \
+                      the same files.";
 
 /// Which messages can be edited, as far as they were looked at.
 #[derive(Default)]
@@ -152,7 +159,8 @@ impl AgentsPanel {
         let chat = self.chat.read(cx).chat();
         let chat = chat.filter(|it| it.state() != ChatState::Over)?;
         let agent = shown_name(&chat.name);
-        let begins = match chat.begins_from()?.is_copy() {
+        let edit = chat.begins_from()?;
+        let begins = match edit.is_copy() {
             true => {
                 "This chat goes on from an earlier message of another one, which stays as it is."
             }
@@ -160,7 +168,10 @@ impl AgentsPanel {
                 "This chat begins with the first message of another one, which stays as it is."
             }
         };
-        let said = format!("{begins} Files are not put back: they are as {agent} left them.");
+        let said = match edit.is_whole() {
+            true => COPIED.to_owned(),
+            false => format!("{begins} Files are not put back: they are as {agent} left them."),
+        };
         let others = not_as_before(&chat.not_as_before());
         let others = others.into_iter().map(|it: Vec<Said>| self.sentence(it));
         let others = div()
@@ -197,10 +208,34 @@ impl Workspace {
         let chat = panel.read(cx).chat.read(cx).chat();
         let chat = chat.filter(|it| it.number == number);
         let edited = chat.and_then(|it| it.to_edit(entry));
-        let Some((edited, chats)) = edited.zip(self.agent_chats.clone()) else {
+        let Some(edited) = edited else {
             let text = "No chat was begun: the other one was left, or its agent cannot copy it up to \
                         that message any more.";
             return tell(NotificationLevel::Info, text.into(), cx);
+        };
+        self.go_on_in_new(edited, window, cx);
+    }
+
+    /// Whether the chat that is shown may be copied.
+    pub(crate) fn can_copy_agent_chat(&self, cx: &App) -> bool {
+        let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
+        chat.is_some_and(Chat::can_copy)
+    }
+
+    /// Copies all of the chat that is shown to a new one, and shows that.
+    pub fn copy_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = self.agent_chat(cx).and_then(|it| it.read(cx).chat());
+        let Some(copy) = chat.and_then(Chat::to_copy) else {
+            let text = "The chat was not copied: that can be done only while nothing goes on in it, \
+                        and with an agent that can do it and answered in it.";
+            return tell(NotificationLevel::Info, text.into(), cx);
+        };
+        self.go_on_in_new(copy, window, cx);
+    }
+
+    fn go_on_in_new(&mut self, edited: ToEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chats) = self.agent_chats.clone() else {
+            return;
         };
         let (its, nth) = chats.update(cx, |it, cx| {
             let nth = it.next_number(edited.name(), cx);

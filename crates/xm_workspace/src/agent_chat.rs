@@ -68,7 +68,7 @@ pub(crate) use connectors::{
     ADDRESS_SECRET, LARGEST_SECRET, MOST_CONNECTORS, WhyNotGiven, check_secret, secret_names,
     secret_owner,
 };
-pub(crate) use edit::Edit;
+pub(crate) use edit::{Edit, ToEdit};
 pub(crate) use edited::EditedFile;
 pub(crate) use given::Sent;
 pub(crate) use paid_by::{KEY_SECRET, check_key, key_owner};
@@ -390,14 +390,15 @@ impl Chat {
         let unanswered = unanswered.unwrap_or_default();
         if let Some(failure) = session.failure() {
             let edit = self.begins_from();
-            let what = match self.is_of_before() {
-                true if edit.is_some() => "copy the chat up to your message",
-                true => "open this chat",
-                false => "start a session",
+            let copy = edit.map(Edit::copy_in_words);
+            let what = match (copy, self.is_of_before()) {
+                (Some((what, _)), true) => what,
+                (None, true) => "open this chat",
+                (_, false) => "start a session",
             };
             let mut problem = self.failed(failure, what);
-            if edit.is_some() {
-                problem.text += " Your text is in the box, and the other chat is as it was.";
+            if let Some((_, how_it_is)) = copy {
+                problem.text += &format!(" {how_it_is}");
             }
             problem.text += &unanswered;
             return Some(problem);
@@ -981,12 +982,10 @@ impl AgentChat {
                     && running.key.is_none()
                 {
                     running.key = running.ask_for(&chat.aim, &folder, servers, cx);
-                    if running.key.is_none() && matches!(chat.aim, Aim::Edit(_)) {
-                        chat.problem = Some(format!(
-                            "{} cannot copy the chat up to your message any more. Your text is in \
-                             the box, and the other chat is as it was.",
-                            chat.name
-                        ));
+                    if let (None, Aim::Edit(edit)) = (running.key, &chat.aim) {
+                        let (what, how_it_is) = edit.copy_in_words();
+                        let problem = format!("{} cannot {what} any more. {how_it_is}", chat.name);
+                        chat.problem = Some(problem);
                     }
                     if chat.has_connectors(not_given) {
                         this.expect_answer(number, cx);

@@ -42,6 +42,13 @@ fn is_like(one: &str, other: &str) -> bool {
     one.starts_with(other) || other.starts_with(one)
 }
 
+impl Said {
+    /// Whether it is of a copy of the whole.
+    pub fn is_whole(&self) -> bool {
+        self.after.is_empty()
+    }
+}
+
 impl Conversation {
     /// What the agent says of a cursor. One whose place is not known here is left out, as the
     /// protocol wants no guess.
@@ -110,6 +117,21 @@ impl Conversation {
         // One that is there has to be found, or an agent that says nothing of the user would do.
         let is_sure = !before.is_empty() && !texts(0..entry, false).iter().any(is_doubtful);
         is_sure.then_some((id, Said { before, after }))
+    }
+
+    /// The agent's name for the place after all that was said, if it gave one where a fork can begin,
+    /// with what tells a copy of the whole. `None` if nothing would tell it.
+    ///
+    /// What the agent said is not compared, as it can be in other pieces when a session is opened.
+    pub(crate) fn cursor_at_end(&self) -> Option<(Option<&str>, Said)> {
+        let end = self.entries.len();
+        let mut all = self.cursors.0.iter().filter(|(_, it)| it.forks);
+        let id = all.find(|(_, it)| it.is_after && self.is_next(it.entry, end));
+        let said = (0..end).filter_map(|at| self.said(at));
+        let before: Vec<_> = said.filter_map(|(text, it)| it.then_some(text)).collect();
+        let is_sure = !before.is_empty() && !self.full;
+        let after = Vec::new();
+        is_sure.then_some((id.map(|it| &**it.0), Said { before, after }))
     }
 
     /// Whether all that the user said `before` is here, in that order, and nothing of what they said
@@ -225,6 +247,25 @@ mod tests {
             .collect()
     }
 
+    /// A copy of the whole is right, whatever else is in it, and not one without the last that the
+    /// agent is sure to have kept, unless the same was said before and may not have been.
+    fn right_if_whole(of: &Conversation, all: &[(&str, bool)]) {
+        let is_kept = |it: &&(&str, bool)| it.1 && !it.0.starts_with('/');
+        let Some(last) = all.iter().rposition(|it| is_kept(&it)) else {
+            return assert!(of.cursor_at_end().is_none());
+        };
+        let (cursor, before) = of.cursor_at_end().unwrap();
+        assert!(before.is_whole());
+        let at_end = format!("m{}", all.len() - 1);
+        assert_eq!(cursor, all.last().unwrap().1.then_some(&*at_end));
+        let mut said: Vec<_> = all.iter().map(|it| it.0).collect();
+        assert!(loaded(&said).is_copy(&before), "{all:?}");
+        said.insert(last, "[Stopped]");
+        assert!(loaded(&said).is_copy(&before), "{all:?}");
+        let kept: Vec<_> = all[..last].iter().filter(is_kept).map(|it| it.0).collect();
+        assert!(!loaded(&kept).is_copy(&before), "{all:?}");
+    }
+
     /// Every conversation of up to four messages, and of each every agent that keeps what it answered
     /// and any of the rest, and may say something of its own after any of them.
     #[test]
@@ -239,6 +280,7 @@ mod tests {
                 let digit = |at| number / kinds.len().pow(at) % kinds.len();
                 let all: Vec<_> = (0..count).map(|at| kinds[digit(at)]).collect();
                 let of = sent(&all);
+                right_if_whole(&of, &all);
                 for (at, entry) in places(&of).into_iter().enumerate() {
                     let Some((_, before)) = of.cursor_before(entry) else {
                         continue;

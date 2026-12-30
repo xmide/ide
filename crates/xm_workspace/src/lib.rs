@@ -487,6 +487,8 @@ actions!(
         PreviousAgentChat,
         /// The choice of an agent, for a chat beside those there are.
         NewAgentChat,
+        /// Copies all of the chat that is shown to one beside it.
+        CopyAgentChat,
         /// Tells the agent of each chat to stop it, with its subagents.
         StopAllAgents,
         /// How full the context of the chat is, and what it cost.
@@ -697,6 +699,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         PreviousAgentChat,
     )?;
     registry.register("workspace.new_agent_chat", "Agents: New Chat", NewAgentChat)?;
+    registry.register(
+        "workspace.copy_agent_chat",
+        "Agents: Copy to a New Chat",
+        CopyAgentChat,
+    )?;
     registry.register(
         "workspace.stop_all_agents",
         "Agents: Stop All Chats and Their Subagents",

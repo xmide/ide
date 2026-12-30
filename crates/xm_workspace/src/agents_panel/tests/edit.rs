@@ -7,6 +7,7 @@ use xm_agents::{Content, EntryKind, MessageKind};
 use super::paid_by::open_paid;
 use super::past::{LINK, keeping};
 use super::*;
+use crate::CopyAgentChat;
 
 const HALF_SECOND: Duration = Duration::from_millis(500);
 /// The second message of the user in [`script`], and the first.
@@ -35,7 +36,7 @@ fn place(line: usize, message: &str) -> String {
 }
 
 /// What the agent says of the chat `a` when it is opened, and `more`.
-fn script(more: &str) -> String {
+pub(super) fn script(more: &str) -> String {
     let all = [
         said("user", "u0", "first"),
         said("agent", "m0", "one"),
@@ -68,7 +69,12 @@ fn told(options: &[Value]) -> String {
 }
 
 /// The panel with that chat opened from the past ones of the agent.
-fn open_past<'a>(name: &str, script: &str, args: &[&str], cx: &'a mut TestAppContext) -> Room<'a> {
+pub(super) fn open_past<'a>(
+    name: &str,
+    script: &str,
+    args: &[&str],
+    cx: &'a mut TestAppContext,
+) -> Room<'a> {
     let name = format!("edit-{name}");
     let folder = format!("xmide-agents-{name}-{}/work", std::process::id());
     let folder = std::env::temp_dir().canonicalize().unwrap().join(folder);
@@ -201,6 +207,21 @@ impl Room<'_> {
 
     fn can_edit(&mut self, entry: usize) -> bool {
         self.panel.update(self.cx, |it, cx| it.can_edit(entry, cx))
+    }
+
+    pub(super) fn can_copy(&mut self) -> bool {
+        self.cx.run_until_parked();
+        self.cx
+            .update(|window, cx| window.is_action_available(&CopyAgentChat, cx))
+    }
+
+    /// With the command, which asks nothing. As [`Self::edit_in_new`].
+    pub(super) fn copy_to_new(&mut self) -> Entity<AgentsPanel> {
+        assert!(self.can_copy());
+        self.cx.dispatch_action(CopyAgentChat);
+        assert_eq!(self.asked_over(), None);
+        let new = self.panels().pop().unwrap();
+        std::mem::replace(&mut self.panel, new)
     }
 
     fn is_in_box(&mut self) -> bool {
@@ -544,6 +565,19 @@ fn a_copy_that_another_account_pays_is_made_only_if_the_user_says_so(cx: &mut Te
     room.edit_in_new(EDIT);
     room.until(ChatState::Ready);
     assert_eq!(room.asked_over(), None);
+
+    // Of the whole too, and nothing is in the box to speak of.
+    room.choose_provider(Some(&id));
+    show_first(&mut room);
+    room.cx.dispatch_action(CopyAgentChat);
+    room.panel = room.panels().pop().unwrap();
+    room.until(ChatState::Over);
+    let (_, asked) = room.asked_over().unwrap();
+    assert!(asked.contains("The fake sends all of it, with"), "{asked}");
+    room.answer("ssh-no");
+    let problem = room.problem();
+    let kept = "to be asked again. The other chat is as it was.";
+    assert!(problem.ends_with(kept), "{problem}");
     remove_machine(&room.folder.0);
 }
 
@@ -716,7 +750,7 @@ fn nothing_is_edited_with_an_agent_that_is_gone(cx: &mut TestAppContext) {
     room.lasts(Duration::from_secs(2));
     room.answer("ssh-yes");
     assert_eq!(room.panels().len(), 1);
-    assert!(!room.can_edit(EDIT));
+    assert!(!room.can_edit(EDIT) && !room.can_copy());
 }
 
 #[gpui::test]
@@ -825,5 +859,116 @@ fn what_was_sent_from_here_comes_back_with_its_pictures(cx: &mut TestAppContext)
     assert_eq!(
         (room.written(), room.widths()),
         (first, [vec![30], Vec::new()])
+    );
+}
+
+#[gpui::test]
+fn a_whole_chat_is_copied_to_a_new_one_and_the_old_one_stays(cx: &mut TestAppContext) {
+    let options = [&[mode("ask")][..], &[mode("plan")]];
+    let mut room = open_chosen("copy", options, &["--fork=all"], cx);
+    let old = ["> first", "one", "> second\u{202e} @a.txt", "two"];
+    room.cx.simulate_input("not sent");
+    let first = room.copy_to_new();
+    assert!(room.is_in_box() && room.is_drawn_now(NOTE));
+    room.until(ChatState::Ready);
+    assert_eq!(room.said_lines(), old);
+    assert_eq!(
+        (room.name(), room.written()),
+        ("Fix it #2".into(), "".into())
+    );
+    assert_eq!(room.chosen_there(), ("Mode: Plan".into(), String::new()));
+    let panels = room.panels();
+    assert!(panels.len() == 2 && panels[0] == first);
+    room.panel = first;
+    assert_eq!(
+        (room.name(), room.written()),
+        ("Fix it".into(), "not sent".into())
+    );
+    // What changed its mode is there too.
+    assert_eq!(room.said_lines()[..4], old);
+}
+
+#[gpui::test]
+fn a_chat_is_not_copied_while_anything_goes_on_in_it(cx: &mut TestAppContext) {
+    let mut room = open_past("busy-copy", &script(""), &["--fork=all"], cx);
+    assert!(room.can_copy());
+    room.click("agent-prompt");
+    room.send("ask {\"toolCallId\": \"t\", \"title\": \"Run it\"}\nhold");
+    room.until_chat("the question", |it| it.waiting() == 1);
+    assert!(!room.can_copy());
+    // The window of the dock has the command always.
+    room.workspace
+        .update_in(room.cx, |it, window, cx| it.copy_agent_chat(window, cx));
+    assert_eq!(room.panels().len(), 1);
+    let said = room.cx.update(|_, cx| {
+        let center = crate::notifications::NotificationCenter::global(cx);
+        let shown = center.read(cx).shown();
+        shown.map(|it| it.1.text.to_string()).collect::<String>()
+    });
+    assert!(said.starts_with("The chat was not copied"), "{said}");
+}
+
+#[gpui::test]
+fn a_chat_with_a_subagent_at_work_is_not_copied(cx: &mut TestAppContext) {
+    let mut room = open_past("child-copy", &script(""), &["--fork=all"], cx);
+    let child = json!({"sessionUpdate": "subagent_update", "sessionId": "helper",
+        "state": {"state": "running"}});
+    room.click("agent-prompt");
+    room.run(update(&child).trim());
+    assert!(room.chat(Chat::has_subagents_at_work).unwrap());
+    assert!(!room.can_copy());
+}
+
+#[gpui::test]
+fn nothing_is_copied_with_an_agent_that_cannot(cx: &mut TestAppContext) {
+    let mut room = open_past("copy-cannot", &script(""), &[], cx);
+    assert!(!room.can_copy());
+}
+
+#[gpui::test]
+fn nothing_is_copied_without_a_word_said(cx: &mut TestAppContext) {
+    let mut room = open("edit-empty", &["--fork=all"], cx);
+    assert!(!room.can_copy());
+    room.trust();
+    room.click("agent-acme-fake");
+    room.until(ChatState::Ready);
+    assert!(!room.can_copy());
+}
+
+/// The agent does it so, and the copy fails for that.
+fn copy_fails(how: &str, more: &str, why: &str, cx: &mut TestAppContext) {
+    let args = format!("--fork={how}");
+    let mut room = open_past(&format!("copy-{how}"), &script(more), &[&args], cx);
+    let first = room.copy_to_new();
+    room.until(ChatState::Over);
+    let problem = room.problem();
+    assert!(problem.contains(why), "{problem}");
+    let kept = " The other chat is as it was.";
+    assert!(
+        problem.ends_with(kept) && !problem.contains("box"),
+        "{problem}"
+    );
+    assert!(room.said_lines().is_empty());
+    room.panel = first;
+    assert_eq!(room.said_lines().len(), 4);
+    assert_eq!(room.state(), Some(ChatState::Ready));
+}
+
+#[gpui::test]
+fn a_whole_copy_that_is_refused_says_so(cx: &mut TestAppContext) {
+    copy_fails("refuse", "", "The fake did not copy the chat.", cx);
+}
+
+#[gpui::test]
+fn a_copy_that_lacks_what_was_said_is_not_taken_for_the_whole(cx: &mut TestAppContext) {
+    // The agent has a wrong place for the end.
+    let anchor = json!({"type": "agent_message", "messageId": "m1", "position": "after"});
+    let end = update(&json!({"sessionUpdate": "cursor_update", "cursorId": "1",
+        "capabilities": {"fork": {}}, "anchor": anchor}));
+    copy_fails(
+        "cut",
+        &end,
+        "did not copy all that you said in the chat",
+        cx,
     );
 }
