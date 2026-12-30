@@ -4,7 +4,7 @@
 use std::sync::mpsc::channel;
 
 use serde_json::{Value, json};
-use xm_agents::SignedIn;
+use xm_agents::{ProviderKind, SignedIn};
 use xm_project::{ApiKind, KeptProviders, KeySent, ModelProvider};
 
 use super::connectors::open_with;
@@ -72,9 +72,13 @@ impl Room<'_> {
         answer.unwrap().unwrap()
     }
 
-    /// What the agent was asked about its providers, each with how many sessions there were.
+    /// What the agent was asked about its providers, each with how many sessions there were. Without
+    /// the last, which is asked of all, after their session: which kinds they take.
     pub(super) fn asked_of_providers(&mut self) -> Value {
-        self.ask_agent("_providers")
+        let mut asked = self.ask_agent("_providers");
+        let last = asked.as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(last, json!(["providers/list", {}, 1]));
+        asked
     }
 
     pub(super) fn paid_by(&mut self) -> Option<String> {
@@ -145,6 +149,8 @@ fn the_agent_has_the_key_before_its_session_and_the_chat_says_so(cx: &mut TestAp
     let agents = room.cx.update(|_, cx| Agents::global(cx));
     agents.read_with(room.cx, |it, _| {
         assert_eq!(it.takes_tools(&key), Some(false));
+        let kinds = [ProviderKind::Anthropic];
+        assert_eq!(it.takes_providers(&key), Some(&kinds[..]));
         assert_eq!(it.signed_in(&key), SignedIn::Unknown);
     });
 

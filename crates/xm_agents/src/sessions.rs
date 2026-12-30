@@ -66,6 +66,7 @@ use crate::mcp;
 use crate::mcp_over_acp::{self, Envelope};
 use crate::options::OptionId;
 use crate::past::{Page, PastSessions};
+use crate::provider::{self, ProviderKind};
 use crate::quota::{self, Quota, Refusal};
 use crate::secrets::Secrets;
 use crate::served::{Came, Owed, Served};
@@ -149,6 +150,8 @@ enum Kind {
     /// `None` if there was an error.
     Quota(Quota),
     QuotaStatus(u64, Option<Quota>),
+    /// The kinds of providers of models that it takes: the answer to `providers/list`.
+    Providers(Vec<ProviderKind>),
     /// A program that this session was given is to use a tool. `None` if it does not wait any more
     /// for something that it asked.
     Carried(SessionKey, Carried),
@@ -219,6 +222,7 @@ pub struct Sessions {
     leaving: HashMap<String, usize>,
     auth: Auth,
     quota: quota::Known,
+    provider_kinds: Option<Vec<ProviderKind>>,
     /// What the agent asks for a request that is of no session, with that request, in order.
     outside: Vec<(Call, Elicitation)>,
     changes: BTreeSet<Change>,
@@ -288,6 +292,7 @@ impl Sessions {
             leaving: HashMap::new(),
             auth: Auth::default(),
             quota: quota::Known::default(),
+            provider_kinds: None,
             outside: Vec::new(),
             changes: BTreeSet::new(),
         })
@@ -906,6 +911,32 @@ impl Sessions {
         }
     }
 
+    /// Asks the agent which kinds of providers of models it takes, for who lets the user choose one.
+    /// Nothing else is done with them: [`Self::take_provider_kinds`] has them when it answered.
+    pub fn ask_provider_kinds(&mut self) {
+        let details = self.agent.details();
+        let Some(details) = details.filter(|_| self.exit.is_none()) else {
+            return;
+        };
+        if !provider::has_any(details) {
+            self.provider_kinds = Some(Vec::new());
+            return;
+        }
+        let send = self.send.clone();
+        self.agent
+            .request(provider::LIST, json!({}), move |answer| {
+                // An error says nothing of it.
+                if let Ok(answer) = answer {
+                    send(News(Kind::Providers(provider::kinds(&answer))));
+                }
+            });
+    }
+
+    /// The kinds it takes, none if it takes no provider. Once each time it said it.
+    pub fn take_provider_kinds(&mut self) -> Option<Vec<ProviderKind>> {
+        self.provider_kinds.take()
+    }
+
     /// The user is signed out or in, or the agent is gone.
     fn forget_quota(&mut self) {
         if self.quota().is_some() {
@@ -1120,6 +1151,7 @@ impl Sessions {
                     self.changes.insert(Change::Quota);
                 }
             }
+            Kind::Providers(kinds) => self.provider_kinds = Some(kinds),
             Kind::Carried(key, said) => self.carried(key, said),
             Kind::Agent(AgentEvent::Notification { method, params })
                 if method == "session/update" =>

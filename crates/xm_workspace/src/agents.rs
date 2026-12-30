@@ -29,7 +29,8 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
 use xm_agents::{
-    AgentPrograms, AgentSpec, InstalledAgent, LookNews, Search, SearchPath, SignedIn, look_for,
+    AgentPrograms, AgentSpec, InstalledAgent, LookNews, ProviderKind, Search, SearchPath, SignedIn,
+    look_for,
 };
 use xm_process::find_program;
 use xm_project::{AgentOptions, KeptAgentOptions};
@@ -228,7 +229,7 @@ pub struct Agents {
     own: own::OwnAgents,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Said {
     /// Whether the user is signed in to it.
     signed_in: SignedIn,
@@ -238,6 +239,8 @@ struct Said {
     starts_tools: Option<bool>,
     /// Whether it takes a connector with an address.
     takes_addresses: Option<bool>,
+    /// The kinds of providers of models that it takes.
+    takes_providers: Option<Vec<ProviderKind>>,
 }
 
 struct GlobalAgents(Entity<Agents>);
@@ -367,7 +370,9 @@ impl Agents {
 
     /// Whether the user is signed in to an agent, as it said last.
     pub(crate) fn signed_in(&self, key: &AgentKey) -> SignedIn {
-        self.said.get(key).copied().unwrap_or_default().signed_in
+        self.said
+            .get(key)
+            .map_or_else(SignedIn::default, |it| it.signed_in)
     }
 
     /// Whether an agent takes the tools that xmide lends, if it said it while xmide runs.
@@ -433,6 +438,24 @@ impl Agents {
         self.keep_said(key, started, |it| it.takes_addresses = Some(takes), cx);
     }
 
+    /// The kinds of providers of models that an agent takes, if one of its chats said so: none if it
+    /// takes no provider.
+    #[cfg(test)]
+    pub(crate) fn takes_providers(&self, key: &AgentKey) -> Option<&[ProviderKind]> {
+        self.said.get(key)?.takes_providers.as_deref()
+    }
+
+    /// Keeps it: see [`Self::set_takes_tools`].
+    pub(crate) fn set_takes_providers(
+        &mut self,
+        key: &AgentKey,
+        started: &AgentSpec,
+        kinds: Vec<ProviderKind>,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_said(key, started, |it| it.takes_providers = Some(kinds), cx);
+    }
+
     /// Keeps what an agent that was `started` said. Not of one that would be started in another way
     /// by now: it may be of another account, or another program.
     fn keep_said(
@@ -447,7 +470,7 @@ impl Agents {
             .is_ok_and(|it| it == *started);
         if is_so_now {
             let said = self.said.entry(key.clone()).or_default();
-            let before = *said;
+            let before = said.clone();
             change(said);
             if *said != before {
                 cx.notify();

@@ -914,6 +914,11 @@ impl AgentChat {
                             it.set_takes_addresses(agent, &running.spec, web, cx);
                         });
                     }
+                    if let Some(kinds) = sessions.take_provider_kinds() {
+                        Agents::global(cx).update(cx, |it, cx| {
+                            it.set_takes_providers(agent, &running.spec, kinds, cx);
+                        });
+                    }
                 }
                 let sessions = chat.running.as_mut().map(|it| &mut it.sessions);
                 let (changes, done, said) = sessions
@@ -982,6 +987,8 @@ impl AgentChat {
                     && running.key.is_none()
                 {
                     running.key = running.ask_for(&chat.aim, &folder, servers, cx);
+                    // After it, as an agent may do one thing after the other.
+                    running.sessions.ask_provider_kinds();
                     if let (None, Aim::Edit(edit)) = (running.key, &chat.aim) {
                         let (what, how_it_is) = edit.copy_in_words();
                         let problem = format!("{} cannot {what} any more. {how_it_is}", chat.name);

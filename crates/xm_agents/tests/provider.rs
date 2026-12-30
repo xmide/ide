@@ -143,6 +143,41 @@ fn an_agent_without_a_provider_is_not_asked_about_any() {
 }
 
 #[test]
+fn an_agent_says_which_kinds_it_takes_when_it_is_asked() {
+    let one = json!({"providerId": "main", "supported": ["bedrock", "openai"]});
+    let (openai, none) = (vec![ProviderKind::OpenAi], Vec::new());
+    for (args, kinds) in [
+        (vec![format!("--providers={}", json!([one]))], openai),
+        // Neither would be given one.
+        (
+            vec![format!("--providers={}", json!([one, one]))],
+            none.clone(),
+        ),
+        (Vec::new(), none),
+    ] {
+        let (mut owner, key) = start_with(None, args);
+        // Before it is ready nothing is known of it.
+        owner.sessions.ask_provider_kinds();
+        assert_eq!(owner.sessions.take_provider_kinds(), None);
+        assert_eq!(owner.wait_for(key), SessionState::Idle);
+        assert_eq!(owner.sessions.take_provider_kinds(), None);
+        owner.sessions.ask_provider_kinds();
+        let mut said = None;
+        while said.is_none() {
+            said = owner.sessions.take_provider_kinds();
+            if said.is_none() {
+                let news = owner.news.recv_timeout(WAIT).expect("something comes");
+                owner.sessions.receive(news);
+            }
+        }
+        assert_eq!(said, Some(kinds));
+        assert_eq!(owner.sessions.take_provider_kinds(), None);
+        // It has its own account as before.
+        assert_eq!(owner.sessions.get(key).unwrap().state(), SessionState::Idle);
+    }
+}
+
+#[test]
 fn there_is_no_session_with_an_agent_that_does_not_take_the_provider() {
     let refused = "it refused the provider of models: no Bearer [hidden] of";
     for (args, takes, why) in [

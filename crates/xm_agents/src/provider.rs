@@ -29,11 +29,19 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
-    /// What the protocol calls it, and what the user does.
-    fn words(self) -> (&'static str, &'static str) {
+    /// Whose interface it is, for the user.
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Anthropic => ("anthropic", "Anthropic"),
-            Self::OpenAi => ("openai", "OpenAI"),
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI",
+        }
+    }
+
+    /// What the protocol calls it.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
         }
     }
 }
@@ -108,7 +116,7 @@ impl Provider {
 
     /// Whether the agent can be asked for its providers at all.
     pub(crate) fn check_agent(details: &AgentDetails) -> Result<(), String> {
-        match details.supports(CAPABILITY) {
+        match has_any(details) {
             true => Ok(()),
             false => Err("it does not take a provider of models from xmide".into()),
         }
@@ -120,9 +128,8 @@ impl Provider {
         let Some(id) = its["providerId"].as_str() else {
             return Err("it did not name its provider of models".into());
         };
-        let (word, name) = self.kind.words();
-        let mut supported = its["supported"].as_array().into_iter().flatten();
-        if !supported.any(|it| it == word) {
+        let (word, name) = (self.kind.word(), self.kind.name());
+        if !takes(its, self.kind) {
             return Err(format!("it takes no provider with the interface of {name}"));
         }
         let (header, value) = self.header();
@@ -135,11 +142,33 @@ impl Provider {
         let current = &only_one(answer)?["current"];
         let address = current["baseUrl"].as_str().unwrap_or_default();
         let is_same = address.trim_end_matches('/') == self.address.trim_end_matches('/');
-        match is_same && current["apiType"] == self.kind.words().0 {
+        match is_same && current["apiType"] == self.kind.word() {
             true => Ok(()),
             false => Err("it took the provider of models, and does not say that it uses it".into()),
         }
     }
+}
+
+pub(crate) fn has_any(details: &AgentDetails) -> bool {
+    details.supports(CAPABILITY)
+}
+
+/// The kinds that an agent takes, by what it answered to `providers/list`: those that
+/// [`Provider::params`] does not refuse.
+pub(crate) fn kinds(answer: &Value) -> Vec<ProviderKind> {
+    let its = only_one(answer)
+        .ok()
+        .filter(|it| it["providerId"].is_string());
+    let all = [ProviderKind::Anthropic, ProviderKind::OpenAi];
+    let taken = all
+        .into_iter()
+        .filter(|it| its.is_some_and(|its| takes(its, *it)));
+    taken.collect()
+}
+
+fn takes(its: &Value, kind: ProviderKind) -> bool {
+    let mut supported = its["supported"].as_array().into_iter().flatten();
+    supported.any(|it| it == kind.word())
 }
 
 /// With another beside it, that one could go on with the user's account.
@@ -274,7 +303,12 @@ mod tests {
         ] {
             let told = openai.params(&answer).unwrap_err();
             assert!(told.contains(why) && !told.contains(KEY), "{told}");
+            assert!(!kinds(&answer).contains(&ProviderKind::OpenAi), "{answer}");
         }
+        assert_eq!(kinds(&list(json!([main]))), [ProviderKind::Anthropic]);
+        let both = json!([{"providerId": "x", "supported": ["openai", "anthropic"]}]);
+        let all = [ProviderKind::Anthropic, ProviderKind::OpenAi];
+        assert_eq!(kinds(&list(both)), all);
     }
 
     #[test]
