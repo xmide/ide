@@ -452,6 +452,30 @@ fn nobody_is_asked_about_a_folder_as_the_user_signed_in_elsewhere(cx: &mut TestA
     assert_eq!(room.number_in(&all[1]), 1);
 }
 
+/// One that has just ended is like this too, until its chat has heard of it.
+#[gpui::test]
+fn one_that_runs_where_it_may_not_any_more_ends_as_the_user_signed_in_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let (mut chats, all) = open_out("in-untold", &[], 2, cx);
+    let room = &mut chats.room;
+    room.until_all(&all, ChatState::Over);
+    let process = room.of(&all[1], |room| room.process());
+    // By another xmide, which tells this one nothing.
+    let trusted = TrustedFolders::new(Some(&room.sessions.0));
+    trusted.forget(&room.work()).unwrap();
+    room.sign_in_in(&all[0]);
+    room.until_chat("the account", |it| it.sign_ins == 1);
+    room.go_by(HALF_SECOND);
+    assert!(room.asked_over().is_none());
+    assert_eq!(room.number_in(&all[1]), 1);
+    let problem = room.of(&all[1], |room| {
+        room.chat(|it| it.problem().unwrap().text.clone()).unwrap()
+    });
+    assert!(problem.contains("may not work in"), "{problem}");
+    room.until_gone(process);
+}
+
 #[gpui::test]
 fn one_that_is_refused_just_after_goes_on_too_and_once(cx: &mut TestAppContext) {
     let gate = TestFolder::new("agents-gate-in-late", &["go"]);

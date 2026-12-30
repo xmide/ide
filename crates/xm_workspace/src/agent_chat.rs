@@ -1193,6 +1193,15 @@ impl AgentChat {
 
     /// Looks whether the agent may still work in its folder.
     fn look_at_trust(&mut self, cx: &mut Context<Self>) {
+        self.look_and(cx, |_, _| {});
+    }
+
+    /// The same, and does `then` once it is known: an agent that may not was stopped.
+    fn look_and(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         let Some(chat) = self.chat.as_ref().filter(|it| it.running.is_some()) else {
             return;
         };
@@ -1202,7 +1211,10 @@ impl AgentChat {
             let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
             if let Ok(looked) = looked {
                 let trust = looked.await;
-                let _ = this.update(cx, |this, cx| this.keep_if_trusted(number, &trust, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.keep_if_trusted(number, &trust, cx);
+                    then(this, cx);
+                });
             }
         })
         .detach();

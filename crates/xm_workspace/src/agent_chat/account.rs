@@ -337,7 +337,8 @@ impl AgentChat {
             // Not taken from under their hands. It counts if that comes to nothing.
             chat.is_in_elsewhere = true;
         } else if chat.waits_for_sign_in() {
-            self.login_ended(key, Some(true), cx);
+            chat.is_in_elsewhere = true;
+            self.go_on_if_in(cx);
         } else {
             chat.is_in_elsewhere = chat.may_be_refused();
             self.ask_auth_status();
@@ -353,18 +354,25 @@ impl AgentChat {
     }
 
     /// Goes on if the user signed in from another chat, and nothing came of doing it in this one, or
-    /// its agent refused what it was asked before.
+    /// its agent refused what it was asked before. Whether the folder is still trusted
+    /// is looked at first: started again, the agent would have the user asked about one that is
+    /// not. That the agent has ended is no sign to go by, as the chat hears it a little later.
     pub(super) fn go_on_if_in(&mut self, cx: &mut Context<Self>) {
-        let is_over =
-            |it: &&mut Chat| it.is_in_elsewhere && !it.is_at_account() && !it.may_be_refused();
-        let Some(chat) = self.chat.as_mut().filter(is_over) else {
+        let is_over = |it: &Chat| it.is_in_elsewhere && !it.is_at_account() && !it.may_be_refused();
+        let Some(number) = self.chat().filter(|it| is_over(it)).map(|it| it.number) else {
             return;
         };
-        chat.is_in_elsewhere = false;
-        if chat.waits_for_sign_in() {
-            let key = chat.agent.clone();
-            self.login_ended(&key, Some(true), cx);
-        }
+        self.look_and(cx, move |this, cx| {
+            // What the user or the agent did meanwhile counts, and of another chat nothing is known.
+            let Some(chat) = this.chat_mut(number).filter(|it| is_over(it)) else {
+                return;
+            };
+            chat.is_in_elsewhere = false;
+            if chat.waits_for_sign_in() {
+                let key = chat.agent.clone();
+                this.login_ended(&key, Some(true), cx);
+            }
+        });
     }
 
     /// Does not wait any more for the agent to sign the user in or out.
