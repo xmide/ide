@@ -96,6 +96,7 @@ mod tests {
             code,
             requested: false,
             error: None,
+            left: None,
         };
         let ended = |code, program, machine| never_ready(&exit(Some(code)), program, machine);
         assert_eq!(ended(127, "ls", None), NeverReady::Unknown);

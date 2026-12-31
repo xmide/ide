@@ -117,6 +117,7 @@ fn ended(code: Option<i32>, requested: bool) -> Exit {
         code,
         requested,
         error: None,
+        left: None,
     }
 }
 
@@ -265,6 +266,7 @@ fn an_adapter_that_fails_is_reported_with_the_reason() {
         code,
         requested: false,
         error: Some(error.into()),
+        left: None,
     };
     // It refuses the greeting: nothing can be done with it.
     let (_adapter, events) = start(&["--refuse"], Start::Launch);

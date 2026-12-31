@@ -75,6 +75,7 @@ fn ended(code: Option<i32>, requested: bool, error: Option<&str>) -> Exit {
         code,
         requested,
         error: error.map(str::to_string),
+        left: None,
     }
 }
 

@@ -38,6 +38,9 @@ pub struct Exit {
     /// What went wrong, when something is known: it refused the greeting, or sent
     /// something that is not a message.
     pub error: Option<String>,
+    /// It may go on somewhere else, where it could not be ended: a sentence for the user, who
+    /// may not know, as it is over here. Then this is what went wrong, if nothing did before.
+    pub left: Option<String>,
 }
 
 impl fmt::Display for Exit {
@@ -46,8 +49,14 @@ impl fmt::Display for Exit {
             Some(code) => write!(f, "exited with code {code}")?,
             None => write!(f, "was killed")?,
         }
-        match &self.error {
-            Some(error) => write!(f, ": {error}"),
+        let error = self.error.as_ref().filter(|_| self.error != self.left);
+        if let Some(error) = error {
+            write!(f, ": {error}")?;
+        }
+        // Whoever writes this ends the sentence.
+        match self.left.as_deref().map(|it| it.trim_end_matches('.')) {
+            Some(left) if error.is_some() => write!(f, ". {left}"),
+            Some(left) => write!(f, ": {left}"),
             None => Ok(()),
         }
     }
@@ -93,6 +102,8 @@ struct Shared {
     stopping: AtomicBool,
     /// What went wrong, for [`Exit::error`]. The first thing that did.
     failure: Mutex<Option<String>>,
+    /// Why it could not be ended there, for [`Exit::left`].
+    left: Mutex<Option<String>>,
     /// What ends it where it really runs, if that is not here.
     there: Option<There>,
 }
@@ -122,7 +133,7 @@ pub enum End {
 
 /// Ends a program that runs somewhere else, for which a process stands here, with those it
 /// started. By force, it is done before the process here is ended, and why it could not be
-/// is what went wrong ([`Exit::error`]). It may take its time, but not for ever: it is not called
+/// is what went wrong ([`Exit::left`]). It may take its time, but not for ever: it is not called
 /// on the thread that asks for it.
 pub type EndThere = Box<dyn Fn(End) -> Result<(), String> + Send + Sync>;
 
@@ -271,6 +282,7 @@ impl Program {
             stderr_read: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             failure: Mutex::default(),
+            left: Mutex::default(),
             there: there.map(|end| There {
                 end,
                 asked: Mutex::default(),
@@ -398,6 +410,7 @@ impl Program {
             let done = (there.end)(end);
             if end == End::Kill {
                 if let Err(why) = done {
+                    *lock(&self.shared.left) = Some(why.clone());
                     self.fail(why);
                 }
                 self.kill_here();
@@ -478,7 +491,15 @@ impl Program {
             code,
             requested: self.is_stopping(),
             error: lock(&self.shared.failure).take(),
+            left: self.left(),
         }
+    }
+
+    /// [`Exit::left`], for who does not ask for the whole [`Exit`]. Waits for its end there, if it
+    /// is being ended.
+    pub fn left(&self) -> Option<String> {
+        self.wait_there();
+        lock(&self.shared.left).clone()
     }
 
     /// [`Self::wait_for_exit`] for who read both outputs to their end without
@@ -569,7 +590,9 @@ mod tests {
         program.read_stderr(pipes.stderr, drop);
         program.interrupt();
         program.kill();
-        assert_eq!(program.wait_for_exit().error.as_deref(), Some("not there"));
+        let exit = program.wait_for_exit();
+        assert_eq!(exit.left, exit.error);
+        assert_eq!(exit.left.as_deref(), Some("not there"));
         let asked: Vec<_> = asked.try_iter().collect();
         assert_eq!(asked, [End::Interrupt, End::Kill]);
     }
@@ -634,6 +657,7 @@ mod tests {
         let exit = program.wait_for_exit();
         // That it could not be interrupted is not what it ended of.
         assert_eq!((exit.code, exit.error), (None, Some("no Kill".into())));
+        assert_eq!(exit.left.as_deref(), Some("no Kill"));
         program.kill();
         assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
     }
@@ -680,11 +704,24 @@ mod tests {
             code,
             requested: false,
             error: error.map(str::to_string),
+            left: None,
         };
         assert_eq!(exit(Some(0), None).to_string(), "exited with code 0");
         assert_eq!(exit(None, None).to_string(), "was killed");
         let refused = exit(Some(1), Some("it refused initialize: no (code 1)"));
         let expected = "exited with code 1: it refused initialize: no (code 1)";
         assert_eq!(refused.to_string(), expected);
+        // Whoever writes it ends the sentence.
+        let left = |error| Exit {
+            left: Some("It may go on.".into()),
+            ..exit(None, error)
+        };
+        for (error, expected) in [
+            (None, "was killed: It may go on"),
+            (Some("It may go on."), "was killed: It may go on"),
+            (Some("no (code 1)"), "was killed: no (code 1). It may go on"),
+        ] {
+            assert_eq!(left(error).to_string(), expected);
+        }
     }
 }

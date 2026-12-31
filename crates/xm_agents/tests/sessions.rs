@@ -365,6 +365,7 @@ exit"#;
         code: Some(3),
         requested: false,
         error: None,
+        left: None,
     });
     let session = owner.sessions.get(key).unwrap();
     assert_eq!(session.failure(), Some(&ended));

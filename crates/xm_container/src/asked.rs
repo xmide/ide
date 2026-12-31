@@ -1,6 +1,7 @@
 //! How long the command is waited for. What it talks to may be there and never answer, and then
 //! the command does not end by itself either.
 
+use std::borrow::Cow;
 use std::io;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -39,6 +40,12 @@ impl Default for Times {
 }
 
 impl Docker {
+    /// The command, as the user knows it.
+    pub(crate) fn name(&self) -> Cow<'_, str> {
+        let name = self.program.file_name();
+        name.unwrap_or(self.program.as_os_str()).to_string_lossy()
+    }
+
     /// Runs a command that reads nothing for at most `time`.
     pub(crate) fn ask(&self, command: Command, time: Duration) -> io::Result<Output> {
         self.run(command, None, &Patience::Time(time))
@@ -54,8 +61,7 @@ impl Docker {
     ) -> io::Result<Output> {
         run_whole(command, input, patience).map_err(|error| match error.kind() {
             io::ErrorKind::TimedOut => {
-                let name = self.program.file_name().unwrap_or(self.program.as_os_str());
-                let text = format!("{} does not answer", name.to_string_lossy());
+                let text = format!("{} does not answer", self.name());
                 io::Error::new(io::ErrorKind::TimedOut, text)
             }
             _ => error,

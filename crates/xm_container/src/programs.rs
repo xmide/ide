@@ -26,12 +26,15 @@ use crate::Docker;
 /// The number of a process is given to another once it has ended. So the time at which this
 /// one started, the 22nd field of its `stat`, goes with it. And that of the first process: in a
 /// container that was started again the numbers are given from the start again, to others.
-const START: &str = r#"run=$1 group=$$ since=- first=-
+/// Without a `/proc` neither is known, and whether it leads a group is asked with signal 0, which
+/// is none: dash wants the `--` before the group, and that of busybox fails with it.
+const START: &str = r#"run=$1 group= since=- first=-
 shift
 first() { first=${20}; }
 read -r stat 2>/dev/null < /proc/1/stat && first ${stat##*) }
 about() { group=$3 since=${20}; }
 read -r stat 2>/dev/null < "/proc/$$/stat" && about ${stat##*) }
+[ -z "$group" ] && { kill -s 0 -- "-$$" || kill -s 0 "-$$"; } 2>/dev/null && group=$$
 where="$$ $since $first"
 [ "$group" = $$ ] && exec sh -c "$run" sh "group $where" "$@"
 command -v setsid >/dev/null && exec setsid sh -c "$run" sh "group $where" "$@"
@@ -42,11 +45,18 @@ exec sh -c "$run" sh "alone $where" "$@""#;
 /// how they end is how it ends, also when all are interrupted (`trap`, which is not for the
 /// words). Then the file is left: one of those it started may go on, and be ended with [`END`].
 /// If that came first, nothing is run.
+///
+/// The file is in the first place that can be written. A container that is read only may have
+/// no other than `/dev/shm`, which is in memory and there for the programs of all users, as `/tmp`.
 const RUN: &str = r#"cd -- "$2" || exit 126
-where=$1 file=${TMPDIR:-/tmp}/$3
+where=$1 name=$3
 shift 3
 trap xmide_interrupted=1 INT
-(umask 077; echo "$where" > "$file")
+for place in "${TMPDIR:-/tmp}" /tmp /dev/shm; do
+    file=$place/$name
+    (umask 077; echo "$where" > "$file") 2>/dev/null && break
+    rm -f "$file" 2>/dev/null
+done
 if [ -e "$file.stop" ] || [ -n "$xmide_interrupted" ]; then
     rm -f "$file" "$file.stop"
     exit 130
@@ -66,25 +76,67 @@ exit $code"#;
 /// that this leaves behind: its parent would be the first process of the container, and few of
 /// those take note of the end of what they did not start.
 ///
+/// Where nothing can be written neither can be noted. Then it is looked for (`seek`): as long as
+/// [`RUN`] is there, the words it was started with say what would be in the file. They are only
+/// taken from the process that they name, so whoever has such words can only have itself ended.
+/// It may be just starting, and is looked for a few times.
+///
+/// If it cannot be ended this ends with [`IS_LEFT`]: it cannot be looked for, or it is `alone` and
+/// there is no `/proc`. Then not even what is noted is ended: that is [`RUN`], and without it the
+/// program would go on all the same, with nobody to say so.
+///
 /// Those of one that is `alone` are looked for until there is no other. Each is held first, and
 /// starts nothing more. Never is it the first process of the container, nor one that has
-/// got the number since.
+/// got the number since, nor one without `$1` among its words, as [`RUN`] has it: where one is
+/// noted other users may write too.
 const END: &str = r#"exec 2>/dev/null
-file=${3:-${TMPDIR:-/tmp}}/$1 name=$1 signal=$2
+name=$1 signal=$2 tmp=${3:-${TMPDIR:-/tmp}}
 noted() {
-    # Without the end of its line it is not all there.
-    read -r how p since first < "$file" || return 1
-    case $how in group | alone) ;; *) return 1 ;; esac
-    case $p in '' | *[!0-9]* | 0* | 1) return 1 ;; esac
+    for place in "$tmp" /tmp /dev/shm; do
+        file=$place/$name
+        # Without the end of its line it is not all there.
+        read -r how p since first < "$file" || continue
+        case $how in group | alone) ;; *) continue ;; esac
+        case $p in '' | *[!0-9]* | 0* | 1) continue ;; esac
+        return 0
+    done
+    return 1
+}
+tell() {
+    for place in "$tmp" /tmp /dev/shm; do
+        told=$place/$name.stop
+        (set -C; : > "$told") || [ -e "$told" ] && return 0
+    done
+    return 1
+}
+seek() {
+    for again in 1 2 3; do
+        [ "$again" = 1 ] || sleep 1
+        named=" $(grep -ls "$name" /proc/[0-9]*/cmdline | tr -dc '0-9\n' | tr '\n' ' ')"
+        # This one is among them, or none can be found here.
+        case $named in *" $$ "*) ;; *) exit 4 ;; esac
+        for it in $named; do
+            [ "$it" = 1 ] && continue
+            words=$(tr '\0' '\n' < "/proc/$it/cmdline" |
+                grep -xE "(group|alone) $it [0-9]+ [0-9]+") || continue
+            set -- $words
+            how=$1 p=$2 since=$3 first=$4
+            return 0
+        done
+    done
+    exit 0
 }
 if ! noted; then
-    (set -C; : > "$file.stop")
-    if ! noted; then
-        [ -e "$file.stop" ] && exit 3
+    if ! tell; then
+        seek
+    elif ! noted; then
+        [ -e "$told" ] && exit 3
         exit 0
+    else
+        rm -f "$told"
     fi
-    rm -f "$file.stop"
 fi
+[ "$how $since" = "alone -" ] && exit 4
 [ "$signal" = KILL ] && rm -f "$file"
 about() { now=${20}; }
 now=-
@@ -93,6 +145,9 @@ read -r stat < /proc/1/stat && about ${stat##*) }
 now=
 read -r stat < "/proc/$p/stat" && about ${stat##*) }
 [ "${now:-$since}" = "$since" ] || p=
+# There are no words of one that has ended, or without a /proc.
+words=$(tr '\0' ' ' < "/proc/$p/cmdline")
+case $words in '' | *"$name"*) ;; *) p= ;; esac
 if [ "$how" = group ]; then
     [ -n "$p" ] && { kill -s "$signal" -- "-$p" || kill -s "$signal" "$p"; }
     exit 0
@@ -122,8 +177,12 @@ exit 0"#;
 /// How [`END`] ends if a program that is just starting was told not to.
 const IS_TOLD: i32 = 3;
 
+/// How [`END`] ends if the program may go on.
+const IS_LEFT: i32 = 4;
+
 /// Takes away what tells the program `$1` not to start, once it would have.
-const FORGET: &str = r#"sleep 10; rm -f "${2:-${TMPDIR:-/tmp}}/$1.stop""#;
+const FORGET: &str = r#"sleep 10
+for place in "${2:-${TMPDIR:-/tmp}}" /tmp /dev/shm; do rm -f "$place/$1.stop"; done"#;
 
 /// What a terminal in a container is: notes where it runs in `$1`, goes to `$2` and
 /// becomes the shell `$3`, or with none the one the container names in `SHELL`, or bash
@@ -281,6 +340,11 @@ impl Programs for ContainerPrograms {
                     let _ = docker.ask(forget, docker.times.answer);
                     Ok(())
                 }
+                Ok(left) if left.status.code() == Some(IS_LEFT) => Err(format!(
+                    "It may still be running in the container, where xmide has no way to end it: \
+                     end it in a terminal there, or stop the container with \u{201c}{} stop\u{201d}.",
+                    docker.name()
+                )),
                 _ => Err(
                     "It may still be running in the container, which could not be asked to stop it."
                         .to_owned(),
@@ -587,6 +651,180 @@ mod tests {
         );
     }
 
+    /// What the user is told of one that could not be ended.
+    fn left(command: &str) -> String {
+        format!(
+            "It may still be running in the container, where xmide has no way to end it: end it in a \
+             terminal there, or stop the container with \u{201c}{command} stop\u{201d}."
+        )
+    }
+
+    #[test]
+    fn stopping_a_program_ends_all_of_it_in_a_container_that_is_read_only() {
+        stopping_a_program_ends_all_of_it_in_a_container_that_is_read_only_on(IMAGE);
+    }
+
+    #[test]
+    fn stopping_a_program_ends_all_of_it_in_a_container_that_is_read_only_with_other_tools() {
+        stopping_a_program_ends_all_of_it_in_a_container_that_is_read_only_on(DEBIAN);
+    }
+
+    /// With nothing but the memory that programs share, and with nowhere at all.
+    fn stopping_a_program_ends_all_of_it_in_a_container_that_is_read_only_on(image: &str) {
+        for shares in [true, false] {
+            let name = if shares { "read-only" } else { "nowhere" };
+            let Some(container) = Running::start_read_only(name, image, shares) else {
+                continue;
+            };
+            let programs = ContainerPrograms::new(&crate::test_container::command(), &container.0);
+            // Another program of xmide, which goes on.
+            let other = "sleep 36234.25";
+            let words = ["36234.25".to_owned()];
+            let started = programs.start("sleep", &words, &[], Path::new("/"));
+            let (another, _other_pipes) = started.unwrap();
+            assert_eq!(running(&container, other, |found| found == 2), 2);
+
+            let mark = "sleep 35234.25";
+            let args = ["-c".to_owned(), format!("{mark} & ({mark} &); {mark}; :")];
+            for moment in [0, 60, 2000] {
+                let (program, _pipes) = programs.start("sh", &args, &[], Path::new("/")).unwrap();
+                if moment == 2000 {
+                    assert_eq!(running(&container, mark, |found| found >= 5), 5);
+                } else {
+                    std::thread::sleep(Duration::from_millis(moment));
+                }
+                program.kill();
+                let exit = program.wait_for_exit();
+                assert_eq!((exit.left, exit.error), (None, None), "{image} {moment}");
+                assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+            }
+            // It is not said of one that ended by itself, nor in what the program says.
+            let (printed, said, code) = run(&programs, &["echo", "it"], &[], "/", "");
+            assert_eq!(
+                (&*printed, &*said, code),
+                ("it\n", "", Some(0)),
+                "{image} {name}"
+            );
+            let (program, _pipes) = programs.start("true", &[], &[], Path::new("/")).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            program.kill();
+            assert_eq!(program.wait_for_exit().left, None, "{image} {name}");
+            assert_eq!(running(&container, other, |found| found == 2), 2, "{image}");
+            another.kill();
+            assert_eq!(another.wait_for_exit().left, None);
+            assert_eq!(running(&container, other, |found| found == 0), 0, "{image}");
+            // What tells one that is just starting goes a while later.
+            if shares {
+                running(&container, "sleep 10", |found| found == 0);
+                running(&container, "sleep 10", |found| found == 0);
+                assert_eq!(container.run(&["ls", "/dev/shm"]), "", "{image}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_that_starts_a_little_later_is_ended_too_where_nothing_can_be_noted() {
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_read_only("later", image, false) else {
+                continue;
+            };
+            let mark = "sleep 38234.25";
+            let start = [
+                "sh", "-c", START, "sh", RUN, "/", "one", "sleep", "38234.25",
+            ];
+            container.leave_running(&["sh", "-c", END, "sh", "one", "KILL"]);
+            std::thread::sleep(Duration::from_millis(400));
+            container.leave_running(&start);
+            assert_eq!(running(&container, mark, |found| found == 2), 2, "{image}");
+            assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+        }
+    }
+
+    /// Another has the name among its words, says that it runs as something else and comes first.
+    #[test]
+    fn only_a_program_itself_says_where_it_runs_when_it_is_looked_for() {
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_read_only("decoy", image, false) else {
+                continue;
+            };
+            let (other, mark) = ("sleep 39234.25", "sleep 40234.25");
+            let since = |id: &str| format!("$(cut -d ' ' -f 22 /proc/{id}/stat)");
+            let decoy = format!(
+                "{other} & exec sh -c 'sleep 600; :' sh \"group $! {} {}\" one",
+                since("$!"),
+                since("1")
+            );
+            container.leave_running(&["sh", "-c", &decoy]);
+            assert_eq!(running(&container, other, |found| found == 1), 1, "{image}");
+            let start = [
+                "sh", "-c", START, "sh", RUN, "/", "one", "sleep", "40234.25",
+            ];
+            container.leave_running(&start);
+            assert_eq!(running(&container, mark, |found| found == 2), 2, "{image}");
+            container.run(&["sh", "-c", END, "sh", "one", "KILL"]);
+            assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+            assert_eq!(running(&container, other, |found| found == 1), 1, "{image}");
+        }
+    }
+
+    /// A folder of the container that is all there is for its programs, without `/proc`.
+    #[test]
+    fn a_program_that_cannot_be_ended_in_a_container_is_said_to_go_on() {
+        use std::os::unix::fs::PermissionsExt;
+        for image in [IMAGE, DEBIAN] {
+            let Some(container) = Running::start_on("box", image) else {
+                continue;
+            };
+            let make = "mkdir -p /box/tmp /box/dev && : > /box/dev/null && \
+                        cp -a /bin /lib* /usr /etc /box && \
+                        chroot /box sh -c 'command -v setsid; ls /proc'";
+            assert_ne!(container.run(&["sh", "-c", make]), "");
+            // What starts all there, by the name that the user has for it.
+            let name = format!("xm-container-box-{}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let command = folder.join("boxed");
+            let docker = crate::test_container::program();
+            let script = format!(
+                "#!/bin/sh\nshift; how=\ncase $1 in -i | -d) how=$1; shift ;; esac\n\
+                 it=$1; shift\nexec {docker} exec $how \"$it\" chroot /box \"$@\"\n"
+            );
+            std::fs::write(&command, script).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(&command, mode).unwrap();
+            let programs = ContainerPrograms::new(&Docker::new(&command), &container.0);
+            let mark = "sleep 37234.25";
+            let args = ["-c".to_owned(), format!("{mark} & {mark}; :")];
+            let stop = || {
+                let (program, _pipes) = programs.start("sh", &args, &[], Path::new("/")).unwrap();
+                assert_eq!(running(&container, mark, |found| found >= 4), 4, "{image}");
+                program.set_stopping();
+                program.kill();
+                let exit = program.wait_for_exit();
+                assert_eq!(exit.left, exit.error);
+                exit.left
+            };
+            let end_them = "for it in /proc/[0-9]*; do grep -qs \"$0\" $it/cmdline && \
+                            [ ${it#/proc/} != $$ ] && kill -s KILL ${it#/proc/}; done; :";
+            // It is in a group of its own there too.
+            assert_eq!(stop(), None, "{image}");
+            assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+
+            // With no group nobody knows what it started.
+            container.run(&["chroot", "/box", "sh", "-c", "rm \"$(command -v setsid)\""]);
+            assert_eq!(stop(), Some(left("boxed")), "{image}");
+            assert_eq!(running(&container, mark, |found| found == 4), 4, "{image}");
+            container.run(&["sh", "-c", end_them, "37234.25"]);
+            assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+
+            // Nor can it be looked for if nothing can be noted.
+            container.run(&["rm", "-r", "/box/tmp"]);
+            assert_eq!(stop(), Some(left("boxed")), "{image}");
+            assert_eq!(running(&container, mark, |found| found == 4), 4, "{image}");
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+    }
+
     #[test]
     fn those_listed_before_what_started_them_are_ended_too_in_a_container_without_setsid() {
         for image in [IMAGE, DEBIAN] {
@@ -662,7 +900,7 @@ mod tests {
             running(&container, "sleep 10", |found| found == 0);
             assert_eq!(running(&container, "sleep 10", |found| found == 0), 0);
             assert_eq!(container.run(&["ls", "/tmp"]), "", "{image}");
-            // Where it cannot be written nothing goes wrong.
+            // Where it cannot be written it is told in the next place.
             let end = [
                 "env",
                 "TMPDIR=/none",
@@ -673,8 +911,9 @@ mod tests {
             ];
             assert_eq!(
                 container.run(&[&end[..], &["sh", "one", "KILL"]].concat()),
-                "0\n"
+                format!("{IS_TOLD}\n")
             );
+            assert_eq!(container.run(&["ls", "/tmp"]), "one.stop\n", "{image}");
         }
     }
 
@@ -685,10 +924,12 @@ mod tests {
                 continue;
             };
             let mark = "sleep 33234.25";
-            let itself = "echo $$ > /id; exec sleep 33234.25";
-            container.leave_running(&["setsid", "sh", "-c", itself]);
-            assert_eq!(running(&container, mark, |found| found == 1), 1);
-            let id = container.run(&["cat", "/id"]);
+            let itself = "echo $$ > \"/id-$0\"; sleep 33234.25; :";
+            for name in ["one", "other"] {
+                container.leave_running(&["setsid", "sh", "-c", itself, name]);
+            }
+            assert_eq!(running(&container, mark, |found| found == 4), 4);
+            let id = container.run(&["cat", "/id-one"]);
             let id = id.trim_end();
             let since = |id: &str| format!("$(cut -d ' ' -f 22 /proc/{id}/stat)");
             let (first, its) = (since("1"), since(id));
@@ -722,22 +963,33 @@ mod tests {
             }
             for noted in all {
                 for signal in ["INT", "KILL"] {
-                    let write = format!("printf \"{noted}\" > /tmp/one");
+                    let write = format!("printf \"{noted}\" | tee /tmp/one > /dev/shm/one");
                     container.run(&["sh", "-c", &write]);
                     // In a group of its own: a signal to group 0 would stay in it.
                     container.run(&["setsid", "sh", "-c", END, "sh", "one", signal]);
                     assert_eq!(
-                        running(&container, mark, |found| found == 1),
-                        1,
+                        running(&container, mark, |found| found == 4),
+                        4,
                         "{image}: {noted}"
                     );
                 }
             }
-            // So it is not for something else that it goes on.
-            let write = format!("printf \"{}\" > /tmp/one", of("group", id, &its, &first));
-            container.run(&["sh", "-c", &write]);
-            container.run(&["sh", "-c", END, "sh", "one", "KILL"]);
-            assert_eq!(running(&container, mark, |found| found == 0), 0, "{image}");
+            // All is right of the other, but that it is not the one that is to end: another user
+            // can write such a file. So it is not for something else that it goes on.
+            for how in ["group", "alone"] {
+                let id = container.run(&["cat", "/id-other"]);
+                let id = id.trim_end();
+                for (name, left) in [("one", 4), ("other", 2)] {
+                    let noted = of(how, id, &since(id), &first);
+                    let write = format!("printf \"{noted}\" > /dev/shm/{name}");
+                    container.run(&["sh", "-c", &write]);
+                    container.run(&["sh", "-c", END, "sh", name, "KILL"]);
+                    let found = running(&container, mark, |found| found == left);
+                    assert_eq!(found, left, "{image}: {how} {name}");
+                }
+                container.leave_running(&["setsid", "sh", "-c", itself, "other"]);
+                assert_eq!(running(&container, mark, |found| found == 4), 4);
+            }
         }
     }
 

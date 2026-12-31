@@ -35,20 +35,28 @@ impl Running {
 
     /// One of another image than [`IMAGE`], gone when it stops.
     pub fn start_on(name: &str, image: &str) -> Option<Self> {
-        Self::start_of(name, image, true)
+        Self::start_of(name, image, &["--rm"])
+    }
+
+    /// One that is read only, of which the memory that programs share (`/dev/shm`) is all that can
+    /// be written, or not even that. Gone when it stops.
+    pub fn start_read_only(name: &str, image: &str, shares: bool) -> Option<Self> {
+        let without: &[&str] = if shares { &[] } else { &["--ipc=none"] };
+        Self::start_of(name, image, &[&["--rm", "--read-only"], without].concat())
     }
 
     fn start_as(name: &str, gone_when_stopped: bool) -> Option<Self> {
-        Self::start_of(name, IMAGE, gone_when_stopped)
+        let options: &[&str] = if gone_when_stopped { &["--rm"] } else { &[] };
+        Self::start_of(name, IMAGE, options)
     }
 
-    fn start_of(name: &str, image: &str, gone_when_stopped: bool) -> Option<Self> {
+    fn start_of(name: &str, image: &str, options: &[&str]) -> Option<Self> {
         // Of its image too: the same test runs on several at once.
         let of: String = image.chars().filter(char::is_ascii_alphanumeric).collect();
         let name = format!("xmide-test-{name}-{of}-{}", std::process::id());
         let mut run = Command::new(program());
         run.args(["run", "-d", "--pull=never", "--name", &name]);
-        run.args(gone_when_stopped.then_some("--rm")).arg(image);
+        run.args(options).arg(image);
         run.args(["sleep", "600"]).stderr(Stdio::null());
         let started = run.output().is_ok_and(|run| run.status.success());
         if !started {

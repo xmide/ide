@@ -143,6 +143,7 @@ fn a_server_is_started_in_its_folder_greeted_talked_to_and_stopped() {
         code: Some(0),
         requested: true,
         error: None,
+        left: None,
     };
     assert_eq!(exit(&events), expected);
 }
@@ -215,6 +216,7 @@ fn a_server_that_dies_is_reported_with_its_code_after_its_last_words() {
         code: Some(3),
         requested: false,
         error: None,
+        left: None,
     };
     assert_eq!(exit, expected);
     assert_eq!(expected.to_string(), "exited with code 3");

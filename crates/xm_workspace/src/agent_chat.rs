@@ -536,6 +536,7 @@ impl Chat {
             Failure::AgentEnded(exit) => {
                 let how = Exit {
                     error: None,
+                    left: None,
                     ..exit.clone()
                 };
                 let error = exit.error.as_deref().unwrap_or_default();
