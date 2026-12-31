@@ -16,7 +16,7 @@ mod manifest;
 #[cfg(feature = "guest")]
 pub use guest::bindings::export_plugin;
 pub use manifest::{
-    API_VERSION, ATTACH_VARIABLES, AgentAdapterContribution, AgentContribution,
+    API_VERSION, ATTACH_VARIABLES, AgentAdapterContribution, AgentContribution, AgentHowToInstall,
     AgentInstructionsContribution, AgentProviderContribution, AgentProviderVariables,
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,
     AgentRoleOwner, AgentRolesContribution, AgentSkillsContribution, AgentSkillsFirst,

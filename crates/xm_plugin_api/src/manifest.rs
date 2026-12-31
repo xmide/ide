@@ -169,6 +169,10 @@
 //! env = { LOG = "warn" }       # optional: added to its environment when it does
 //! install = "npm install -g opencode-ai"  # optional: the command that gets the program, a
 //!                              # line of at most 200 characters
+//! install-brings = "A program for documents too."  # optional: what that command brings or
+//!                              # changes besides, in plain words and one line (decision-160);
+//!                              # in place of both, for one that no command gets:
+//!                              # how-to-install = { says = "...", page = "https://..." }
 //! terminal = ["opencode"]      # optional: the command of its own interface, if it is not the
 //!                              # program alone; [] if it has none (decision-132)
 //! terminal-resume = ["--session", "{id}"]  # optional: in place of the arguments of terminal,
@@ -194,6 +198,7 @@
 //! command-env = "CODEX_PATH"   # needed: the variable that tells it where the agent's own
 //!                              # command is; the IDE sets it
 //! install = "npm install -g @agentclientprotocol/codex-acp"  # optional
+//!                              # optional too: install-brings, as above
 //!
 //! [contributes.agents.provider]  # optional: how it takes a provider of models of the user, with
 //!                              # its key, if it does not take it through the protocol (decision-154)
@@ -385,7 +390,7 @@ pub use agent_roles::{
 };
 pub use agent_skills::{AgentSkillsContribution, AgentSkillsFirst};
 pub use agent_updates::AgentUpdatesContribution;
-pub use agents::{AgentAdapterContribution, AgentContribution};
+pub use agents::{AgentAdapterContribution, AgentContribution, AgentHowToInstall};
 pub use suggestions::SuggestionsContribution;
 pub use user_variables::AgentUserVariables;
 

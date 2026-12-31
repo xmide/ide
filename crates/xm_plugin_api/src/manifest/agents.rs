@@ -19,6 +19,10 @@ use super::{
 
 /// The most characters of what an agent does without asking: it is read, and not looked up.
 const MAX_UNASKED: usize = 500;
+/// And of what is said of getting it: it is read beside a command, or in place of one.
+const MAX_ON_INSTALL: usize = 300;
+/// The most characters of the address of a page: it is shown whole.
+const MAX_PAGE: usize = 200;
 
 /// A coding agent the IDE starts and talks to itself, with the Agent Client Protocol on the
 /// standard input and output of a program (decision-121): its own program, or an adapter
@@ -62,10 +66,26 @@ pub struct AgentContribution {
     pub updates: Option<AgentUpdatesContribution>,
     /// The command that gets the program, one line, shown to the user.
     pub install: Option<String>,
+    /// What that command brings or changes besides, in the words of the plugin: one line of plain
+    /// text. `None` if its plugin does not say, which is not that there is nothing.
+    pub install_brings: Option<String>,
+    /// Without such a command, how the program is got.
+    pub how_to_install: Option<AgentHowToInstall>,
     /// The program that speaks the protocol for an agent whose own does not.
     pub adapter: Option<AgentAdapterContribution>,
     /// What the user works with in a terminal, if the agent has that (decision-132).
     pub own_interface: Option<AgentInterfaceContribution>,
+}
+
+/// How the user gets an agent for which there is no command that the IDE can run.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHowToInstall {
+    /// In the words of the plugin, one line of plain text: why there is none, and what to do.
+    pub says: String,
+    /// The page of its maker: an address of `https` with nothing in it that could make it seem
+    /// another.
+    pub page: Option<String>,
 }
 
 /// The command that opens the agent's own interface in a terminal.
@@ -95,6 +115,8 @@ pub struct AgentAdapterContribution {
     pub command_env: String,
     /// The command that gets the adapter, one line, shown to the user.
     pub install: Option<String>,
+    /// As [`AgentContribution::install_brings`], of the command that gets the adapter.
+    pub install_brings: Option<String>,
 }
 
 impl AgentContribution {
@@ -149,6 +171,10 @@ pub(super) struct RawAgent {
     unasked: Option<String>,
     updates: Option<RawUpdates>,
     install: Option<String>,
+    #[serde(rename = "install-brings")]
+    install_brings: Option<String>,
+    #[serde(rename = "how-to-install")]
+    how_to_install: Option<AgentHowToInstall>,
     adapter: Option<RawAdapter>,
     terminal: Option<Vec<String>>,
     #[serde(rename = "terminal-resume")]
@@ -166,6 +192,8 @@ struct RawAdapter {
     #[serde(rename = "command-env")]
     command_env: String,
     install: Option<String>,
+    #[serde(rename = "install-brings")]
+    install_brings: Option<String>,
 }
 
 /// Checks the agents of a manifest that declares `capabilities`.
@@ -204,6 +232,17 @@ fn check_agent(
     }
     check_program(field("program"), &agent.program)?;
     check_install(field("install"), agent.install.as_deref())?;
+    check_brings(field, &agent.install, &agent.install_brings)?;
+    if let Some(how) = &agent.how_to_install {
+        if agent.install.is_some() {
+            let message = "is for an agent without install, the command that gets it";
+            return Err(invalid(field("how-to-install"), message));
+        }
+        check_line(field("how-to-install.says"), &how.says, MAX_ON_INSTALL)?;
+        if let Some(page) = &how.page {
+            check_page(field("how-to-install.page"), page)?;
+        }
+    }
     if let Some(unasked) = &agent.unasked {
         check_line(field("unasked"), unasked, MAX_UNASKED)?;
     }
@@ -290,9 +329,57 @@ fn check_agent(
         unasked: agent.unasked,
         updates,
         install: agent.install,
+        install_brings: agent.install_brings,
+        how_to_install: agent.how_to_install,
         adapter,
         own_interface,
     })
+}
+
+/// `brings` says what the command `install`, which is beside it, brings besides.
+fn check_brings(
+    field: &dyn Fn(&str) -> String,
+    install: &Option<String>,
+    brings: &Option<String>,
+) -> Result<(), ManifestError> {
+    let field = field("install-brings");
+    match brings {
+        Some(_) if install.is_none() => {
+            let message = "is what the command of install brings besides, and there is none";
+            Err(invalid(field, message))
+        }
+        Some(brings) => check_line(field, brings, MAX_ON_INSTALL),
+        None => Ok(()),
+    }
+}
+
+/// `page`, which the user can open, must lead where it seems to: its server is a name of plain
+/// letters, with nothing before or after it, and the rest has no sign that is read as another.
+fn check_page(field: String, page: &str) -> Result<(), ManifestError> {
+    check_line(field.clone(), page, MAX_PAGE)?;
+    let rest = page.strip_prefix("https://");
+    let host = rest.and_then(|it| it.split(['/', '?', '#']).next());
+    let is_part = |it: &str| {
+        let is_letter = |it: char| it.is_ascii_lowercase() || it.is_ascii_digit() || it == '-';
+        // One with xn-- has letters that are not these, and can pass for others.
+        !it.is_empty() && it.chars().all(is_letter) && !it.starts_with("xn--")
+    };
+    let is_host = host
+        .and_then(|it| it.rsplit_once('.'))
+        .is_some_and(|(name, end)| {
+            // A number is an address too, also one written with an x.
+            name.split('.').all(is_part)
+                && end.chars().all(|it| it.is_ascii_lowercase())
+                && !end.is_empty()
+        });
+    let is_plain = |it: char| it.is_ascii_graphic() && !"\\\"<>^`{|}".contains(it);
+    if !is_host || !page.chars().all(is_plain) {
+        let message = "must be an address as https://example.com/page: with the name of its server in \
+                       small letters from a to z, digits and '-', no user, password or port, and no \
+                       spaces or signs that an address cannot have";
+        return Err(invalid(field, message));
+    }
+    Ok(())
 }
 
 /// `command`, the list at `field`, is a program and its arguments, or nothing if there is none.
@@ -345,6 +432,7 @@ fn check_adapter(
 ) -> Result<AgentAdapterContribution, ManifestError> {
     check_program(field("program"), &adapter.program)?;
     check_install(field("install"), adapter.install.as_deref())?;
+    check_brings(field, &adapter.install, &adapter.install_brings)?;
     check_args(&field("args"), &adapter.args)?;
     check_env(&field("env"), &adapter.env)?;
     let name = &adapter.command_env;
@@ -359,6 +447,7 @@ fn check_adapter(
         env: adapter.env,
         command_env: adapter.command_env,
         install: adapter.install,
+        install_brings: adapter.install_brings,
     })
 }
 
@@ -478,6 +567,7 @@ program = "bin/bridge"
                 env: BTreeMap::new(),
                 command_env: "CLAUDE_CODE_EXECUTABLE".into(),
                 install: Some("npm install -g @agentclientprotocol/claude-agent-acp".into()),
+                install_brings: None,
             })
         );
 
@@ -555,6 +645,106 @@ program = "bin/bridge"
             );
         }
         assert_eq!(Manifest::parse(CATALOG).unwrap().agents[1].unasked, None);
+    }
+
+    #[test]
+    fn what_a_command_brings_besides_is_said_beside_it() {
+        let own = "install = \"npm install -g @anthropic-ai/claude-code\"\n";
+        let its = "install = \"npm install -g @agentclientprotocol/claude-agent-acp\"\n";
+        let of = |line: &str, words: &str| {
+            let text = changed(line, &format!("{line}install-brings = \"{words}\"\n"));
+            Manifest::parse(&text).map(|it| it.agents[0].clone())
+        };
+        let most = "\u{e9}".repeat(MAX_ON_INSTALL);
+        let agent = of(own, &most).unwrap();
+        assert_eq!(agent.install_brings, Some(most.clone()));
+        assert_eq!(agent.adapter.unwrap().install_brings, None);
+        let adapter = of(its, "A program too.").unwrap().adapter.unwrap();
+        assert_eq!(adapter.install_brings.as_deref(), Some("A program too."));
+        for (line, key) in [(own, "agents[0]."), (its, "agents[0].adapter.")] {
+            for (words, why) in [
+                (" ", "must not be empty"),
+                ("One.\\nTwo.", "must be one line"),
+                ("One \u{202e}two", "is not seen as it is"),
+                (&format!("{most}e"), "at most 300 characters"),
+            ] {
+                let said = of(line, words).unwrap_err().to_string();
+                let is_said = said.contains(why) && said.contains(&format!("{key}install-brings"));
+                assert!(is_said, "{said}");
+            }
+            // Without a command there is nothing that brings it.
+            let text = changed(line, "install-brings = 'A program too.'\n");
+            let said = Manifest::parse(&text).unwrap_err().to_string();
+            assert!(said.contains(&format!("{key}install-brings")), "{said}");
+        }
+    }
+
+    #[test]
+    fn an_agent_without_a_command_can_say_how_it_is_got() {
+        let own = "install = \"npm install -g @openai/codex\"\n";
+        let of = |its: &str| {
+            let text = changed(own, &format!("how-to-install = {{ {its} }}\n"));
+            Manifest::parse(&text).map(|it| it.agents[1].how_to_install.clone().unwrap())
+        };
+        assert_eq!(of("says = 'By a script.'").unwrap().page, None);
+        for page in [
+            "https://example.com",
+            "https://a-b.docs.example.com/@one/two?a=b&c=%20#three",
+        ] {
+            let how = of(&format!("says = 'By a script.', page = '{page}'")).unwrap();
+            assert_eq!(
+                (&*how.says, how.page.as_deref()),
+                ("By a script.", Some(page))
+            );
+        }
+        let long = format!("https://example.com/{}", "a".repeat(MAX_PAGE));
+        for page in [
+            "",
+            "http://example.com",
+            "HTTPS://example.com",
+            "https:/example.com",
+            "https://",
+            "https://example",
+            "https://example.com:8443/",
+            "https://bank.com@example.com/",
+            "https://:x@example.com/",
+            "https://example.com\\\\@bank.com/",
+            "https://example.com./",
+            "https://a..example.com/",
+            "https://Example.com/",
+            "https://xn--pple-43d.com/",
+            "https://\u{430}pple.com/",
+            "https://127.0.0.1/",
+            "https://0x7f.0x1/",
+            "https://example.com/a b",
+            "https://example.com/\u{202e}a",
+            "https://example.com/\u{e9}",
+            "https://example.com/<a>",
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            &long,
+        ] {
+            let said = of(&format!("says = 'By a script.', page = \"{page}\""));
+            let said = said.expect_err(page).to_string();
+            assert!(said.contains("how-to-install.page"), "{page}: {said}");
+        }
+        for (its, key) in [
+            ("says = ' '", "how-to-install.says"),
+            ("says = \"One.\\nTwo.\"", "how-to-install.says"),
+            (&format!("says = '{long}{long}'"), "how-to-install.says"),
+            ("page = 'https://example.com'", "says"),
+            ("says = 'One.', url = 'https://example.com'", "url"),
+        ] {
+            let said = of(its).unwrap_err().to_string();
+            assert!(said.contains(key), "{its}: {said}");
+        }
+        // Not beside a command: the user would not know which of the two to take.
+        let both = changed(
+            own,
+            &format!("{own}how-to-install = {{ says = 'By a script.' }}\n"),
+        );
+        let said = Manifest::parse(&both).unwrap_err().to_string();
+        assert!(said.contains("agents[1].how-to-install"), "{said}");
     }
 
     #[test]
@@ -811,7 +1001,9 @@ program = "bin/bridge"
         let blocks = section.split("```toml\n").skip(1);
         let blocks = blocks.map(|it| it.split_once("```").unwrap().0);
         // Two have the same table: that with `reads`, or with a folder for a variable, is of another agent.
-        let is_other = |it: &&str| it.contains("\nreads = ") || it.contains("\"~\" = ");
+        // So is that with no command.
+        let others = ["\nreads = ", "\"~\" = ", "how-to-install = "];
+        let is_other = |it: &&str| others.iter().any(|other| it.contains(other));
         let (other, its): (Vec<_>, Vec<_>) = blocks.partition(is_other);
         assert_eq!(ids(&its.concat()), both);
         let agent =

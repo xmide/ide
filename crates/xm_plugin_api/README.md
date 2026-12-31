@@ -1188,6 +1188,7 @@ program = "opencode"         # named as a language server's program
 args = ["acp"]               # optional: what makes it speak the protocol
 env = { NAME = "value" }     # optional: added to its environment when it does
 install = "npm install -g opencode-ai" # optional: the command that gets the program
+install-brings = "A program for documents too."  # optional: what that brings besides; see below
 terminal = ["opencode"]      # optional: the command of its own interface; see below
 terminal-resume = ["--session", "{id}"] # optional: what opens a past chat there; see below
 connector-sign-in = false    # optional: whether it can sign in to a connector's service; see below
@@ -1285,7 +1286,29 @@ asks. A version of the IDE from before this key refuses the manifest and names i
 `install` is one line of at most 200 characters. Unlike that of a language server it must be a
 command, right on every platform, and not words about one: the user is offered to run it in a
 terminal, after seeing all of it (decision-133). It runs in their shell and home folder. An agent
-that no such command gets has no `install`.
+that no such command gets has no `install`, and can have `how-to-install`.
+
+`install-brings` says what the command of `install` brings or changes besides the program: another
+program, rights that the system is asked for, a file of the user that is written, a command that is
+renamed. Look for it in the scripts of the package, and say it in plain words, in one line of at most
+300 characters. The user reads it over the button and in the question, before they say yes, as the
+words of the plugin, after "What the command also installs or changes": begin with the thing itself.
+An adapter can have it too, beside its own `install`. Leave it out if you did not look, and also if
+you found nothing: the user is then told nothing of it. A command that sets up a program that uses
+the computer, and asks for the rights for it, is better left out.
+
+`how-to-install` is for an agent without `install`, and the user reads it in place of a command:
+
+```toml
+how-to-install = { says = "Its maker has a script for each system.", page = "https://example.com/install" }
+```
+
+`says` is why there is no command and what to do, in one line of at most 300 characters. `page`
+is optional: the page of its maker, at most 200 characters, that says how it is installed. It is
+shown whole, and opened in the browser only by a click on it, or with Enter in the Agents panel. So
+it starts with `https://`, the name of its server has only small letters from a to z, digits and `-`,
+and it has no user, password or port. No address in `says` can be opened.
+A version of the IDE from before these two keys refuses the manifest and names them (decision-160).
 
 Some agents do not speak the protocol, and another program, an adapter, does it for them and
 runs their command. Both are said, each with its own way to get it:
