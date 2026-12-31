@@ -15,7 +15,7 @@
 //! - The user can take long to answer, so the file is read again before the session is asked for.
 //! - One of the user's own connectors goes before one of the same name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +27,7 @@ use xm_project::{AcceptedServers, RealFolder, Server, is_same_name};
 use xm_ssh::QuestionKind;
 
 use super::AgentChat;
+use super::by_itself::Reads;
 use super::connectors::{Look, MOST_CONNECTORS, NotGiven, WhyNotGiven, put};
 use crate::agent_request::is_turned;
 use crate::agent_terminal::tell;
@@ -34,7 +35,7 @@ use crate::agents::quoted;
 use crate::connector_import::{FoundServer, Importable, PROJECT_FILE, read_of_project};
 use crate::shown_folder::{ShownFolder, folder_name, seen, shortened};
 use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
-use crate::{NotificationLevel, SessionStore};
+use crate::{AgentKey, NotificationLevel, SessionStore};
 
 /// How many names of what the file has are said in a question.
 const MOST_NAMES: usize = 5;
@@ -49,6 +50,8 @@ pub(super) struct AskedServers {
     /// By the folder and a hash of all of the server.
     answers: HashMap<(PathBuf, u64), bool>,
     hasher: RandomState,
+    /// The agents of which it was said in a chat that they wait for a yes of their own, with its folder.
+    pub(super) told: HashSet<(AgentKey, PathBuf)>,
     /// One is asked about after the other, also of several chats: the answer can be for all of them.
     one_at_a_time: Arc<Mutex<()>>,
 }
@@ -107,14 +110,16 @@ impl Look {
             name: name.map(str::to_owned),
             why,
         };
-        if self.reads_mcp_json == Some(true) {
-            return nothing;
-        }
+        let is_known = match self.reads() {
+            Reads::All | Reads::AfterOwnYes => return nothing,
+            Reads::Nothing | Reads::ButNamed(_) => true,
+            Reads::Unknown => false,
+        };
         let read = read_of_project(&self.folder);
         if read.as_ref().is_ok_and(Vec::is_empty) {
             return nothing;
         }
-        if self.reads_mcp_json.is_none() {
+        if !is_known {
             // As long as no plugin says it of any agent, there is nothing the user can do about it.
             if !self.is_reading_said {
                 return nothing;
@@ -158,6 +163,15 @@ impl Look {
         (all, left_out)
     }
 
+    /// What the user knows the real folder at `path` by.
+    pub(super) fn name_of(&self, path: &Path) -> String {
+        let window = self.window_folder.as_ref();
+        // The window says already where it is.
+        let is_it = window.is_some_and(|it| RealFolder::of(it).is_ok_and(|it| it.path() == path));
+        let name = window.filter(|_| is_it).and_then(|it| it.file_name());
+        name.map_or_else(|| folder_name(path), |it| it.to_string_lossy().into_owned())
+    }
+
     fn of_project(
         &self,
         mut found: FoundServer,
@@ -178,14 +192,7 @@ impl Look {
             Reached::Program { command, .. } => command.clone(),
             Reached::Address { .. } => String::new(),
         };
-        let from = match &self.window_folder {
-            // The window says already where it is.
-            Some(its) if RealFolder::of(its).is_ok_and(|it| it.path() == folder.path()) => {
-                its.file_name().map(|it| it.to_string_lossy().into_owned())
-            }
-            _ => None,
-        };
-        let from = from.unwrap_or_else(|| folder_name(folder.path()));
+        let from = self.name_of(folder.path());
         let question = question(&its, &program, &from)
             .ok_or_else(|| refused(format!("it is too long to be shown whole. {IMPORT}.")))?;
         for (name, value) in its.secrets {

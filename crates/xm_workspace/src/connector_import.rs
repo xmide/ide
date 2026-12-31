@@ -48,6 +48,7 @@ const LONGEST: usize = 4000;
 /// How long all of a server may be in the file, in bytes, before it is looked at.
 const LARGEST_SERVER: usize = 64 * 1024;
 const NO_SERVERS: &str = "its mcpServers has no servers";
+const NO_TABLE: &str = "it has no mcpServers, where the servers are";
 const TOO_LONG: &str = "it is too long to be shown whole";
 
 pub(crate) struct ConnectorsFile {
@@ -275,17 +276,74 @@ pub(crate) fn read_of_project(folder: &Path) -> Result<Vec<FoundServer>, String>
     }
 }
 
-fn read_servers(text: &str) -> Result<ConnectorsFile, String> {
-    let none = "it has no mcpServers, where the servers are";
-    let file: Table<&RawValue> = serde_json::from_str(text).map_err(|error| {
-        let line = error.line();
-        match error.is_data() {
-            true => none.to_owned(),
-            false => format!("it is not JSON: line {line} is not right. Comments are not read"),
+/// Every name that an agent that reads the file by itself could take for that of a server in the file in
+/// `folder`, whatever is wrong with the server. No others: that a name of no server does no harm is not
+/// said anywhere.
+///
+/// # Errors
+/// Why they are not known, for the user. The agent may understand the file all the same.
+pub(crate) fn names_for_agent(folder: &Path) -> Result<Vec<String>, String> {
+    let Some(text) = text_for_agent(folder)? else {
+        return Ok(Vec::new());
+    };
+    let table = |text| serde_json::from_str::<Table<&RawValue>>(text);
+    let file = match table(text.expose()) {
+        // It is JSON, and no table.
+        Err(why) if why.is_data() => return Ok(Vec::new()),
+        file => file.map_err(|it| not_json(&it))?,
+    };
+    let mut tables = Vec::new();
+    for (key, its) in file.0 {
+        match table(its.get()) {
+            Ok(its) => tables.push((key, its)),
+            Err(why) if why.is_data() => {}
+            // As half of a sign, which others read, with all that is beside it.
+            Err(_) => return Err("a name in it is not text".into()),
         }
-    })?;
+    }
+    let is_all = |it: &(String, _)| it.0 == "mcpServers";
+    // Some files have the servers without mcpServers around them.
+    if !tables.iter().any(is_all) {
+        return Ok(tables.into_iter().map(|it| it.0).collect());
+    }
+    let its = tables.into_iter().filter(is_all).flat_map(|it| it.1.0);
+    Ok(its.map(|it| it.0).collect())
+}
+
+/// `None` if there is nothing that a program of this user can read there, or it is empty.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "no agent works in a folder of another machine: a chat has one of this"
+)]
+fn text_for_agent(folder: &Path) -> Result<Option<Secret>, String> {
+    use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    let file = folder.join(PROJECT_FILE);
+    match file.metadata() {
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory | PermissionDenied) => {
+            return Ok(None);
+        }
+        Ok(its) if its.is_dir() => return Ok(None),
+        _ => {}
+    }
+    let text = read_text(&file, "a list of servers")?;
+    let text = text.trim_start_matches('\u{feff}');
+    Ok((!text.trim().is_empty()).then(|| Secret::new(text.to_owned())))
+}
+
+fn not_json(error: &serde_json::Error) -> String {
+    match error.is_data() {
+        true => NO_TABLE.to_owned(),
+        false => {
+            let line = error.line();
+            format!("it is not JSON: line {line} is not right. Comments are not read")
+        }
+    }
+}
+
+fn read_servers(text: &str) -> Result<ConnectorsFile, String> {
+    let file: Table<&RawValue> = serde_json::from_str(text).map_err(|it| not_json(&it))?;
     let servers: Option<Table<&RawValue>> = file.get("mcpServers", "a table of servers")?;
-    let servers = servers.ok_or(none)?.0;
+    let servers = servers.ok_or(NO_TABLE)?.0;
     if servers.is_empty() {
         return Err(NO_SERVERS.into());
     }

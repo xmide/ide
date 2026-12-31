@@ -50,6 +50,7 @@ use paid_by::PaidBy;
 
 mod account;
 mod beside;
+mod by_itself;
 mod children;
 mod connectors;
 mod deeds;
@@ -67,6 +68,7 @@ mod there_and_back;
 
 pub(crate) use account::Login;
 pub(crate) use children::{DESCRIPTION_LENGTH, FAILED, Heading, NAME_LENGTH, Name, Subagent};
+use connectors::Looked;
 pub(crate) use connectors::{
     ADDRESS_SECRET, LARGEST_SECRET, MOST_CONNECTORS, WhyNotGiven, check_secret, secret_names,
     secret_owner, secrets_saved_for,
@@ -1074,20 +1076,28 @@ impl AgentChat {
         let workspace = self.workspace.clone();
         let connectors = self.look_for_connectors(number, cx);
         let making = cx.spawn(async move |this, cx| {
-            let (servers, not_given) = connectors.await;
+            let looked = connectors.await;
             // After them: the keychain may have asked the user something, for minutes.
-            let looked = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
-            let Ok(looked) = looked else {
+            let trust = workspace.read_with(cx, |it, cx| it.agent_trust(&folder, cx));
+            let Ok(trust) = trust else {
                 return;
             };
-            let trust = looked.await;
+            let trust = trust.await;
             let _ = this.update(cx, |this, cx| {
                 this.keep_if_trusted(number, &trust, cx);
+                let Looked {
+                    servers,
+                    not_given,
+                    meta,
+                } = match looked {
+                    Ok(it) => it,
+                    Err(why) => return this.stop_before_session(number, why, cx),
+                };
                 if let Some(chat) = this.chat_mut(number).filter(|it| it.problem.is_none())
                     && let Some(running) = &mut chat.running
                     && running.key.is_none()
                 {
-                    running.key = running.ask_for(&chat.aim, &folder, servers, cx);
+                    running.key = running.ask_for(&chat.aim, &folder, servers, meta, cx);
                     // After it, as an agent may do one thing after the other.
                     running.sessions.ask_provider_kinds();
                     let cannot = match &chat.aim {
@@ -1110,6 +1120,18 @@ impl AgentChat {
         if let Some(chat) = self.chat_mut(number) {
             chat.making = Some(making);
         }
+    }
+
+    /// There is no chat: the agent, which was asked for nothing yet, would start what it may not.
+    fn stop_before_session(&mut self, number: u64, why: String, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut(number).filter(|it| it.problem.is_none()) {
+            if let Some(running) = &chat.running {
+                running.sessions.agent().end();
+            }
+            chat.problem = Some(why);
+            cx.notify();
+        }
+        self.look_if_back(cx);
     }
 
     /// Sends what the user says to the agent, with links to files, if it takes a prompt now and

@@ -22,19 +22,22 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures::FutureExt;
 use futures::future::{Either, Shared, select};
 use gpui::{App, AppContext, AsyncApp, Context, Task};
-use serde_json::json;
-use xm_agents::{AddressKind, LeftOut, Reached, Session, UserServer, WhyLeftOut};
+use serde_json::{Value, json};
+use xm_agents::{AddressKind, LeftOut, McpJsonRules, Reached, Session, UserServer, WhyLeftOut};
 use xm_process::find_program;
 use xm_project::{
     AcceptedServers, Address, Connector, KeptConnectors, Server, check_secret_address, is_same_name,
 };
 
+use super::by_itself::own_yes;
 use super::{AgentChat, Aim, Chat};
+use crate::agents::quoted;
 use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner, Secrets};
 use crate::{AgentKey, Agents, SessionStore};
 
@@ -120,12 +123,23 @@ pub(crate) enum WhyNotGiven {
     InProject(String),
     /// The project has a file with servers, and nobody says whether the agent reads it itself.
     MayReadItself,
+    /// These are in the file of a folder above, and the agent is told not to start them.
+    Above(Vec<String>),
+    /// This agent starts those of the project only after a yes of its own. None was left out by xmide.
+    OwnYes(String),
     /// The user said no to it, or did not say anything.
     Refused,
     NotAnswered,
     /// The user changed it, or took it from the agent, while the keychain was asked.
     Changed,
     TooMany,
+}
+
+impl WhyNotGiven {
+    /// Whether it says itself what it is about.
+    fn is_told_alone(&self) -> bool {
+        matches!(self, Self::MayReadItself | Self::Above(_) | Self::OwnYes(_))
+    }
 }
 
 impl fmt::Display for WhyNotGiven {
@@ -155,6 +169,19 @@ impl fmt::Display for WhyNotGiven {
                  twice."
                     .into()
             }
+            Self::Above(names) => {
+                let names: Vec<_> = names.iter().take(MOST_NAMED[0]).map(|it| quoted(it)).collect();
+                format!(
+                    "Servers of a .mcp.json in a folder above were left out, as {}. Start a chat in \
+                     that folder, or import the file under Connectors in the Agents tab.",
+                    names.join(", ")
+                )
+            }
+            Self::OwnYes(agent) => format!(
+                "{agent} starts the servers in the .mcp.json of this project only after a yes in its own \
+                 interface. If they are missing, open it there once, with Agents: Open an Agent in a \
+                 Terminal."
+            ),
             Self::Refused => {
                 "You said no to it. You are asked again if it changes, or once xmide starts again."
                     .into()
@@ -193,7 +220,13 @@ impl Connectors {
 }
 
 /// What there is to give, and what is left out.
-pub(super) type Looked = (Vec<UserServer>, Vec<NotGiven>);
+#[derive(Default)]
+pub(super) struct Looked {
+    pub(super) servers: Vec<UserServer>,
+    pub(super) not_given: Vec<NotGiven>,
+    /// What the request for the session has beside them ([`xm_agents::Given::meta`]).
+    pub(super) meta: Value,
+}
 
 /// What counts for one chat.
 pub(super) struct Look {
@@ -202,11 +235,16 @@ pub(super) struct Look {
     /// itself.
     pub(super) accepted: AcceptedServers,
     pub(super) reads_mcp_json: Option<bool>,
+    /// What it does about them, and whether this program of it can be told not to start some.
+    pub(super) mcp_json: Option<McpJsonRules>,
+    pub(super) is_leaving_out: bool,
     /// Whether that is said of any agent.
     pub(super) is_reading_said: bool,
     /// The folder that is open in the window of the chat.
     pub(super) window_folder: Option<PathBuf>,
-    agent: AgentKey,
+    pub(super) agent: AgentKey,
+    /// Its name, as it is shown.
+    pub(super) agent_name: String,
     pub(super) folder: PathBuf,
     /// The `PATH` of the user's shell.
     path: OsString,
@@ -408,11 +446,16 @@ async fn fill(
 }
 
 impl AgentChat {
-    /// Looks which connectors the chat with this number is given.
-    pub(super) fn look_for_connectors(&self, number: u64, cx: &mut Context<Self>) -> Task<Looked> {
+    /// Looks which connectors the chat with this number is given; or why there can be no chat, as its
+    /// agent would start something that the user did not say yes to.
+    pub(super) fn look_for_connectors(
+        &self,
+        number: u64,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Looked, String>> {
         let chat = self.chat.as_ref().filter(|it| it.aim != Aim::Past);
         let Some(mut look) = chat.and_then(|it| it.connectors_look(cx)) else {
-            return Task::ready(Looked::default());
+            return Task::ready(Ok(Looked::default()));
         };
         let workspace = self.workspace.upgrade();
         look.window_folder = workspace.and_then(|it| {
@@ -420,14 +463,17 @@ impl AgentChat {
             Some(project.entry(project.root()).path().to_path_buf())
         });
         cx.spawn(async move |this, cx| {
-            let (kept, accepted) = (look.kept.clone(), look.accepted.clone());
+            let look = Arc::new(look);
             // First those of the project, as the user may take long to answer.
-            let looked = cx.background_spawn(async move { (look.in_project(), look) });
-            let ((of_project, mut left_out), look) = looked.await;
+            let its = look.clone();
+            let looked = cx.background_spawn(async move { its.in_project() });
+            let (of_project, mut left_out) = looked.await;
             let (of_project, refused) =
-                Self::ask_about(&this, number, &accepted, of_project, cx).await;
+                Self::ask_about(&this, number, &look.accepted, of_project, cx).await;
             left_out.extend(refused);
-            let looked = cx.background_spawn(async move { look.look() });
+            left_out.extend(own_yes(&look, cx).await);
+            let (its, kept) = (look.clone(), look.kept.clone());
+            let looked = cx.background_spawn(async move { its.look() });
             let (found, mut not_given) = looked.await;
             // One can be new since the user was asked: agents refuse a session with two of one name.
             let own = found.iter().map(|it| it.server.name.clone());
@@ -491,7 +537,14 @@ impl AgentChat {
                 let name = Some(server.name);
                 not_given.push(NotGiven { name, why });
             }
-            (servers, not_given)
+            let left = cx.background_spawn(async move { look.left_to_us() });
+            let (meta, above) = left.await?;
+            not_given.extend(above);
+            Ok(Looked {
+                servers,
+                not_given,
+                meta,
+            })
         })
     }
 }
@@ -502,20 +555,30 @@ impl Chat {
         let kept = KeptConnectors::new(&sessions.0);
         let accepted = AcceptedServers::new(&sessions.0);
         let agents = Agents::global(cx).read(cx);
-        let reads_mcp_json = agents.agent(&self.agent).and_then(|it| it.reads_mcp_json);
+        let its = agents.agent(&self.agent);
+        let reads_mcp_json = its.and_then(|it| it.reads_mcp_json);
+        let mcp_json = its.and_then(|it| it.mcp_json.clone());
         let mut listed = agents.listed().into_iter();
         let is_reading_said = listed.any(|it| it.1.reads_mcp_json.is_some());
         let path = Agents::global(cx).read(cx).path()?.folders.clone();
         let agent = self.running.as_ref()?.sessions.agent();
         let takes = |kind: &AddressKind| agent.details().is_some_and(|it| kind.is_taken_by(it));
         let kinds = [AddressKind::Http, AddressKind::Sse].into_iter();
+        let leave_out = mcp_json.as_ref().and_then(|it| it.leave_out.as_ref());
+        let details = agent.details();
+        let is_leaving_out = leave_out
+            .zip(details)
+            .is_some_and(|(it, its)| it.is_done_by(its));
         Some(Look {
             kept,
             accepted,
             reads_mcp_json,
+            mcp_json,
+            is_leaving_out,
             is_reading_said,
             window_folder: None,
             agent: self.agent.clone(),
+            agent_name: self.name.to_string(),
             folder: self.folder.clone(),
             path,
             takes: kinds.filter(takes).collect(),
@@ -608,7 +671,8 @@ impl Chat {
     /// Nothing while a subagent is read.
     pub(crate) fn left_out_in_words(&self) -> Option<String> {
         let is_there = self.connectors.is_said && self.open_subagent().is_none();
-        match self.not_given().filter(|_| is_there).count() {
+        let is_out = |it: &NotGiven| !matches!(it.why, WhyNotGiven::OwnYes(_));
+        match self.not_given().filter(|it| is_there && is_out(it)).count() {
             0 => None,
             1 => Some("1 connector left out".into()),
             count => Some(format!("{count} connectors left out")),
@@ -635,7 +699,7 @@ impl Chat {
             .not_given()
             .map(|NotGiven { name, why }| match name {
                 Some(name) => format!("The connector {name} was left out. {why}"),
-                None if why == WhyNotGiven::MayReadItself => why.to_string(),
+                None if why.is_told_alone() => why.to_string(),
                 None => format!("A connector was left out. {why}"),
             })
             .collect();
