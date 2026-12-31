@@ -12,10 +12,14 @@ saphyr-parser.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 toml_edit.workspace = true
 url.workspace = true
+xm_http.workspace = true
 xm_process.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+xm_http = { workspace = true, features = ["test-server"] }
 
 # A coding agent that does what the tests tell it to: built for them only, never shipped.
 [[bin]]

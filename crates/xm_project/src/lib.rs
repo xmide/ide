@@ -12,6 +12,7 @@
 //! - `session`: what was open in the folder, kept between runs of the IDE.
 //! - `trust`: which folders agents may work in.
 //! - `agent_options`: what the user changed of how an agent is started.
+//! - `agent_updates`: which newer versions of the agents there are, and are not to be said.
 //! - `own_agents`: the agents that are the user's own.
 //! - `connectors`: the servers of tools that the user gives to agents.
 //! - `providers`: the providers of models that the user has, for agents too.
@@ -19,6 +20,7 @@
 //! - `own_files`: which files are of these, and can have a secret.
 
 mod agent_options;
+mod agent_updates;
 mod breakpoints;
 mod connectors;
 mod excludes;
@@ -48,6 +50,7 @@ mod window_place;
 mod worktree;
 
 pub use agent_options::{AcceptedProvider, AgentOptions, KeptAgentOptions};
+pub use agent_updates::{AgentUpdate, KeptAgentUpdates};
 pub use breakpoints::{
     Breakpoint, BreakpointId, BreakpointShown, BreakpointState, Breakpoints, DebugSessionId,
     SavedBreakpoint,

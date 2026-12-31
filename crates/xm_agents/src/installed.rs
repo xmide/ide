@@ -164,7 +164,7 @@ pub fn look_for(search: &Search, agents: &[AgentPrograms], tell: impl Fn(LookNew
     let (found, next) = (Mutex::new(found), AtomicUsize::new(0));
     let ask_next = || {
         while let Some((index, which, path)) = to_ask.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let said = ask_version(path, &folders, search.version_time);
+            let said = version_of(path, &folders, search.version_time);
             let said = said.map_or(Version::Unknown, Version::Known);
             // Told under the lock, so that what is told last of an agent is all of it.
             let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
@@ -183,8 +183,9 @@ pub fn look_for(search: &Search, agents: &[AgentPrograms], tell: impl Fn(LookNew
 }
 
 /// The version the program at `path` says it is, run with `--version`. In the home of the
-/// user, not in the folder of a project, whose files it could read.
-fn ask_version(path: &Path, folders: &OsStr, time: Duration) -> Option<String> {
+/// user, not in the folder of a project, whose files it could read. `folders` is its `PATH`, and `time`
+/// how long it has. It waits for that: never on the UI thread.
+pub fn version_of(path: &Path, folders: &OsStr, time: Duration) -> Option<String> {
     let mut command = Command::new(path);
     command.arg("--version").env("PATH", folders);
     if let Some(home) = std::env::home_dir().filter(|home| home.is_dir()) {

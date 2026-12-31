@@ -28,6 +28,7 @@
 //! - `content`: what messages and tool calls hold.
 //! - `tools`: what xmide lends to an agent (decision-127), in sets.
 //! - `tool_question`: what xmide asks the user before one of those does something.
+//! - `updates`: whether there is a newer version of an agent, as npm says it.
 //! - `user_servers`: the user's own servers, which the agent is told of beside that.
 //! - `secrets`: what is taken out of an error before anybody reads it.
 //! - `served`: the sets of a session, and what the agent asked of them.
@@ -75,6 +76,7 @@ mod skills;
 mod tool_call;
 mod tool_question;
 mod tools;
+mod updates;
 mod usage;
 mod user_servers;
 mod user_variables;
@@ -94,7 +96,7 @@ pub use elicitation::{Elicitation, ElicitationAnswer, ElicitationId, Wanted};
 pub use form::{Choice, Field, FieldKind, Filled, Form, Format, Limits, Pattern, Real, Written};
 pub use greeting::{AgentDetails, AuthKind, AuthMethod, Implementation, PROTOCOL_VERSION};
 pub use installed::{
-    AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for,
+    AgentPrograms, Installed, InstalledAgent, LookNews, Search, Version, look_for, version_of,
 };
 pub use instructions::{
     InstructionFile, InstructionList, InstructionPlace, InstructionRule, InstructionRules,
@@ -123,6 +125,7 @@ pub use tool_call::{
 };
 pub use tool_question::{PATIENCE, ToolQuestion};
 pub use tools::{Tool, ToolRequest, ToolRequestId, ToolSet};
+pub use updates::{UpdateRules, is_newer};
 pub use usage::{Cost, Usage};
 pub use user_servers::{AddressKind, Given, LeftOut, Reached, UserServer, WhyLeftOut};
 pub use user_variables::{SetVariables, UserVariables};

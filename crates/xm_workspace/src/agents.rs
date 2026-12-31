@@ -82,6 +82,8 @@ pub struct DeclaredAgent {
     pub provider: Option<ProviderVariables>,
     /// What it does without asking the user first, if that is said.
     pub unasked: Option<String>,
+    /// Where its newest version is found and how it is updated, if that is said.
+    pub updates: Option<xm_agents::UpdateRules>,
     /// The command that gets the program.
     pub install: Option<String>,
     pub adapter: Option<DeclaredAdapter>,
@@ -1045,6 +1047,7 @@ pub(crate) mod tests {
             connector_sign_in: None,
             provider: None,
             unasked: None,
+            updates: None,
             install: None,
             adapter: None,
             own_interface: Some(DeclaredInterface::default()),

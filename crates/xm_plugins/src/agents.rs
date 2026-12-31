@@ -9,7 +9,7 @@ use xm_plugin_api::{
 use xm_plugin_host::PluginIcon;
 use xm_workspace::{
     AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, InstructionRules,
-    KindVariables, OwnerIcon, ProviderKind, ProviderVariables,
+    KindVariables, OwnerIcon, ProviderKind, ProviderVariables, UpdateRules,
 };
 
 use crate::render_image;
@@ -52,6 +52,12 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             connector_sign_in: agent.connector_sign_in,
             provider: agent.provider.as_ref().map(variables),
             unasked: agent.unasked.clone(),
+            updates: agent.updates.as_ref().map(|its| UpdateRules {
+                package: its.npm.clone(),
+                channel: its.channel.clone(),
+                run: its.run.clone(),
+                blocked_by: its.blocked_by.clone(),
+            }),
             install: agent.install.clone(),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),
@@ -191,6 +197,12 @@ mod tests {
             others = "every folder with a dot"
             command = "/{id}"
 
+            [contributes.agents.updates]
+            npm = "@acme/claude"
+            channel = "stable"
+            run = ["update"]
+            blocked-by = "NO_UPDATES"
+
             [[contributes.agents]]
             id = "opencode"
             name = "OpenCode"
@@ -316,6 +328,13 @@ mod tests {
             assert_eq!(older.bearer_key.as_deref(), Some("OPEN_TOKEN"));
             assert_eq!(older.model.as_deref(), Some("OPEN_MODEL"));
             assert_eq!(older.env["OPEN_TYPE"], "openai");
+            let its = UpdateRules {
+                package: "@acme/claude".into(),
+                channel: "stable".into(),
+                run: vec!["update".into()],
+                blocked_by: Some("NO_UPDATES".into()),
+            };
+            assert_eq!((&claude.updates, &open.updates), (&Some(its), &None));
             assert!(open.instructions.as_ref().unwrap().reads_first);
             assert!(open.skills.is_none());
             assert!(open.adapter.is_none());
