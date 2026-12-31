@@ -64,9 +64,11 @@ impl Room<'_> {
     }
 
     /// Why there is no chat.
-    fn until_none(&mut self) -> String {
-        let panel = self.panel.clone();
+    pub(super) fn until_none(&mut self) -> String {
+        let (panel, workspace) = (self.panel.clone(), self.workspace.clone());
         wait_until(&self.workspace, "no chat", self.cx, &|cx| {
+            let asked = workspace.read_with(cx, |it, _| it.ssh_question_shown());
+            assert_eq!(asked, None);
             let chat = panel.read_with(cx, |it, _| it.chat.clone());
             let state = chat.read_with(cx, |it, _| it.chat().map(Chat::state));
             assert_ne!(state, Some(ChatState::Ready));

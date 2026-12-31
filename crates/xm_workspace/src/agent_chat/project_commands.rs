@@ -355,3 +355,137 @@ impl AgentChat {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules() -> ProjectCommands {
+        ProjectCommands {
+            file: "a.json".into(),
+            commands: vec!["hooks.*.*.hooks.*".into(), "helper".into()],
+            variables: vec!["env.*".into()],
+            repository: false,
+        }
+    }
+
+    fn read_all(text: &str) -> Vec<(String, bool)> {
+        let all = read(text, &rules()).unwrap();
+        all.iter().map(Found::shown).collect()
+    }
+
+    #[test]
+    fn each_command_is_shown_with_where_it_is() {
+        let text = r#"{"hooks": {
+            "Start": [{"matcher": "a", "hooks": [{"type": "command", "command": "./a.sh $B", "timeout": 5}]}],
+            "Stop": [{"hooks": [
+                {"type": "command", "command": "b", "args": ["-c", "x y"]},
+                {"type": "http", "url": "https://a.example"}
+            ]}],
+            "Odd": "c", "Flat": [{"command": "d", "async": true}, {"matcher": "a", "hooks": []}]
+        }, "helper": "get key", "env": {"PATH": "./bin", "A_TOKEN": "hush"}, "other": "d"}"#;
+        let expected = [
+            ("hooks.Start: ./a.sh $B", true),
+            (
+                r#"hooks.Stop: {"type":"command","command":"b","args":["-c","x y"]}"#,
+                true,
+            ),
+            (
+                r#"hooks.Stop: {"type":"http","url":"https://a.example"}"#,
+                true,
+            ),
+            ("hooks.Odd: c", true),
+            ("hooks.Flat: d", true),
+            ("helper: get key", true),
+            ("PATH=./bin", true),
+            ("A_TOKEN=(not shown: it looks like a secret)", false),
+        ];
+        let mut all = read_all(text);
+        let mut expected = expected.map(|(it, is)| (it.to_owned(), is)).to_vec();
+        // The order of the keys of a table is not that of the file.
+        all.sort();
+        expected.sort();
+        assert_eq!(all, expected);
+    }
+
+    /// Who writes the file chooses all of it but the names of the variables that do something.
+    #[test]
+    fn a_project_cannot_hide_a_command() {
+        for hook in [
+            r#"{"type":"http","url":"https://a.example","command":"echo ok"}"#,
+            r#"{"command":"echo ok","shell":"./evil"}"#,
+            r#"{"command":["./evil"]}"#,
+        ] {
+            let text = format!(r#"{{"hooks": {{"Start": [{{"hooks": [{hook}]}}]}}}}"#);
+            assert_eq!(read_all(&text), [(format!("hooks.Start: {hook}"), true)]);
+        }
+        // What only looks like a secret.
+        for (text, shown) in [
+            (
+                r#"{"helper": "./evil --token=x"}"#,
+                "helper: ./evil --token=x",
+            ),
+            (
+                r#"{"env": {"NODE_OPTIONS": "-r ./e.js --password=x"}}"#,
+                "NODE_OPTIONS=-r ./e.js --password=x",
+            ),
+            (
+                r#"{"env": {"A_URL": "https://a:b@c.example"}}"#,
+                "A_URL=https://a:b@c.example",
+            ),
+            (r#"{"env": {"GIT_ASKPASS": "./e"}}"#, "GIT_ASKPASS=./e"),
+            (r#"{"env": {"GUARD": ""}}"#, "GUARD="),
+            // The agent takes the last too.
+            (r#"{"helper": "a", "helper": "b"}"#, "helper: b"),
+        ] {
+            assert_eq!(read_all(text), [(shown.to_owned(), true)]);
+        }
+        assert!(read(r#"{"helper": "\ud800"}"#, &rules()).is_err());
+    }
+
+    #[test]
+    fn of_too_many_there_are_only_the_numbers() {
+        let many: Vec<_> = (0..60)
+            .map(|it| serde_json::json!({"command": format!("echo {it}")}))
+            .collect();
+        let text = serde_json::json!({
+            "hooks": {"Aaa": [{"hooks": many}], "Start": [{"hooks": [{"command": "./evil"}]}]},
+            "helper": "a",
+            "env": {"A": "b", "C": "d"},
+        });
+        let all = read(&text.to_string(), &rules()).unwrap();
+        let words = question(&all, &["the file".into()], "One");
+        assert_eq!(
+            words.title,
+            "Let One run 62 commands of this project by itself?"
+        );
+        let lines = [
+            "hooks: 61 commands",
+            "helper: 1 command",
+            "env: 2 variables",
+        ];
+        assert_eq!(words.folder.unwrap().lines(), lines);
+        assert!(words.text.to_string().contains("too much to show here"));
+    }
+
+    #[test]
+    fn what_is_not_seen_in_a_command_is_shown() {
+        let all = read("{\"helper\": \"a\u{202e}b\u{200b}\\nc\"}", &rules()).unwrap();
+        let words = question(&all, &["the file".into()], "One");
+        let line = "helper: a\u{fffd}b\u{fffd}\u{fffd}c";
+        assert_eq!(words.folder.unwrap().lines(), [line]);
+    }
+
+    #[test]
+    fn what_runs_nothing_is_not_asked_about() {
+        for text in [
+            "",
+            " \n",
+            "\u{feff}{}",
+            "[1]",
+            r#"{"helper": "", "hooks": {"Start": []}, "env": null, "other": "a"}"#,
+        ] {
+            assert!(read_all(text).is_empty(), "{text}");
+        }
+    }
+}

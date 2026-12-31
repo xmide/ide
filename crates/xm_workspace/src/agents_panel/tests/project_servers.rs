@@ -12,6 +12,7 @@ use crate::agent_trust::stop_trusting;
 use crate::secrets::tests::Memory;
 
 mod by_itself;
+mod commands;
 
 const FILE: &str = ".mcp.json";
 /// It has a sign that is not seen, a space in an argument and a token in the open.
