@@ -54,7 +54,8 @@ pub fn register_agent_settings(registry: &mut SettingsRegistry) -> Result<(), Re
                       program changed too is asked about before it is saved."
             .into(),
         per_language: false,
-    })
+    })?;
+    registry.register(crate::agent_updates::setting())
 }
 
 /// What is done with the files before a prompt.

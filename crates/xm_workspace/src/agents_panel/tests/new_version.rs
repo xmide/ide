@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use xm_agents::UpdateRules;
 use xm_http::{Client, TestAnswer, TestServer};
+use xm_settings::{Settings, SettingsRegistry, Value};
 
 use super::*;
-use crate::agents::tests::write_program;
+use crate::DismissNewAgentVersion;
+use crate::agents::tests::{key, write_program};
 
 const NOTE: &str = "agent-new-version";
 
@@ -116,14 +118,122 @@ fn versions(installed: &str, newest: &str) -> Option<(String, String)> {
 }
 
 #[gpui::test]
-fn a_newer_version_is_said_while_the_chat_goes_on(cx: &mut TestAppContext) {
-    let (npm, folder) = (Npm::start("1.1.0"), program("said", ""));
-    let mut room = open_with("said", updated_from(&folder), &npm, cx);
+fn a_newer_version_is_said_until_it_is_dismissed_and_then_only_a_newer_one(
+    cx: &mut TestAppContext,
+) {
+    let (npm, folder) = (Npm::start("1.1.0"), program("dismiss", ""));
+    let mut room = open_with("dismiss", updated_from(&folder), &npm, cx);
     assert_eq!(npm.asked(), 0, "before there is a chat");
     room.chat_anew();
     assert_eq!(room.new_version(), versions("1.0.0", "1.1.0"));
+    let asked = npm.server.asked();
+    assert!(asked[0].starts_with("GET /-/package/@acme/one/dist-tags "));
+    // The chat can be used meanwhile, and is.
     room.run("say hello");
     assert!(room.new_version().is_some());
+    // The next one says it without asking again, and the same one says it once.
+    room.chat_anew();
+    assert_eq!(room.new_version(), versions("1.0.0", "1.1.0"));
+    // A click for what was there before is none.
+    room.click("agent-new-version-dismiss");
+    assert!(room.new_version().is_some());
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    room.click("agent-new-version-dismiss");
+    assert_eq!(room.new_version(), None);
+    // It has the keyboard as before.
+    assert_eq!(room.keyboard(), Some(keyboard::At::Prompt));
+    room.chat_anew();
+    assert_eq!(room.new_version(), None);
+    assert_eq!(npm.asked(), 1);
+
+    // As on another day, in another run of the IDE: only what is written is known.
+    let kept = xm_project::KeptAgentUpdates::new(&room.sessions.0);
+    let next_day = |kept: &xm_project::KeptAgentUpdates| {
+        let change = |it: &mut xm_project::AgentUpdate| {
+            it.set_newest("", std::time::UNIX_EPOCH, None);
+        };
+        kept.change("acme", "fake", change).unwrap();
+    };
+    next_day(&kept);
+    room.chat_anew();
+    assert_eq!((npm.asked(), room.new_version()), (2, None));
+    npm.set("1.2.0");
+    next_day(&kept);
+    room.chat_anew();
+    assert_eq!(room.new_version(), versions("1.0.0", "1.2.0"));
+    // With a command, at once.
+    room.cx.dispatch_action(DismissNewAgentVersion);
+    assert_eq!(room.new_version(), None);
+
+    // It was updated outside of the IDE.
+    npm.set("1.3.0");
+    next_day(&kept);
+    fs::write(folder.0.join("version"), "1.3.0").unwrap();
+    room.chat_anew();
+    assert_eq!((npm.asked(), room.new_version()), (4, None));
+}
+
+#[gpui::test]
+fn it_is_said_in_one_chat_at_a_time(cx: &mut TestAppContext) {
+    let (npm, folder) = (Npm::start("1.1.0"), program("once", ""));
+    let mut room = open_with("once", updated_from(&folder), &npm, cx);
+    room.chat_anew();
+    assert!(room.new_version().is_some());
+    let (first, agents) = (
+        room.panel.clone(),
+        room.cx.update(|_, cx| Agents::global(cx)),
+    );
+    let chat = first.read_with(room.cx, |it, _| it.chat.clone());
+    let number = room.chat(|it| it.number).unwrap();
+    let its = key("acme", "fake");
+    // One of another window, which is started meanwhile.
+    let other = room
+        .cx
+        .new(|cx| AgentChat::new(WeakEntity::new_invalid(), cx));
+    agents.update(room.cx, |it, cx| {
+        it.look_for_new_version(&its, (other.downgrade(), 1), cx);
+    });
+    room.cx.run_until_parked();
+    let is_in = |room: &mut Room, id, number| {
+        agents.read_with(room.cx, |it, _| it.new_version(&its, id, number).is_some())
+    };
+    assert!(is_in(&mut room, chat.entity_id(), number));
+    assert!(!is_in(&mut room, other.entity_id(), 1));
+    // It is dismissed while it is looked for again.
+    let look_again = |room: &mut Room, number| {
+        agents.update(room.cx, |it, cx| {
+            it.look_for_new_version(&its, (other.downgrade(), number), cx);
+        });
+    };
+    let kept = xm_project::KeptAgentUpdates::new(&room.sessions.0);
+    look_again(&mut room, 1);
+    agents.update(room.cx, |it, cx| it.dismiss_new_version(&its, false, cx));
+    // As if what is kept was read just before that.
+    kept.change("acme", "fake", |it| it.dismissed = None)
+        .unwrap();
+    room.cx.run_until_parked();
+    assert!(!is_in(&mut room, chat.entity_id(), number));
+    assert!(!is_in(&mut room, other.entity_id(), 1));
+    let here = (chat.downgrade(), number);
+    agents.update(room.cx, |it, cx| it.look_for_new_version(&its, here, cx));
+    room.cx.run_until_parked();
+    assert!(is_in(&mut room, chat.entity_id(), number));
+    // It is updated outside of the IDE: the next chat finds that out for this one too.
+    fs::write(folder.0.join("version"), "1.1.0").unwrap();
+    look_again(&mut room, 1);
+    room.cx.run_until_parked();
+    assert!(!is_in(&mut room, chat.entity_id(), number));
+    fs::write(folder.0.join("version"), "1.0.0").unwrap();
+    let here = (chat.downgrade(), number);
+    agents.update(room.cx, |it, cx| it.look_for_new_version(&its, here, cx));
+    room.cx.run_until_parked();
+    assert!(is_in(&mut room, chat.entity_id(), number));
+    // The first is left, and the next one says it.
+    room.leave_anyway();
+    look_again(&mut room, 2);
+    room.cx.run_until_parked();
+    assert!(is_in(&mut room, other.entity_id(), 2));
+    assert_eq!(npm.asked(), 1);
 }
 
 #[gpui::test]
@@ -150,6 +260,48 @@ fn nothing_is_said_or_waited_for_without_an_answer(cx: &mut TestAppContext) {
     agents.update(room.cx, |it, _| it.ask_for_updates(client));
     room.chat_anew();
     assert!(room.new_version().is_some());
+}
+
+#[gpui::test]
+fn nothing_is_asked_where_the_user_does_not_want_it(cx: &mut TestAppContext) {
+    let home = TestFolder::new("new-version-settings", &["settings.toml"]);
+    let mut registry = SettingsRegistry::default();
+    crate::register_agent_settings(&mut registry).unwrap();
+    let file = home.0.join("settings.toml");
+    cx.update(|cx| crate::init_settings(registry, Some(file), cx));
+    let (npm, folder) = (Npm::start("1.1.0"), program("off", ""));
+    let mut room = open_with("off", updated_from(&folder), &npm, cx);
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    let env = |room: &mut Room, value: &str| {
+        let options = AgentOptions {
+            env: Some([("NO_UPDATES".into(), value.into())].into()),
+            given_to: Some(updated_from(&folder).0.speaker()),
+            ..AgentOptions::default()
+        };
+        agents.update(room.cx, |it, _| {
+            it.pretend_options(&key("acme", "fake"), Ok(options));
+        });
+    };
+    env(&mut room, "1");
+    room.chat_anew();
+    assert_eq!((npm.asked(), room.new_version()), (0, None));
+    room.leave_anyway();
+    // Switched off in the settings.
+    env(&mut room, "0");
+    let settings = room.cx.update(|_, cx| Settings::global(cx).unwrap());
+    let set = |room: &mut Room, on: bool| {
+        settings.update(room.cx, |it, cx| {
+            let on = Value::Bool(on);
+            it.set("agents.check_for_updates", Some(&on), None, cx)
+                .unwrap();
+        });
+    };
+    set(&mut room, false);
+    room.chat_anew();
+    assert_eq!((npm.asked(), room.new_version()), (0, None));
+    set(&mut room, true);
+    room.chat_anew();
+    assert_eq!((npm.asked(), room.new_version().is_some()), (1, true));
 }
 
 /// Nor is a program run for its version where nobody says what the newest is.

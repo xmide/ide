@@ -464,6 +464,9 @@ fn main() {
             let agents = xm_workspace::Agents::global(cx);
             agents.update(cx, |it, _| it.set_surroundings(surroundings));
         }
+        // Nothing is asked before a chat with an agent is opened.
+        let client = xm_workspace::HttpClient::default();
+        xm_workspace::Agents::global(cx).update(cx, |it, _| it.ask_for_updates(client));
         // What some agents start for the tools is this program: where it is now, as on Linux the
         // system gives another path once a build took its place.
         match std::env::current_exe() {

@@ -445,6 +445,8 @@ pub use xm_agents::{
     RoleId, RoleKeys, RoleRules, RoleWriteError, SkillFirst, SkillRules, UpdateRules,
     UserVariables,
 };
+/// What asks for the newest versions of the agents ([`Agents::ask_for_updates`]).
+pub use xm_http::Client as HttpClient;
 pub use xm_tests::{
     FileCoverage, RunId, TestExplorer, TestItem, TestResult, TestRoot, TestRun, TestState,
     TestSummary,
@@ -501,6 +503,8 @@ actions!(
         StopAllAgents,
         /// How full the context of the chat is, and what it cost.
         ShowAgentUsage,
+        /// That a newer version of the agent of the chat is there.
+        DismissNewAgentVersion,
         ToggleBottomDock,
         NewTerminal,
         ToggleCommandPalette,
@@ -722,6 +726,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_agent_usage",
         "Agents: Show the Context and the Cost of the Chat",
         ShowAgentUsage,
+    )?;
+    registry.register(
+        "workspace.dismiss_new_agent_version",
+        "Agents: Dismiss the New Version of the Agent",
+        DismissNewAgentVersion,
     )?;
     registry.register(
         "workspace.toggle_bottom_dock",

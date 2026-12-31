@@ -28,12 +28,12 @@ use crate::nowhere::is_keyboard_kept;
 use crate::window_frame::frame_background;
 use crate::{
     AddPictures, AttachToProcess, ChangeAgentOptions, ClearTestCoverage, CloseWindow,
-    CopyAgentChat, DeleteEntry, FindInFiles, GoOnInTerminal, HideBottomPanel, Minimise,
-    NewAgentChat, NewFile, NewFolder, NewTerminal, NextAgentChat, PreviousAgentChat,
-    RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles, RunTestsWithCoverage,
-    ShowAgentConversation, ShowAgentUsage, ShowAgents, ShowBottomPanel, ShowSubagents,
-    StartDebugging, StartDebuggingWith, StopAllAgents, StopWatchingTests, ToggleCommandPalette,
-    ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
+    CopyAgentChat, DeleteEntry, DismissNewAgentVersion, FindInFiles, GoOnInTerminal,
+    HideBottomPanel, Minimise, NewAgentChat, NewFile, NewFolder, NewTerminal, NextAgentChat,
+    PreviousAgentChat, RefreshExplorer, RefreshTests, RenameEntry, ReplaceInFiles,
+    RunTestsWithCoverage, ShowAgentConversation, ShowAgentUsage, ShowAgents, ShowBottomPanel,
+    ShowSubagents, StartDebugging, StartDebuggingWith, StopAllAgents, StopWatchingTests,
+    ToggleCommandPalette, ToggleExcludedFiles, WatchAllTests, Workspace, Zoom,
 };
 
 /// What a dock's window draws. See the module.
@@ -203,6 +203,9 @@ impl Render for DockWindow {
                 let root = on::<ShowAgents>(root, &workspace, |it, w, cx| it.show_agents(w, cx));
                 let root = on::<ShowAgentUsage>(root, &workspace, |it, w, cx| {
                     it.show_agent_usage(w, cx);
+                });
+                let root = on::<DismissNewAgentVersion>(root, &workspace, |it, _, cx| {
+                    it.dismiss_new_agent_version(cx);
                 });
                 let root = on::<ChangeAgentOptions>(root, &workspace, |it, w, cx| {
                     it.change_agent_options(w, cx);
