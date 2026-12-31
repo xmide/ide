@@ -11,6 +11,8 @@ use crate::agent_chat::AgentChat;
 use crate::agent_trust::stop_trusting;
 use crate::secrets::tests::Memory;
 
+mod by_itself;
+
 const FILE: &str = ".mcp.json";
 /// It has a sign that is not seen, a space in an argument and a token in the open.
 const TWO: &str = r#"{"mcpServers": {
