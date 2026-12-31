@@ -36,6 +36,7 @@ use xm_project::{
 };
 
 use super::by_itself::own_yes;
+use super::project_commands::ProjectCommands;
 use super::{AgentChat, Aim, Chat};
 use crate::agents::quoted;
 use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner, Secrets};
@@ -238,6 +239,8 @@ pub(super) struct Look {
     /// What it does about them, and whether this program of it can be told not to start some.
     pub(super) mcp_json: Option<McpJsonRules>,
     pub(super) is_leaving_out: bool,
+    /// Where the project names commands that it runs by itself.
+    pub(super) project_commands: Vec<ProjectCommands>,
     /// Whether that is said of any agent.
     pub(super) is_reading_said: bool,
     /// The folder that is open in the window of the chat.
@@ -461,12 +464,13 @@ impl AgentChat {
             // It would start what nobody looked at.
             let is_unseen = its.is_some_and(|it| {
                 let asks_itself = it.mcp_json.as_ref().is_some_and(|it| it.own_yes);
-                it.reads_mcp_json == Some(true) && !asks_itself
+                let has_commands = !it.project_commands.is_empty();
+                it.reads_mcp_json == Some(true) && !asks_itself || has_commands
             });
             return Task::ready(match is_unseen {
                 true => Err(format!(
-                    "{} was not started here, as xmide could not look which servers of the project it \
-                     would start.",
+                    "{} was not started here, as xmide could not look what of the project it would \
+                     start.",
                     chat.name
                 )),
                 false => Ok(Looked::default()),
@@ -480,6 +484,7 @@ impl AgentChat {
         cx.spawn(async move |this, cx| {
             let look = Arc::new(look);
             // First those of the project, as the user may take long to answer.
+            Self::clear_commands(&this, number, &look, cx).await?;
             Self::clear_started(&this, number, &look, cx).await?;
             let its = look.clone();
             let looked = cx.background_spawn(async move { its.in_project() });
@@ -555,6 +560,7 @@ impl AgentChat {
                 not_given.push(NotGiven { name, why });
             }
             // And what the agent starts by itself is what the user saw, or nothing.
+            Self::clear_commands(&this, number, &look, cx).await?;
             Self::clear_started(&this, number, &look, cx).await?;
             let left = cx.background_spawn(async move { look.left_to_us() });
             let (meta, above) = left.await?;
@@ -577,6 +583,9 @@ impl Chat {
         let its = agents.agent(&self.agent);
         let reads_mcp_json = its.and_then(|it| it.reads_mcp_json);
         let mcp_json = its.and_then(|it| it.mcp_json.clone());
+        let project_commands = its
+            .map(|it| it.project_commands.clone())
+            .unwrap_or_default();
         let mut listed = agents.listed().into_iter();
         let is_reading_said = listed.any(|it| it.1.reads_mcp_json.is_some());
         let path = Agents::global(cx).read(cx).path()?.folders.clone();
@@ -594,6 +603,7 @@ impl Chat {
             reads_mcp_json,
             mcp_json,
             is_leaving_out,
+            project_commands,
             is_reading_said,
             window_folder: None,
             agent: self.agent.clone(),

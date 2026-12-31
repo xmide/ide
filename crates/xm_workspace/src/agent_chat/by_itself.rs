@@ -10,8 +10,8 @@
 //! - Of any other the user is asked about each server before there is a session. Without a yes to all of
 //!   them, or if one cannot be shown, there is no chat: the agent would start them.
 //!
-//! The files are read again right before the session is asked for. What is written after that, and what
-//! else a project can have an agent start, as its hooks, is not seen here.
+//! The files are read again right before the session is asked for. What is written after that is
+//! not seen. What else a project can have an agent start, as its hooks, is in `project_commands.rs`.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
