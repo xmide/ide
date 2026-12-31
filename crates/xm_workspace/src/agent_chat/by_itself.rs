@@ -193,7 +193,9 @@ impl Look {
     fn no_chat(&self, why: &str) -> String {
         let name = &self.agent_name;
         let rule = self.mcp_json.as_ref().and_then(|it| it.leave_out.as_ref());
-        let update = rule.filter(|_| !self.is_leaving_out).map(|it| {
+        // Of one that takes none no version is told to leave out any.
+        let is_too_old = !self.is_leaving_out && !self.takes_none;
+        let update = rule.filter(|_| is_too_old).map(|it| {
             let (by, from) = (quoted(&it.by), &it.from);
             format!(" With {by} {from} or later xmide can leave out single servers.")
         });

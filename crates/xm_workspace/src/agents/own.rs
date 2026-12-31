@@ -233,6 +233,7 @@ impl Agents {
                     instructions: None,
                     skills: None,
                     connector_sign_in: None,
+                    takes_connectors: None,
                     reads_mcp_json: None,
                     mcp_json: None,
                     project_commands: Vec::new(),

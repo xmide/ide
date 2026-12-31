@@ -160,7 +160,7 @@ impl Room<'_> {
 
     /// Says yes to the question of the button, and gives the panel of the first chat back: the room
     /// is that of the new one.
-    fn edit_in_new(&mut self, entry: usize) -> Entity<AgentsPanel> {
+    pub(super) fn edit_in_new(&mut self, entry: usize) -> Entity<AgentsPanel> {
         self.click_edit(entry);
         self.answer("ssh-yes");
         let new = self.panels().pop().unwrap();

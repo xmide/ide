@@ -107,6 +107,8 @@ pub(crate) struct NotGiven {
 /// Nothing here is secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WhyNotGiven {
+    /// The agent takes none, says its plugin.
+    NoneTaken,
     /// The agent would not take it, or take it for another.
     Agent(WhyLeftOut),
     /// Its file cannot be used, for the reason that is there with its path.
@@ -148,6 +150,7 @@ impl fmt::Display for WhyNotGiven {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use WhyLeftOut::{Kind, NameOfXmide, SameName};
         f.write_str(&match self {
+            Self::NoneTaken => "The agent takes no connectors.".into(),
             Self::Agent(Kind(AddressKind::Http)) => "The agent takes none with an address.".into(),
             Self::Agent(Kind(AddressKind::Sse)) => {
                 "The agent does not take the older kind of address (SSE).".into()
@@ -235,6 +238,8 @@ pub(super) struct Looked {
 /// What counts for one chat.
 pub(super) struct Look {
     pub(super) kept: KeptConnectors,
+    /// Nothing is given to an agent that takes none.
+    pub(super) takes_none: bool,
     /// The servers of a project that the user said yes to, and whether the agent reads their file
     /// itself.
     pub(super) accepted: AcceptedServers,
@@ -278,6 +283,9 @@ impl Look {
         for (id, connector) in self.kept.all() {
             let (name, one) = match connector {
                 Ok(it) if !self.counts(&it) => continue,
+                Ok(it) if self.takes_none => (Some(it.name), Err(WhyNotGiven::NoneTaken)),
+                // It may be of another agent, and this one would not get it.
+                Err(_) if self.takes_none => continue,
                 Ok(it) if !it.half_saved.is_empty() => (Some(it.name), Err(WhyNotGiven::HalfSaved)),
                 Ok(it) if found.len() == MOST_CONNECTORS => {
                     (Some(it.name), Err(WhyNotGiven::TooMany))
@@ -591,6 +599,7 @@ impl Chat {
         let its = agents.agent(&self.agent);
         let reads_mcp_json = its.and_then(|it| it.reads_mcp_json);
         let mcp_json = its.and_then(|it| it.mcp_json.clone());
+        let takes_none = agents.takes_no_connectors(&self.agent);
         let project_commands = its
             .map(|it| it.project_commands.clone())
             .unwrap_or_default();
@@ -603,11 +612,12 @@ impl Chat {
         let kinds = [AddressKind::Http, AddressKind::Sse].into_iter();
         let leave_out = mcp_json.as_ref().and_then(|it| it.leave_out.as_ref());
         let details = agent.details();
-        let is_leaving_out = leave_out
-            .zip(details)
-            .is_some_and(|(it, its)| it.is_done_by(its));
+        // What it is told to leave to xmide would come from nobody.
+        let leave_out = leave_out.zip(details).filter(|_| !takes_none);
+        let is_leaving_out = leave_out.is_some_and(|(it, its)| it.is_done_by(its));
         Some(Look {
             kept,
+            takes_none,
             accepted,
             reads_mcp_json,
             mcp_json,

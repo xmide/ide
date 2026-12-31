@@ -1303,6 +1303,36 @@ fn the_agents_that_cannot_sign_in_are_named(cx: &mut TestAppContext) {
     tick(&["three"], &mut page);
     assert_eq!(said(&mut page), nothing);
 
+    // One that takes no connector is told at its box, whatever it says of an address, and a new one is
+    // not for it.
+    let is = |page: &mut Page, takes: Option<bool>| {
+        let key = agent("acme", "one").key;
+        agents.update(page.cx, |it, cx| it.pretend_takes(&key, takes, cx));
+        page.cx.run_until_parked();
+        let its = agent_in_file("acme", "one");
+        let is_here = |it: &(String, String)| it.0 == its;
+        let is_offered = agents.read_with(page.cx, |it, _| agents_here(it).iter().any(is_here));
+        let why = form.read_with(page.cx, |it, cx| it.why_not(&its, cx));
+        (is_offered, why)
+    };
+    tick(&["one"], &mut page);
+    assert_eq!(is(&mut page, None), (true, None));
+    let why = "It takes no connectors: its chats start without it.".to_owned();
+    assert_eq!(is(&mut page, Some(false)), (false, Some(why.clone())));
+    assert_eq!(said(&mut page), nothing);
+    assert!(page.is_drawn("connector-not-given"));
+    let comes_to = |page: &mut Page| form.read_with(page.cx, |it, cx| it.comes_to(cx).concat());
+    let none = "No agent will be given it: those that are ticked take no connectors.";
+    assert_eq!(comes_to(&mut page), none);
+    tick(&["one", "two"], &mut page);
+    let two = "In each new chat in every folder, two will";
+    assert!(comes_to(&mut page).starts_with(two));
+    tick(&["one"], &mut page);
+    click("connector-kind-Program", page.cx);
+    assert_eq!(is(&mut page, Some(false)), (false, Some(why)));
+    click("connector-kind-Http", page.cx);
+    is(&mut page, None);
+
     // One that takes no address at all is told at its box.
     tick(&["one"], &mut page);
     let key = agent("acme", "one").key;

@@ -149,12 +149,9 @@ fn each_is_told_by_what_it_is_where_it_counts_and_who_has_it(cx: &mut TestAppCon
     });
     let only = "Only in /work/site, and not in folders inside it";
     let none = "Given to no agent";
+    let expected_of_one = "Given to one, and to 1 agent that xmide cannot find now";
     let expected = [
-        [
-            "Program: npx",
-            "In every folder",
-            "Given to one, and to 1 agent that xmide cannot find now",
-        ],
+        ["Program: npx", "In every folder", expected_of_one],
         ["Address: mail.example.com:8080", only, none],
         [
             "Address: in the system's keychain (of the house)",
@@ -178,6 +175,17 @@ fn each_is_told_by_what_it_is_where_it_counts_and_who_has_it(cx: &mut TestAppCon
         "Given only to 2 agents that xmide cannot find now",
     ];
     assert_eq!(gone, expected);
+    // One that is ticked and takes none is not said to have it.
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    let one = agent("acme", "one").key;
+    let mut told = |takes| {
+        agents.update(page.cx, |it, cx| it.pretend_takes(&one, takes, cx));
+        page.tab
+            .read_with(page.cx, |tab, cx| given_to(&all[0], tab.agents.read(cx)))
+    };
+    let none =
+        "Given only to 1 agent that xmide cannot find now. Not to one, which takes no connectors";
+    assert_eq!([told(Some(false)), told(None)], [none, expected_of_one]);
 
     // The page takes the place of the agent, and gives it back.
     assert!(page.is_drawn("agent-field-Command"));

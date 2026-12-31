@@ -317,6 +317,16 @@ fn only_what_is_missing_there_is_said_before(cx: &mut TestAppContext) {
         let asked = asked(&mut room);
         assert!(asked.contains(said), "{asked}");
     }
+    // One that takes none misses nothing there.
+    let takes = |room: &mut Room, takes| {
+        agents.update(room.cx, |it, cx| {
+            it.pretend_takes(&key("acme", "fake"), takes, cx)
+        });
+    };
+    takes(&mut room, Some(false));
+    let none = asked(&mut room);
+    assert!(!none.contains("There it is not given"), "{none}");
+    takes(&mut room, None);
     let id = room.providers().add(&work()).unwrap();
     change(&mut room, &|it| {
         it.tools.insert("xmide-editor".into(), false);

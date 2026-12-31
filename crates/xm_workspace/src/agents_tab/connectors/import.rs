@@ -440,7 +440,7 @@ impl AgentsTab {
         let agents: Vec<_> = agents.map(|it| it.1).collect();
         let who = match agents.is_empty() {
             true => {
-                "There is no agent on this computer, so none has them until you tick one".into()
+                "No agent of this computer takes them, so none has them until you tick one".into()
             }
             false => format!("They are for the agents of this computer: {}", and(&agents)),
         };

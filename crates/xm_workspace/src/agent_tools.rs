@@ -189,6 +189,10 @@ impl Workspace {
     /// What an agent that works in the folder of a window is lent, if its session starts or is
     /// opened again now.
     pub fn agent_tool_sets(key: &AgentKey, cx: &mut App) -> Vec<ToolSet> {
+        // They are servers too, and there are agents that refuse a chat for one.
+        if Agents::global(cx).read(cx).takes_no_connectors(key) {
+            return Vec::new();
+        }
         let sets = lent_sets().into_iter().map(|it| it.set);
         sets.filter(|it| is_lent(&it.name, key, cx).is_ok())
             .collect()

@@ -180,6 +180,8 @@
 //!                              # (decision-152)
 //! connector-sign-in = false    # optional: whether it can sign in by itself to the service of a
 //!                              # connector (decision-148); without it that is not known
+//! takes-connectors = false     # optional: whether it takes the connectors of a chat (decision-148);
+//!                              # without it that is not known, and it is given them
 //! reads-mcp-json = true        # optional: whether it gives itself the servers in the .mcp.json of a
 //!                              # project (decision-148); without it that is not known
 //! mcp-json = { own-yes = true }  # optional, only with reads-mcp-json = true: what it does then

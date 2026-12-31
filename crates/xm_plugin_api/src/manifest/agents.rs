@@ -61,6 +61,8 @@ pub struct AgentContribution {
     /// Whether it can sign in by itself to the service of a connector with an address. `None` if its
     /// plugin does not say.
     pub connector_sign_in: Option<bool>,
+    /// Whether it takes the servers of tools that a chat comes with. `None` if its plugin does not say.
+    pub takes_connectors: Option<bool>,
     /// Whether it gives itself the servers of tools that the `.mcp.json` of a project names. `None` if
     /// its plugin does not say.
     pub reads_mcp_json: Option<bool>,
@@ -178,6 +180,8 @@ pub(super) struct RawAgent {
     skills: Option<RawSkills>,
     #[serde(rename = "connector-sign-in")]
     connector_sign_in: Option<bool>,
+    #[serde(rename = "takes-connectors")]
+    takes_connectors: Option<bool>,
     #[serde(rename = "reads-mcp-json")]
     reads_mcp_json: Option<bool>,
     #[serde(rename = "mcp-json")]
@@ -351,6 +355,7 @@ fn check_agent(
         instructions,
         skills,
         connector_sign_in: agent.connector_sign_in,
+        takes_connectors: agent.takes_connectors,
         reads_mcp_json: agent.reads_mcp_json,
         mcp_json,
         project_commands,
@@ -637,6 +642,14 @@ program = "bin/bridge"
         assert_eq!(of("connector-sign-in = true").unwrap(), Some(true));
         assert_eq!(of("connector-sign-in = false").unwrap(), Some(false));
         assert_eq!(of("").unwrap(), None);
+        let of = |line: &str| {
+            let text = changed(codex, &format!("{codex}{line}\n"));
+            Manifest::parse(&text).map(|it| it.agents[1].takes_connectors)
+        };
+        assert_eq!(of("takes-connectors = true").unwrap(), Some(true));
+        assert_eq!(of("takes-connectors = false").unwrap(), Some(false));
+        assert_eq!(of("").unwrap(), None);
+        assert!(of("takes-connectors = 'no'").is_err());
         let of = |line: &str| {
             let text = changed(codex, &format!("{codex}{line}\n"));
             Manifest::parse(&text).map(|it| it.agents[1].reads_mcp_json)

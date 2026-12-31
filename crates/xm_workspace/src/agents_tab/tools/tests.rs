@@ -111,6 +111,27 @@ fn one_that_does_not_take_them_has_no_switch(cx: &mut TestAppContext) {
     assert!(room.kept().is_none());
 }
 
+/// Not by a program either, which would be a server too.
+#[gpui::test]
+fn one_that_takes_no_servers_has_none(cx: &mut TestAppContext) {
+    let mut agent = declared();
+    agent.takes_connectors = Some(false);
+    let mut room = Room::new("tools-no-servers", agent, &[], cx);
+    let program = std::env::current_exe().unwrap();
+    room.cx
+        .update(|_, cx| crate::lend_tools_by_program(&program, cx));
+    write_program(&room.folder.0.join("one"), "echo 1.0.0");
+    let (tab, _) = room.go_to_tools();
+    assert_eq!(
+        [ON, NOT_KNOWN, NONE].map(|it| room.is_drawn_now(it)),
+        [false, false, true]
+    );
+    tab.update_in(room.cx, |it, window, cx| {
+        it.focus_tools(cx);
+        assert!(!it.tools.to_focus && !it.tools.focus.is_focused(window));
+    });
+}
+
 #[gpui::test]
 fn one_that_gets_them_by_a_program_has_switches_and_it_is_said(cx: &mut TestAppContext) {
     let mut room = Room::new("tools-by-program", declared(), &[], cx);

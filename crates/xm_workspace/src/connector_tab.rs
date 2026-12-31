@@ -28,7 +28,7 @@ use crate::agents_tab::connectors::ConnectorsChanged;
 use crate::kept_form::{KeptForm, Sheet};
 use crate::kept_secrets;
 use crate::secrets::Secret;
-use crate::{Agents, Workspace};
+use crate::{Agents, DeclaredAgent, Workspace};
 
 mod draw;
 mod form;
@@ -239,11 +239,20 @@ impl ConnectorTab {
         });
     }
 
+    /// One of this computer, by what it is in files.
+    fn declared<'a>(&self, agent: &str, cx: &'a App) -> Option<&'a DeclaredAgent> {
+        let mut listed = self.agents.read(cx).listed().into_iter().map(|it| it.1);
+        listed.find(|it| agent_in_file(&it.key.owner, &it.key.id) == agent)
+    }
+
     /// Why a chat of this agent would not be given it, as far as that is known.
     fn why_not(&self, agent: &str, cx: &App) -> Option<String> {
         let agents = self.agents.read(cx);
-        let mut listed = agents.listed().into_iter().map(|it| &it.1.key);
-        let key = listed.find(|it| agent_in_file(&it.owner, &it.id) == agent)?;
+        let its = self.declared(agent, cx)?;
+        let key = &its.key;
+        if its.takes_connectors == Some(false) {
+            return Some("It takes no connectors: its chats start without it.".into());
+        }
         if self.form.kind != Kind::Program && agents.takes_addresses(key) == Some(false) {
             return Some(
                 "It takes no connector with an address: its chats start without it.".into(),
@@ -266,7 +275,7 @@ impl ConnectorTab {
 
     /// Of the agents that are ticked, those that cannot sign in to a service, and those of which that
     /// is not known, once it is of any. Nothing if it has a secret, as a token, or for one that takes
-    /// no address, which is said at its box.
+    /// no address or no connector, which is said at its box.
     fn no_sign_in(&self, cx: &App) -> [Option<String>; 2] {
         if self.form.kind == Kind::Program || !self.secret_names(cx).is_empty() {
             return [None, None];
@@ -277,7 +286,9 @@ impl ConnectorTab {
         let is_said = listed.iter().any(|it| it.connector_sign_in.is_some());
         let its = listed.into_iter().filter(|it| {
             let id = agent_in_file(&it.key.owner, &it.key.id);
-            self.form.agents.contains(&id) && agents.takes_addresses(&it.key) != Some(false)
+            self.form.agents.contains(&id)
+                && it.takes_connectors != Some(false)
+                && agents.takes_addresses(&it.key) != Some(false)
         });
         let its: Vec<_> = its.collect();
         let who = |says: Option<bool>| {
@@ -453,11 +464,13 @@ impl KeptForm for ConnectorTab {
     }
 }
 
-/// The agents that this machine has, as files have them and by name: a new connector is for them.
+/// The agents that this machine has, as files have them and by name, but for those that take no
+/// connectors: a new one is for them.
 pub(crate) fn agents_here(agents: &Agents) -> Vec<(String, String)> {
     let listed = agents.listed().into_iter();
     let here = listed.filter(|it| matches!(it.0, Standing::Ready | Standing::Incomplete));
-    let its = here.map(|(_, it)| {
+    let its = here.filter(|it| it.1.takes_connectors != Some(false));
+    let its = its.map(|(_, it)| {
         let id = agent_in_file(&it.key.owner, &it.key.id);
         (id, shown_name(&it.name))
     });

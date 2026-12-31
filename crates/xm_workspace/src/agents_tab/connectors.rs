@@ -19,8 +19,8 @@ use self::import::FromFile;
 use super::kept_list::{Kept, KeptList, Listed};
 use super::{AgentsTab, button, column, small};
 use crate::agent_chat::{secret_names, secret_owner, secrets_saved_for};
-use crate::agents::shown_name;
-use crate::connector_tab::{has_form, held};
+use crate::agents::{DeclaredAgent, shown_name};
+use crate::connector_tab::{and, has_form, held};
 use crate::kept_secrets::{Store, in_words};
 use crate::secrets::{SavedFor, SecretError, SecretOwner};
 use crate::shown_folder::{folder_name, seen};
@@ -79,23 +79,35 @@ pub(super) fn what_it_is(server: &Server) -> String {
     }
 }
 
-/// The agents it is given to, by the names of those there are.
+/// The agents it is given to, by the names of those there are, and those that are ticked and take none.
 fn given_to(connector: &Connector, agents: &Agents) -> String {
     let its = agents
         .agents()
         .filter(|it| connector.is_for(&it.key.owner, &it.key.id));
-    let names: Vec<_> = its.map(|it| shown_name(&it.name)).collect();
-    let gone = match connector.agents.len() - names.len() {
+    let (none, its): (Vec<_>, Vec<_>) = its.partition(|it| it.takes_connectors == Some(false));
+    let names = |its: &[&DeclaredAgent]| {
+        its.iter()
+            .map(|it| shown_name(&it.name))
+            .collect::<Vec<_>>()
+    };
+    let gone = match connector.agents.len() - its.len() - none.len() {
         0 => None,
         1 => Some("1 agent that xmide cannot find now".to_owned()),
         gone => Some(format!("{gone} agents that xmide cannot find now")),
     };
-    match (names.join(", "), gone) {
+    let given = match (names(&its).join(", "), gone) {
         (names, None) if names.is_empty() => "Given to no agent".into(),
         (names, None) => format!("Given to {names}"),
         (names, Some(gone)) if names.is_empty() => format!("Given only to {gone}"),
         (names, Some(gone)) => format!("Given to {names}, and to {gone}"),
-    }
+    };
+    let which = match none.len() {
+        0 => return given,
+        1 => "takes",
+        _ => "take",
+    };
+    let none = and(&names(&none));
+    format!("{given}. Not to {none}, which {which} no connectors")
 }
 
 pub(super) fn counts_in(folder: Option<&Path>) -> String {

@@ -137,6 +137,9 @@ impl Look {
             name: name.map(str::to_owned),
             why,
         };
+        if self.takes_none {
+            return nothing;
+        }
         let is_known = match self.reads() {
             Reads::All | Reads::AfterOwnYes => return nothing,
             Reads::Nothing | Reads::ButNamed(_) => true,

@@ -2,7 +2,8 @@
 //! a switch for each, which writes the same file as the form of the connector (`connector_tab.rs`).
 //!
 //! An agent says only while it runs whether it takes one with an address. Of one that does not there is
-//! the reason in the place of the switch, but if it is switched on: then it can be switched off.
+//! the reason in the place of the switch, but if it is switched on: then it can be switched off. So it is
+//! with all of them for an agent whose plugin says that it takes none, which is said once, over them.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -124,7 +125,8 @@ impl AgentsTab {
         };
         let takes = self.agents.read(cx).takes_addresses(&key);
         let is_on = was.is_for(&key.owner, &key.id);
-        let has_switch = is_on || no_use(&was, takes, "").is_none();
+        let takes_none = self.agents.read(cx).takes_no_connectors(&key);
+        let has_switch = is_on || !takes_none && no_use(&was, takes, "").is_none();
         let sessions = cx.try_global::<SessionStore>();
         let Some(sessions) = sessions.filter(|_| has_switch && !self.given.is_writing) else {
             return;
@@ -225,13 +227,14 @@ impl AgentsTab {
         &mut self,
         at: usize,
         (id, connector): (String, Connector),
-        (key, name, takes): (&AgentKey, &str, Option<bool>),
+        (agent, name, takes): (&DeclaredAgent, &str, Option<bool>),
         is_chosen: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let is_on = connector.is_for(&key.owner, &key.id);
-        let no_use = no_use(&connector, takes, name);
-        let has_switch = is_on || no_use.is_none();
+        let is_on = connector.is_for(&agent.key.owner, &agent.key.id);
+        let takes_any = agent.takes_connectors != Some(false);
+        let no_use = no_use(&connector, takes, name).filter(|_| takes_any);
+        let has_switch = is_on || takes_any && no_use.is_none();
         let place = is_chosen.then(|| self.put_in_page(false, |it| &mut it.given.to_place, cx));
         let (mark, state) = match (is_on, has_switch) {
             (true, true) => ("\u{2713}", "on"),
@@ -247,14 +250,14 @@ impl AgentsTab {
             1 => ("secret", "it"),
             _ => ("secrets", "them"),
         };
-        let secrets = (has_switch && !secrets.is_empty()).then(|| {
+        let secrets = (has_switch && takes_any && !secrets.is_empty()).then(|| {
             format!(
                 "With it {name} gets the {which} {}, and can show {them} in what it writes.",
                 in_words(&secrets)
             )
         });
         let folder = connector.folder.as_deref().map(|it| counts_in(Some(it)));
-        let is_older = has_switch && matches!(connector.server, Server::Sse(_));
+        let is_older = has_switch && takes_any && matches!(connector.server, Server::Sse(_));
         let older = is_older.then(|| OLDER.to_owned());
         let not_found = self.given.not_found.get(&id).cloned();
         // As its own page says it.
@@ -335,8 +338,17 @@ impl AgentsTab {
         let what = "Programs and services whose tools you give to your agents (MCP servers). What \
                     you switch is for the chats started or opened from then on: a chat at work keeps \
                     what it was given.";
+        let takes_none = agent.takes_connectors == Some(false);
+        let none = takes_none.then(|| {
+            small(cx)
+                .debug_selector(|| "agents-given-none".into())
+                .child(format!(
+                    "{name} takes no connectors in its chats, as its plugin says, so they start \
+                     without them."
+                ))
+        });
         let has_address = |it: &(String, Connector)| !matches!(it.1.server, Server::Program { .. });
-        let is_not_known = takes.is_none() && usable.iter().any(has_address);
+        let is_not_known = !takes_none && takes.is_none() && usable.iter().any(has_address);
         let not_known = is_not_known.then(|| {
             let text = format!(
                 "Not every agent takes one with an address. xmide knows whether {name} does once it \
@@ -365,7 +377,7 @@ impl AgentsTab {
         let rows: Vec<_> = rows
             .map(|(at, its)| {
                 let is_chosen = has_keyboard && at == chosen;
-                self.render_one_given(at, its, (&agent.key, &name, takes), is_chosen, cx)
+                self.render_one_given(at, its, (agent, &name, takes), is_chosen, cx)
             })
             .collect();
         let rows = column(0.0)
@@ -379,6 +391,7 @@ impl AgentsTab {
             .debug_selector(|| "agents-given".into())
             .relative()
             .children(to_top)
+            .children(none)
             .child(rows)
             .children(not_known)
             .children(note)

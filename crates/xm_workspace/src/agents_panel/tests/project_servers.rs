@@ -251,6 +251,25 @@ fn as_long_as_no_plugin_says_it_of_any_agent_nothing_is_said(cx: &mut TestAppCon
     remove_machine(&room.folder.0);
 }
 
+/// Whether it reads the file or not, as it would get none.
+#[gpui::test]
+fn for_an_agent_that_takes_none_nothing_is_asked(cx: &mut TestAppContext) {
+    let agents = [("fake", Some(false)), ("unsaid", None)];
+    let mut room = open_with("project-none", TWO, &agents, cx);
+    let all = room.cx.update(|_, cx| Agents::global(cx));
+    all.update(room.cx, |it, cx| {
+        for (id, _) in agents {
+            it.pretend_takes(&agent(id, &[]).key, Some(false), cx);
+        }
+    });
+    for agent in ["agent-acme-fake", "agent-acme-unsaid"] {
+        room.start_as(agent);
+        assert!(room.told_names().is_empty() && room.left().is_empty());
+        room.leave_anyway();
+    }
+    remove_machine(&room.folder.0);
+}
+
 #[gpui::test]
 fn what_changes_while_it_is_asked_about_is_not_given(cx: &mut TestAppContext) {
     let mut room = open_project("project-changed", TWO, cx);

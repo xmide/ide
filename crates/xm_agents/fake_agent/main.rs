@@ -22,6 +22,7 @@
 //! - `--ended=<file>`: writes this file when one of those programs ends.
 //! - `--no-http`, `--sse`: says that it does not take servers with an address, or also the older
 //!   kind of them.
+//! - `--no-servers`: refuses `session/new` if it comes with any server.
 //! - `--quote`: refuses `session/new`, `session/load`, `session/resume` and `session/fork` with an error that has
 //!   all its servers in it: each value, the JSON of them, and that as a text in JSON.
 //! - `--quote-later`: makes the session, and refuses each prompt and option in this way.
@@ -385,6 +386,11 @@ impl Agent {
                         refuse(&id, -32800, "Request cancelled");
                     }
                 }
+            }
+            Some("session/new")
+                if self.told("--no-servers") && params["mcpServers"] != json!([]) =>
+            {
+                refuse(id, -32602, "no servers");
             }
             Some("session/new") => {
                 let params = params.clone();

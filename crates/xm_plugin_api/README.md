@@ -1192,6 +1192,7 @@ install-brings = "A program for documents too."  # optional: what that brings be
 terminal = ["opencode"]      # optional: the command of its own interface; see below
 terminal-resume = ["--session", "{id}"] # optional: what opens a past chat there; see below
 connector-sign-in = false    # optional: whether it can sign in to a connector's service; see below
+takes-connectors = true      # optional: whether it takes the connectors of a chat; see below
 reads-mcp-json = true        # optional: whether it reads the .mcp.json of a project; see below
 unasked = "Changes files. It asks before it runs a command."  # optional: see below
 
@@ -1246,6 +1247,15 @@ its own list. Then the form of the connector names the agent, so that the user a
 secret. Say either only if its maker does or you tried it, and leave it out if not: where others say
 it, the form tells that it is not known of this one. A version of the IDE from before this key
 refuses the manifest and names it.
+
+Some agents have no use of connectors in a chat: they leave out the servers that the request for a
+session comes with, or refuse the session because of them. Say `takes-connectors = false` of one that
+does, as the IDE starts it, also if it has servers in settings of its own. Then its chats are asked for
+with no server at all, so it has no tools of the IDE either, and the user reads that where connectors
+are listed for it and in a chat that would have had one. The user is not asked about those of the
+project, but for what the agent starts by itself. Say it only if its maker does, its source shows it or
+you tried it: what the agent can use after all, the user cannot give it any more. `true` is the same as
+without the key. A version of the IDE from before this key refuses the manifest and names it.
 
 A project can name servers in a file `.mcp.json`, and some agents start those by themselves.
 `reads-mcp-json` says whether this one does, as the IDE starts it: `true` also if it first asks the

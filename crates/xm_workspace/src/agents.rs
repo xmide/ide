@@ -80,6 +80,8 @@ pub struct DeclaredAgent {
     /// Whether it can sign in by itself to the service of a connector with an address, if that is
     /// said.
     pub connector_sign_in: Option<bool>,
+    /// Whether it takes the servers of tools that a chat comes with, if that is said.
+    pub takes_connectors: Option<bool>,
     /// Whether it gives itself the servers that the `.mcp.json` of a project names, if that is said.
     pub reads_mcp_json: Option<bool>,
     /// What it does about them, if it does and that is said.
@@ -542,6 +544,13 @@ impl Agents {
         }
     }
 
+    /// Whether its plugin says that an agent takes no servers of tools in a chat: no connector, and
+    /// nothing that xmide lends.
+    pub(crate) fn takes_no_connectors(&self, key: &AgentKey) -> bool {
+        let its = self.agent(key);
+        its.is_some_and(|it| it.takes_connectors == Some(false))
+    }
+
     /// Whether an agent takes a connector with an address, if one of its chats said so.
     pub(crate) fn takes_addresses(&self, key: &AgentKey) -> Option<bool> {
         self.said.get(key)?.takes_addresses
@@ -814,6 +823,20 @@ impl Agents {
         entry.agent.provider = Some(its);
     }
 
+    /// Has an agent whose plugin says this of connectors.
+    #[cfg(test)]
+    pub(crate) fn pretend_takes(
+        &mut self,
+        key: &AgentKey,
+        takes: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut entries = self.entries.iter_mut();
+        let entry = entries.find(|it| it.agent.key == *key).unwrap();
+        entry.agent.takes_connectors = takes;
+        cx.notify();
+    }
+
     /// Has the changes of an agent as if they were read.
     #[cfg(test)]
     pub(crate) fn pretend_options(
@@ -1077,6 +1100,7 @@ pub(crate) mod tests {
             instructions: None,
             skills: None,
             connector_sign_in: None,
+            takes_connectors: None,
             reads_mcp_json: None,
             mcp_json: None,
             project_commands: Vec::new(),

@@ -177,6 +177,39 @@ fn one_that_the_agent_does_not_take_has_the_reason_and_no_switch(cx: &mut TestAp
     crate::agents::tests::remove_machine(&page.folder);
 }
 
+/// It is said once, over them, and also before the user has any.
+#[gpui::test]
+fn an_agent_that_takes_none_says_so_and_has_no_switches(cx: &mut TestAppContext) {
+    const NONE: &str = "agents-given-none";
+    let all = [
+        program("github", &["TOKEN"]),
+        address("mail", Some("https://a.example")),
+        program("other", &[]),
+    ];
+    let mut page = Page::new("given-takes-none", &all, cx);
+    page.cx.simulate_resize(gpui::size(px(1000.0), px(3000.0)));
+    let agents = page.tab.read_with(page.cx, |tab, _| tab.agents.clone());
+    let is = |page: &mut Page, takes: Option<bool>| {
+        agents.update(page.cx, |it, cx| it.pretend_takes(&key(), takes, cx));
+        page.cx.run_until_parked();
+        [NONE, NOT_KNOWN].map(|it| is_drawn_now(page, it))
+    };
+    assert_eq!(is(&mut page, Some(true)), [false, true]);
+    assert_eq!(is(&mut page, Some(false)), [true, false]);
+    // What is on can be switched off, and not on again.
+    for row in ["agents-given-1-none", "agents-given-2-on"] {
+        assert!(is_drawn_now(&mut page, row), "{row}");
+        click(row, page.cx);
+    }
+    assert_eq!(given(&page), ["github"]);
+    page.cx.simulate_keystrokes("enter");
+    assert_eq!(given(&page), ["github"]);
+    assert!(is_drawn_now(&mut page, "agents-given-2-none"));
+    assert_eq!(is(&mut page, None), [false, true]);
+    assert!(is_drawn_now(&mut page, "agents-given-1-off"));
+    crate::agents::tests::remove_machine(&page.folder);
+}
+
 #[gpui::test]
 fn one_that_was_changed_meanwhile_is_not_switched_and_it_is_said(cx: &mut TestAppContext) {
     let was = program("github", &[]);

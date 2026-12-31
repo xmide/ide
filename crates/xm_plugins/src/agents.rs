@@ -52,6 +52,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             }),
             skills: agent.skills.as_ref().map(crate::agent_roles::skill_rules),
             connector_sign_in: agent.connector_sign_in,
+            takes_connectors: agent.takes_connectors,
             reads_mcp_json: agent.reads_mcp_json,
             mcp_json: agent.mcp_json.as_ref().map(|its| McpJsonRules {
                 above: its.above,
@@ -249,6 +250,7 @@ mod tests {
             terminal = ["bin/open", "chat"]
             terminal-resume = ["chat", "{id}"]
             connector-sign-in = false
+            takes-connectors = false
             reads-mcp-json = true
 
             [contributes.agents.mcp-json]
@@ -372,6 +374,8 @@ mod tests {
             assert_eq!(open.args, ["acp"]);
             assert_eq!(open.connector_sign_in, Some(false));
             assert_eq!(claude.connector_sign_in, None);
+            assert_eq!(open.takes_connectors, Some(false));
+            assert_eq!(claude.takes_connectors, None);
             assert_eq!(open.reads_mcp_json, Some(true));
             let leave_out = LeaveOut {
                 meta: vec!["a".into(), "b".into()],

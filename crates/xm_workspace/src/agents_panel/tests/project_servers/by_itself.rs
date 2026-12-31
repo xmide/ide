@@ -205,6 +205,23 @@ fn of_an_agent_that_starts_them_all_each_is_asked_about_and_a_no_is_no_chat(
     remove_machine(&room.folder.0);
 }
 
+/// It would be told to leave them to xmide, which gives it none.
+#[gpui::test]
+fn one_that_takes_none_is_asked_about_as_one_that_starts_them_all(cx: &mut TestAppContext) {
+    let mut room = open_ruled("itself-takes-none", TWO, Some(leaves_out()), &NEW, cx);
+    let all = room.cx.update(|_, cx| Agents::global(cx));
+    all.update(room.cx, |it, cx| {
+        it.pretend_takes(&agent("fake", &[]).key, Some(false), cx);
+    });
+    room.start_until_server("look");
+    assert_eq!(room.title(), "Let The fake start \u{201c}look\u{201d}?");
+    room.answer("ssh-no");
+    // It is of that version already, so no other would help.
+    let said = room.until_none();
+    assert!(!said.contains("leave out single servers"), "{said}");
+    remove_machine(&room.folder.0);
+}
+
 #[gpui::test]
 fn what_cannot_be_shown_whole_is_not_started(cx: &mut TestAppContext) {
     let mut room = open_ruled("itself-hidden", ONE, None, &NEW, cx);

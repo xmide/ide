@@ -38,7 +38,13 @@ impl ConnectorTab {
         let form = &self.form;
         let agents = self.agents(cx).into_iter();
         let agents = agents.filter(|(id, _)| form.agents.contains(id));
-        let agents: Vec<_> = agents.map(|(_, name)| name).collect();
+        let takes = |id: &str| {
+            let its = self.declared(id, cx);
+            its.is_none_or(|it| it.takes_connectors != Some(false))
+        };
+        // Of the others it is said at their boxes.
+        let (agents, others): (Vec<_>, Vec<_>) = agents.partition(|(id, _)| takes(id));
+        let agents: Vec<_> = agents.into_iter().map(|(_, name)| name).collect();
         let secrets = self.secret_names(cx);
         let along = self.going_along(cx);
         let along = (!along.is_empty()).then(|| {
@@ -48,8 +54,11 @@ impl ConnectorTab {
             )
         });
         if agents.is_empty() {
-            let none = "No agent has it: tick those that should.".to_owned();
-            return [none].into_iter().chain(along).collect();
+            let none = match others.is_empty() {
+                true => "No agent has it: tick those that should.",
+                false => "No agent will be given it: those that are ticked take no connectors.",
+            };
+            return [none.to_owned()].into_iter().chain(along).collect();
         }
         let who = and(&agents);
         let place = match &form.folder {

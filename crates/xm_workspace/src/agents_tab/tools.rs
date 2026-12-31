@@ -84,8 +84,10 @@ impl AgentsTab {
     /// The keyboard comes back from what is under them, if they have switches.
     pub(super) fn focus_tools(&mut self, cx: &mut Context<Self>) {
         let agents = self.agents.read(cx);
-        let takes = self.chosen.as_ref().and_then(|it| agents.takes_tools(it));
-        if takes != Some(false) || cx.has_global::<ProgramsDoor>() {
+        let chosen = self.chosen.as_ref();
+        let takes = chosen.and_then(|it| agents.takes_tools(it));
+        let takes_none = chosen.is_some_and(|it| agents.takes_no_connectors(it));
+        if !takes_none && (takes != Some(false) || cx.has_global::<ProgramsDoor>()) {
             self.tools.to_focus = true;
             cx.notify();
         }
@@ -146,7 +148,8 @@ impl AgentsTab {
     ) -> Div {
         let takes = self.agents.read(cx).takes_tools(&agent.key);
         let by_program = cx.has_global::<ProgramsDoor>();
-        let has_none = takes == Some(false) && !by_program;
+        let takes_none = agent.takes_connectors == Some(false);
+        let has_none = takes_none || takes == Some(false) && !by_program;
         let name = shown_name(&agent.name);
         let what = match takes {
             _ if has_none => "",
@@ -171,8 +174,12 @@ impl AgentsTab {
                 let search = self.query.focus_handle(cx);
                 window.defer(cx, move |window, _| search.focus(window));
             }
-            let none =
-                format!("{name} says that it does not take tools from xmide, so it has none.");
+            let none = match takes_none {
+                true => format!("{name} takes no tools in its chats, so it has none from xmide."),
+                false => {
+                    format!("{name} says that it does not take tools from xmide, so it has none.")
+                }
+            };
             return all.child(
                 small(cx)
                     .debug_selector(|| "agents-tools-none".into())

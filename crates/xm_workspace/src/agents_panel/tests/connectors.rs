@@ -965,3 +965,111 @@ fn they_are_one_row_of_what_was_given_and_it_leads_to_their_switches(cx: &mut Te
     assert!(tab.update_in(room.cx, has_keyboard));
     remove_machine(&room.folder.0);
 }
+
+/// One that refuses a chat because of any server, so not those of xmide either.
+#[gpui::test]
+fn an_agent_that_takes_none_starts_without_them_and_the_chat_says_so(cx: &mut TestAppContext) {
+    let memory = Memory::set(cx);
+    let path = std::env::var("PATH").unwrap();
+    let mut room = open_with_agents("connectors-refused", cx, |it, cx| {
+        for (id, takes) in [("fake", Some(false)), ("other", None)] {
+            let mut its = agent(id, &["--tools", "--no-servers"]);
+            its.takes_connectors = takes;
+            it.pretend(its, found(), &path, cx);
+        }
+    });
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    room.trust();
+    let id = room.add(&program("here", &["TOKEN"]));
+    room.keep_secret(&id, "TOKEN", "hush");
+    room.add(&address("web", Some("https://a.example/mcp"), &[]));
+    let id = room.add(&program("broken", &[]));
+    let file = KeptConnectors::new(&room.sessions.0).file(&id);
+    std::fs::write(file, "name = 1").unwrap();
+    memory.take_asked();
+
+    room.start();
+    assert_eq!(room.servers(), json!([]));
+    assert_eq!(room.said_given(), "");
+    let left_out =
+        |name: &str| format!("The connector {name} was left out. The agent takes no connectors.");
+    assert_eq!(room.said_left_out(), [left_out("here"), left_out("web")]);
+    assert!(room.is_drawn("agent-left-out"));
+    assert!(memory.take_asked().is_empty());
+    room.leave_anyway();
+
+    // Without a word of its plugin it is asked for as before, and there is no chat.
+    room.click("agent-acme-other");
+    room.until(ChatState::Over);
+    remove_machine(&room.folder.0);
+}
+
+impl Room<'_> {
+    /// Says of its agent that it takes none, and gives it one with a secret.
+    fn takes_none(&mut self, memory: &Memory) {
+        let agents = self.cx.update(|_, cx| Agents::global(cx));
+        agents.update(self.cx, |it, cx| {
+            it.pretend_takes(&agent("fake", &[]).key, Some(false), cx);
+        });
+        let id = self.add(&program("here", &["TOKEN"]));
+        self.keep_secret(&id, "TOKEN", "hush");
+        memory.take_asked();
+    }
+
+    /// Its session was asked for with no server, and the keychain for nothing.
+    fn has_none(&mut self, memory: &Memory) {
+        assert_eq!(self.servers(), json!([]));
+        let out = "The connector here was left out. The agent takes no connectors.";
+        assert_eq!(self.said_left_out(), [out]);
+        assert!(memory.take_asked().is_empty());
+    }
+}
+
+/// A chat is copied, or a message of it edited, after its agent is said to take none.
+fn makes_another(name: &str, is_edited: bool, cx: &mut TestAppContext) {
+    let memory = Memory::set(cx);
+    let how = if is_edited {
+        "--fork=cut"
+    } else {
+        "--fork=all"
+    };
+    let args = ["--tools", how];
+    let mut room = super::edit::open_past(name, &super::edit::script(""), &args, cx);
+    room.takes_none(&memory);
+    match is_edited {
+        true => room.edit_in_new(2),
+        false => room.copy_to_new(),
+    };
+    room.until(ChatState::Ready);
+    room.has_none(&memory);
+}
+
+#[gpui::test]
+fn one_that_takes_none_has_none_in_a_copy(cx: &mut TestAppContext) {
+    makes_another("none-copy", false, cx);
+}
+
+#[gpui::test]
+fn one_that_takes_none_has_none_where_a_message_is_edited(cx: &mut TestAppContext) {
+    makes_another("none-edit", true, cx);
+}
+
+#[gpui::test]
+fn one_that_takes_none_has_none_in_a_chat_of_before_nor_back_from_a_terminal(
+    cx: &mut TestAppContext,
+) {
+    let memory = Memory::set(cx);
+    let said = super::there_and_back::turn("one");
+    let args = ["--stay", "--tools"];
+    let (mut room, there) = super::there_and_back::open_with("none", &said, &args, cx);
+    room.takes_none(&memory);
+    room.click("agent-past-acme-fake");
+    room.until_past(1);
+    room.go_by(Duration::from_secs(1));
+    room.click("agent-past-0");
+    room.until(ChatState::Ready);
+    room.has_none(&memory);
+    room.go(&there);
+    room.end_there("0");
+    room.has_none(&memory);
+}
