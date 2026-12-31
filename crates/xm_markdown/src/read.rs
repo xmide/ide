@@ -313,28 +313,6 @@ pub fn harmless(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Whether `it` is not seen, or changes how the characters around it are. As the check of
-/// manifests has it (`is_hidden` in `xm_plugin_api`), with the controls and an empty Braille
-/// sign.
-pub fn is_hidden(it: char) -> bool {
-    it.is_control()
-        || matches!(
-            it,
-            // Joiners, fillers and the soft hyphen.
-            '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
-            // Zero width, and those of Mongolian and Khmer.
-            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200d}'
-            | '\u{2060}'..='\u{2065}' | '\u{feff}'
-            // The direction of the text.
-            | '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{206f}'
-            // The separators of lines and paragraphs, and those of notes in a text.
-            | '\u{2028}'..='\u{2029}' | '\u{fff9}'..='\u{fffb}'
-            // Variants of the character before, and tags.
-            | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}'
-        )
-}
-
 /// A text that is not Markdown, as one block.
 pub(crate) fn read_plain(text: &str) -> Vec<Block> {
     let mut reader = Reader::default();

@@ -8990,6 +8990,7 @@ dependencies = [
  "url",
  "xm_http",
  "xm_process",
+ "xm_unseen",
 ]
 
 [[package]]
@@ -9088,6 +9089,7 @@ dependencies = [
  "pulldown-cmark",
  "xm_text",
  "xm_theme",
+ "xm_unseen",
 ]
 
 [[package]]
@@ -9099,6 +9101,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "wit-bindgen 0.64.0",
  "wit-parser 0.264.0",
+ "xm_unseen",
 ]
 
 [[package]]
@@ -9262,6 +9265,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xm_unseen"
+version = "0.1.0"
+dependencies = [
+ "icu_properties",
+]
+
+[[package]]
 name = "xm_workspace"
 version = "0.1.0"
 dependencies = [
@@ -9302,6 +9312,7 @@ dependencies = [
  "xm_tests",
  "xm_text",
  "xm_theme",
+ "xm_unseen",
 ]
 
 [[package]]

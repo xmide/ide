@@ -15,7 +15,7 @@ use gpui::SharedString;
 use xm_agents::{
     Content, Permission, ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation,
 };
-use xm_markdown::is_hidden;
+use xm_unseen::is_hidden;
 
 use crate::agent_chat::Chat;
 use crate::agent_messages::words;

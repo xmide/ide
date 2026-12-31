@@ -40,6 +40,7 @@ xm_syntax.workspace = true
 xm_terminal.workspace = true
 xm_text.workspace = true
 xm_theme.workspace = true
+xm_unseen.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

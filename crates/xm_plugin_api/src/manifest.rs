@@ -1697,25 +1697,17 @@ fn check_title(field: String, title: &str) -> Result<(), ManifestError> {
     }
 }
 
-/// Whether `it` is a character that is not seen, or that changes how those around it are:
-/// with one, a line would not be what the user reads. The spaces and the controls of ASCII
-/// are not among them.
+/// Whether `it` is a character that is not seen, or not as it is: with one, a line would not be what
+/// the user reads. Also in an emoji: a line can be a part of a command.
+#[cfg(any(feature = "host", test))]
 fn is_hidden(it: char) -> bool {
-    matches!(
-        it,
-        // Joiners, fillers and the soft hyphen.
-        '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
-        // Zero width, and those of Mongolian and Khmer.
-        | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200d}'
-        | '\u{2060}'..='\u{2065}' | '\u{feff}'
-        // The direction of the text.
-        | '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2066}'..='\u{206f}'
-        // The separators of lines and paragraphs, and those of notes in a text.
-        | '\u{2028}'..='\u{2029}' | '\u{fff9}'..='\u{fffb}'
-        // Variants of the character before, and tags.
-        | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}'
-    )
+    xm_unseen::is_unseen(it)
+}
+
+/// A plugin does not check them: the IDE does, when it reads the manifest.
+#[cfg(not(any(feature = "host", test)))]
+fn is_hidden(_: char) -> bool {
+    false
 }
 
 /// `install`, how to get a program, must be a line that fits in a notification.

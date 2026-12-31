@@ -1,0 +1,13 @@
+[package]
+name = "xm_unseen"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+icu_properties.workspace = true
+
+[lints]
+workspace = true

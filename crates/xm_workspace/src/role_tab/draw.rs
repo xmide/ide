@@ -7,7 +7,6 @@ use gpui::{
 };
 use xm_agents::{RoleId, RoleStart};
 use xm_editor::{InsertTab, Outdent};
-use xm_markdown::is_hidden;
 use xm_text::{HighlightSpan, SyntaxKind};
 
 use super::values::Part;
@@ -44,7 +43,7 @@ pub(super) fn placeholder(part: Part) -> &'static str {
 
 /// Whether it is not seen, in a text whose lines end with `\n`.
 fn is_unseen(it: char) -> bool {
-    is_hidden(it) && !matches!(it, '\n' | '\t')
+    xm_unseen::is_unseen(it) && !matches!(it, '\n' | '\t')
 }
 
 /// `text` with the code of each character that is not seen in its place, and with where those are:

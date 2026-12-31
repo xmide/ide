@@ -22,7 +22,7 @@ use gpui::App;
 use serde_json::{Value, json};
 use xm_agents::Tool;
 use xm_lsp::{PositionEncoding, lsp_types::Position};
-use xm_markdown::is_hidden;
+use xm_unseen::is_unseen;
 
 use crate::diagnostics::{ListedProblem, Place};
 use crate::document_sync::OpenDocument;
@@ -114,7 +114,7 @@ pub(crate) fn look(
 pub(crate) fn letters_of(it: char) -> usize {
     match it {
         '"' | '\\' | '\n' | '\t' => 2,
-        it if is_hidden(it) => 6 * it.len_utf16(),
+        it if is_unseen(it) => 6 * it.len_utf16(),
         _ => 1,
     }
 }
@@ -124,7 +124,7 @@ pub(crate) fn letters_of(it: char) -> usize {
 pub(crate) fn written(value: &Value) -> String {
     let mut text = String::new();
     for it in value.to_string().chars() {
-        if !is_hidden(it) {
+        if !is_unseen(it) {
             text.push(it);
             continue;
         }

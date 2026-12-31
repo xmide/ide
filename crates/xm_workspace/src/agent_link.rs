@@ -10,7 +10,7 @@
 use url::{Host, Url};
 use xm_agents::ElicitationAnswer;
 use xm_icons::Icon;
-use xm_markdown::is_hidden;
+use xm_unseen::is_unseen;
 
 use crate::agent_request::{LONGEST, Request};
 
@@ -61,7 +61,7 @@ impl Page {
                 (None, "")
             }
         };
-        if asked.contains(is_hidden) {
+        if asked.contains(is_unseen) {
             warnings.push("It was given with characters that are not seen".into());
         }
         let shown = address.as_deref().unwrap_or(asked);

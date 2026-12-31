@@ -16,7 +16,9 @@ use std::{fmt, io};
 
 use crate::platform::Folder;
 
-use super::edit::{by_hand, is_unseen};
+use xm_unseen::is_unseen;
+
+use super::edit::by_hand;
 use super::list::LEADS_OUT;
 use super::{
     FolderState, Role, RoleError, RoleFile, RoleFolder, RoleFormat, RoleId, RoleRules, RoleStart,

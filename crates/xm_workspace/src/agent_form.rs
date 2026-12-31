@@ -20,9 +20,9 @@ use gpui::{
 use xm_agents::{ElicitationAnswer, Field, FieldKind, Filled, Form, Format, Written};
 use xm_editor::{Editor, EditorEvent};
 use xm_icons::Icon;
-use xm_markdown::is_hidden;
 use xm_text::Selection;
 use xm_theme::ThemeColors;
+use xm_unseen::is_hidden;
 
 use crate::agent_question::{AnswersTo, LOW, Question};
 use crate::agent_request::{Request, is_turned, seen_lines};

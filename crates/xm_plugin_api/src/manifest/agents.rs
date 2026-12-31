@@ -949,7 +949,8 @@ program = "bin/bridge"
     fn a_line_with_characters_that_are_not_seen_is_refused() {
         let install = "npm install -g opencode-ai";
         // One of each kind: the soft hyphen, joined and filled, zero width, the direction,
-        // the separators of lines and paragraphs, those of notes, variants, tags.
+        // the separators of lines and paragraphs, those of notes, variants, tags, an empty sign,
+        // one of music, and two spaces that are not the usual one.
         for hidden in [
             '\u{ad}',
             '\u{34f}',
@@ -968,6 +969,10 @@ program = "bin/bridge"
             '\u{fffa}',
             '\u{fe0f}',
             '\u{e0041}',
+            '\u{2800}',
+            '\u{1d173}',
+            '\u{a0}',
+            '\u{3000}',
         ] {
             let text = changed(install, &format!("npm install{hidden} -g x"));
             match Manifest::parse(&text) {
@@ -979,6 +984,9 @@ program = "bin/bridge"
                 other => panic!("{hidden:?}: {other:?}"),
             }
         }
+        // In what may be a command the sign that is right in an emoji is not taken either.
+        let emoji = changed(install, "npm install \u{2764}\u{fe0f}");
+        assert!(Manifest::parse(&emoji).is_err());
         // Letters of any language are seen.
         assert!(Manifest::parse(&changed(install, "instálalo — 安装")).is_ok());
     }

@@ -7,7 +7,7 @@
 //! A mode that is not known either way is no guess at all.
 
 use xm_agents::{OptionId, OptionValue, SessionOption};
-use xm_markdown::is_hidden;
+use xm_unseen::is_hidden;
 
 use super::seems_unasked;
 

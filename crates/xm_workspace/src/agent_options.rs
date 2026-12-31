@@ -39,8 +39,8 @@ use gpui::{
 use xm_agents::{OptionId, OptionNews, OptionValue, SessionOption};
 use xm_editor::{Editor, EditorEvent, InsertTab, Outdent};
 use xm_icons::{Icon, icon};
-use xm_markdown::is_hidden;
 use xm_theme::{OneLine, ThemeColors};
+use xm_unseen::is_hidden;
 
 mod asking;
 

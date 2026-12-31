@@ -18,5 +18,5 @@ pub use draw::{
     CodeHighlighter, Highlight, Link, Look, Markdown, Shown, is_for_the_system, link_tooltip,
     shown_target,
 };
-pub use read::{Place, harmless, is_hidden};
+pub use read::{Place, harmless};
 pub use starts::{Start, StartKind, starts};

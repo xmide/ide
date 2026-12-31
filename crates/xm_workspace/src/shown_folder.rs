@@ -8,8 +8,8 @@ use std::path::Path;
 
 use gpui::{App, Context, Div, SharedString, Stateful, Window, WindowId, div, prelude::*, px};
 use xm_editor::EditorOptions;
-use xm_markdown::is_hidden;
 use xm_theme::OneLine;
+use xm_unseen::is_hidden;
 
 use crate::recent_folder_label;
 

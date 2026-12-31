@@ -1207,7 +1207,7 @@ speak the protocol. So most agents do not need it. It is for one whose interface
 When the first of the list is the same as `program` it is the command of the user, also if they
 chose another in the IDE. `args` and `env`, those of the adapter too, are not given to it. No shell
 reads the list. The page of the agent shows it, and only that page: a terminal can be opened from
-other places without it. A character that is not seen is refused.
+other places without it. A character that is not seen is refused, and so is a space that is not the usual one.
 
 `terminal-resume` lets the user open a past chat there, from the list of past chats (decision-152).
 It is the arguments in place of those of `terminal`, for the same program, with `{id}` in one of

@@ -7,6 +7,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use xm_unseen::is_hidden;
+
 use super::{RoleField, RoleFile, RoleFormat, RoleValue, RoleWriteError, header, toml};
 
 /// A mark that some editors write before the text.
@@ -393,7 +395,7 @@ fn written(value: &RoleValue, old: &str, format: RoleFormat) -> Result<String, R
             format!("[{}]", items.collect::<Result<Vec<_>, _>>()?.join(", "))
         }
         RoleValue::Text(text) => {
-            let is_seen = |it: char| it == '\t' || !is_unseen(it);
+            let is_seen = |it: char| it == '\t' || !is_hidden(it);
             let is_block = is_toml && text.contains('\n');
             if is_block {
                 let is_seen = lines(text, "\n")
@@ -443,7 +445,7 @@ fn item(value: &RoleValue, old: &str, format: RoleFormat) -> Result<String, Role
 /// quotes are never wrong.
 fn is_plain(text: &str) -> bool {
     let is_easy =
-        |it: char| (it.is_alphanumeric() && !is_unseen(it)) || " _-.,/()'\"*+=@!?;&%".contains(it);
+        |it: char| (it.is_alphanumeric() && !is_hidden(it)) || " _-.,/()'\"*+=@!?;&%".contains(it);
     text.starts_with(char::is_alphabetic)
         && !text.ends_with(' ')
         && text.chars().all(is_easy)
@@ -488,22 +490,9 @@ fn escape(it: char, all: &mut String) {
     // In a word or a sign of several characters these are right.
     let is_joined = matches!(it, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
     match u32::from(it) {
-        _ if !is_unseen(it) || is_joined => all.push(it),
+        // Another space than the usual stays too: in Japanese it is what is typed.
+        _ if !is_hidden(it) || is_joined => all.push(it),
         code @ 0..=0xffff => *all += &format!("\\u{code:04X}"),
         code => *all += &format!("\\U{code:08X}"),
     }
-}
-
-/// Whether `it` is not seen, or changes how those around it are. As the check of manifests has it
-/// (`is_hidden` in `xm_plugin_api`), with the controls and what is no character.
-pub(super) fn is_unseen(it: char) -> bool {
-    it.is_control()
-        || matches!(
-            it,
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}'
-            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{fffe}'..='\u{ffff}'
-            | '\u{e0000}'..='\u{e0fff}'
-        )
 }

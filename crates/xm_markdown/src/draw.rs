@@ -11,10 +11,10 @@ use gpui::{
 };
 use xm_text::HighlightSpan;
 use xm_theme::ThemeColors;
+use xm_unseen::is_unseen;
 
 use crate::read::{
-    Block, BlockKind, Level, Place, Style, is_hidden, read, read_plain, read_up_to, table_len,
-    text_between,
+    Block, BlockKind, Level, Place, Style, read, read_plain, read_up_to, table_len, text_between,
 };
 use crate::table::{Cell, Table};
 
@@ -434,7 +434,7 @@ const TARGET_LENGTH: usize = 1000;
 /// address with one is not the one it reads as.
 pub fn shown_target(target: &str) -> SharedString {
     let letters = target.chars().take(TARGET_LENGTH);
-    let letters = letters.map(|it| if is_hidden(it) { '\u{fffd}' } else { it });
+    let letters = letters.map(|it| if is_unseen(it) { '\u{fffd}' } else { it });
     let more = target.chars().nth(TARGET_LENGTH).map(|_| '\u{2026}');
     letters.chain(more).collect::<String>().into()
 }
@@ -556,7 +556,7 @@ mod tests {
         ];
         for it in hidden
             .into_iter()
-            .chain(["\u{202e}", "\u{200d}", "\u{7}", "\n"])
+            .chain(["\u{202e}", "\u{200d}", "\u{7}", "\n", "\u{a0}"])
         {
             let shown = shown_target(&format!("https://a{it}.example"));
             assert_eq!(shown, "https://a\u{fffd}.example", "{it:?}");

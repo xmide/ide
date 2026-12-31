@@ -58,7 +58,7 @@ fn answer(workspace: &Entity<Workspace>, looked: &Looked, cx: &mut VisualTestCon
     let text = workspace.update(cx, |it, cx| it.problems_in(looked, cx));
     // Whatever it is about, it is one short line where all is seen.
     assert!(text.chars().count() <= MOST_LETTERS, "{}", text.len());
-    assert!(!text.contains(is_hidden), "{text}");
+    assert!(!text.contains(is_unseen), "{text}");
     serde_json::from_str(&text).unwrap()
 }
 

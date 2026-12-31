@@ -9,6 +9,7 @@ gpui.workspace = true
 pulldown-cmark.workspace = true
 xm_text.workspace = true
 xm_theme.workspace = true
+xm_unseen.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

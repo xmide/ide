@@ -130,6 +130,8 @@ unicode-width = "0.2"
 # MIT OR Apache-2.0. Already built for GPUI; reads an address as a browser does (xm_agents,
 # xm_workspace).
 url = "2"
+# Unicode-3.0. Already built for url; the data of Unicode, for the tests of xm_unseen only.
+icu_properties = "2.4"
 # Apache-2.0 WITH LLVM-exception. Runs plugin components (xm_plugin_host).
 wasmtime = { version = "51", default-features = false, features = [
     "component-model",
@@ -172,6 +174,7 @@ xm_terminal = { path = "crates/xm_terminal" }
 xm_text = { path = "crates/xm_text" }
 xm_theme = { path = "crates/xm_theme" }
 xm_ui_tree = { path = "crates/xm_ui_tree" }
+xm_unseen = { path = "crates/xm_unseen" }
 xm_workspace = { path = "crates/xm_workspace" }
 
 # The dependencies are built once and run all the time: wasmtime compiles the plugins at each
