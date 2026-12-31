@@ -811,6 +811,12 @@ impl Workspace {
         ))
     }
 
+    /// The title of the question on screen, for the tests.
+    #[cfg(test)]
+    pub(crate) fn question_title_shown(&self) -> Option<SharedString> {
+        Some(self.ssh_question.as_ref()?.asked.words.title.clone())
+    }
+
     /// The lines of the folder that the question on screen is about, for the tests.
     #[cfg(test)]
     pub(crate) fn question_folder_shown(&self) -> Vec<String> {

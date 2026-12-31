@@ -497,6 +497,12 @@ impl AgentChat {
     }
 }
 
+/// As when xmide starts again.
+#[cfg(test)]
+pub(crate) fn forget_run(cx: &mut App) {
+    cx.set_global(AskedServers::default());
+}
+
 /// The folder at `path` is not trusted any more, nor those inside it if they are to go too: nothing is
 /// known of their servers.
 pub(crate) fn forget_answers(path: &Path, with_inside: bool, cx: &mut App) {

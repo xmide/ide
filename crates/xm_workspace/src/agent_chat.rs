@@ -81,6 +81,8 @@ pub(crate) use paid_by::{
 };
 pub(crate) use past::{Aim, PastRow, title_of};
 pub(crate) use project_servers::forget_answers;
+#[cfg(test)]
+pub(crate) use project_servers::forget_run;
 pub(crate) use there_and_back::Away;
 
 /// How long what the agent says is taken in before others have their turn on this thread.
