@@ -71,6 +71,39 @@ fn the_end_of_a_program_elsewhere_is_told_at_once_after_its_output() {
     assert!(*fastest < Duration::from_millis(900), "{took:?}");
 }
 
+/// Programs somewhere else that cannot be ended there.
+struct Endless;
+
+impl xm_process::Programs for Endless {
+    fn start(
+        &self,
+        program: &str,
+        args: &[String],
+        _: &[(String, String)],
+        _: &std::path::Path,
+    ) -> Result<(xm_process::Program, xm_process::Pipes), xm_process::StartError> {
+        let mut command = Command::new(program);
+        command.args(args);
+        let there = |_| Err("It may go on.".to_owned());
+        xm_process::Program::start_command(command, program, Some(Box::new(there)))
+    }
+}
+
+/// A run of tests is one: what it printed is shown, and so is this.
+#[test]
+fn one_that_could_not_be_ended_elsewhere_says_so_last() {
+    let (mut sidecars, events) = sidecars();
+    let killed = sidecars.start_through(&Endless, &shell("exec sleep 100"));
+    let killed = killed.unwrap();
+    sidecars.kill(killed);
+    let (out, err, code) = run_to_end(killed, &events);
+    assert_eq!((&*out, &*err, code), ("", "It may go on.\n", None));
+    // Not of one that ended by itself.
+    let ended = sidecars.start_through(&Endless, &shell("echo it"));
+    let said = run_to_end(ended.unwrap(), &events);
+    assert_eq!(said, ("it\n".to_owned(), String::new(), Some(0)));
+}
+
 #[test]
 fn a_sidecar_runs_where_and_how_it_is_told_and_its_output_comes_before_its_exit() {
     let (mut sidecars, events) = sidecars();

@@ -1038,7 +1038,19 @@ impl Workspace {
                         }
                     };
                     let level = NotificationLevel::Error;
-                    notify(Notification::new(level, session.owner_name, text), cx);
+                    notify(
+                        Notification::new(level, session.owner_name.clone(), text),
+                        cx,
+                    );
+                }
+                // It is over as it was asked to, but not where it runs.
+                if let Some(left) = exit.left.as_ref().filter(|_| exit.requested) {
+                    let text = format!("The debugger {} was stopped. {left}", session.debugger);
+                    let owner = session.owner_name;
+                    notify(
+                        Notification::new(NotificationLevel::Warning, owner, text),
+                        cx,
+                    );
                 }
                 if let Some(waiting) = session.waiting {
                     self.waited_session_ended(waiting, session.restarting, window, cx);

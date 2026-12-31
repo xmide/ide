@@ -416,7 +416,11 @@ impl Workspace {
         running.documents.clear();
         running.problems.clear();
         running.project = AskedProject::default();
-        running._events = None;
+        // Of what it still says only that it could not be ended is of interest, also if another
+        // takes its place meanwhile.
+        if let Some(events) = running._events.take() {
+            events.detach();
+        }
         cx.default_global::<OutputChannels>()
             .append(&running.channel, "\n[The language server was stopped.]\n");
         self.sync_documents(cx);
@@ -524,6 +528,7 @@ impl Workspace {
         match started {
             Ok(server) => {
                 running.server = Some(server);
+                let channel = running.channel.clone();
                 running._events = Some(cx.spawn(async move |workspace, cx| {
                     while let Ok(event) = events.recv().await {
                         // Its end is no news when the machine it ran on cannot be reached. That
@@ -538,6 +543,14 @@ impl Workspace {
                             }
                         }
                         let handled = workspace.update(cx, |workspace, cx| {
+                            if let ServerEvent::Exited(exit) = &event
+                                && let Some(left) = exit.left.as_ref().filter(|_| exit.requested)
+                                && !lost
+                            {
+                                let channels = cx.default_global::<OutputChannels>();
+                                let text = format!("\n[Of the one that was stopped: {left}]\n");
+                                channels.append(&channel, &text);
+                            }
                             workspace.language_server_event(serial, event, lost, cx);
                         });
                         if handled.is_err() {
@@ -628,7 +641,8 @@ impl Workspace {
         let machine = self.machine.clone();
         let lost = machine.is_some() && (lost || self.not_connected().is_some());
         let is_it = |running: &&mut Running| running.serial == serial;
-        let Some(running) = self.language_servers.iter_mut().find(is_it) else {
+        let running = self.language_servers.iter_mut().find(is_it);
+        let Some(running) = running.filter(|it| it.state != LanguageServerState::Stopped) else {
             return;
         };
         match event {

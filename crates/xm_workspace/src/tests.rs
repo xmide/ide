@@ -29773,9 +29773,12 @@ here=${0%/*}
 [ "$1" = inspect ] && { [ -e "$here/gone" ] || echo true; exit; }
 case "$7 $8" in "xmide-program-"*" KILL")
   echo asked >> "$here/stops"
-  i=0; while [ -e "$here/wait" ] && [ $i -lt 1400 ]; do sleep 0.01; i=$((i + 1)); done;;
+  i=0; while [ -e "$here/wait" ] && [ $i -lt 1400 ]; do sleep 0.01; i=$((i + 1)); done
+  [ -e "$here/cannot" ] && exit 4;;
 esac
-shift; if [ "$1" = -i ]; then shift; else exec </dev/null; fi
+shift
+if [ "$1" = -d ]; then shift 2; "$@" </dev/null >/dev/null 2>&1 & exit 0; fi
+if [ "$1" = -i ]; then shift; else exec </dev/null; fi
 shift; exec "$@"
 "#;
     std::fs::write(&docker, script).unwrap();
@@ -29975,6 +29978,98 @@ fn the_end_of_a_server_in_a_container_is_told_if_the_container_is_there(cx: &mut
             workspace.update(cx, |it, cx| it.restart_language_servers(cx));
         }
     }
+}
+
+/// Where each says how it ended: a run and a server in their output, a debugger in a notification.
+#[gpui::test]
+fn what_could_not_be_ended_in_a_container_is_said_to_go_on(cx: &mut TestAppContext) {
+    let files = ["work/app/cards.toml", "work/app/a.card"];
+    let (folder, work, workspace, cx) = open_fake_container("goes-on", &files, cx);
+    let left = "It may still be running in the container, where xmide has no way to end it: end it \
+                in a terminal there, or stop the container with \u{201c}docker stop\u{201d}.";
+    let output = |title: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let channels = cx.global::<OutputChannels>();
+            let mut all = channels.iter().filter(|it| it.1.contains(title));
+            all.find_map(|it| channels.text(it.0)).unwrap_or_default()
+        })
+    };
+    let cannot = folder.0.join("cannot");
+    std::fs::write(&cannot, "").unwrap();
+
+    let serve = RunConfiguration {
+        id: "serve".into(),
+        label: "Serve".into(),
+        program: "sh".into(),
+        args: vec!["-c".into(), "echo ready; exec sleep 100".into()],
+        cwd: None,
+        env: Vec::new(),
+        debug: None,
+    };
+    cx.update(|_, cx| {
+        let all = cx.default_global::<RunConfigurations>();
+        all.add_root("acme", &work);
+        assert!(all.set("acme", &work, vec![serve]));
+    });
+    assert!(workspace.update(cx, |it, cx| it.start_run("acme", &work, "serve", cx)));
+    wait_until(&workspace, "the program", cx, &|cx| {
+        output("Serve", cx).ends_with("\nready\n")
+    });
+    assert!(workspace.update(cx, |it, _| it.stop_run("acme", &work, "serve")));
+    wait_until(&workspace, "its end", cx, &|cx| {
+        output("Serve", cx).contains("Stopped.")
+    });
+    let ended = output("Serve", cx);
+    let last = format!("\nready\n{left}\nStopped.\n");
+    assert!(ended.ends_with(&last), "{ended}");
+
+    // A server that does not end when it is asked to. Another takes its place meanwhile.
+    cx.update(|_, cx| declare_card_server(&["--deaf".into()], cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_file(work.join("app/a.card"), window, cx);
+    });
+    expect_project_roots(&workspace, &[("app", "cards/deck")], cx);
+    let servers = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| {
+            let all = it.language_servers.iter();
+            all.map(|it| (it.serial, it.state)).collect::<Vec<_>>()
+        })
+    };
+    wait_until(&workspace, "the server", cx, &|cx| {
+        servers(cx) == [(1, LanguageServerState::Ready)]
+    });
+    workspace.update(cx, |it, cx| it.restart_language_server(1, cx));
+    let said = format!("[Of the one that was stopped: {left}]\n");
+    let times = |cx: &mut gpui::VisualTestContext| output("card-ls", cx).matches(&said).count();
+    wait_until(&workspace, "the first is left", cx, &|cx| times(cx) == 1);
+    wait_until(&workspace, "the second", cx, &|cx| {
+        servers(cx) == [(2, LanguageServerState::Ready)]
+    });
+    workspace.update(cx, |it, cx| it.stop_language_server(2, cx));
+    wait_until(&workspace, "the second is left", cx, &|cx| times(cx) == 2);
+    assert_eq!(servers(cx), [(2, LanguageServerState::Stopped)]);
+    assert_eq!(told(cx), [""; 0]);
+
+    declare_card_debugger(vec!["--deaf".into()], cx);
+    let debug = |cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |it, window, cx| it.start_debugging(window, cx));
+        wait_until(&workspace, "the session", cx, &|cx| {
+            workspace.read_with(cx, |it, _| {
+                let session = it.debug_sessions.first();
+                session.is_some_and(|it| it.adapter.capabilities().is_some())
+            })
+        });
+        workspace.update(cx, |it, _| it.stop_debugging());
+        wait_until(&workspace, "its end", cx, &|cx| {
+            workspace.read_with(cx, |it, _| it.debug_sessions.is_empty())
+        });
+        told(cx)
+    };
+    let stopped = format!("The debugger card-debug was stopped. {left}");
+    assert_eq!(debug(cx), [stopped.as_str()]);
+    // Of one that was ended nothing is said.
+    std::fs::remove_file(&cannot).unwrap();
+    assert_eq!(debug(cx), [stopped.as_str()]);
 }
 
 #[gpui::test]

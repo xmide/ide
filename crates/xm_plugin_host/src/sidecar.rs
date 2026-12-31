@@ -354,7 +354,15 @@ impl Sidecars {
             for reader in readers.into_iter().flatten() {
                 let _ = reader.join();
             }
-            let code = wait(id, &running);
+            let (code, left) = wait(id, &running);
+            if let Some(left) = left {
+                // Who started it shows what it printed last, or how it ended.
+                emit(SidecarEvent::Output {
+                    id,
+                    stream: OutputStream::Stderr,
+                    bytes: format!("{left}\n").into_bytes(),
+                });
+            }
             emit(SidecarEvent::Exited { id, code });
         });
         id
@@ -464,29 +472,33 @@ impl Drop for Sidecars {
     }
 }
 
-/// Waits for a sidecar whose output has ended, forgets it and returns its exit code. The
+/// Waits for a sidecar whose output has ended, forgets it and returns its exit code, and what
+/// the user is to know if it could not be ended where it runs ([`xm_process::Exit::left`]). The
 /// table is only held for a moment at a time, so the sidecar can still be killed if it
 /// closed its output and went on running.
-fn wait(id: SidecarId, running: &Table) -> Option<i32> {
+fn wait(id: SidecarId, running: &Table) -> (Option<i32>, Option<String>) {
     loop {
         let mut table = lock(running);
-        let Process::Here(child) = &mut table.get_mut(&id)?.child else {
+        let child = match table.get_mut(&id).map(|it| &mut it.child) {
+            Some(Process::Here(child)) => child,
             // Its output ended, which there is its end; one that goes on is ended.
-            let Process::There(program) = table.remove(&id)?.child else {
-                return None;
-            };
-            drop(table);
-            return program.wait_for_code();
+            Some(Process::There(program)) => {
+                let program = program.clone();
+                table.remove(&id);
+                drop(table);
+                return (program.wait_for_code(), program.left());
+            }
+            None => return (None, None),
         };
         match child.try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => {
                 table.remove(&id);
-                return status.code();
+                return (status.code(), None);
             }
             Err(_) => {
                 table.remove(&id);
-                return None;
+                return (None, None);
             }
         }
         drop(table);
