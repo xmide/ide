@@ -1206,6 +1206,11 @@ file = ".one/settings.json"    # JSON, from the folder of the chat
 commands = ["hooks.*.*.command", "keyHelper"]  # where in it the commands are
 variables = ["env.*"]          # optional: and variables that it sets for itself
 repository = false             # optional: it is read from the root of the git repository too
+
+[[contributes.agents.project-rules]]  # optional: rules in files of a project that take questions away
+file = ".one/own.json"         # as above
+rules = ["allow.*"]            # where in it the rules are, in the same form
+repository = true              # optional: as above
 ```
 
 `program` is the command of the agent, the one its user types. Put in `args` only what makes it
@@ -1278,6 +1283,14 @@ without a question in the chat, and variables if they can change what it starts 
 leaves out until the user allowed it in its own interface, as the hooks of Codex, nor what only its
 interface in a terminal does. **What is not named here nobody is told of.** A version of the IDE from before
 this key refuses the manifest and names it.
+
+A file of a project can have rules by which an agent does things without asking the user (decision-161).
+`project-rules` says where, in the form of `project-commands`. In the first chat of the user with the agent
+in a folder, the IDE says over the prompt how many rules are there, with a link to the file. It asks nothing,
+and does not say it again, as an agent can write into the same file what the user answered in a chat. A
+place with `false`, or with nothing, is no rule. Name only what counts without a word of the user, not what
+the agent leaves out until the user trusts the folder in its own interface, and not what the chat shows
+anyway, as the mode it starts in. A version of the IDE from before this key refuses the manifest and names it.
 
 The user can have an agent paid by a key of their own, or work with a server on their computer: a
 provider of models (decision-150). An agent takes it through the protocol if it says so

@@ -187,6 +187,9 @@
 //! project-commands = [{ file = ".one/settings.json", commands = ["hooks.*.command"] }]  # optional:
 //!                              # where a project names commands that it runs by itself
 //!                              # ([`AgentProjectCommandsContribution`])
+//! project-rules = [{ file = ".one/settings.json", rules = ["allow.*"] }]  # optional: where a project
+//!                              # can have rules by which it does things without asking the user
+//!                              # ([`AgentProjectRulesContribution`])
 //! unasked = "Changes files. It asks before it runs a command."  # optional: what it does without
 //!                              # asking the user, in plain words and one line (decision-159)
 //!
@@ -381,6 +384,7 @@ use serde::Deserialize;
 mod agent_instructions;
 mod agent_mcp_json;
 mod agent_project_commands;
+mod agent_project_rules;
 mod agent_provider;
 mod agent_roles;
 mod agent_skills;
@@ -392,6 +396,7 @@ mod user_variables;
 pub use agent_instructions::AgentInstructionsContribution;
 pub use agent_mcp_json::{AgentLeaveOut, AgentMcpJsonContribution};
 pub use agent_project_commands::AgentProjectCommandsContribution;
+pub use agent_project_rules::AgentProjectRulesContribution;
 pub use agent_provider::{AgentProviderContribution, AgentProviderVariables};
 pub use agent_roles::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,

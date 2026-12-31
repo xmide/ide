@@ -12,6 +12,9 @@ use super::agent_mcp_json::{AgentMcpJsonContribution, RawMcpJson, check_mcp_json
 use super::agent_project_commands::{
     AgentProjectCommandsContribution, RawProjectCommands, check_project_commands,
 };
+use super::agent_project_rules::{
+    AgentProjectRulesContribution, RawProjectRules, check_project_rules,
+};
 use super::agent_provider::{AgentProviderContribution, RawProvider, check_provider};
 use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
 use super::agent_skills::{AgentSkillsContribution, RawSkills, check_skills};
@@ -65,6 +68,8 @@ pub struct AgentContribution {
     pub mcp_json: Option<AgentMcpJsonContribution>,
     /// Where the files of a project name commands that it runs without asking the user in a chat.
     pub project_commands: Vec<AgentProjectCommandsContribution>,
+    /// Where they can have rules by which it does things without asking the user.
+    pub project_rules: Vec<AgentProjectRulesContribution>,
     /// The variables by which it takes a provider of models, if it takes one so.
     pub provider: Option<AgentProviderContribution>,
     /// What it does without asking the user first, as it comes, in the words of its plugin: one line
@@ -179,6 +184,8 @@ pub(super) struct RawAgent {
     mcp_json: Option<RawMcpJson>,
     #[serde(default, rename = "project-commands")]
     project_commands: Vec<RawProjectCommands>,
+    #[serde(default, rename = "project-rules")]
+    project_rules: Vec<RawProjectRules>,
     provider: Option<RawProvider>,
     unasked: Option<String>,
     updates: Option<RawUpdates>,
@@ -298,6 +305,7 @@ fn check_agent(
     let mcp_json = mcp_json.transpose()?;
     let project_commands =
         check_project_commands(&field("project-commands"), agent.project_commands)?;
+    let project_rules = check_project_rules(&field("project-rules"), agent.project_rules)?;
     let adapter = agent.adapter.map(|adapter| {
         let field = |key: &str| field(&format!("adapter.{key}"));
         check_adapter(&field, adapter)
@@ -346,6 +354,7 @@ fn check_agent(
         reads_mcp_json: agent.reads_mcp_json,
         mcp_json,
         project_commands,
+        project_rules,
         provider,
         unasked: agent.unasked,
         updates,

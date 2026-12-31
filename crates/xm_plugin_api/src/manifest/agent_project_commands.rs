@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::{ManifestError, invalid};
 
-const MOST: usize = 20;
+pub(super) const MOST: usize = 20;
 const LONGEST: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,27 +46,13 @@ pub(super) fn check_project_commands(
     }
     let checked = raw.into_iter().enumerate().map(|(at, raw)| {
         let field = |key: &str| format!("{field}[{at}].{key}");
-        let is_inside = |it| matches!(it, Component::Normal(_));
-        let is_path = Path::new(&raw.file).components().all(is_inside);
-        if !is_path || !is_plain(&raw.file) || raw.file.contains('\\') {
-            let message = format!("must be a path in the project, of 1 to {LONGEST} letters");
-            return Err(invalid(field("file"), message));
-        }
+        check_file(&field("file"), &raw.file)?;
         if raw.commands.is_empty() && raw.variables.is_empty() {
             let message = "needs where the commands are, or the variables, or both";
             return Err(invalid(field("commands"), message));
         }
         for (key, places) in [("commands", &raw.commands), ("variables", &raw.variables)] {
-            let is_place = |it: &String| is_plain(it) && it.split('.').all(|key| !key.is_empty());
-            // The first is what the user is told it by.
-            let is_named = |it: &String| !it.starts_with('*');
-            if places.len() > MOST || !places.iter().all(|it| is_place(it) && is_named(it)) {
-                let message = format!(
-                    "must be at most {MOST} places, each of keys with a dot between them, as \
-                     hooks.*.command"
-                );
-                return Err(invalid(field(key), message));
-            }
+            check_places(&field(key), places)?;
         }
         Ok(AgentProjectCommandsContribution {
             file: raw.file,
@@ -76,6 +62,31 @@ pub(super) fn check_project_commands(
         })
     });
     checked.collect()
+}
+
+/// Whether `file` is one of a project.
+pub(super) fn check_file(field: &str, file: &str) -> Result<(), ManifestError> {
+    let is_inside = |it| matches!(it, Component::Normal(_));
+    let is_path = Path::new(file).components().all(is_inside);
+    if is_path && is_plain(file) && !file.contains('\\') {
+        return Ok(());
+    }
+    let message = format!("must be a path in the project, of 1 to {LONGEST} letters");
+    Err(invalid(field, message))
+}
+
+/// Whether each of `places` says where something is in a file of JSON.
+pub(super) fn check_places(field: &str, places: &[String]) -> Result<(), ManifestError> {
+    let is_place = |it: &String| is_plain(it) && it.split('.').all(|key| !key.is_empty());
+    // The first is what the user is told it by.
+    let is_named = |it: &String| !it.starts_with('*');
+    if places.len() <= MOST && places.iter().all(|it| is_place(it) && is_named(it)) {
+        return Ok(());
+    }
+    let message = format!(
+        "must be at most {MOST} places, each of keys with a dot between them, as hooks.*.command"
+    );
+    Err(invalid(field, message))
 }
 
 fn is_plain(text: &str) -> bool {

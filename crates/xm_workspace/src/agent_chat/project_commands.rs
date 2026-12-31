@@ -45,11 +45,46 @@ pub struct ProjectCommands {
     pub repository: bool,
 }
 
+impl ProjectCommands {
+    fn places(&self) -> [(&[String], bool); 2] {
+        [(&self.commands, false), (&self.variables, true)]
+    }
+}
+
+/// The folder of a chat, and those above it that can have a file of the project for it.
+pub(super) struct Folders {
+    pub own: RealFolder,
+    /// The roots of the repository.
+    roots: Vec<PathBuf>,
+}
+
+impl Folders {
+    pub fn of(folder: &Path) -> std::io::Result<Self> {
+        let own = RealFolder::of(folder)?;
+        // That of the user has their own settings, which no project wrote.
+        let is_home = |it: &PathBuf| std::env::home_dir().is_some_and(|home| home == *it);
+        let mut roots = repository_roots(own.path());
+        roots.retain(|it| !is_home(it) && it != own.path());
+        Ok(Self { own, roots })
+    }
+
+    /// The files of this name that there are, also of the repository if that counts, and the folder of
+    /// each. A link that leads nowhere is one.
+    pub fn files(&self, name: &str, repository: bool) -> Vec<(&Path, PathBuf)> {
+        let roots = self.roots.iter().filter(|_| repository);
+        let all = [self.own.path()]
+            .into_iter()
+            .chain(roots.map(PathBuf::as_path));
+        let all = all.map(|it| (it, it.join(name)));
+        all.filter(|(_, file)| !is_missing(file)).collect()
+    }
+}
+
 /// One that is there.
-struct Found {
+pub(super) struct Found {
     /// The keys that lead to it, for the user.
     name: String,
-    value: Value,
+    pub value: Value,
     is_variable: bool,
 }
 
@@ -122,8 +157,9 @@ fn find(value: &Value, keys: &[&str], name: &str, is_variable: bool, all: &mut V
     }
 }
 
-/// What `rules` say of the text of a file.
-fn read(text: &str, rules: &ProjectCommands) -> Result<Vec<Found>, String> {
+/// What there is at `places` in the text of a file: of each list of them it is said whether they are of
+/// variables.
+pub(super) fn read(text: &str, places: &[(&[String], bool)]) -> Result<Vec<Found>, String> {
     let text = text.trim_start_matches('\u{feff}');
     let mut all = Vec::new();
     if text.trim().is_empty() {
@@ -132,7 +168,7 @@ fn read(text: &str, rules: &ProjectCommands) -> Result<Vec<Found>, String> {
     let not_json =
         |error: serde_json::Error| format!("it is not JSON: line {} is not right", error.line());
     let value: Value = serde_json::from_str(text).map_err(not_json)?;
-    for (places, is_variable) in [(&rules.commands, false), (&rules.variables, true)] {
+    for &(places, is_variable) in places {
         for place in places {
             let keys: Vec<_> = place.split('.').collect();
             find(&value, &keys, "", is_variable, &mut all);
@@ -148,7 +184,6 @@ impl Look {
     /// # Errors
     /// Why there can be no chat.
     fn commands_to_ask(&self) -> Result<Option<OfProject>, String> {
-        let real = |it: &Path| RealFolder::of(it);
         let cannot = |file: &str, folder: &Path, why: &str| {
             self.no_chat_by(&format!(
                 "{} in {} cannot be read: {why}. The agent may run commands from it that xmide cannot \
@@ -162,21 +197,15 @@ impl Look {
         let Some(first) = self.project_commands.first() else {
             return Ok(None);
         };
-        let own = real(&self.folder);
-        let own = own.map_err(|it| cannot(&first.file, &self.folder, &it.to_string()))?;
-        // That of the user has their own settings, which no project wrote.
-        let is_home = |it: &PathBuf| std::env::home_dir().is_some_and(|home| home == *it);
-        let mut roots = repository_roots(own.path());
-        roots.retain(|it| !is_home(it));
+        let folders = Folders::of(&self.folder);
+        let folders = folders.map_err(|it| cannot(&first.file, &self.folder, &it.to_string()))?;
         for rules in &self.project_commands {
-            let roots = roots.iter().filter(|_| rules.repository);
-            for folder in [own.path()].into_iter().chain(roots.map(PathBuf::as_path)) {
-                let file = folder.join(&rules.file);
-                if files.contains(&file) || is_missing(&file) {
+            for (folder, file) in folders.files(&rules.file, rules.repository) {
+                if files.contains(&file) {
                     continue;
                 }
                 let text = read_text(&file, "a file of settings");
-                let found = text.and_then(|it| read(&it, rules));
+                let found = text.and_then(|it| read(&it, &rules.places()));
                 let found = found.map_err(|why| cannot(&rules.file, folder, &why))?;
                 if !found.is_empty() {
                     let of = (quoted(&rules.file), quoted(&self.name_of(folder)));
@@ -194,10 +223,10 @@ impl Look {
             .iter()
             .map(|(file, it)| (file, &it.name, &it.value, it.is_variable));
         let whole = serde_json::to_string(&whole.collect::<Vec<_>>());
-        let whole = whole.map_err(|it| cannot(&first.file, own.path(), &it.to_string()))?;
+        let whole = whole.map_err(|it| cannot(&first.file, &self.folder, &it.to_string()))?;
         let all: Vec<_> = all.into_iter().map(|it| it.1).collect();
         Ok(Some(OfProject {
-            folder: own,
+            folder: folders.own,
             above: None,
             name: format!("commands for {}/{}", self.agent.owner, self.agent.id),
             question: Some(question(&all, &named, &self.agent_name)),
@@ -370,7 +399,7 @@ mod tests {
     }
 
     fn read_all(text: &str) -> Vec<(String, bool)> {
-        let all = read(text, &rules()).unwrap();
+        let all = read(text, &rules().places()).unwrap();
         all.iter().map(Found::shown).collect()
     }
 
@@ -440,7 +469,7 @@ mod tests {
         ] {
             assert_eq!(read_all(text), [(shown.to_owned(), true)]);
         }
-        assert!(read(r#"{"helper": "\ud800"}"#, &rules()).is_err());
+        assert!(read(r#"{"helper": "\ud800"}"#, &rules().places()).is_err());
     }
 
     #[test]
@@ -453,7 +482,7 @@ mod tests {
             "helper": "a",
             "env": {"A": "b", "C": "d"},
         });
-        let all = read(&text.to_string(), &rules()).unwrap();
+        let all = read(&text.to_string(), &rules().places()).unwrap();
         let words = question(&all, &["the file".into()], "One");
         assert_eq!(
             words.title,
@@ -470,7 +499,11 @@ mod tests {
 
     #[test]
     fn what_is_not_seen_in_a_command_is_shown() {
-        let all = read("{\"helper\": \"a\u{202e}b\u{200b}\\nc\"}", &rules()).unwrap();
+        let all = read(
+            "{\"helper\": \"a\u{202e}b\u{200b}\\nc\"}",
+            &rules().places(),
+        )
+        .unwrap();
         let words = question(&all, &["the file".into()], "One");
         let line = "helper: a\u{fffd}b\u{fffd}\u{fffd}c";
         assert_eq!(words.folder.unwrap().lines(), [line]);
