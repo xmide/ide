@@ -35,7 +35,7 @@ use xm_agents::{
 use xm_process::find_program;
 use xm_project::{AcceptedProvider, AgentOptions, KeptAgentOptions, ModelProvider};
 
-use crate::agent_chat::given_as;
+use crate::agent_chat::{ProjectCommands, given_as};
 use crate::agent_install::Installing;
 use crate::agent_updates::NewVersions;
 use crate::{OwnerIcon, SessionStore};
@@ -84,6 +84,8 @@ pub struct DeclaredAgent {
     pub reads_mcp_json: Option<bool>,
     /// What it does about them, if it does and that is said.
     pub mcp_json: Option<xm_agents::McpJsonRules>,
+    /// Where the files of a project name commands that it runs by itself.
+    pub project_commands: Vec<ProjectCommands>,
     /// The variables by which it takes a provider of models, if its plugin names them.
     pub provider: Option<ProviderVariables>,
     /// What it does without asking the user first, if that is said.
@@ -1075,6 +1077,7 @@ pub(crate) mod tests {
             connector_sign_in: None,
             reads_mcp_json: None,
             mcp_json: None,
+            project_commands: Vec::new(),
             provider: None,
             unasked: None,
             updates: None,

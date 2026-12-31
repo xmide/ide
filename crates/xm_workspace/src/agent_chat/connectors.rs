@@ -203,7 +203,7 @@ impl fmt::Display for WhyNotGiven {
 pub(super) struct Connectors {
     /// The connector whose secret the keychain takes long to give.
     waits_for: Option<String>,
-    /// The server of the project that the user is asked about, and whether another chat asks first. And
+    /// What of the project the user is asked about, for a sentence, and whether another chat asks first. And
     /// whether they were asked of any.
     asks_about: Option<(String, bool)>,
     was_asked: bool,
@@ -642,8 +642,7 @@ impl Chat {
                 false => "You are asked, over the window,",
             };
             return Some(format!(
-                "{who} about the server {name} that the .mcp.json of this project names. The chat \
-                 starts after your answer."
+                "{who} about {name}. The chat starts after your answer."
             ));
         }
         let name = self.connectors.waits_for.as_ref();

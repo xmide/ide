@@ -162,6 +162,20 @@ fn rules_in(file: &Path, folder: &Path, left: &mut u64) -> Option<Gitignore> {
     rules.build().ok()
 }
 
+/// The root of the git repository that `folder` is in, if it is in one, and that of its first checkout if
+/// it is in another worktree of it.
+pub fn repository_roots(folder: &Path) -> Vec<PathBuf> {
+    let is_root = |it: &&Path| fs::symlink_metadata(it.join(".git")).is_ok();
+    let Some(root) = folder.ancestors().find(is_root) else {
+        return Vec::new();
+    };
+    let first = git_folder(root).and_then(|it| fs::canonicalize(it).ok());
+    let first = first.filter(|it| it.ends_with(".git"));
+    let first = first.and_then(|it| it.parent().map(Path::to_path_buf));
+    let first = first.filter(|it| it != root);
+    [root.to_path_buf()].into_iter().chain(first).collect()
+}
+
 /// Where git keeps what is its own of the repository in `folder`. In another worktree of one a
 /// file says it.
 fn git_folder(folder: &Path) -> Option<PathBuf> {
@@ -216,6 +230,29 @@ mod tests {
 
     fn is_wanted(entry: &DirEntry) -> bool {
         entry.file_name() != ".git"
+    }
+
+    #[test]
+    fn the_root_of_a_repository_is_that_of_its_first_checkout() {
+        let files: [(&str, &[u8]); 5] = [
+            ("main/a/b.txt", b""),
+            ("main/.git/worktrees/work/commondir", b"../..\n"),
+            ("work/.git", b"gitdir: ../main/.git/worktrees/work\n"),
+            ("work/a/b.txt", b""),
+            // Of another repository in this one.
+            ("part/.git", b"gitdir: ../main/.git/modules/part\n"),
+        ];
+        let folder = TestFolder::new("root", &files);
+        let real = fs::canonicalize(&folder.0).unwrap();
+        for (its, roots) in [
+            ("main/a", &["main"][..]),
+            ("work/a", &["work", "main"]),
+            ("part", &["part"]),
+        ] {
+            let roots: Vec<_> = roots.iter().map(|it| real.join(it)).collect();
+            assert_eq!(repository_roots(&real.join(its)), roots, "{its}");
+        }
+        assert!(repository_roots(&real).is_empty());
     }
 
     #[test]

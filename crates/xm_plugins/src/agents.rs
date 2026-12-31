@@ -4,13 +4,14 @@ use std::path::Path;
 
 use gpui::App;
 use xm_plugin_api::{
-    AgentContribution, AgentProviderContribution, AgentProviderVariables, Manifest,
+    AgentContribution, AgentProjectCommandsContribution, AgentProviderContribution,
+    AgentProviderVariables, Manifest,
 };
 use xm_plugin_host::PluginIcon;
 use xm_workspace::{
     AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, HowToInstall,
-    InstructionRules, KindVariables, LeaveOut, McpJsonRules, OwnerIcon, ProviderKind,
-    ProviderVariables, UpdateRules,
+    InstructionRules, KindVariables, LeaveOut, McpJsonRules, OwnerIcon, ProjectCommands,
+    ProviderKind, ProviderVariables, UpdateRules,
 };
 
 use crate::render_image;
@@ -61,6 +62,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                     from: its.from.clone(),
                 }),
             }),
+            project_commands: agent.project_commands.iter().map(commands).collect(),
             provider: agent.provider.as_ref().map(variables),
             unasked: agent.unasked.clone(),
             updates: agent.updates.as_ref().map(|its| UpdateRules {
@@ -98,6 +100,15 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             agents.register(declared(agent), cx);
         }
     });
+}
+
+fn commands(its: &AgentProjectCommandsContribution) -> ProjectCommands {
+    ProjectCommands {
+        file: its.file.clone(),
+        commands: its.commands.clone(),
+        variables: its.variables.clone(),
+        repository: its.repository,
+    }
 }
 
 fn variables(its: &AgentProviderContribution) -> ProviderVariables {
@@ -234,6 +245,12 @@ mod tests {
             above = true
             leave-out = { meta = ["a", "b"], by = "open", from = "1.2.3" }
 
+            [[contributes.agents.project-commands]]
+            file = "a.json"
+            commands = ["hooks.*"]
+            variables = ["env.*"]
+            repository = true
+
             [contributes.agents.provider]
             without = ["OPEN_HEADERS"]
 
@@ -352,6 +369,14 @@ mod tests {
             };
             assert_eq!(open.mcp_json, Some(rules));
             assert_eq!(claude.mcp_json, None);
+            let commands = ProjectCommands {
+                file: "a.json".into(),
+                commands: vec!["hooks.*".into()],
+                variables: vec!["env.*".into()],
+                repository: true,
+            };
+            assert_eq!(open.project_commands, [commands]);
+            assert!(claude.project_commands.is_empty());
             assert_eq!(claude.reads_mcp_json, None);
             assert_eq!(claude.provider, None);
             let its = open.provider.as_ref().unwrap();

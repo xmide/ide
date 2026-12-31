@@ -286,6 +286,7 @@ mod window_frame;
 mod window_place;
 mod workspace_edit;
 
+pub use agent_chat::ProjectCommands;
 pub use agent_launch::NoLaunch;
 pub use agent_roles::{AgentFiles, AgentRoles, NoRoles};
 pub use agent_tools::lend_tools_by_program;

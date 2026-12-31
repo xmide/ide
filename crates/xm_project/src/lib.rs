@@ -75,7 +75,7 @@ pub use history::{
     HISTORY_DIR_VARIABLE, History, HistoryFile, HistoryLimits, MAX_VERSION_SIZE, Version,
     VersionKind, history_dir,
 };
-pub use ignore_files::walk_folder;
+pub use ignore_files::{repository_roots, walk_folder};
 pub use index::{FileChange, FileIndex, HiddenBy};
 pub use names::{FileNames, is_in_folder, is_of_added};
 pub use own_agents::{KeptOwnAgents, MadeFrom, OwnAgent, is_program_name};

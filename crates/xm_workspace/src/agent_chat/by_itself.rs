@@ -170,6 +170,7 @@ impl Look {
             server,
             has_variables: !its.to_fill.is_empty() || !its.filled.is_empty(),
             is_by_itself: true,
+            is_server: true,
             question: Some(question),
         })
     }

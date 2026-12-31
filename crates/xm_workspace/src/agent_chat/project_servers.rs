@@ -75,11 +75,21 @@ pub(super) struct OfProject {
     pub has_variables: bool,
     /// The agent starts it: a no is for this chat alone, which there is none of then.
     pub is_by_itself: bool,
+    /// Or it is all commands of the project that the agent runs (`project_commands.rs`).
+    pub is_server: bool,
     /// Until it is asked.
     pub question: Option<Words>,
 }
 
 impl OfProject {
+    /// What the user is told that it is.
+    fn called(&self) -> String {
+        match self.is_server {
+            true => format!("the server {}", self.name),
+            false => "what an agent runs by itself in a project".into(),
+        }
+    }
+
     /// All that a yes is for. One for a server without the user's variables is not one with them.
     pub fn whole(&self) -> Vec<&str> {
         let its = [self.found.written.expose(), &*self.program].into_iter();
@@ -227,6 +237,7 @@ impl Look {
             server: Some(server),
             has_variables: false,
             is_by_itself: false,
+            is_server: true,
             question: Some(question),
         })
     }
@@ -427,8 +438,12 @@ async fn ask(
     if answer.is_some() {
         return (one, answer);
     }
+    let asks = match one.is_server {
+        true => format!("{} that the .mcp.json of this project names", one.called()),
+        false => "what it runs by itself in this project".to_owned(),
+    };
     let says = |is_next: bool, cx: &mut AsyncApp| {
-        let asks = Some((one.name.clone(), is_next));
+        let asks = Some((asks.clone(), is_next));
         let _ = chat.update(cx, |this, cx| this.asks_about(number, asks, cx));
     };
     let _alone = match one_at_a_time.try_lock() {
@@ -452,7 +467,11 @@ async fn ask(
             true => "Don't Start the Chat",
             false => "Don't Allow",
         };
-        let (kind, buttons) = (QuestionKind::YesOrNo, [no, "Allow This Server"]);
+        let yes = match one.is_server {
+            true => "Allow This Server",
+            false => "Allow",
+        };
+        let (kind, buttons) = (QuestionKind::YesOrNo, [no, yes]);
         let workspace = it.workspace.upgrade()?;
         Some(ask_in(
             &workspace,
@@ -482,9 +501,8 @@ async fn ask(
     let _ = cx.update(|cx| {
         if let Err(error) = &written {
             let text = format!(
-                "Your yes to the server {} counts until xmide quits, as it cannot be remembered: \
-                 {error}",
-                one.name
+                "Your yes to {} counts until xmide quits, as it cannot be remembered: {error}",
+                one.called()
             );
             tell(NotificationLevel::Error, text, cx);
         }

@@ -63,6 +63,7 @@ mod listed;
 mod paid_before;
 mod paid_by;
 mod past;
+mod project_commands;
 mod project_servers;
 mod there_and_back;
 
@@ -82,6 +83,7 @@ pub(crate) use paid_by::{
     offered,
 };
 pub(crate) use past::{Aim, PastRow, title_of};
+pub use project_commands::ProjectCommands;
 pub(crate) use project_servers::forget_answers;
 #[cfg(test)]
 pub(crate) use project_servers::forget_run;
