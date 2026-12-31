@@ -117,8 +117,10 @@ impl Room<'_> {
         self.cx.run_until_parked();
     }
 
-    /// Answers what the agent asks, which goes on with its script.
+    /// Answers what the agent asks, which goes on with its script. It can say other things before it
+    /// asks.
     fn let_go_on(&mut self) {
+        self.until_chat("what it asks", |it| !it.asked().is_empty());
         let chat = self.panel.read_with(self.cx, |it, _| it.chat.clone());
         chat.update(self.cx, |it, cx| {
             let id = it.chat().unwrap().asked()[0].id;

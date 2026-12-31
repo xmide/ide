@@ -12550,7 +12550,7 @@ fn a_workspace_edit_creates_and_renames_files_among_its_changes(cx: &mut TestApp
 /// How long the tests wait for what goes on outside of them. Most of it takes less than a
 /// second, but macOS took over half a minute to say what changed on disk while builds wrote
 /// their files (TASK-667). Only a test that fails waits so long.
-const PATIENCE: std::time::Duration = std::time::Duration::from_secs(180);
+pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// Waits until what `read` gives is `done`, and returns it. `read` also does what brings it
 /// nearer. For what a thread or the system does in its own time, as the list of a folder's
@@ -14875,7 +14875,7 @@ fn the_new_terminal_command_opens_terminals_in_the_open_folder(cx: &mut TestAppC
     assert_eq!(terminals(cx), (1, 0));
 
     let expected = folder.0.canonicalize().unwrap();
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + PATIENCE;
     loop {
         cx.run_until_parked();
         let panel = built.borrow().clone();

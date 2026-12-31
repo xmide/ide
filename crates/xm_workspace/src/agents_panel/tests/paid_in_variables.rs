@@ -201,6 +201,7 @@ fn one_that_knows_the_protocol_by_now_gets_no_variables(cx: &mut TestAppContext)
     room.leave_anyway();
     room.click("agent-acme-fake");
     room.until(ChatState::Ready);
+    room.until_it_says_what_it_takes();
     room.leave_anyway();
     room.choose_provider(Some(&id));
     room.click("agent-acme-fake");

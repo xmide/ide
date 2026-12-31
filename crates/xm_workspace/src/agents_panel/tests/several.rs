@@ -153,6 +153,7 @@ fn all_end(count: usize, way: Way, cx: &mut TestAppContext) {
     });
     room.trust();
     let mut processes = Processes::default();
+    let mut left = Vec::new();
     for at in 0..count {
         let panel = match at {
             0 => room.panel.clone(),
@@ -169,14 +170,18 @@ fn all_end(count: usize, way: Way, cx: &mut TestAppContext) {
             1 => room.until(ChatState::Starting),
             _ => {
                 room.until(ChatState::Ready);
-                processes.0.push(room.process());
+                left.push(room.process());
+                processes.0.extend(left.last());
                 room.start_in(&panel, "fake");
+                assert!(is_there(left[left.len() - 1]));
                 room.until(ChatState::Ready);
             }
         });
         processes.0.push(room.of(&panel, |room| room.process()));
     }
-    assert!(processes.0.iter().all(|it| is_there(*it)));
+    // One that was left has three seconds: they can be over by now.
+    let mut kept = processes.0.iter().filter(|it| !left.contains(it));
+    assert!(kept.all(|it| is_there(*it)));
     let started = Instant::now();
     match way {
         Way::FolderLeft => room.workspace.update_in(room.cx, |it, window, cx| {

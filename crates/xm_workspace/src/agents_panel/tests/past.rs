@@ -592,6 +592,8 @@ fn one_that_is_open_in_another_window_is_not_opened(cx: &mut TestAppContext) {
         room.click("agent-past-0");
         assert_eq!(room.is_listing(), id == "fake", "{id}");
         room.click("agent-leave");
+        // The next opens the same one there.
+        room.until_left();
         elsewhere.push(chat);
     }
     // Until it is left there.

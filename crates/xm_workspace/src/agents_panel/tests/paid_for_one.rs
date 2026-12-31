@@ -200,6 +200,7 @@ fn only_what_the_agent_takes_can_be_chosen(cx: &mut TestAppContext) {
     assert!(room.is_drawn_now("agent-paid-by-2") && !room.is_drawn_now("agent-paid-by-3"));
     room.click(LINE);
     room.starts();
+    room.until_it_says_what_it_takes();
     room.leave_anyway();
     room.click(LINE);
     assert!(room.is_drawn_now(WORK) && !room.is_drawn_now("agent-paid-by-2"));

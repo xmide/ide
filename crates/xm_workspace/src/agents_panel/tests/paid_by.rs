@@ -110,6 +110,20 @@ impl Room<'_> {
         said
     }
 
+    /// Waits until the agent has said which kinds of providers it takes, for the next chat: it is asked
+    /// after its session, so the chat can be ready before.
+    pub(super) fn until_it_says_what_it_takes(&mut self) {
+        let (key, agents) = (
+            agent("fake", &[]).key,
+            self.cx.update(|_, cx| Agents::global(cx)),
+        );
+        wait_until(&self.workspace, "what it takes", self.cx, &|cx| {
+            agents.read_with(cx, |it, _| {
+                it.provider_variables(&key).is_none() && it.takes_providers(&key).is_some()
+            })
+        });
+    }
+
     /// There is no session, whatever time goes by, and nothing to sign in to. Gives back why.
     pub(super) fn is_stopped(&mut self) -> String {
         self.until(ChatState::Over);

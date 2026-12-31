@@ -1400,6 +1400,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::tests::PATIENCE;
 
     fn panel<'a>(
         program: &str,
@@ -1420,7 +1421,7 @@ mod tests {
         cx: &mut VisualTestContext,
         wanted: impl Fn(&TerminalPanel) -> bool,
     ) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         loop {
             cx.run_until_parked();
             if panel.read_with(cx, |panel, _| wanted(panel)) {
@@ -1588,7 +1589,7 @@ mod tests {
         click("terminal-close-0", cx);
         assert_eq!(state(cx), (vec!["two".to_owned()], 0));
         assert!(panel.read_with(cx, |panel, _| panel.text().contains("two is ")));
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         while alive() {
             assert!(
                 Instant::now() < end,
@@ -1679,7 +1680,7 @@ mod tests {
         cx.update(|_, cx| xm_theme::set_theme(xm_theme::Theme::light(), cx));
         cx.simulate_keystrokes("enter");
         wait_for(&panel, cx, |panel| panel.text().contains(&light));
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         let copied = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             cx.read_from_clipboard().and_then(|item| item.text())

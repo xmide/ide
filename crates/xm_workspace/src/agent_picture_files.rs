@@ -259,17 +259,16 @@ impl Workspace {
 mod tests {
     use std::fs;
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use super::*;
-    use crate::tests::TestFolder;
+    use crate::tests::{PATIENCE, TestFolder};
 
     /// Fails if it waits for something.
     fn read_soon(path: &Path) -> Result<usize, String> {
         let (send, read) = mpsc::channel();
         let given = Given::File(path.into());
         std::thread::spawn(move || send.send(given.read()));
-        let read = read.recv_timeout(Duration::from_secs(5));
+        let read = read.recv_timeout(PATIENCE);
         read.expect("it waits").map(|it| it.len())
     }
 

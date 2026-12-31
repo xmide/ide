@@ -1441,7 +1441,7 @@ mod tests {
             starts.iter().for_each(|it| it.send(()).unwrap());
             let its = it.lock().unwrap();
             for _ in 0..10 {
-                its.recv_timeout(Duration::from_secs(10)).unwrap();
+                its.recv_timeout(crate::tests::PATIENCE).unwrap();
             }
             done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });

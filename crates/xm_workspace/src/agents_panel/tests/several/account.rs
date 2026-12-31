@@ -76,6 +76,18 @@ impl Room<'_> {
         }
     }
 
+    /// Waits until the agent of each has said `said` of the user, with who that is if they are signed in.
+    fn until_all_say(&mut self, all: &[Entity<AgentsPanel>], said: SignedIn) {
+        for it in all {
+            self.of(it, |room| {
+                room.until_chat("what it says", |it| {
+                    let auth = it.auth().unwrap();
+                    auth.said() == said && auth.accounts().is_some() == (said == SignedIn::Yes)
+                });
+            });
+        }
+    }
+
     /// The prompt is refused.
     fn refuse_in(&mut self, panel: &Entity<AgentsPanel>, prompt: &str) {
         self.of(panel, |room| {
@@ -395,27 +407,20 @@ fn one_that_is_stopped_goes_on_though_its_agent_says_nothing(cx: &mut TestAppCon
 #[gpui::test]
 fn the_others_say_what_their_agents_know_after_signing_out(cx: &mut TestAppContext) {
     let (mut chats, all) = open_out("out-all", &["--auth-status", "--late-refusal"], 2, cx);
-    let said = |all: &[Entity<AgentsPanel>], room: &mut Room, expected: SignedIn| {
-        for it in all {
-            room.of(it, |room| {
-                room.until_chat("what it says", |it| it.auth().unwrap().said() == expected)
-            });
-        }
-    };
     let room = &mut chats.room;
-    said(&all, room, SignedIn::No);
+    room.until_all_say(&all, SignedIn::No);
     room.sign_in_in(&all[0]);
-    said(&all[..2], room, SignedIn::Yes);
-    said(&all[2..], room, SignedIn::No);
+    room.until_all_say(&all[..2], SignedIn::Yes);
+    room.until_all_say(&all[2..], SignedIn::No);
     room.sign_in_in(&all[2]);
-    said(&all, room, SignedIn::Yes);
+    room.until_all_say(&all, SignedIn::Yes);
     let chat = all[0].read_with(room.cx, |it, _| it.chat.clone());
     chat.update(room.cx, |it, cx| it.ask_to_sign_out(cx));
     room.answer("ssh-yes");
-    said(&all[..2], room, SignedIn::No);
+    room.until_all_say(&all[..2], SignedIn::No);
     // That of the other agent was not asked, though it would say the same now.
     room.go_by(HALF_SECOND);
-    said(&all[2..], room, SignedIn::Yes);
+    room.until_all_say(&all[2..], SignedIn::Yes);
     // Nothing was refused, so nothing is started again.
     assert_eq!(room.number_in(&all[1]), 1);
 }
@@ -433,8 +438,11 @@ fn the_account_is_known_while_one_of_those_that_say_it_runs(cx: &mut TestAppCont
         let accounts = agents.read_with(room.cx, |it, _| it.accounts(&key));
         accounts.map(|it| it.all()[0].email.clone().unwrap())
     };
-    room.sign_in_in(&all[0]);
     let two = &all[..2];
+    room.until_all_say(two, SignedIn::No);
+    room.sign_in_in(&all[0]);
+    // Each says it once more by itself then, which would count as said after what is said below.
+    room.until_all_say(two, SignedIn::Yes);
     // What was said last counts, and of one that said something else it is not known any more.
     for (at, email) in [(1, "a@b.c"), (0, "d@b.c"), (0, "a@b.c"), (1, "a@b.c")] {
         room.of(&two[at], |room| {
