@@ -18,11 +18,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{App, Context, Global, Window};
+use gpui::{App, AsyncApp, Context, Global, WeakEntity, Window};
 use xm_project::{OpenError, ProjectRoot};
 
 use crate::project_roots::RootWindows;
-use crate::user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, read_user_runs};
+use crate::user_run_configurations::{USER_RUN_FILE, USER_RUN_OWNER, parse_user_file};
 use crate::{DebugStart, DuplicateId, Notification, NotificationLevel, Workspace, notify};
 
 /// Something that can be run: a program and how to start it.
@@ -214,13 +214,24 @@ pub(crate) struct RunRoots {
     pub(crate) compounds: Vec<crate::RunCompound>,
     /// What that file says runs before each of its configurations (see `run_before.rs`).
     pub(crate) before: Vec<crate::run_before::RunBefore>,
-    /// The text of that file in a folder of another machine, as last read: `None` if
-    /// there is none. It is read again when what can be run may have changed.
-    user_there: Option<Result<String, String>>,
+    /// The text of that file, as last read: `None` if there is none, or it was not read yet. It
+    /// is read again when what can be run may have changed.
+    user_text: Option<Result<String, String>>,
     /// That text was just read: it is what there is, and is not asked for again.
     user_fresh: bool,
     /// When that text was asked for.
     user_asked: Option<Instant>,
+    /// When what is being read was asked for.
+    user_reading: Option<Instant>,
+    /// What can be run may have changed again since then.
+    user_again: bool,
+}
+
+#[cfg(test)]
+impl RunRoots {
+    pub(crate) fn user_reading(&self) -> Option<Instant> {
+        self.user_reading
+    }
 }
 
 impl Workspace {
@@ -299,29 +310,56 @@ impl Workspace {
         self.after_files(made, window, cx, done).detach();
     }
 
-    /// Reads the user's file of a folder of another machine, and brings the run
-    /// configurations in step again if it says something else than when last read.
-    fn read_user_runs_there(&mut self, folder: &Path, cx: &mut Context<Self>) {
-        let (files, path) = (self.files(), folder.join(USER_RUN_FILE));
-        let read = files.read_small(&path);
-        let (folder, asked) = (folder.to_path_buf(), Instant::now());
-        self.when_files(read, cx, move |this, text, cx| {
-            let project = this.project.as_ref();
-            let same_folder = project.is_some_and(|it| it.entry(it.root()).path() == folder);
-            // One that did not come, as when the connection went, leaves what was listed.
-            let text = match text {
-                Err(why) if why.did_not_come() => return,
-                Err(OpenError::Io(why)) => Some(Err(why.to_string())),
-                Err(why) => Some(Err(why.to_string())),
-                Ok(text) => text.map(Ok),
-            };
-            if same_folder {
-                this.user_runs_were_read(asked, text, cx);
+    /// Reads the user's file of `folder`, which is open. A quick disk answers at once. Else the
+    /// run configurations are brought in step again when the answer comes, if it says something
+    /// else than when last read; a disk of this machine that does not answer has one reading to do.
+    fn read_user_runs(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let is_here = self.files.is_local();
+        if is_here && self.run_roots.user_reading.is_some() {
+            self.run_roots.user_again = true;
+            return;
+        }
+        // One that did not come, as when the connection went, leaves what was listed.
+        let said = move |text: Result<Option<String>, OpenError>| match text {
+            Err(why) if why.did_not_come() && !is_here => None,
+            Err(OpenError::Io(why)) => Some(Some(Err(why.to_string()))),
+            Err(why) => Some(Some(Err(why.to_string()))),
+            Ok(text) => Some(text.map(Ok)),
+        };
+        let asked = Instant::now();
+        let read = self.files().read_small(&folder.join(USER_RUN_FILE));
+        let rest = match self.ask_files(read, cx) {
+            Ok(text) => {
+                if let Some(text) = said(text) {
+                    self.run_roots.user_asked = Some(asked);
+                    self.run_roots.user_text = text;
+                }
+                return;
             }
-        });
+            Err(rest) => rest,
+        };
+        self.run_roots.user_reading = Some(asked);
+        let folder = folder.to_path_buf();
+        let read = async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let text = said(rest.await);
+            let _ = this.update(cx, |this, cx| {
+                let is_last = this.run_roots.user_reading == Some(asked);
+                if is_last {
+                    this.run_roots.user_reading = None;
+                    this.run_roots.stale |= std::mem::take(&mut this.run_roots.user_again);
+                }
+                let project = this.project.as_ref();
+                let same_folder = project.is_some_and(|it| it.entry(it.root()).path() == folder);
+                // Here the folder was closed since if it is not the last: this may be of before.
+                if let Some(text) = text.filter(|_| same_folder && (is_last || !is_here)) {
+                    this.user_runs_were_read(asked, text, cx);
+                }
+            });
+        };
+        cx.spawn(read).detach();
     }
 
-    /// The user's file of a folder of another machine had this `text`, or was not read for this
+    /// The user's file of the open folder had this `text`, or was not read for this
     /// reason, as it was `asked` for then. Answers can come in another order: one that is older
     /// than what is known counts for nothing. If something changed since the last look, as when the user just saved the file,
     /// it is not known whether the answer has that, and the file is read again.
@@ -335,13 +373,13 @@ impl Workspace {
             return;
         }
         self.run_roots.user_asked = Some(asked);
-        if text == self.run_roots.user_there {
+        if text == self.run_roots.user_text {
             return;
         }
         let changed = self.changes_with_roots();
         let seen = self.run_roots.seen.as_ref();
         let is_last = !self.run_roots.stale && seen.is_some_and(|seen| seen.2 == changed);
-        self.run_roots.user_there = text;
+        self.run_roots.user_text = text;
         self.run_roots.user_fresh = is_last;
         self.run_roots.stale = true;
         self.sync_run_roots(cx);
@@ -381,19 +419,14 @@ impl Workspace {
         self.run_roots.stale = false;
         self.run_roots.seen = Some((found.clone(), providers, changed));
 
-        // The user's own file: read here from the disk; of a folder of another machine,
-        // what was last read there, which is read again unless that was just done.
-        let user = match (folder.as_deref(), elsewhere) {
-            (Some(folder), false) => read_user_runs(folder),
-            (Some(folder), true) => {
-                if !std::mem::take(&mut self.run_roots.user_fresh) {
-                    self.read_user_runs_there(folder, cx);
-                }
-                let text = self.run_roots.user_there.clone();
-                text.map(|text| crate::user_run_configurations::parse_user_file(&text?, folder))
+        // The user's own file: what was last read, which is read again unless that was just done.
+        let user = folder.as_deref().and_then(|folder| {
+            if !std::mem::take(&mut self.run_roots.user_fresh) {
+                self.read_user_runs(folder, cx);
             }
-            (None, _) => None,
-        };
+            let text = self.run_roots.user_text.clone()?;
+            Some(text.and_then(|text| parse_user_file(&text, folder)))
+        });
         let all = cx.default_global::<RunConfigurations>();
         let mut wanted: Vec<(Arc<str>, PathBuf)> = Vec::new();
         let mut asks: Vec<(Ask, RunDiscovery)> = Vec::new();

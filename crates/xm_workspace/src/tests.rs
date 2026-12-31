@@ -20487,6 +20487,86 @@ pub(crate) fn pipe_at(path: &std::path::Path) -> std::sync::mpsc::Sender<()> {
     done
 }
 
+#[gpui::test]
+fn a_run_file_on_a_disk_that_does_not_answer_is_asked_for_once(cx: &mut TestAppContext) {
+    let folder = TestFolder::new(
+        "run-silent",
+        &["one/.xmide/run.toml", "two/.xmide/run.toml"],
+    );
+    let home = folder.0.canonicalize().unwrap();
+    let write = |place: &str, name: &str| {
+        let text = format!("[[run]]\nname = \"{name}\"\nprogram = \"true\"\n");
+        std::fs::write(home.join(place).join(USER_RUN_FILE), text).unwrap();
+    };
+    write("one", "First");
+    write("two", "Other");
+    let (workspace, cx) = open_workspace(cx);
+    let slow = |seconds: u64, cx: &mut gpui::VisualTestContext| {
+        let mut files = SlowFiles::elsewhere(cx.executor());
+        let time = std::time::Duration::from_secs(seconds);
+        (files.elsewhere, files.reads) = (false, vec![("run.toml", time)]);
+        workspace.update(cx, |it, _| it.set_files(std::sync::Arc::new(files)));
+    };
+    let open = |place: &str, cx: &mut gpui::VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(home.join(place), window, cx).unwrap();
+            workspace.refresh_run_configurations(cx);
+        });
+    };
+    let listed = |place: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let all = cx.default_global::<RunConfigurations>();
+            let runs = all.of(crate::USER_RUN_OWNER, &home.join(place));
+            let runs = runs.unwrap_or_default().iter();
+            runs.map(|it| it.label.clone()).collect::<Vec<_>>()
+        })
+    };
+    let refresh = |cx: &mut gpui::VisualTestContext| {
+        workspace.update(cx, |it, cx| it.refresh_run_configurations(cx));
+    };
+    let reading = |cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |it, _| it.run_roots.user_reading())
+    };
+    slow(20, cx);
+    open("one", cx);
+    let first = reading(cx);
+    assert!(first.is_some());
+    // However often the files change meanwhile.
+    for _ in 0..10 {
+        refresh(cx);
+        pass_time(1000, cx);
+    }
+    assert_eq!((reading(cx), listed("one", cx)), (first, vec![]));
+    pass_time(11_000, cx);
+    assert_eq!(listed("one", cx), ["First"]);
+    // As it was asked for again since then, it is read again; what was listed stays.
+    assert!(reading(cx).is_some() && reading(cx) != first);
+    write("one", "Second");
+    assert_eq!(listed("one", cx), ["First"]);
+    pass_time(21_000, cx);
+    assert_eq!(
+        (reading(cx), listed("one", cx)),
+        (None, vec!["Second".into()])
+    );
+
+    // Another folder is opened while it is read, and then the first again: what comes first is
+    // of before.
+    write("one", "Third");
+    refresh(cx);
+    slow(40, cx);
+    open("two", cx);
+    open("one", cx);
+    let last = reading(cx);
+    pass_time(25_000, cx);
+    assert_eq!((reading(cx), listed("one", cx)), (last, vec![]));
+    pass_time(16_000, cx);
+    assert_eq!(listed("one", cx), ["Third"]);
+    open("two", cx);
+    pass_time(41_000, cx);
+    assert_eq!(listed("two", cx), ["Other"]);
+    assert_eq!(listed("one", cx), [""; 0]);
+}
+
 /// What works on the roots, as a language server, is started with the settings of the project.
 #[gpui::test]
 fn the_project_roots_wait_a_moment_for_the_settings_of_the_project(cx: &mut TestAppContext) {
