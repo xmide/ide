@@ -143,11 +143,17 @@ impl ShownFolder {
 
     /// A command. `None` if it is too long to be shown whole.
     pub fn command(line: &str) -> Option<Self> {
-        if line.len() > 8 * COMMAND_LINES * LINE_WIDTH {
+        Self::lines_of(&[line.to_owned()])
+    }
+
+    /// The same for several texts, each of which starts a line.
+    pub fn lines_of(texts: &[String]) -> Option<Self> {
+        if texts.iter().map(String::len).sum::<usize>() > 8 * COMMAND_LINES * LINE_WIDTH {
             return None;
         }
         // Where a line ends or starts nobody sees whether there is a space.
-        let broken = in_words(&seen(line)).into_iter().map(|mut line| {
+        let broken = texts.iter().flat_map(|it| in_words(&seen(it)));
+        let broken = broken.map(|mut line| {
             if line.ends_with(' ') {
                 line.pop();
                 line.push('\u{2423}');

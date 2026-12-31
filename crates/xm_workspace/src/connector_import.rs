@@ -7,6 +7,9 @@
 //! }}
 //! ```
 //!
+//! The one of a project is read too as a chat starts, for an agent that does not read it itself
+//! (`agent_chat/project_servers.rs`).
+//!
 //! Read as <https://code.claude.com/docs/en/mcp> has it on 2026-12-29. The user chooses the file, and
 //! somebody else may have written it: it is only read here, once, and each server is shown whole
 //! before anything is made of it. A refusal has nothing of the file in it.
@@ -23,6 +26,7 @@
 //!   that is told. `${env:NAME}` and `${input:name}` of other programs are the same.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::value::RawValue;
@@ -43,6 +47,7 @@ const MOST: usize = 50;
 const LONGEST: usize = 4000;
 /// How long all of a server may be in the file, in bytes, before it is looked at.
 const LARGEST_SERVER: usize = 64 * 1024;
+const NO_SERVERS: &str = "its mcpServers has no servers";
 const TOO_LONG: &str = "it is too long to be shown whole";
 
 pub(crate) struct ConnectorsFile {
@@ -59,7 +64,12 @@ pub(crate) struct FoundServer {
     pub name: String,
     /// Or why it cannot be imported.
     pub server: Result<Importable, String>,
+    /// All that the file has for it, as it is there.
+    pub written: Secret,
 }
+
+/// The file in which a project names servers, for several agents.
+pub(crate) const PROJECT_FILE: &str = ".mcp.json";
 
 pub(crate) struct Importable {
     /// Given to no agent, and for every folder.
@@ -155,6 +165,43 @@ impl Importable {
         }
     }
 
+    /// All that it starts or reaches, as the file has it: the command with its arguments, then each
+    /// variable, or the address with each header. What is not shown is said in place of the value.
+    pub fn shown(&self) -> Vec<String> {
+        let as_written = |it: &str| match it.is_empty() || it.contains([' ', '"', '\\', '\n']) {
+            true => serde_json::Value::from(it).to_string(),
+            false => it.to_owned(),
+        };
+        let secrets = self.secrets.iter();
+        let (first, not_shown, open) = match &self.connector.server {
+            Server::Program {
+                command, args, env, ..
+            } => {
+                let command = command.to_string_lossy();
+                let all = [&*command].into_iter().chain(args.iter().map(|it| &**it));
+                let command = all.map(as_written).collect::<Vec<_>>().join(" ");
+                let open = env
+                    .iter()
+                    .map(|it| format!("{}={}", it.0, as_written(it.1)));
+                let not_shown = "=(not shown: it looks like a secret)";
+                (command, not_shown, open.collect())
+            }
+            Server::Http(its) | Server::Sse(its) => {
+                // As it is reached: a letter of another alphabet can pass for one of this, and one
+                // that is not seen goes.
+                let is_other = |it: &&String| !it.is_ascii();
+                let reached = its.url.as_ref().filter(is_other);
+                let reached = reached.and_then(|it| Some(Url::parse(it).ok()?.to_string()));
+                let address = reached.or_else(|| self.address.clone());
+                (address.unwrap_or_default(), ": (not shown)", Vec::new())
+            }
+        };
+        // An address that is a secret has its own words.
+        let secrets = secrets.filter(|it| it.0 != ADDRESS_SECRET);
+        let secrets = secrets.map(|it| format!("{}{not_shown}", it.0));
+        [first].into_iter().chain(open).chain(secrets).collect()
+    }
+
     /// The names of its secrets, as they are shown.
     pub fn secret_names(&self) -> Vec<String> {
         self.secrets.iter().map(|it| seen(&it.0)).collect()
@@ -199,6 +246,35 @@ fn folder_of(file: &Path, here: Option<&Path>) -> Option<PathBuf> {
     })
 }
 
+/// The servers that the file of a project names, which is in `folder`: that and no other. None if there
+/// is no file, or none in it.
+///
+/// # Errors
+/// Why they cannot be had, for the user.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "no agent works in a folder of another machine: a chat has one of this"
+)]
+pub(crate) fn read_of_project(folder: &Path) -> Result<Vec<FoundServer>, String> {
+    let file = folder.join(PROJECT_FILE);
+    let cannot = |error: io::Error| format!("it cannot be read: {error}");
+    let is_missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    if file.symlink_metadata().is_err_and(|it| is_missing(&it)) {
+        return Ok(Vec::new());
+    }
+    // A project can have it lead to a file of the user, or to what another writes later.
+    let real = file.canonicalize().map_err(cannot)?;
+    if !real.starts_with(folder.canonicalize().map_err(cannot)?) {
+        return Err("it is a link that leads out of the project".into());
+    }
+    let text = Secret::new(read_text(&real, "a list of servers")?);
+    let text = text.expose().trim_start_matches('\u{feff}');
+    match read_servers(text) {
+        Err(why) if why == NO_SERVERS => Ok(Vec::new()),
+        found => Ok(found?.servers),
+    }
+}
+
 fn read_servers(text: &str) -> Result<ConnectorsFile, String> {
     let none = "it has no mcpServers, where the servers are";
     let file: Table<&RawValue> = serde_json::from_str(text).map_err(|error| {
@@ -211,7 +287,7 @@ fn read_servers(text: &str) -> Result<ConnectorsFile, String> {
     let servers: Option<Table<&RawValue>> = file.get("mcpServers", "a table of servers")?;
     let servers = servers.ok_or(none)?.0;
     if servers.is_empty() {
-        return Err("its mcpServers has no servers".into());
+        return Err(NO_SERVERS.into());
     }
     if servers.len() > MOST {
         return Err(format!("it has more than {MOST} servers"));
@@ -219,6 +295,7 @@ fn read_servers(text: &str) -> Result<ConnectorsFile, String> {
     let found = servers.iter().map(|(name, its)| FoundServer {
         name: words(name, 60),
         server: read_server(name, its),
+        written: Secret::new(its.get().to_owned()),
     });
     let mut unknown = file.others(&["mcpServers"]);
     unknown.truncate(MOST);

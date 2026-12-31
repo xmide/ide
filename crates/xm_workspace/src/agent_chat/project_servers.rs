@@ -1,0 +1,331 @@
+//! The servers of tools that the `.mcp.json` of a project names, for an agent that does not read that
+//! file itself (decision-148). Somebody else may have written it, so the user is asked about each,
+//! and the trust of the folder is not enough: one trusted last month can have another server today.
+//!
+//! - The file is read when a chat is about to ask for its session, and only that of its folder.
+//!   Before the user said yes nothing of it is started, and no address in it is reached.
+//! - The question has all of the server: its command, or its address, and its variables. One that
+//!   cannot be shown whole is not asked about and not given: the user can import it
+//!   (`agents_tab/connectors/import.rs`), as one that has a `${NAME}`, which xmide never fills in, or
+//!   a secret where it cannot be told what else is there.
+//! - It is short, or it is not read, and has first what matters. What the file wrote stands in a block
+//!   or in quotation marks: a folder or a key can be named as if xmide said it.
+//! - A yes is for exactly that (`xm_project::AcceptedServers`), and is written. A no is kept while xmide runs. A
+//!   question that is closed is neither, and that chat asks about no other. The trust of the folder takes both along when it goes.
+//! - The user can take long to answer, so the file is read again before the session is asked for.
+//! - One of the user's own connectors goes before one of the same name.
+
+use xm_agents::{Reached, UserServer};
+use xm_project::{RealFolder, Server, is_same_name};
+
+use super::connectors::{Look, MOST_CONNECTORS, NotGiven, WhyNotGiven, put};
+use crate::agent_request::is_turned;
+use crate::connector_import::{FoundServer, Importable, PROJECT_FILE, read_of_project};
+use crate::shown_folder::{ShownFolder, folder_name, seen, shortened};
+use crate::ssh_question::Words;
+
+/// How many names of what the file has are said in a question.
+const MOST_NAMES: usize = 5;
+/// How wide the path of its program is at most there. The folder that a file gives as its PATH is in the
+/// block, whole.
+const PROGRAM_WIDTH: usize = 160;
+const IMPORT: &str = "You can import the file under Connectors in the Agents tab";
+
+/// One that is given if the user says yes to it.
+pub(super) struct OfProject {
+    pub folder: RealFolder,
+    found: FoundServer,
+    /// Where its program is. Nothing for an address.
+    program: String,
+    pub server: UserServer,
+    /// Until it is asked.
+    question: Option<Words>,
+}
+
+impl OfProject {
+    pub fn name(&self) -> &str {
+        &self.server.name
+    }
+
+    /// All that a yes is for.
+    fn whole(&self) -> [&str; 2] {
+        [self.found.written.expose(), &self.program]
+    }
+
+    /// Whether the file of the project has it as it was, and the folder is the same.
+    pub fn is_there(&self) -> bool {
+        let now = read_of_project(self.folder.path()).unwrap_or_default();
+        let is_it = |it: &FoundServer| {
+            it.name == self.found.name && it.written.expose() == self.found.written.expose()
+        };
+        self.folder.is_there() && now.iter().any(is_it)
+    }
+}
+
+impl Look {
+    /// Those that the project of the chat names, and why some of them cannot be given. It waits for the
+    /// disk.
+    pub(super) fn in_project(&self) -> (Vec<OfProject>, Vec<NotGiven>) {
+        let nothing = (Vec::new(), Vec::new());
+        let not_given = |name: Option<&str>, why| NotGiven {
+            name: name.map(str::to_owned),
+            why,
+        };
+        if self.reads_mcp_json == Some(true) {
+            return nothing;
+        }
+        let read = read_of_project(&self.folder);
+        if read.as_ref().is_ok_and(Vec::is_empty) {
+            return nothing;
+        }
+        if self.reads_mcp_json.is_none() {
+            // As long as no plugin says it of any agent, there is nothing the user can do about it.
+            if !self.is_reading_said {
+                return nothing;
+            }
+            return (
+                Vec::new(),
+                vec![not_given(None, WhyNotGiven::MayReadItself)],
+            );
+        }
+        let folder = RealFolder::of(&self.folder).map_err(|it| it.to_string());
+        let (found, folder) = match read.and_then(|it| Ok((it, folder?))) {
+            Ok(it) => it,
+            Err(why) => {
+                let why = format!("The {PROJECT_FILE} of this project cannot be used: {why}");
+                return (Vec::new(), vec![not_given(None, WhyNotGiven::File(why))]);
+            }
+        };
+        let own = self.kept.all().into_iter().filter_map(|it| it.1.ok());
+        let own: Vec<_> = own.filter(|it| self.counts(it)).map(|it| it.name).collect();
+        let (mut all, mut left_out) = nothing;
+        let mut before: Vec<String> = Vec::new();
+        for one in found {
+            if own.iter().any(|it| is_same_name(it, &one.name)) {
+                continue;
+            }
+            let name = one.name.clone();
+            if before.iter().any(|it| is_same_name(it, &name)) {
+                let why = "one before it has the same name.".into();
+                left_out.push(not_given(Some(&name), WhyNotGiven::InProject(why)));
+                continue;
+            }
+            before.push(name.clone());
+            match self.of_project(one, &folder) {
+                Ok(_) if own.len() + all.len() >= MOST_CONNECTORS => {
+                    left_out.push(not_given(Some(&name), WhyNotGiven::TooMany));
+                }
+                Ok(one) => all.push(one),
+                Err(why) => left_out.push(not_given(Some(&name), why)),
+            }
+        }
+        (all, left_out)
+    }
+
+    fn of_project(
+        &self,
+        mut found: FoundServer,
+        folder: &RealFolder,
+    ) -> Result<OfProject, WhyNotGiven> {
+        let refused = |why: String| WhyNotGiven::InProject(why);
+        // The user would take it for one of xmide. They can still make such a connector themselves.
+        if found.name.to_ascii_lowercase().starts_with("xmide") {
+            return Err(refused("it has a name that starts with xmide.".into()));
+        }
+        let its = std::mem::replace(&mut found.server, Err(String::new()));
+        let its = its.map_err(|why| refused(format!("{why}.")))?;
+        if let Some(why) = its.why_not() {
+            return Err(refused(format!("{why}. {IMPORT}, and set it up there.")));
+        }
+        let mut server = self.find(String::new(), its.connector.clone())?.server;
+        let program = match &server.reached {
+            Reached::Program { command, .. } => command.clone(),
+            Reached::Address { .. } => String::new(),
+        };
+        let from = match &self.window_folder {
+            // The window says already where it is.
+            Some(its) if RealFolder::of(its).is_ok_and(|it| it.path() == folder.path()) => {
+                its.file_name().map(|it| it.to_string_lossy().into_owned())
+            }
+            _ => None,
+        };
+        let from = from.unwrap_or_else(|| folder_name(folder.path()));
+        let question = question(&its, &program, &from)
+            .ok_or_else(|| refused(format!("it is too long to be shown whole. {IMPORT}.")))?;
+        for (name, value) in its.secrets {
+            // Each has one, or it could not be a connector.
+            if let Some(value) = value {
+                put(&mut server, name, &value)?;
+            }
+        }
+        Ok(OfProject {
+            folder: folder.clone(),
+            found,
+            program,
+            server,
+            question: Some(question),
+        })
+    }
+}
+
+/// What somebody else wrote, in a sentence of xmide: nothing of it ends the quotation.
+fn quoted(text: &str) -> String {
+    let text = seen(text).replace(['\u{201c}', '\u{201d}'], "\"");
+    format!("\u{201c}{text}\u{201d}")
+}
+
+/// The question about one, of the file in the folder that is called `from`. `None` if not all of it can
+/// be shown.
+fn question(its: &Importable, program: &str, from: &str) -> Option<Words> {
+    let shown = its.shown();
+    let block = ShownFolder::lines_of(&shown)?;
+    let name = quoted(&its.connector.name);
+    let from = quoted(&shortened(from, 80));
+    let named = |all: &[String]| {
+        let is_plain = |it: &str| {
+            let is_letter = |it: char| it.is_ascii_alphanumeric() || "_-.".contains(it);
+            it.chars().all(is_letter)
+        };
+        let first = all
+            .iter()
+            .take(MOST_NAMES)
+            .map(|it| match shortened(&seen(it), 40) {
+                it if is_plain(&it) => it,
+                it => quoted(&it),
+            });
+        let more = all.len().saturating_sub(MOST_NAMES);
+        let more = (more > 0).then(|| format!("{more} more"));
+        first.chain(more).collect::<Vec<_>>().join(", ")
+    };
+    let come =
+        format!("This comes from {PROJECT_FILE} in {from}. Someone else may have written it,");
+    let (title, comes, runs, unless) = match &its.connector.server {
+        Server::Program { command, args, .. } => {
+            let command = command.to_string_lossy();
+            let mut runs = match command == program {
+                // It is in the block.
+                true => "Runs in that folder.".to_owned(),
+                false => {
+                    let program = quoted(&shortened(&seen(program), PROGRAM_WIDTH));
+                    format!("Runs {program} in that folder.")
+                }
+            };
+            if downloads(&command, args) {
+                runs += " It may download newer code each time, without asking again.";
+            }
+            (
+                format!("Let agents start {name}?"),
+                format!("{come} and the program can do anything you can do on this computer."),
+                Some(runs),
+                ", not if the program does",
+            )
+        }
+        _ => (
+            format!("Let agents use {name}?"),
+            format!("{come} and what agents send to it can have parts of your files."),
+            None,
+            "",
+        ),
+    };
+    let turned = shown.iter().any(|it| is_turned(it)).then(|| {
+        "It has letters that are written from right to left, which can change the order you read \
+         it in."
+            .to_owned()
+    });
+    let filled = (!its.filled.is_empty()).then(|| {
+        let all = named(&its.filled);
+        format!("Taken from the file, not from your own variables: {all}.")
+    });
+    let ignored = (!its.unknown.is_empty()).then(|| format!("Ignored: {}.", named(&its.unknown)));
+    let small: Vec<_> = filled.into_iter().chain(ignored).collect();
+    let small = (!small.is_empty()).then(|| small.join("\n"));
+    let last = format!(
+        "You are asked again if this entry changes{unless}. To take a yes back, run Agents: Stop \
+         Trusting a Folder."
+    );
+    let text = [Some(comes), turned, runs, small, Some(last)];
+    Some(Words {
+        title: title.into(),
+        folder: Some(block),
+        is_for_good: false,
+        text: text
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+            .into(),
+    })
+}
+
+/// Whether it starts what gets a package and runs it, by itself or in a line for a shell. There can be
+/// others.
+fn downloads(command: &str, args: &[String]) -> bool {
+    let name = |it: &str| {
+        let it = it.rsplit(['/', '\\']).next().unwrap_or_default();
+        let it = it.to_ascii_lowercase();
+        let end = [".cmd", ".exe"].iter().find_map(|end| it.strip_suffix(end));
+        end.unwrap_or(&it).to_owned()
+    };
+    let is_there = |words: &[&str]| {
+        let two = words.iter().copied().filter(|it| !it.starts_with('-'));
+        let two: Vec<_> = two.take(3).collect();
+        let first = two.first().map(|it| name(it)).unwrap_or_default();
+        matches!(
+            (&*first, two.get(1).copied(), two.get(2).copied()),
+            ("npx" | "bunx" | "pnpx" | "uvx", ..)
+                | ("npm" | "bun", Some("exec" | "x"), _)
+                | ("pnpm" | "yarn", Some("dlx"), _)
+                | ("pipx", Some("run"), _)
+                | ("uv", Some("tool"), Some("run"))
+        )
+    };
+    let whole: Vec<_> = [command]
+        .into_iter()
+        .chain(args.iter().map(|it| &**it))
+        .collect();
+    let of_shell = ["sh", "bash", "zsh", "dash", "fish", "env", "cmd"];
+    if !of_shell.contains(&&*name(command)) {
+        return is_there(&whole);
+    }
+    let line = args.join(" ");
+    let line = line.split(|it: char| it.is_whitespace() || ";&|()`\"'".contains(it));
+    let words: Vec<_> = line.filter(|it| !it.is_empty()).collect();
+    (0..words.len()).any(|at| is_there(&words[at..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::downloads;
+
+    #[test]
+    fn what_can_get_newer_code_each_time_is_known() {
+        let of = |line: &str| {
+            let words: Vec<_> = line.split('|').map(str::to_owned).collect();
+            downloads(&words[0], &words[1..])
+        };
+        for line in [
+            "npx|-y|one",
+            "/opt/bin/npx|one@1.2.3",
+            "C:\\node\\npx.CMD|one",
+            "npm|--silent|exec|one",
+            "pnpm|dlx|one",
+            "bun|x|one",
+            "uvx|one",
+            "uv|tool|run|one",
+            "pipx|run|one",
+            "sh|-c|cd a && npx -y one",
+            "/usr/bin/env|A=b|npx|one",
+        ] {
+            assert!(of(line), "{line}");
+        }
+        for line in [
+            "node|npx.js",
+            "npm|run|npx",
+            "uv|run|one",
+            "sh|-c|./npx-like",
+            "cat|npx",
+        ] {
+            assert!(!of(line), "{line}");
+        }
+    }
+}

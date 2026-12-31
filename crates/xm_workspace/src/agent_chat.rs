@@ -62,6 +62,9 @@ mod listed;
 mod paid_before;
 mod paid_by;
 mod past;
+// Not used before the chat asks the user about them.
+#[allow(dead_code)]
+mod project_servers;
 mod there_and_back;
 
 pub(crate) use account::Login;

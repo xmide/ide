@@ -112,6 +112,10 @@ pub(crate) enum WhyNotGiven {
     Value(String),
     /// Its secrets are being changed, or a save of it did not end.
     HalfSaved,
+    /// Of the file of the project it cannot be taken, for this reason.
+    InProject(String),
+    /// The project has a file with servers, and nobody says whether the agent reads it itself.
+    MayReadItself,
     /// The user changed it, or took it from the agent, while the keychain was asked.
     Changed,
     TooMany,
@@ -137,6 +141,13 @@ impl fmt::Display for WhyNotGiven {
                  Another chat is given it once it is saved."
                     .into()
             }
+            Self::InProject(why) => format!("In the .mcp.json of this project, {why}"),
+            Self::MayReadItself => {
+                "The .mcp.json of this project names servers. It is not known whether the agent \
+                 reads that file by itself, so xmide gives it none of them: they could be there \
+                 twice."
+                    .into()
+            }
             Self::Changed => {
                 "It was changed or removed meanwhile. Another chat is given what there is now."
                     .into()
@@ -160,10 +171,16 @@ pub(super) struct Connectors {
 pub(super) type Looked = (Vec<UserServer>, Vec<NotGiven>);
 
 /// What counts for one chat.
-struct Look {
-    kept: KeptConnectors,
+pub(super) struct Look {
+    pub(super) kept: KeptConnectors,
+    /// Whether the agent reads the file of a project itself.
+    pub(super) reads_mcp_json: Option<bool>,
+    /// Whether that is said of any agent.
+    pub(super) is_reading_said: bool,
+    /// The folder that is open in the window of the chat.
+    pub(super) window_folder: Option<PathBuf>,
     agent: AgentKey,
-    folder: PathBuf,
+    pub(super) folder: PathBuf,
     /// The `PATH` of the user's shell.
     path: OsString,
     /// The kinds of address that the agent takes.
@@ -171,13 +188,13 @@ struct Look {
 }
 
 /// One that is given if the keychain has its secrets.
-struct Found {
+pub(super) struct Found {
     id: String,
     /// As it was then.
     connector: Connector,
     /// When its file was written.
     written: Option<SystemTime>,
-    server: UserServer,
+    pub(super) server: UserServer,
     secrets: Vec<String>,
 }
 
@@ -203,7 +220,7 @@ impl Look {
         (found, not_given)
     }
 
-    fn counts(&self, connector: &Connector) -> bool {
+    pub(super) fn counts(&self, connector: &Connector) -> bool {
         let is_here = connector
             .folder
             .as_ref()
@@ -211,7 +228,7 @@ impl Look {
         is_here && connector.is_for(&self.agent.owner, &self.agent.id)
     }
 
-    fn find(&self, id: String, connector: Connector) -> Result<Found, WhyNotGiven> {
+    pub(super) fn find(&self, id: String, connector: Connector) -> Result<Found, WhyNotGiven> {
         let as_it_is = connector.clone();
         let (reached, secrets) = match connector.server {
             Server::Program {
@@ -295,7 +312,11 @@ pub(crate) fn check_secret(name: &str, secret: &Secret, is_program: bool) -> Res
 }
 
 /// Puts the secret `name` where it belongs in `server`.
-fn put(server: &mut UserServer, name: String, secret: &Secret) -> Result<(), WhyNotGiven> {
+pub(super) fn put(
+    server: &mut UserServer,
+    name: String,
+    secret: &Secret,
+) -> Result<(), WhyNotGiven> {
     let value = secret.expose();
     let is_program = matches!(server.reached, Reached::Program { .. });
     check_secret(&name, secret, is_program).map_err(WhyNotGiven::Value)?;
@@ -363,9 +384,14 @@ impl AgentChat {
     /// Looks which connectors the chat with this number is given.
     pub(super) fn look_for_connectors(&self, number: u64, cx: &mut Context<Self>) -> Task<Looked> {
         let chat = self.chat.as_ref().filter(|it| it.aim != Aim::Past);
-        let Some(look) = chat.and_then(|it| it.connectors_look(cx)) else {
+        let Some(mut look) = chat.and_then(|it| it.connectors_look(cx)) else {
             return Task::ready(Looked::default());
         };
+        let workspace = self.workspace.upgrade();
+        look.window_folder = workspace.and_then(|it| {
+            let project = it.read(cx).project()?;
+            Some(project.entry(project.root()).path().to_path_buf())
+        });
         cx.spawn(async move |this, cx| {
             let kept = look.kept.clone();
             let looked = cx.background_spawn(async move { look.look() });
@@ -418,12 +444,19 @@ impl Chat {
     fn connectors_look(&self, cx: &mut App) -> Option<Look> {
         let sessions = cx.try_global::<SessionStore>()?;
         let kept = KeptConnectors::new(&sessions.0);
+        let agents = Agents::global(cx).read(cx);
+        let reads_mcp_json = agents.agent(&self.agent).and_then(|it| it.reads_mcp_json);
+        let mut listed = agents.listed().into_iter();
+        let is_reading_said = listed.any(|it| it.1.reads_mcp_json.is_some());
         let path = Agents::global(cx).read(cx).path()?.folders.clone();
         let agent = self.running.as_ref()?.sessions.agent();
         let takes = |kind: &AddressKind| agent.details().is_some_and(|it| kind.is_taken_by(it));
         let kinds = [AddressKind::Http, AddressKind::Sse].into_iter();
         Some(Look {
             kept,
+            reads_mcp_json,
+            is_reading_said,
+            window_folder: None,
             agent: self.agent.clone(),
             folder: self.folder.clone(),
             path,
@@ -532,6 +565,7 @@ impl Chat {
             .not_given()
             .map(|NotGiven { name, why }| match name {
                 Some(name) => format!("The connector {name} was left out. {why}"),
+                None if why == WhyNotGiven::MayReadItself => why.to_string(),
                 None => format!("A connector was left out. {why}"),
             })
             .collect();

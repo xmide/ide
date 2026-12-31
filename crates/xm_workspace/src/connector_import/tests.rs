@@ -293,3 +293,31 @@ fn a_file_of_a_project_is_for_its_folder() {
     );
     remove_machine(&folder);
 }
+
+#[test]
+fn a_server_is_shown_as_the_file_has_it() {
+    let its = one(
+        r#"{"command": "a", "args": ["", "b c", "d\"e", "--f=${G}", "${H:-i}"],
+            "env": {"G": "1 2", "KEY": "hush", "J": "k\nl"}}"#,
+    );
+    let shown = its.ok().unwrap().shown();
+    let command = r#"a "" "b c" "d\"e" --f=${G} i"#;
+    let key = "KEY=(not shown: it looks like a secret)";
+    let all = [command, "G=\"1 2\"", "J=\"k\\nl\"", key];
+    assert_eq!(shown, all);
+    // An address with a secret in it has only the name of that.
+    let its = one(r#"{"url": "https://a.example/b?key=hush", "headers": {"X-Key": "hush"}}"#);
+    let shown = its.ok().unwrap().shown();
+    assert_eq!(
+        shown,
+        ["https://a.example/b?key=(secret)", "X-Key: (not shown)"]
+    );
+    // Where it goes: the first has a letter of Cyrillic, and the second one that is not seen.
+    for (written, reached) in [
+        ("https://\u{430}.example/b", "https://xn--80a.example/b"),
+        ("https://a.exam\u{ad}ple/b", "https://a.example/b"),
+    ] {
+        let its = one(&format!(r#"{{"url": "{written}"}}"#));
+        assert_eq!(its.ok().unwrap().shown(), [reached]);
+    }
+}
