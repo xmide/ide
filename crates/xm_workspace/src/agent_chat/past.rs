@@ -145,7 +145,11 @@ impl Running {
         cx: &mut App,
     ) -> Option<SessionKey> {
         let tools = Workspace::agent_tool_sets(&self.agent, cx);
-        let given = Given { tools, servers };
+        let given = Given {
+            tools,
+            servers,
+            meta: serde_json::Value::Null,
+        };
         match aim {
             Aim::New => Some(self.sessions.create_with_tools(folder, given)),
             Aim::Edit(it) => match it.point() {

@@ -222,7 +222,10 @@ impl Sessions {
             return refuse(id, -32002, "Resource not found");
         };
         if let Some(at) = self.find(params) {
-            let is_same = self.made[at].params["mcpServers"] == params["mcpServers"];
+            let its = &self.made[at].params;
+            let is_same = ["mcpServers", "_meta"]
+                .iter()
+                .all(|it| its[it] == params[it]);
             if self.made[at].is_fork && !is_same {
                 return refuse(id, -32602, "it is open with other servers");
             }

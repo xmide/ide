@@ -616,7 +616,8 @@ impl Agent {
             "agentCapabilities": {"loadSession": loads, "mcpCapabilities": mcp,
                 "promptCapabilities": {"image": self.told("--pictures")},
                 "sessionCapabilities": can, "auth": auth},
-            "agentInfo": {"name": self.value("--named=").unwrap_or("fake"), "title": "Fake Agent", "version": "0.1"},
+            "agentInfo": {"name": self.value("--named=").unwrap_or("fake"), "title": "Fake Agent",
+                "version": self.value("--versioned=").unwrap_or("0.1")},
             "authMethods": [
                 {"id": "browser", "name": "In the browser"},
                 {"id": "shell", "type": "terminal", "name": "In a terminal", "args": ["login"]},

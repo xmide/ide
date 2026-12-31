@@ -470,7 +470,10 @@ impl Sessions {
         let secrets = session.secrets.clone();
         self.given = secrets.clone();
         let (send, folder) = (self.send.clone(), session.folder.to_str());
-        let params = json!({"cwd": folder, "mcpServers": servers});
+        let mut params = json!({"cwd": folder, "mcpServers": servers});
+        if !session.meta.is_null() {
+            params["_meta"] = session.meta.clone();
+        }
         if session.fork.is_some() {
             return self.ask_to_fork(key, params);
         }

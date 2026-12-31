@@ -180,8 +180,10 @@
 //!                              # (decision-152)
 //! connector-sign-in = false    # optional: whether it can sign in by itself to the service of a
 //!                              # connector (decision-148); without it that is not known
-//! reads-mcp-json = false       # optional: whether it gives itself the servers in the .mcp.json of a
+//! reads-mcp-json = true        # optional: whether it gives itself the servers in the .mcp.json of a
 //!                              # project (decision-148); without it that is not known
+//! mcp-json = { own-yes = true }  # optional, only with reads-mcp-json = true: what it does then
+//!                              # ([`AgentMcpJsonContribution`])
 //! unasked = "Changes files. It asks before it runs a command."  # optional: what it does without
 //!                              # asking the user, in plain words and one line (decision-159)
 //!
@@ -374,6 +376,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 mod agent_instructions;
+mod agent_mcp_json;
 mod agent_provider;
 mod agent_roles;
 mod agent_skills;
@@ -383,6 +386,7 @@ mod suggestions;
 mod user_variables;
 
 pub use agent_instructions::AgentInstructionsContribution;
+pub use agent_mcp_json::{AgentLeaveOut, AgentMcpJsonContribution};
 pub use agent_provider::{AgentProviderContribution, AgentProviderVariables};
 pub use agent_roles::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,

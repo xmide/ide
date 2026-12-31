@@ -9,7 +9,8 @@ use xm_plugin_api::{
 use xm_plugin_host::PluginIcon;
 use xm_workspace::{
     AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, HowToInstall,
-    InstructionRules, KindVariables, OwnerIcon, ProviderKind, ProviderVariables, UpdateRules,
+    InstructionRules, KindVariables, LeaveOut, McpJsonRules, OwnerIcon, ProviderKind,
+    ProviderVariables, UpdateRules,
 };
 
 use crate::render_image;
@@ -51,6 +52,15 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             skills: agent.skills.as_ref().map(crate::agent_roles::skill_rules),
             connector_sign_in: agent.connector_sign_in,
             reads_mcp_json: agent.reads_mcp_json,
+            mcp_json: agent.mcp_json.as_ref().map(|its| McpJsonRules {
+                above: its.above,
+                own_yes: its.own_yes,
+                leave_out: its.leave_out.as_ref().map(|its| LeaveOut {
+                    meta: its.meta.clone(),
+                    by: its.by.clone(),
+                    from: its.from.clone(),
+                }),
+            }),
             provider: agent.provider.as_ref().map(variables),
             unasked: agent.unasked.clone(),
             updates: agent.updates.as_ref().map(|its| UpdateRules {
@@ -220,6 +230,10 @@ mod tests {
             connector-sign-in = false
             reads-mcp-json = true
 
+            [contributes.agents.mcp-json]
+            above = true
+            leave-out = { meta = ["a", "b"], by = "open", from = "1.2.3" }
+
             [contributes.agents.provider]
             without = ["OPEN_HEADERS"]
 
@@ -326,6 +340,18 @@ mod tests {
             assert_eq!(open.connector_sign_in, Some(false));
             assert_eq!(claude.connector_sign_in, None);
             assert_eq!(open.reads_mcp_json, Some(true));
+            let leave_out = LeaveOut {
+                meta: vec!["a".into(), "b".into()],
+                by: "open".into(),
+                from: "1.2.3".into(),
+            };
+            let rules = McpJsonRules {
+                above: true,
+                own_yes: false,
+                leave_out: Some(leave_out),
+            };
+            assert_eq!(open.mcp_json, Some(rules));
+            assert_eq!(claude.mcp_json, None);
             assert_eq!(claude.reads_mcp_json, None);
             assert_eq!(claude.provider, None);
             let its = open.provider.as_ref().unwrap();

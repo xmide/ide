@@ -57,6 +57,8 @@ pub struct Session {
     pub(crate) served: Served,
     /// The user's own servers, until the agent is asked for it.
     pub(crate) servers: Vec<UserServer>,
+    /// What the agent is told beside them.
+    pub(crate) meta: Value,
     /// What is to be hidden from then on in each error that the agent answers in it, and in what it
     /// says of a server that did not start.
     pub(crate) secrets: Arc<Secrets>,
@@ -278,6 +280,7 @@ impl Session {
             is_usage_old: false,
             served: Served::default(),
             servers: Vec::new(),
+            meta: Value::Null,
             secrets: Arc::default(),
             told_servers: Vec::new(),
             left_out: Vec::new(),
@@ -300,6 +303,7 @@ impl Session {
     pub(crate) fn give(&mut self, key: SessionKey, given: Given) {
         self.served = Served::new(key, given.tools);
         self.servers = given.servers;
+        self.meta = given.meta;
     }
 
     /// What it is asked for with as its servers, of an agent that `takes` some kinds: the sets of

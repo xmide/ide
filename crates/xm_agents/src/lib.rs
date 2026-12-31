@@ -30,6 +30,7 @@
 //! - `tool_question`: what xmide asks the user before one of those does something.
 //! - `updates`: whether there is a newer version of an agent, as npm says it.
 //! - `user_servers`: the user's own servers, which the agent is told of beside that.
+//! - `mcp_json`: what an agent does about the servers of a project that it starts by itself.
 //! - `secrets`: what is taken out of an error before anybody reads it.
 //! - `served`: the sets of a session, and what the agent asked of them.
 //! - `mcp`: what a server of the Model Context Protocol answers for a set.
@@ -58,6 +59,7 @@ mod greeting;
 mod installed;
 mod instructions;
 mod mcp;
+mod mcp_json;
 mod mcp_lines;
 mod mcp_over_acp;
 mod options;
@@ -102,6 +104,7 @@ pub use instructions::{
     InstructionFile, InstructionList, InstructionPlace, InstructionRule, InstructionRules,
     InstructionState,
 };
+pub use mcp_json::{LeaveOut, McpJsonRules};
 pub use options::{OptionId, OptionNews, OptionRefusal, OptionValue, Options, SessionOption};
 pub use past::{PastAbilities, PastSession, PastSessions, PastWork};
 pub use printed::{Ended, Printed, PrintedUpdate};

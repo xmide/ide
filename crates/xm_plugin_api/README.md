@@ -1192,8 +1192,14 @@ install-brings = "A program for documents too."  # optional: what that brings be
 terminal = ["opencode"]      # optional: the command of its own interface; see below
 terminal-resume = ["--session", "{id}"] # optional: what opens a past chat there; see below
 connector-sign-in = false    # optional: whether it can sign in to a connector's service; see below
-reads-mcp-json = false       # optional: whether it reads the .mcp.json of a project; see below
+reads-mcp-json = true        # optional: whether it reads the .mcp.json of a project; see below
 unasked = "Changes files. It asks before it runs a command."  # optional: see below
+
+[contributes.agents.mcp-json]  # optional, only with reads-mcp-json = true: what it does then; see below
+above = true                   # it reads the file of every folder above too
+# how it is told not to start some of them; or, in its place, own-yes = true: it waits for a yes in its
+# own interface, and does not ask in a chat
+leave-out = { meta = ["one", "names"], by = "agent-acp", from = "1.2.3" }
 ```
 
 `program` is the command of the agent, the one its user types. Put in `args` only what makes it
@@ -1232,9 +1238,27 @@ refuses the manifest and names it.
 A project can name servers in a file `.mcp.json`, and some agents start those by themselves.
 `reads-mcp-json` says whether this one does, as the IDE starts it: `true` also if it first asks the
 user, or wants the folder trusted. To one with `false` the IDE gives them, each after the user said yes
-to it. With `true` it does nothing, or each server would be there twice. Leave it out if you do not
+to it. To one with `true` it gives none, or each server would be there twice. Leave it out if you do not
 know: then the IDE gives none, and the chat says why, once a plugin has the key for any agent. A version
 of the IDE from before this key refuses the manifest and names it.
+
+Somebody else may have written that file, so an agent with `true` starts none before the user saw it: the
+IDE asks about each server, and with a no there is no chat. Say in `mcp-json` what is better for yours:
+
+- `leave-out`, if it can be told for one chat not to start the servers of the file with these names, with
+  nothing written into a file. `meta` is where the IDE puts a list of their names in `_meta` of the
+  request for a session: `["one", "names"]` is `{"one": {"names": ["github"]}}`. Then it asks about each
+  as for an agent with `false`, and gives those with a yes itself. The same request must have no other
+  effect: the user's own servers and the rest of the project's settings stay. `by` is the program that
+  does it, as it names itself in `agentInfo`, and `from` its first version that does. With an older one,
+  or another program that the user chose, the IDE asks and starts no chat after a no. **The IDE relies on
+  this**: a name that is not left out is a program that runs without a yes.
+- `own-yes`, if it starts none before the user allowed them or trusted the folder in its own interface,
+  and does not ask for that in a chat. Then the IDE asks nothing, and the chat says once that they can be
+  missing. Not for one that asks only sometimes.
+- `above`, if it reads the file of each folder above that of the chat too.
+
+A version of the IDE from before this table refuses the manifest and names it.
 
 The user can have an agent paid by a key of their own, or work with a server on their computer: a
 provider of models (decision-150). An agent takes it through the protocol if it says so

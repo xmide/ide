@@ -97,6 +97,7 @@ fn given() -> Given {
     Given {
         tools: vec![set("look"), set("early")],
         servers,
+        meta: json!({"one": {"two": ["x"]}}),
     }
 }
 
@@ -128,15 +129,16 @@ impl Owner {
         (key, printed)
     }
 
-    /// The servers that the agent was told of with the only session.
-    fn declared(&self) -> Value {
+    /// The servers that the agent was told of with the only session, and what else.
+    fn declared(&self) -> (Value, Value) {
         let (sender, answer) = channel();
         let agent = self.sessions.agent();
         agent.request("_sessions", Value::Null, move |result| {
             let _ = sender.send(result);
         });
         let sessions = answer.recv_timeout(WAIT).unwrap().unwrap();
-        sessions[0]["mcpServers"].clone()
+        let its = |key: &str| sessions[0][key].clone();
+        (its("mcpServers"), its("_meta"))
     }
 }
 
@@ -197,7 +199,8 @@ fn servers_are_declared_beside_the_tools_of_xmide_and_what_is_not_taken_is_told(
             assert_eq!(session.left_out(), left_out);
             let names: Vec<_> = expected.iter().map(|it| it["name"].clone()).collect();
             assert_eq!(json!(session.told_servers()), json!(names));
-            let declared = owner.declared();
+            let (declared, meta) = owner.declared();
+            assert_eq!(meta, given().meta);
             let mut declared = declared.as_array().unwrap().iter();
             if arguments.contains(&"--tools") {
                 // In the order that they were given in.
@@ -324,6 +327,7 @@ fn a_harmless_value_of_one_session_does_not_cut_the_secret_of_the_next() {
         let given = Given {
             tools: Vec::new(),
             servers: vec![server],
+            meta: Value::Null,
         };
         let key = owner.sessions.create_with_tools(&folder(), given);
         owner.until(|it| it.get(key).unwrap().state() != SessionState::Starting);

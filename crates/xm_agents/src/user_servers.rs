@@ -23,13 +23,15 @@ const OF_XMIDE: &str = "xmide_";
 pub struct Given {
     pub tools: Vec<ToolSet>,
     pub servers: Vec<UserServer>,
+    /// What the request has beside that, outside the protocol (`_meta`). `null` for nothing.
+    pub meta: Value,
 }
 
 impl From<Vec<ToolSet>> for Given {
     fn from(tools: Vec<ToolSet>) -> Self {
         Self {
             tools,
-            servers: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -351,6 +353,7 @@ mod tests {
         let given = Given {
             tools: Vec::new(),
             servers: vec![program("p"), address("a", AddressKind::Http)],
+            meta: Value::Null,
         };
         for printed in [format!("{given:?}"), format!("{given:#?}")] {
             for secret in ["hush", "argued", "word", "pathed", "asked"] {

@@ -443,9 +443,9 @@ pub use user_snippets::{
 pub use window_place::saved_window_place;
 // What a plugin says of the files of its agent.
 pub use xm_agents::{
-    EmptyTools, InstructionRules, KindVariables, ProviderKind, ProviderVariables, RoleFormat,
-    RoleId, RoleKeys, RoleRules, RoleWriteError, SkillFirst, SkillRules, UpdateRules,
-    UserVariables,
+    EmptyTools, InstructionRules, KindVariables, LeaveOut, McpJsonRules, ProviderKind,
+    ProviderVariables, RoleFormat, RoleId, RoleKeys, RoleRules, RoleWriteError, SkillFirst,
+    SkillRules, UpdateRules, UserVariables,
 };
 /// What asks for the newest versions of the agents ([`Agents::ask_for_updates`]).
 pub use xm_http::Client as HttpClient;

@@ -206,7 +206,12 @@ fn a_session_is_forked_before_a_message_and_goes_on_by_itself() {
     }];
     // All that it has is what it is given here, and nothing is of the first.
     let other = folder("other");
-    let given = Given { tools, servers };
+    let meta = json!({"one": {"two": ["x"]}});
+    let given = Given {
+        tools,
+        servers,
+        meta: meta.clone(),
+    };
     let point = first.point(key, 4);
     let copy = second.sessions.fork(&point, &other, given).expect("it can");
     let mut seen = Vec::new();
@@ -243,6 +248,7 @@ fn a_session_is_forked_before_a_message_and_goes_on_by_itself() {
         (names, &asked[0]["cwd"]),
         (vec!["xmide-x", "files"], &json!(other))
     );
+    assert_eq!(asked[0]["_meta"], meta);
     assert_eq!(second.sessions.get(copy).unwrap().told_servers(), ["files"]);
 
     second.prompt(copy, "say on");
@@ -489,6 +495,7 @@ fn a_fork_that_is_refused_says_nothing_of_the_secrets_it_was_given() {
     let given = Given {
         tools: Vec::new(),
         servers: vec![server],
+        meta: serde_json::Value::Null,
     };
     let point = first.point(key, 2);
     let copy = second.sessions.fork(&point, &folder("agent"), given);

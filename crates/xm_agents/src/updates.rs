@@ -59,7 +59,7 @@ pub fn is_newer(one: &str, other: &str) -> bool {
     both.is_some_and(|(one, other)| one > other)
 }
 
-fn numbers(version: &str) -> Option<[u64; 3]> {
+pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
     let number = |it: &str| {
         let is_number = !it.is_empty() && it.bytes().all(|it| it.is_ascii_digit());
         is_number.then(|| it.parse().ok()).flatten()

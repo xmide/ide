@@ -8,6 +8,7 @@ use serde::Deserialize;
 use super::agent_instructions::{
     AgentInstructionsContribution, RawInstructions, check_instructions,
 };
+use super::agent_mcp_json::{AgentMcpJsonContribution, RawMcpJson, check_mcp_json};
 use super::agent_provider::{AgentProviderContribution, RawProvider, check_provider};
 use super::agent_roles::{AgentRolesContribution, RawRoles, check_roles};
 use super::agent_skills::{AgentSkillsContribution, RawSkills, check_skills};
@@ -57,6 +58,8 @@ pub struct AgentContribution {
     /// Whether it gives itself the servers of tools that the `.mcp.json` of a project names. `None` if
     /// its plugin does not say.
     pub reads_mcp_json: Option<bool>,
+    /// What it does about them, if it does and its plugin says more.
+    pub mcp_json: Option<AgentMcpJsonContribution>,
     /// The variables by which it takes a provider of models, if it takes one so.
     pub provider: Option<AgentProviderContribution>,
     /// What it does without asking the user first, as it comes, in the words of its plugin: one line
@@ -167,6 +170,8 @@ pub(super) struct RawAgent {
     connector_sign_in: Option<bool>,
     #[serde(rename = "reads-mcp-json")]
     reads_mcp_json: Option<bool>,
+    #[serde(rename = "mcp-json")]
+    mcp_json: Option<RawMcpJson>,
     provider: Option<RawProvider>,
     unasked: Option<String>,
     updates: Option<RawUpdates>,
@@ -279,6 +284,11 @@ fn check_agent(
         check_updates(&field, its)
     });
     let updates = updates.transpose()?;
+    let mcp_json = agent.mcp_json.map(|its| {
+        let field = |key: &str| field(&format!("mcp-json{key}"));
+        check_mcp_json(&field, its, agent.reads_mcp_json)
+    });
+    let mcp_json = mcp_json.transpose()?;
     let adapter = agent.adapter.map(|adapter| {
         let field = |key: &str| field(&format!("adapter.{key}"));
         check_adapter(&field, adapter)
@@ -325,6 +335,7 @@ fn check_agent(
         skills,
         connector_sign_in: agent.connector_sign_in,
         reads_mcp_json: agent.reads_mcp_json,
+        mcp_json,
         provider,
         unasked: agent.unasked,
         updates,
