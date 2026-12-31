@@ -37,6 +37,7 @@ use xm_project::{
 
 use super::by_itself::own_yes;
 use super::project_commands::ProjectCommands;
+use super::project_rules::{ProjectRules, Untold};
 use super::{AgentChat, Aim, Chat};
 use crate::agents::quoted;
 use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner, Secrets};
@@ -227,6 +228,8 @@ pub(super) struct Looked {
     pub(super) not_given: Vec<NotGiven>,
     /// What the request for the session has beside them ([`xm_agents::Given::meta`]).
     pub(super) meta: Value,
+    /// What the user can be told of the rules of the project.
+    pub(super) untold_rules: Option<Untold>,
 }
 
 /// What counts for one chat.
@@ -241,6 +244,8 @@ pub(super) struct Look {
     pub(super) is_leaving_out: bool,
     /// Where the project names commands that it runs by itself.
     pub(super) project_commands: Vec<ProjectCommands>,
+    /// And where it can have rules by which that does not ask the user.
+    pub(super) project_rules: Vec<ProjectRules>,
     /// Whether that is said of any agent.
     pub(super) is_reading_said: bool,
     /// The folder that is open in the window of the chat.
@@ -562,13 +567,16 @@ impl AgentChat {
             // And what the agent starts by itself is what the user saw, or nothing.
             Self::clear_commands(&this, number, &look, cx).await?;
             Self::clear_started(&this, number, &look, cx).await?;
-            let left = cx.background_spawn(async move { look.left_to_us() });
-            let (meta, above) = left.await?;
+            let left =
+                cx.background_spawn(async move { (look.left_to_us(), look.rules_to_tell()) });
+            let (left, untold_rules) = left.await;
+            let (meta, above) = left?;
             not_given.extend(above);
             Ok(Looked {
                 servers,
                 not_given,
                 meta,
+                untold_rules,
             })
         })
     }
@@ -586,6 +594,7 @@ impl Chat {
         let project_commands = its
             .map(|it| it.project_commands.clone())
             .unwrap_or_default();
+        let project_rules = its.map(|it| it.project_rules.clone());
         let mut listed = agents.listed().into_iter();
         let is_reading_said = listed.any(|it| it.1.reads_mcp_json.is_some());
         let path = Agents::global(cx).read(cx).path()?.folders.clone();
@@ -604,6 +613,7 @@ impl Chat {
             mcp_json,
             is_leaving_out,
             project_commands,
+            project_rules: project_rules.unwrap_or_default(),
             is_reading_said,
             window_folder: None,
             agent: self.agent.clone(),

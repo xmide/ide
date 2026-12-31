@@ -4,14 +4,14 @@ use std::path::Path;
 
 use gpui::App;
 use xm_plugin_api::{
-    AgentContribution, AgentProjectCommandsContribution, AgentProviderContribution,
-    AgentProviderVariables, Manifest,
+    AgentContribution, AgentProjectCommandsContribution, AgentProjectRulesContribution,
+    AgentProviderContribution, AgentProviderVariables, Manifest,
 };
 use xm_plugin_host::PluginIcon;
 use xm_workspace::{
     AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, HowToInstall,
     InstructionRules, KindVariables, LeaveOut, McpJsonRules, OwnerIcon, ProjectCommands,
-    ProviderKind, ProviderVariables, UpdateRules,
+    ProjectRules, ProviderKind, ProviderVariables, UpdateRules,
 };
 
 use crate::render_image;
@@ -63,6 +63,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 }),
             }),
             project_commands: agent.project_commands.iter().map(commands).collect(),
+            project_rules: agent.project_rules.iter().map(rules).collect(),
             provider: agent.provider.as_ref().map(variables),
             unasked: agent.unasked.clone(),
             updates: agent.updates.as_ref().map(|its| UpdateRules {
@@ -107,6 +108,14 @@ fn commands(its: &AgentProjectCommandsContribution) -> ProjectCommands {
         file: its.file.clone(),
         commands: its.commands.clone(),
         variables: its.variables.clone(),
+        repository: its.repository,
+    }
+}
+
+fn rules(its: &AgentProjectRulesContribution) -> ProjectRules {
+    ProjectRules {
+        file: its.file.clone(),
+        rules: its.rules.clone(),
         repository: its.repository,
     }
 }
@@ -251,6 +260,11 @@ mod tests {
             variables = ["env.*"]
             repository = true
 
+            [[contributes.agents.project-rules]]
+            file = "b.json"
+            rules = ["allow.*"]
+            repository = true
+
             [contributes.agents.provider]
             without = ["OPEN_HEADERS"]
 
@@ -376,7 +390,13 @@ mod tests {
                 repository: true,
             };
             assert_eq!(open.project_commands, [commands]);
-            assert!(claude.project_commands.is_empty());
+            let its = ProjectRules {
+                file: "b.json".into(),
+                rules: vec!["allow.*".into()],
+                repository: true,
+            };
+            assert_eq!(open.project_rules, [its]);
+            assert!(claude.project_commands.is_empty() && claude.project_rules.is_empty());
             assert_eq!(claude.reads_mcp_json, None);
             assert_eq!(claude.provider, None);
             let its = open.provider.as_ref().unwrap();

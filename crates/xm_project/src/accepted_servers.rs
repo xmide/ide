@@ -1,6 +1,7 @@
 //! The servers of tools that a file of a project names, as its `.mcp.json`, and that the user said yes
 //! to: whoever wrote the file could have any program started. A file for each server of a folder, on
-//! this machine, beside the folders that agents may work in (`trust.rs`):
+//! this machine, beside the folders that agents may work in (`trust.rs`). What else they said yes to
+//! there, or were told of once, is kept so too, by a name of its own:
 //!
 //! ```toml
 //! folder = "/work/site"

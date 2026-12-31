@@ -33,7 +33,8 @@ impl AgentsPanel {
         let agents = Agents::try_global(cx)?;
         let chat = self.chat.read(cx).chat()?;
         let agents = agents.read(cx);
-        if chat.is_to_tell_unasked() && agents.unasked_to_tell(&chat.agent).is_some() {
+        let is_unasked = chat.is_to_tell_unasked() && agents.unasked_to_tell(&chat.agent).is_some();
+        if is_unasked || chat.rules_to_tell().is_some() {
             return None;
         }
         let new = agents.new_version(&chat.agent, self.chat.entity_id(), chat.number)?;

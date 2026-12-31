@@ -236,6 +236,7 @@ impl Agents {
                     reads_mcp_json: None,
                     mcp_json: None,
                     project_commands: Vec::new(),
+                    project_rules: Vec::new(),
                     provider: None,
                     unasked: None,
                     updates: None,

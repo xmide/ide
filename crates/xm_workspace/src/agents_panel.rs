@@ -68,6 +68,7 @@ mod opened;
 mod paid_by;
 mod past;
 pub(crate) mod role;
+mod rules;
 pub(crate) mod skill;
 
 use choice::{Choice, link, marked};
@@ -737,6 +738,7 @@ impl AgentsPanel {
             .children(self.render_waiting(&name, state, colors, window, cx))
             .children(self.render_unsaved(colors, cx))
             .children(self.render_unasked(colors, cx))
+            .children(self.render_rules(colors, cx))
             .children(connectors)
             .children(self.render_begins_from(colors, cx))
             .children(self.render_came_back(colors, cx))

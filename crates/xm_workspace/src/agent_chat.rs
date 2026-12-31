@@ -64,6 +64,7 @@ mod paid_before;
 mod paid_by;
 mod past;
 mod project_commands;
+mod project_rules;
 mod project_servers;
 mod there_and_back;
 
@@ -84,6 +85,8 @@ pub(crate) use paid_by::{
 };
 pub(crate) use past::{Aim, PastRow, title_of};
 pub use project_commands::ProjectCommands;
+pub use project_rules::ProjectRules;
+pub(crate) use project_rules::Told as ToldRules;
 pub(crate) use project_servers::forget_answers;
 #[cfg(test)]
 pub(crate) use project_servers::forget_run;
@@ -223,6 +226,8 @@ pub(crate) struct Chat {
     came_back: Option<there_and_back::CameBack>,
     /// Whether the user saw in it what the agent does without asking.
     is_unasked_shown: bool,
+    /// What the user can be told of the rules of the project, until they know it.
+    untold_rules: Option<project_rules::Untold>,
     /// As if more had been said in it than is kept.
     #[cfg(test)]
     pub seems_full: bool,
@@ -694,6 +699,13 @@ impl AgentChat {
         }
     }
 
+    /// The user can read what rules the project has.
+    pub fn shows_rules(&mut self) {
+        if let Some(chat) = &mut self.chat {
+            chat.shows_rules();
+        }
+    }
+
     /// The one that is opened again, or else the one there is.
     #[cfg(test)]
     pub fn coming(&self) -> Option<&Chat> {
@@ -763,6 +775,7 @@ impl AgentChat {
             gone: None,
             came_back: None,
             is_unasked_shown: false,
+            untold_rules: None,
             #[cfg(test)]
             seems_full: false,
         });
@@ -1092,6 +1105,7 @@ impl AgentChat {
                     servers,
                     not_given,
                     meta,
+                    untold_rules,
                 } = match looked {
                     Ok(it) => it,
                     Err(why) => return this.stop_before_session(number, why, cx),
@@ -1101,6 +1115,7 @@ impl AgentChat {
                     && running.key.is_none()
                 {
                     running.key = running.ask_for(&chat.aim, &folder, servers, meta, cx);
+                    chat.untold_rules = untold_rules;
                     // After it, as an agent may do one thing after the other.
                     running.sessions.ask_provider_kinds();
                     let cannot = match &chat.aim {
@@ -1167,6 +1182,7 @@ impl AgentChat {
                 let key = running.key;
                 let sent = key.is_some_and(|key| running.sessions.prompt(key, content));
                 if sent {
+                    chat.has_told_rules(cx);
                     chat.has_said_connectors();
                     chat.is_used();
                     if let Some(agent) = told_of {
