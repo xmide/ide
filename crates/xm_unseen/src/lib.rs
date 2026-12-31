@@ -1,7 +1,23 @@
 //! Which characters of a text are not seen as they are, for every place where the user is to know what
 //! they read: what they say yes to, what a plugin or a file of a project says, a name.
 //!
-//! What is here is of Unicode 17.0, and the tests compare it with the data of that.
+//! - [`is_unseen`] is the rule, and the only one for a command, a path, an address and whatever else
+//!   is not taken as words: there the sign of an emoji can make it another one.
+//! - [`in_words`] is for words, as a name, a title or what a model reads: there what joins the parts of
+//!   an emoji is right in it, and so is what a language is written with, where something is seen of it:
+//!   the wide space of Japanese, the narrow one of French before a question mark, what parts two
+//!   letters in Persian. An alarm at each of them would teach the user to pass over it. Anywhere else
+//!   the same signs are told. So are the tags in the flags of England, Scotland and Wales, with which
+//!   a whole text can be written unseen.
+//!
+//! What is here is of Unicode 17.0, and the tests compare it with the data of that. Which emoji are
+//! joined is not in that data: the list was compared with those that the font of macOS 27 draws as
+//! one sign.
+
+mod emoji;
+mod words;
+
+pub use words::{as_it_looks, in_words};
 
 /// Whether `it` is not seen, or not as it is: with one in it, a text is not what the user reads.
 pub fn is_unseen(it: char) -> bool {
