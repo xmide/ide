@@ -39,6 +39,7 @@
 //!   again, and says there what the user answered. `request`: of the request for a new one, which it
 //!   makes when the user answered.
 //! - `--auth-status`: with `--account`, knows `auth/status` too.
+//! - `--late-status`: gives its first answer to that late, after the next one or after a `_tell`.
 //! - `--quota=<json>`: knows `quota/status`, and answers it with this. `refuse`: with an error.
 //!   `never`: not at all.
 //! - `--providers=<json>`: says that it takes a provider of models, and has these.
@@ -137,6 +138,9 @@ struct Agent {
     last_id: u64,
     /// The ids of the requests `_wait` that were not cancelled yet.
     waiting: Vec<Value>,
+    /// The answer to the first `auth/status`, if it is given late, and whether there was one.
+    held: Option<(Value, Value)>,
+    has_held: bool,
     /// The ids of the requests `authenticate` that wait, and that of the question of one.
     signing_in: Vec<Value>,
     asked: Option<String>,
@@ -231,6 +235,12 @@ impl Agent {
 
     fn value(&self, name: &str) -> Option<&str> {
         self.arguments.iter().find_map(|it| it.strip_prefix(name))
+    }
+
+    fn give_held(&mut self) {
+        if let Some((id, answer)) = self.held.take() {
+            respond(&id, answer);
+        }
     }
 
     /// Sends the client a request, and returns its id.
@@ -431,7 +441,13 @@ impl Agent {
                     false => "authenticated",
                 };
                 let accounts = json!([{"label": "Pro", "email": "a@b.c"}]);
-                respond(id, json!({"state": state, "accounts": accounts}));
+                let answer = json!({"state": state, "accounts": accounts});
+                if self.told("--late-status") && !self.has_held {
+                    (self.held, self.has_held) = (Some((id.clone(), answer)), true);
+                    return;
+                }
+                respond(id, answer);
+                self.give_held();
             }
             Some("quota/status") => match self.value("--quota=") {
                 Some("never") => {}
@@ -527,6 +543,7 @@ impl Agent {
             Some("_tell") => {
                 let method = params["method"].as_str().expect("a method");
                 notify(method, params["params"].clone());
+                self.give_held();
                 respond(id, Value::Null);
             }
             Some("_wait") => self.waiting.push(id.clone()),
@@ -699,6 +716,8 @@ fn main() {
         greeting: Value::Null,
         last_id: 0,
         waiting: Vec::new(),
+        held: None,
+        has_held: false,
         signing_in: Vec::new(),
         asked: None,
         asked_first: None,

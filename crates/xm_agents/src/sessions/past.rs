@@ -207,9 +207,10 @@ impl Sessions {
         params["sessionId"] = past.id.clone().into();
         self.past.works.insert(past.id.clone(), work);
         self.changes.insert(Change::Past);
-        let (send, id) = (self.send.clone(), past.id.clone());
+        self.last_number += 1;
+        let (number, send, id) = (self.last_number, self.send.clone(), past.id.clone());
         self.agent.request(method, params, move |answer| {
-            send(News(Kind::PastChanged(id, answer)));
+            send(News(Kind::PastChanged(number, id, answer)));
         });
         true
     }
@@ -220,7 +221,7 @@ impl Sessions {
                 let reason = "the agent's list of sessions is not understood";
                 page.ok_or_else(|| Failure::Broken(reason.into()))
             }
-            Err(error) => Err(self.failed(error)),
+            Err(error) => Err(self.failed(number, error)),
         };
         if self.past.answered(number, page) {
             if self.past.is_anew_short() {
@@ -231,7 +232,12 @@ impl Sessions {
     }
 
     /// The agent has deleted or renamed one, or not.
-    pub(super) fn past_changed(&mut self, id: String, answer: Result<Value, RequestError>) {
+    pub(super) fn past_changed(
+        &mut self,
+        number: u64,
+        id: String,
+        answer: Result<Value, RequestError>,
+    ) {
         self.changes.insert(Change::Past);
         let is_deleted = self.past.works.remove(&id) == Some(PastWork::Deleting);
         let failure = match answer {
@@ -244,7 +250,7 @@ impl Sessions {
                 Some(title) => return self.renamed(&id, Some(title)),
                 None => Failure::Broken("the agent did not say the name of the session".into()),
             },
-            Err(error) => self.failed(error),
+            Err(error) => self.failed(number, error),
         };
         let failed = match is_deleted {
             true => PastWork::NotDeleted(failure),
@@ -253,10 +259,11 @@ impl Sessions {
         self.past.works.insert(id, failed);
     }
 
-    pub(super) fn failed(&mut self, error: RequestError) -> Failure {
+    /// The request with this number was not done.
+    pub(super) fn failed(&mut self, number: u64, error: RequestError) -> Failure {
         match error {
             RequestError::Response(error) => {
-                if self.auth.refused(&error) {
+                if self.auth.refused(number, &error) {
                     self.changes.insert(Change::Auth);
                 }
                 Failure::Refused(error)
@@ -313,7 +320,7 @@ impl Sessions {
             // Closed meanwhile, and the agent told so.
             return self.left(&id);
         }
-        let answer = answer.map_err(|error| self.failed(error));
+        let answer = answer.map_err(|error| self.failed(key.0, error));
         let answer = answer.and_then(|it| self.check_copy(key).map(|()| it));
         let Some(session) = self.sessions.get_mut(&key) else {
             return;

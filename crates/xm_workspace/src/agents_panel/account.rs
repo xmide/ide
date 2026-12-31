@@ -157,7 +157,7 @@ impl AgentsPanel {
         Some(button.on_click(cx.listener(|this, _, _, cx| {
             this.account.is_open = !this.account.is_open;
             if this.account.is_open {
-                this.chat.read(cx).ask_auth_status();
+                this.chat.update(cx, |it, _| it.ask_auth_status());
             }
             cx.notify();
         })))

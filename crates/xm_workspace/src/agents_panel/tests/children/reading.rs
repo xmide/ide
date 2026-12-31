@@ -532,7 +532,9 @@ fn the_one_that_is_read_does_not_make_room_for_others(cx: &mut TestAppContext) {
 #[gpui::test]
 fn one_that_is_not_there_is_not_opened_when_it_comes(cx: &mut TestAppContext) {
     let mut room = open_chat("reading-later", &[], cx);
-    room.does(&(named("a", "One", "idle") + &named("b", "Two", "idle")));
+    // As in the next chat, so that its key is the same there.
+    room.does(&named("a", "One", "idle"));
+    room.does(&named("b", "Two", "idle"));
     let second = room.chat(|it| it.subagents()[1].key).unwrap();
     room.panel
         .update(room.cx, |it, cx| it.chat.update(cx, AgentChat::start_again));

@@ -64,6 +64,9 @@ pub struct Auth {
     accounts: Option<Arc<Accounts>>,
     /// Whether it was said since this was last asked.
     is_said: bool,
+    /// The number of the question whose answer is still to count: the last one, while nothing newer
+    /// than it is known.
+    pub(crate) asked: Option<u64>,
     /// What signs the user in or out now.
     attempt: Option<Attempt>,
     /// Those that the user gave up, which the agent may still answer.
@@ -136,7 +139,7 @@ impl Auth {
         };
         match answer {
             Ok(_) => {
-                self.failure = None;
+                (self.failure, self.asked) = (None, None);
                 self.done = Some(work);
                 self.hear(match work {
                     AuthWork::SigningIn => SignedIn::Yes,
@@ -149,6 +152,20 @@ impl Auth {
             // Nobody waits for that one, or the agent ended, which is told as that.
             Err(_) => {}
         }
+    }
+
+    /// The answer to the question with this number, or what the agent tells by itself. Returns
+    /// whether it counts: not an answer from before something newer.
+    pub(crate) fn told(&mut self, of: Option<u64>, it: SignedIn, who: Option<Accounts>) -> bool {
+        let counts = of.is_none() || of == self.asked;
+        if counts {
+            // An update that says that it is not known, as while the agent looks, is no answer.
+            if of.is_some() || it != SignedIn::Unknown {
+                self.asked = None;
+            }
+            self.hear_who(it, who);
+        }
+        counts
     }
 
     /// What the agent says now takes the place of all that it said.
@@ -172,11 +189,13 @@ impl Auth {
         self.accounts.take().is_some()
     }
 
-    /// A session or a prompt was refused with `error`. Returns whether that is news of this.
-    pub(crate) fn refused(&mut self, error: &ResponseError) -> bool {
+    /// A session or a prompt was refused with `error`. Returns whether that is news of this. With
+    /// the number of what was refused: a question that was asked after it is newer.
+    pub(crate) fn refused(&mut self, number: u64, error: &ResponseError) -> bool {
         let is_news = error.code == AUTH_REQUIRED;
         if is_news {
             self.refusals += 1;
+            self.asked.take_if(|asked| *asked < number);
             self.hear(SignedIn::No);
         }
         is_news

@@ -1,5 +1,8 @@
 //! Who pays, chosen for one chat where that is started; and chats of before, which keep who paid.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use serde_json::json;
 use xm_project::{ApiKind, KeySent, ModelProvider};
 
@@ -371,5 +374,22 @@ fn all_of_the_line_is_there_in_a_narrow_panel(cx: &mut TestAppContext) {
     // It goes on in another line, inside of what is around it.
     assert!(narrow.size.height > wide.size.height);
     assert!(narrow.right() <= card.right() && narrow.bottom() <= card.bottom());
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn who_can_pay_is_heard_only_from_the_last_that_reads_it(cx: &mut TestAppContext) {
+    let (room, _, _) = open_own("one-last", &[], cx);
+    let heard = Rc::new(Cell::new(0));
+    let counted = heard.clone();
+    let _counting = room
+        .cx
+        .update(|_, cx| cx.observe(&room.panel, move |_, _| counted.set(counted.get() + 1)));
+    // An older one could end after it, with what was there before.
+    for _ in 0..3 {
+        room.panel.update(room.cx, |it, cx| it.read_payers(cx));
+    }
+    room.cx.run_until_parked();
+    assert_eq!(heard.get(), 1);
     remove_machine(&room.folder.0);
 }

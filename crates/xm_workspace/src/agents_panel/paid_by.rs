@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClickEvent, Context, Div, Focusable, MouseDownEvent, SharedString, Window, div, prelude::*, px,
+    ClickEvent, Context, Div, Focusable, MouseDownEvent, SharedString, Task, Window, div,
+    prelude::*, px,
 };
 use xm_project::{AgentOptions, KeptProviders, ModelProvider};
 use xm_theme::{OneLine, ThemeColors};
@@ -42,6 +43,8 @@ pub(super) type Payer = (Option<String>, String);
 pub(super) struct Payers {
     /// Those that can be read.
     kept: Vec<(String, ModelProvider)>,
+    /// Reads them.
+    reading: Option<Task<()>>,
     /// What the user chose for the next chat with this agent.
     next: Option<(AgentKey, Option<String>)>,
     /// Whose payers are shown, to choose one.
@@ -107,14 +110,14 @@ impl AgentsPanel {
         };
         let kept = KeptProviders::new(&kept.0);
         let read = cx.background_spawn(async move { kept.all() });
-        cx.spawn(async move |this, cx| {
+        // In place of one that goes on, which may end after it with what was there before.
+        self.payers.reading = Some(cx.spawn(async move |this, cx| {
             let read = read.await.into_iter();
             let _ = this.update(cx, |this, cx| {
                 this.payers.kept = read.filter_map(|(id, it)| Some((id, it.ok()?))).collect();
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Shows who can pay for the next chat with it, or hides them.

@@ -187,7 +187,7 @@ impl Sessions {
         source: &str,
         answer: Result<Value, RequestError>,
     ) {
-        let made = answer.map_err(|error| self.failed(error));
+        let made = answer.map_err(|error| self.failed(key.0, error));
         // That one is not to be opened twice, nor closed. It may be open in another process only.
         let made = made.and_then(|mut answer| match answer["sessionId"] == source {
             true => Err(Failure::Broken("the agent did not make a copy".into())),

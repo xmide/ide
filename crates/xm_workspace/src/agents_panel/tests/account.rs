@@ -1019,7 +1019,7 @@ fn a_try_that_comes_to_nothing_says_nothing_on_the_screen(cx: &mut TestAppContex
     room.choose("agent-stop-auth");
     // The agent answers that it was cancelled.
     let chat = room.panel.read_with(room.cx, |it, _| it.chat.clone());
-    chat.read_with(room.cx, |it, _| it.ask_auth_status());
+    chat.update(room.cx, |it, _| it.ask_auth_status());
     room.cx.run_until_parked();
     assert_eq!(on_screen(&mut room), SignedIn::Yes);
 }

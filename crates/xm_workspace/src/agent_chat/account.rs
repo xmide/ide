@@ -410,7 +410,7 @@ impl AgentChat {
     }
 
     /// Has the agent say anew whether the user is signed in, if it is this one.
-    fn ask_if_same(&self, key: &AgentKey, started: &AgentSpec) {
+    fn ask_if_same(&mut self, key: &AgentKey, started: &AgentSpec) {
         let is_same = |it: &Chat| it.agent == *key && it.is_started_as(started);
         if self.chat().is_some_and(is_same) {
             self.ask_auth_status();
@@ -531,9 +531,9 @@ impl AgentChat {
     }
 
     /// Asks the agent of the chat whether the user is signed in, for who looks at it now.
-    pub fn ask_auth_status(&self) {
-        let chat = self.chat.as_ref().filter(|it| !it.has_key());
-        if let Some(running) = chat.and_then(|it| it.running.as_ref()) {
+    pub fn ask_auth_status(&mut self) {
+        let chat = self.chat.as_mut().filter(|it| !it.has_key());
+        if let Some(running) = chat.and_then(|it| it.running.as_mut()) {
             running.sessions.ask_auth_status();
         }
     }

@@ -130,12 +130,14 @@ enum Kind {
     Left(String),
     /// A part of the list of the sessions of before, with the number of the request.
     Listed(u64, Result<Option<Page>, RequestError>),
-    /// The answer to the request to delete or rename one of those, with the agent's name for it.
-    PastChanged(String, Result<Value, RequestError>),
-    /// The answer to `session/prompt`, with the agent's name for the session, and with what it says
-    /// of the quota if it is refused for that: who hears of one knows the other.
+    /// The answer to the request to delete or rename one of those, with its number and the agent's
+    /// name for the session.
+    PastChanged(u64, String, Result<Value, RequestError>),
+    /// The answer to `session/prompt`, with its number and the agent's name for the session, and with
+    /// what it says of the quota if it is refused for that: who hears of one knows the other.
     Answered(
         SessionKey,
+        u64,
         String,
         Result<Value, RequestError>,
         Option<Refusal>,
@@ -145,8 +147,8 @@ enum Kind {
     /// The answer to `authenticate` or `logout`, with the number of the attempt.
     AuthDone(u64, Result<Value, RequestError>),
     /// The answer to `auth/status`, or its update, with who the user is, which is not printed with
-    /// this. With whether it is an update, as when it is another account.
-    AuthStatus(SignedIn, Option<Accounts>, bool),
+    /// this. With the number of the question: an update has none, as when it is another account.
+    AuthStatus(SignedIn, Option<Accounts>, Option<u64>),
     /// An update of the quota, and the answer to `quota/status`, with the number it was asked with.
     /// `None` if there was an error.
     Quota(Quota),
@@ -262,7 +264,7 @@ impl Sessions {
         let agent = Agent::start_through(programs, spec, move |event| {
             events(News(match event {
                 AgentEvent::Notification { method, params } if method == "auth/status_update" => {
-                    Kind::AuthStatus(SignedIn::read(&params), Accounts::read(&params), true)
+                    Kind::AuthStatus(SignedIn::read(&params), Accounts::read(&params), None)
                 }
                 // The same from before the protocol had it. Some agents send both, and nobody reads
                 // this one: who the user is goes no further.
@@ -547,12 +549,13 @@ impl Sessions {
                 }
             }
         }
-        let send = self.send.clone();
+        self.last_number += 1;
+        let (number, send) = (self.last_number, self.send.clone());
         self.agent
             .request("session/prompt", params, move |mut answer| {
                 let refusal = quota::take_refusal(&mut answer);
                 let answer = secrets.hide_in(answer);
-                send(News(Kind::Answered(key, id, answer, refusal)));
+                send(News(Kind::Answered(key, number, id, answer, refusal)));
             });
         true
     }
@@ -876,15 +879,17 @@ impl Sessions {
 
     /// Asks the agent whether the user is signed in, if it says that it knows. For who shows the
     /// answer: it is [`Auth::said`] when it comes, and the agent tells its changes by itself.
-    pub fn ask_auth_status(&self) {
+    pub fn ask_auth_status(&mut self) {
         let details = self.agent.details();
         if self.exit.is_none() && details.is_some_and(|it| it.supports("auth.status")) {
-            let send = self.send.clone();
+            self.last_number += 1;
+            let (number, send) = (self.last_number, self.send.clone());
+            self.auth.asked = Some(number);
             self.agent.request("auth/status", json!({}), move |answer| {
                 // An error says nothing of it.
                 if let Ok(status) = answer {
                     let (said, who) = (SignedIn::read(&status), Accounts::read(&status));
-                    send(News(Kind::AuthStatus(said, who, false)));
+                    send(News(Kind::AuthStatus(said, who, Some(number))));
                 }
             });
         }
@@ -1136,12 +1141,12 @@ impl Sessions {
             Kind::Loaded(key, id, answer) => self.loaded(key, id, answer),
             Kind::Left(id) => self.left(&id),
             Kind::Listed(number, page) => self.listed(number, page),
-            Kind::PastChanged(id, answer) => self.past_changed(id, answer),
-            Kind::Answered(key, id, answer, refusal) => {
+            Kind::PastChanged(number, id, answer) => self.past_changed(number, id, answer),
+            Kind::Answered(key, number, id, answer, refusal) => {
                 if let Some(refusal) = refusal {
                     self.quota.refuse(key, refusal);
                 }
-                self.answered(key, &id, answer);
+                self.answered(key, number, &id, answer);
             }
             Kind::OptionSet(key, number, answer) => self.option_set(key, number, answer),
             Kind::AuthDone(number, answer) => {
@@ -1152,12 +1157,13 @@ impl Sessions {
                     self.forget_quota();
                 }
             }
-            Kind::AuthStatus(said, who, is_update) => {
+            Kind::AuthStatus(said, who, number) => {
                 // One that was told to end can say it still. Nobody is to hold it then.
                 let who = who.filter(|_| !self.agent.is_closing());
-                self.auth.hear_who(said, who);
-                self.changes.insert(Change::Auth);
-                if is_update {
+                if self.auth.told(number, said, who) {
+                    self.changes.insert(Change::Auth);
+                }
+                if number.is_none() {
                     self.forget_quota();
                 }
             }
@@ -1248,7 +1254,7 @@ impl Sessions {
                 self.name_in(&mut said)
             }
             Err(RequestError::Response(error)) => {
-                if self.auth.refused(&error) {
+                if self.auth.refused(key.0, &error) {
                     self.changes.insert(Change::Auth);
                 }
                 Err(Failure::Refused(error))
@@ -1288,7 +1294,13 @@ impl Sessions {
         self.changes.insert(Change::Session(key));
     }
 
-    fn answered(&mut self, key: SessionKey, id: &str, answer: Result<Value, RequestError>) {
+    fn answered(
+        &mut self,
+        key: SessionKey,
+        number: u64,
+        id: &str,
+        answer: Result<Value, RequestError>,
+    ) {
         if !self.sessions.contains_key(&key) && !self.can_close() {
             return self.left(id);
         }
@@ -1305,7 +1317,7 @@ impl Sessions {
         let is_news = match &answer {
             Ok(StopReason::Cancelled) => false,
             Ok(_) => self.auth.answered(),
-            Err(error) => self.auth.refused(error),
+            Err(error) => self.auth.refused(number, error),
         };
         if is_news {
             self.changes.insert(Change::Auth);
@@ -1325,7 +1337,7 @@ impl Sessions {
         let answer = match answer {
             Ok(answer) => Ok(answer),
             Err(RequestError::Response(error)) => {
-                if self.auth.refused(&error) {
+                if self.auth.refused(number, &error) {
                     self.changes.insert(Change::Auth);
                 }
                 Err(error)

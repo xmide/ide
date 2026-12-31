@@ -428,3 +428,81 @@ fn an_agent_is_not_sent_what_it_does_not_say_that_it_knows() {
     assert_eq!(owner.last_request(), before + 1);
     assert_eq!(owner.sessions.auth().work(), None);
 }
+
+/// What the agent says of the user, and whether also who that is.
+fn known(owner: &Owner) -> (SignedIn, bool) {
+    let auth = owner.sessions.auth();
+    (auth.said(), auth.accounts().is_some())
+}
+
+/// An agent that holds back its first answer about the user, who `is_in`.
+fn start_late(name: &str, is_in: bool) -> Owner {
+    let account = account(&format!("late-{name}"));
+    if is_in {
+        std::fs::write(&account, "").unwrap();
+    }
+    start(&account, &["--auth-status", "--late-status", "--expired"])
+}
+
+/// Has the agent give the answer that it held back, after it told this.
+fn tell_first(owner: &mut Owner, method: &str, state: &str) {
+    let params = json!({"state": state, "accounts": [{"label": "Pro", "email": "a@b.c"}]});
+    owner.ask("_tell", json!({"method": method, "params": params}));
+}
+
+#[test]
+fn an_answer_from_before_the_user_signed_in_or_out_does_not_count_after_it() {
+    for (is_in, is_asked_again) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut owner = start_late(&format!("{is_in}-{is_asked_again}"), is_in);
+        // As the chat does when the agent is ready, and again when that is done.
+        owner.sessions.ask_auth_status();
+        assert!(match is_in {
+            true => owner.sessions.sign_out(),
+            false => owner.sessions.sign_in("browser"),
+        });
+        owner.until(|it| it.auth().work().is_none());
+        if is_asked_again {
+            owner.sessions.ask_auth_status();
+            owner.ask("_echo", Value::Null);
+        } else {
+            // The way of before, which is not read.
+            tell_first(&mut owner, "_auth/status_update", "");
+        }
+        let said = if is_in { SignedIn::No } else { SignedIn::Yes };
+        assert_eq!(known(&owner), (said, !is_in && is_asked_again));
+    }
+}
+
+#[test]
+fn an_answer_from_before_an_update_or_a_refusal_does_not_take_its_place() {
+    for told in ["authenticated", "unauthenticated", "refused", "unknown"] {
+        let is_in = told != "authenticated";
+        let mut owner = start_late(told, is_in);
+        owner.sessions.ask_auth_status();
+        if told == "refused" {
+            owner.create();
+            tell_first(&mut owner, "_auth/status_update", "");
+        } else {
+            tell_first(&mut owner, "auth/status_update", told);
+        }
+        // That it is not known takes the place of nothing.
+        let is_yes = !is_in || told == "unknown";
+        let said = if is_yes { SignedIn::Yes } else { SignedIn::No };
+        assert_eq!(known(&owner), (said, is_yes), "{told}");
+    }
+}
+
+#[test]
+fn a_refusal_from_before_the_question_does_not_take_the_place_of_its_answer() {
+    let mut owner = start(&account("late-refusal"), &["--auth-status"]);
+    owner.sessions.create(&std::env::temp_dir());
+    let refusal = owner.news.recv_timeout(WAIT).expect("it is refused");
+    owner.sign_in();
+    owner.until(|it| it.auth().work().is_none());
+    // As the chat does then. The refusal comes only after it.
+    owner.sessions.ask_auth_status();
+    owner.sessions.receive(refusal);
+    assert_eq!(known(&owner), (SignedIn::No, false));
+    owner.ask("_echo", Value::Null);
+    assert_eq!(known(&owner), (SignedIn::Yes, true));
+}
