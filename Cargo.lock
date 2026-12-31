@@ -9186,6 +9186,7 @@ version = "0.1.0"
 name = "xm_settings"
 version = "0.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "gpui",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",

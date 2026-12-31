@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::SharedString;
 
@@ -18,7 +20,7 @@ pub struct Problem {
 }
 
 /// The text of a file, `None` if there is no such file; or why it cannot be read.
-pub(crate) type FileText = Result<Option<String>, String>;
+pub type FileText = Result<Option<String>, String>;
 
 pub(crate) fn read_file(path: &Path) -> FileText {
     match xm_project::read_whole(path) {
@@ -34,11 +36,20 @@ pub(crate) fn read_file(path: &Path) -> FileText {
 pub(crate) struct Layer {
     pub file: PathBuf,
     /// What `values` and `problems` come from.
-    text: FileText,
+    pub text: FileText,
     pub values: HashMap<SharedString, Value>,
     /// The values of settings of plugins that are not there now.
     pub kept: HashMap<SharedString, Value>,
     pub problems: Vec<Problem>,
+    /// Whether the file could be read once, also if it is not there.
+    pub is_known: bool,
+    /// The number of the reading that is under way: there is one at a time, whatever the disk
+    /// takes, and what another one brings counts for nothing.
+    pub reading: Option<u64>,
+    /// Whoever writes the file has this too for as long as that takes.
+    pub writing: Arc<()>,
+    /// When its project was opened.
+    pub since: Option<Instant>,
 }
 
 impl Layer {
@@ -50,19 +61,18 @@ impl Layer {
             values: HashMap::new(),
             kept: HashMap::new(),
             problems: Vec::new(),
+            is_known: false,
+            reading: None,
+            writing: Arc::default(),
+            since: None,
         }
     }
 
     /// Takes what the file has now. A file that cannot be read, or is not TOML (as while it
-    /// is being written by hand), leaves the values it last gave. Returns whether the file
-    /// is another than it was.
-    pub fn update(&mut self, text: FileText, registry: &SettingsRegistry) -> bool {
-        if self.text == text {
-            return false;
-        }
+    /// is being written by hand), leaves the values it last gave.
+    pub fn update(&mut self, text: FileText, registry: &SettingsRegistry) {
         self.text = text;
         self.apply(registry);
-        true
     }
 
     /// Reads the text it has again, for the settings of `registry`.

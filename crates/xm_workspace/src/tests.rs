@@ -20487,6 +20487,50 @@ pub(crate) fn pipe_at(path: &std::path::Path) -> std::sync::mpsc::Sender<()> {
     done
 }
 
+/// What works on the roots, as a language server, is started with the settings of the project.
+#[gpui::test]
+fn the_project_roots_wait_a_moment_for_the_settings_of_the_project(cx: &mut TestAppContext) {
+    use xm_settings::{PROJECT_FILE, Settings, SettingsRegistry};
+
+    let folder = TestFolder::new("late-settings", &["one/cards.toml", "two/cards.toml"]);
+    cx.update(|cx| init_settings(SettingsRegistry::default(), None, cx));
+    let (workspace, cx) = open_workspace(cx);
+    let (answer, answered) = async_channel::unbounded();
+    let settings = cx.update(|_, cx| {
+        let kinds = cx.default_global::<ProjectKindRegistry>();
+        let cards = |name: &str| name == "cards.toml";
+        kinds.register("cards", "deck", cards).unwrap();
+        Settings::global(cx).unwrap()
+    });
+    settings.update(cx, |it, _| {
+        it.read_with(std::time::Duration::ZERO, move |file| {
+            assert!(file.ends_with(PROJECT_FILE));
+            let answered = answered.clone();
+            Box::pin(async move { answered.recv().await.unwrap_or(Ok(None)) })
+        });
+    });
+    for (place, comes) in [("one", true), ("two", false)] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let folder = folder.0.join(place);
+            workspace.open_folder(folder, window, cx).unwrap();
+        });
+        let start = std::time::Instant::now();
+        let is_listed = |it: &Workspace| it.file_index.as_ref().is_some_and(|it| it.version() > 0);
+        while !workspace.read_with(cx, |it, _| is_listed(it)) {
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        pass_time(1000, cx);
+        expect_project_roots(&workspace, &[], cx);
+        // Its answer, or that it was waited for long enough.
+        match comes {
+            true => answer.try_send(Ok(None)).unwrap(),
+            false => pass_time(5000, cx),
+        }
+        expect_project_roots(&workspace, &[("", "cards/deck")], cx);
+    }
+}
+
 /// The folder may be of somebody else, who can have put anything there.
 #[cfg(unix)]
 #[gpui::test]

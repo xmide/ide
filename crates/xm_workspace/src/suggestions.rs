@@ -412,6 +412,10 @@ fn may_be_given(names: &[Name], language: Option<&str>, project: Option<&Path>, 
         return true;
     };
     let settings = settings.read(cx);
+    // It may refuse: its file is on a disk that did not answer yet.
+    if project.is_some_and(|it| !settings.is_known(it)) {
+        return false;
+    }
     // What one file says for the language or, without that, for all.
     let says = |place: Option<&Path>| {
         let own = language.and_then(|it| settings.set_in(&language_key(it, ENABLED_KEY), place));
@@ -787,6 +791,7 @@ mod tests {
 
     use gpui::{TestAppContext, VisualTestContext};
     use xm_editor::{AcceptSuggestion, AcceptSuggestionWord};
+    use xm_settings::PROJECT_FILE;
 
     use super::SuggestionFate::{Accepted, AcceptedPart, Gone, Rejected, Shown};
     use super::*;
@@ -1189,6 +1194,53 @@ mod tests {
             pause(cx);
             assert_eq!(heard.take(), [], "{file}");
         }
+    }
+
+    #[gpui::test]
+    fn nothing_is_given_until_it_is_known_what_the_project_refuses(cx: &mut TestAppContext) {
+        let files = ["a.txt", "next/b.txt"];
+        let folder = TestFolder::new("suggestions-unknown-files", &files);
+        let (_first, workspace, cx) = open("suggestions-unknown", &["b.txt"], "", cx);
+        let heard = Heard::default();
+        source("acme.guess", &[], &heard, cx);
+        // The file of the next project is on a disk that does not answer yet.
+        let (answer, answered) = async_channel::unbounded();
+        let settings = cx.update(|_, cx| Settings::global(cx)).unwrap();
+        settings.update(cx, |it, _| {
+            it.read_with(std::time::Duration::ZERO, move |file| {
+                let (answered, is_late) = (answered.clone(), file.ends_with(PROJECT_FILE));
+                Box::pin(async move {
+                    match is_late {
+                        true => answered.recv().await.unwrap_or(Ok(None)),
+                        false => Ok(None),
+                    }
+                })
+            });
+        });
+        let next = folder.0.join("next");
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_folder(&next, window, cx).unwrap();
+        });
+        for _ in 0..20 {
+            type_in(&next.join("b.txt"), "x", &workspace, cx);
+            pause(cx);
+        }
+        assert_eq!(heard.take(), []);
+        let says = |text: &str| Ok(Some(text.to_owned()));
+        answer
+            .try_send(says("suggestions.enabled = false\n"))
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        pause(cx);
+        assert_eq!(heard.take(), []);
+        // It does not refuse any more.
+        cx.executor().advance_clock(xm_settings::READ_INTERVAL);
+        answer.try_send(says("")).unwrap();
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        pause(cx);
+        asked(&heard);
     }
 
     #[gpui::test]

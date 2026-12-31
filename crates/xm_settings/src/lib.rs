@@ -25,21 +25,29 @@
 //! [`Settings`] is one entity for the application, kept as a global. It looks at its files
 //! over and over, and says which settings changed ([`SettingsEvent`]), so changing a file
 //! needs no restart.
+//!
+//! The file of a project can be on a disk that does not answer, as one of the network. It is
+//! never read on the thread of the window: that waits a moment for it when the project is opened,
+//! and goes on with the user's settings if it did not come. Until it did, it is not known what the
+//! project says ([`Settings::is_known`]).
 
 mod layer;
 mod registry;
 mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Weak, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task};
 
-use layer::{FileText, Layer, read_file};
+use layer::{Layer, read_file};
+use xm_project::FileTask;
 
-pub use layer::Problem;
+pub use layer::{FileText, Problem};
 pub use registry::{
     FromValue, Kind, RegisterError, Setting, SettingsRegistry, Value, language_key,
 };
@@ -51,6 +59,21 @@ pub const PROJECT_FILE: &str = ".xmide/settings.toml";
 /// this also sees a file whose folder was not there yet, and one that is a link to a file
 /// kept elsewhere, as the user's often is.
 pub const READ_INTERVAL: Duration = Duration::from_millis(500);
+
+/// How long the window waits for the file of a project that is opened, for it to be drawn with
+/// those settings from the start. A disk of this machine takes less than a thousandth of a second.
+const OPEN_WAIT: Duration = Duration::from_millis(200);
+
+/// How long what depends on the settings of a project that was opened should wait for them: see
+/// [`Settings::is_awaited`].
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
+
+/// How long the window waits for the disk when a setting is changed: the user is told then that
+/// it was not.
+const WRITE_WAIT: Duration = Duration::from_secs(2);
+
+/// Reads a file. It is called on the thread of the window, and what it returns is not run there.
+type Read = Arc<dyn Fn(&Path) -> FileTask<FileText>>;
 
 /// A change in the settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +94,11 @@ pub struct Settings {
     user: Option<Layer>,
     /// The projects that are open, by folder. One ends when nobody has its folder any more.
     projects: Vec<(Weak<Path>, Layer)>,
+    read: Read,
+    /// How long the window waits for a project's file: [`OPEN_WAIT`].
+    open_wait: Duration,
+    /// How many times a file was read.
+    readings: u64,
     _reading: Task<()>,
 }
 
@@ -93,22 +121,33 @@ impl Settings {
             registry,
             user: user_file.map(Layer::new),
             projects: Vec::new(),
+            read: Arc::new(|file| {
+                let file = file.to_path_buf();
+                Box::pin(async move { read_file(&file) })
+            }),
+            open_wait: OPEN_WAIT,
+            readings: 0,
             _reading: cx.spawn(async move |settings, cx| {
                 loop {
                     cx.background_executor().timer(READ_INTERVAL).await;
-                    let Ok(files) = settings.update(cx, |settings: &mut Self, _| settings.files())
-                    else {
-                        return;
+                    let read = |settings: &mut Self, cx: &mut Context<Self>| {
+                        settings.projects.retain(|(it, _)| it.strong_count() > 0);
+                        for file in settings.files() {
+                            settings.read_beside(&file, Duration::ZERO, cx);
+                        }
                     };
-                    let read = cx.background_spawn(async move { read_all(files) }).await;
-                    let _ = settings.update(cx, |settings, cx| settings.take(read, cx));
+                    if settings.update(cx, read).is_err() {
+                        return;
+                    }
                 }
             }),
         });
         // Not by the task: the first window is drawn with the user's settings.
         settings.update(cx, |settings, cx| {
-            let read = read_all(settings.files());
-            settings.take(read, cx);
+            for file in settings.files() {
+                let text = read_file(&file);
+                settings.take(&file, text, cx);
+            }
         });
         cx.set_global(GlobalSettings(settings.clone()));
         settings
@@ -125,20 +164,91 @@ impl Settings {
     }
 
     /// Reads the settings of the project in `folder` from now on, for as long as what this
-    /// returns, or a clone of it, is kept.
+    /// returns, or a clone of it, is kept. What the file says is there at once if the disk is
+    /// quick, or else when it comes, as any change of the file.
     #[must_use = "the project's settings are forgotten when this is dropped"]
     pub fn open_project(&mut self, folder: &Path, cx: &mut Context<Self>) -> Arc<Path> {
         let known = self.projects.iter().filter_map(|(it, _)| it.upgrade());
         if let Some(known) = known.into_iter().find(|it| **it == *folder) {
             return known;
         }
+        // One of the same folder may have been closed a moment ago, and its file still be read.
+        self.projects.retain(|(it, _)| it.strong_count() > 0);
         let project: Arc<Path> = folder.into();
         let file = folder.join(PROJECT_FILE);
-        let read = read_all(vec![file.clone()]);
-        let layer = Layer::new(file);
+        let mut layer = Layer::new(file.clone());
+        layer.since = Some(cx.background_executor().now());
         self.projects.push((Arc::downgrade(&project), layer));
-        self.take(read, cx);
+        self.read_beside(&file, self.open_wait, cx);
         project
+    }
+
+    /// Has a file of these read, unless it is being read still: a disk that does not answer has
+    /// one reading of it to do, however long it takes, and holds up no other file. The answer
+    /// counts now if it comes within `wait`, or else when it comes.
+    fn read_beside(&mut self, file: &Path, wait: Duration, cx: &mut Context<Self>) {
+        let number = self.readings + 1;
+        let Some(layer) = self.layer_of(file).filter(|it| it.reading.is_none()) else {
+            return;
+        };
+        layer.reading = Some(number);
+        self.readings = number;
+        let read = cx.background_spawn((self.read)(file));
+        match cx.background_executor().block_with_timeout(wait, read) {
+            Ok(text) => self.was_read(file, number, text, cx),
+            Err(rest) => {
+                let file = file.to_path_buf();
+                cx.spawn(async move |settings, cx| {
+                    let text = rest.await;
+                    let _ = settings.update(cx, |it, cx| it.was_read(&file, number, text, cx));
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// The reading `number` of a file ended. It is nothing if the project was closed, or the file
+    /// written here, since it began: it can have what was there before.
+    fn was_read(&mut self, file: &Path, number: u64, text: FileText, cx: &mut Context<Self>) {
+        let layer = self.layer_of(file);
+        if layer.is_some_and(|it| it.reading == Some(number)) {
+            self.take(file, text, cx);
+        }
+    }
+
+    fn layer_of(&mut self, file: &Path) -> Option<&mut Layer> {
+        let projects = self.projects.iter_mut().map(|(_, layer)| layer);
+        let mut layers = self.user.iter_mut().chain(projects);
+        layers.find(|layer| layer.file == file)
+    }
+
+    /// Whether it is known what the project in the folder `project` says. Until then its settings
+    /// are the user's: where a project may only refuse, it is to be taken as if it did.
+    pub fn is_known(&self, project: &Path) -> bool {
+        self.layer(Some(project)).is_none_or(|it| it.is_known)
+    }
+
+    /// Whether what depends on the settings of the project in the folder `project` should not
+    /// begin yet: they are not known, and it was opened a moment ago. This ends by itself, whatever
+    /// the disk does.
+    pub fn is_awaited(&self, project: &Path, cx: &App) -> bool {
+        // One that cannot be read is not waited for: the user was told.
+        let layer = self.layer(Some(project));
+        let layer = layer.filter(|it| !it.is_known && it.text.is_ok());
+        let now = cx.background_executor().now();
+        let since = layer.and_then(|it| it.since);
+        since.is_some_and(|since| now.saturating_duration_since(since) < LONGEST_WAIT)
+    }
+
+    /// Reads files with `read` from now on, and waits `open_wait` for that of a project that is
+    /// opened: for tests, of a disk that takes its time.
+    #[doc(hidden)]
+    pub fn read_with(
+        &mut self,
+        open_wait: Duration,
+        read: impl Fn(&Path) -> FileTask<FileText> + 'static,
+    ) {
+        (self.open_wait, self.read) = (open_wait, Arc::new(read));
     }
 
     /// What the file of the project in the folder `project`, which is open, says or, with
@@ -323,24 +433,35 @@ impl Settings {
     }
 
     /// Makes `change` in the text of the file of `project`, or of the user's, and takes what
-    /// it says then.
+    /// it says then. The disk is waited for, but not for ever, and nothing is written over what is
+    /// still being written.
     fn write(
         &mut self,
         project: Option<&Path>,
         change: impl FnOnce(&str) -> Result<String, String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let file = self.file(project).ok_or("there is no file for it")?;
-        let file = file.to_path_buf();
+        let layer = self.layer(project).ok_or("there is no file for it")?;
+        if Arc::strong_count(&layer.writing) > 1 {
+            return Err("the disk does not answer".into());
+        }
+        let (file, writing) = (layer.file.clone(), layer.writing.clone());
         // As it is now, which may not have been read yet.
-        let old = read_file(&file)?;
+        let at = file.clone();
+        let old = within(WRITE_WAIT, move || read_file(&at));
+        let old = old.unwrap_or_else(|| Err("the disk does not answer".into()))?;
         let text = change(old.as_deref().unwrap_or_default())?;
         if old.as_ref() != Some(&text) {
-            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-            let written = folder.and_then(|()| std::fs::write(&file, &text));
+            let (at, new, until) = (file.clone(), text.clone(), Instant::now() + WRITE_WAIT);
+            let written = within(WRITE_WAIT, move || {
+                let _writing = writing;
+                write_over(&at, &old, &new, until)
+            });
+            let late = "the disk does not answer: it may still be written";
+            let written = written.ok_or(late)?;
             written.map_err(|error| format!("the file could not be written: {error}"))?;
         }
-        self.take(vec![(file, Ok(Some(text)))], cx);
+        self.take(&file, Ok(Some(text)), cx);
         Ok(())
     }
 
@@ -442,28 +563,29 @@ impl Settings {
         (places, before)
     }
 
-    /// Takes what was read from the files, and says what is different.
-    fn take(&mut self, read: Vec<(PathBuf, FileText)>, cx: &mut Context<Self>) {
+    /// Takes what a file has now, as it was read or written, and says what is different. A
+    /// reading of it that is under way is older than this.
+    fn take(&mut self, file: &Path, text: FileText, cx: &mut Context<Self>) {
+        let Some(layer) = self.layer_of(file) else {
+            return;
+        };
+        // What a project says is not known of a file that is there and could not be read.
+        layer.is_known |= text.is_ok();
+        layer.reading = None;
+        if layer.text == text {
+            return;
+        }
         let (places, before) = self.values_everywhere();
-
-        let mut changed = false;
-        for (file, text) in read {
-            let projects = self.projects.iter_mut().map(|(_, layer)| layer);
-            let mut layers = self.user.iter_mut().chain(projects);
-            // Gone if its project was closed while it was read.
-            let Some(layer) = layers.find(|layer| layer.file == file) else {
-                continue;
-            };
-            if layer.update(text, &self.registry) {
-                changed = true;
-                if !layer.problems.is_empty() {
-                    cx.emit(SettingsEvent::Problems(layer.problems.clone()));
-                }
-            }
+        let registry = self.registry.clone();
+        // Gone if its project was closed while it was read.
+        let Some(layer) = self.layer_of(file) else {
+            return;
+        };
+        layer.update(text, &registry);
+        if !layer.problems.is_empty() {
+            cx.emit(SettingsEvent::Problems(layer.problems.clone()));
         }
-        if changed {
-            self.tell_changes(places, before, cx);
-        }
+        self.tell_changes(places, before, cx);
     }
 
     /// Says which values are different in each place from those `before`.
@@ -487,12 +609,29 @@ impl Settings {
     }
 }
 
-fn read_all(files: Vec<PathBuf>) -> Vec<(PathBuf, FileText)> {
-    let read = |file: PathBuf| {
-        let text = read_file(&file);
-        (file, text)
-    };
-    files.into_iter().map(read).collect()
+/// Writes `new` in place of `old`, which the file had a moment ago. Not over anything else, nor after
+/// `until`: the user was told that the disk does not answer, and may have changed it since.
+fn write_over(file: &Path, old: &Option<String>, new: &str, until: Instant) -> io::Result<()> {
+    file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    if read_file(file).as_ref() != Ok(old) {
+        return Err(io::Error::other("another program changed it just now"));
+    }
+    if Instant::now() > until {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    std::fs::write(file, new)
+}
+
+/// What `work` gives, which is done on a thread of its own, if it does within `time`. Else it goes
+/// on, and nobody hears of it.
+fn within<T: Send + 'static>(
+    time: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (done, end) = mpsc::channel();
+    let thread = thread::Builder::new().spawn(move || done.send(work()));
+    thread.ok()?;
+    end.recv_timeout(time).ok()
 }
 
 #[cfg(test)]

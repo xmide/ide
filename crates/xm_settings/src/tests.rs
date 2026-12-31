@@ -56,6 +56,8 @@ fn open(files: &Files, cx: &mut TestAppContext) -> (Entity<Settings>, Events) {
         };
         registry.register(setting).unwrap();
     }
+    // A quick disk is always quick enough: else that is as the dice say.
+    cx.executor().set_block_on_ticks(1000..=1000);
     let events = Events::default();
     let settings = cx.update(|cx| {
         let settings = Settings::init(registry, Some(files.user()), cx);
@@ -661,4 +663,173 @@ fn a_projects_file_that_is_no_file_is_told_and_not_waited_for(cx: &mut TestAppCo
             assert_eq!(told, [format!("it is {what}, not a file")]);
         });
     }
+}
+
+/// What was asked of a disk that answers when a test says: which file, and where its text goes.
+type Asked = Rc<RefCell<Vec<(PathBuf, async_channel::Sender<FileText>)>>>;
+
+/// From now on what is under `folder` is on a disk that answers when it is told to.
+fn use_silent_disk(settings: &Entity<Settings>, folder: &Path, cx: &mut TestAppContext) -> Asked {
+    let asked = Asked::default();
+    let (folder, asks) = (folder.to_path_buf(), asked.clone());
+    settings.update(cx, |settings, _| {
+        settings.read_with(Duration::ZERO, move |file| {
+            let file = file.to_path_buf();
+            if !file.starts_with(&folder) {
+                return Box::pin(async move { read_file(&file) });
+            }
+            let (answer, answered) = async_channel::bounded(1);
+            asks.borrow_mut().push((file, answer));
+            Box::pin(async move { answered.recv().await.unwrap_or(Ok(None)) })
+        });
+    });
+    asked
+}
+
+fn answer(asked: &Asked, number: usize, text: &str, cx: &mut TestAppContext) {
+    let to = asked.borrow()[number].1.clone();
+    to.try_send(Ok(Some(text.into()))).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_disk_that_does_not_answer_holds_up_nothing_and_is_asked_once(cx: &mut TestAppContext) {
+    let files = Files::new("silent");
+    let folder = files.0.join("project");
+    files.write(&files.user(), "editor.size = 2\n");
+    let (settings, events) = open(&files, cx);
+    let asked = use_silent_disk(&settings, &folder, cx);
+    let project = settings.update(cx, |settings, cx| settings.open_project(&folder, cx));
+    let state = |cx: &mut TestAppContext| {
+        settings.update(cx, |settings, cx| {
+            let size = settings.get::<i64>("editor.size", Some(&folder));
+            let awaited = settings.is_awaited(&folder, cx);
+            (size, settings.is_known(&folder), awaited)
+        })
+    };
+    assert_eq!(state(cx), (Some(2), false, true));
+
+    // The user's file is read all the same.
+    files.write(&files.user(), "editor.size = 3\n");
+    let both = [None, Some(&project)].map(|it| changed(it, &["editor.size"]));
+    assert_eq!(read_again(&events, cx), both);
+    for _ in 0..20 {
+        assert_eq!(read_again(&events, cx), []);
+    }
+    // It is asked once, and what waits for it does not for ever.
+    assert_eq!(asked.borrow().len(), 1);
+    assert_eq!(state(cx), (Some(3), false, false));
+
+    // It counts when it comes. What is wrong in it is told once.
+    answer(&asked, 0, "editor.size = 8\nwrap = 1\n", cx);
+    let told = events.take();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(matches!(&told[0], SettingsEvent::Problems(all) if all.len() == 1));
+    assert_eq!(told[1], changed(Some(&project), &["editor.size"]));
+    assert_eq!(state(cx), (Some(8), true, false));
+    assert_eq!(read_again(&events, cx), []);
+    answer(&asked, 1, "editor.size = 8\nwrap = 1\n", cx);
+    assert_eq!(events.take(), []);
+}
+
+#[gpui::test]
+fn what_comes_late_does_not_go_over_what_is_newer(cx: &mut TestAppContext) {
+    let files = Files::new("late");
+    let folder = files.0.join("project");
+    let file = folder.join(PROJECT_FILE);
+    files.write(&file, "editor.size = 2\n");
+    let (settings, events) = open(&files, cx);
+    let asked = use_silent_disk(&settings, &folder, cx);
+    let open = |cx: &mut TestAppContext| {
+        settings.update(cx, |settings, cx| settings.open_project(&folder, cx))
+    };
+    let size = |cx: &mut TestAppContext| {
+        settings.read_with(cx, |it, _| it.get::<i64>("editor.size", Some(&folder)))
+    };
+    let project = open(cx);
+    // The user changes it while it is read.
+    settings
+        .update(cx, |settings, cx| {
+            let five = Value::Integer(5);
+            settings.set("editor.size", Some(&five), Some(&folder), cx)
+        })
+        .unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "editor.size = 5\n");
+    answer(&asked, 0, "editor.size = 2\n", cx);
+    assert_eq!(size(cx), Some(5));
+
+    // Closed while it is read, and opened again: that was for the one before.
+    read_again(&events, cx);
+    drop(project);
+    let _project = open(cx);
+    assert_eq!(asked.borrow().len(), 3);
+    assert_eq!(size(cx), Some(4));
+    answer(&asked, 2, "editor.size = 7\n", cx);
+    answer(&asked, 1, "editor.size = 6\n", cx);
+    assert_eq!(size(cx), Some(7));
+}
+
+#[gpui::test]
+fn nothing_is_written_while_the_disk_still_has_something_to_write(cx: &mut TestAppContext) {
+    let files = Files::new("still-writing");
+    files.write(&files.user(), "wrap = false\n");
+    let (settings, _) = open(&files, cx);
+    let set = |cx: &mut TestAppContext| {
+        settings.update(cx, |it, cx| {
+            it.set("wrap", Some(&Value::Bool(true)), None, cx)
+        })
+    };
+    let writing = settings.read_with(cx, |it, _| it.user.as_ref().unwrap().writing.clone());
+    assert_eq!(set(cx), Err("the disk does not answer".into()));
+    assert_eq!(fs::read_to_string(files.user()).unwrap(), "wrap = false\n");
+    drop(writing);
+    assert_eq!(set(cx), Ok(()));
+    assert_eq!(set(cx), Ok(()));
+    assert_eq!(fs::read_to_string(files.user()).unwrap(), "wrap = true\n");
+
+    // What does not end is not waited for.
+    let (end, ended) = mpsc::channel::<()>();
+    let late = within(Duration::from_millis(20), move || ended.recv().is_ok());
+    assert_eq!(late, None);
+    drop(end);
+    assert_eq!(within(Duration::from_secs(10), || 1), Some(1));
+}
+
+#[test]
+fn a_late_write_does_not_go_over_what_is_newer() {
+    let files = Files::new("write-over");
+    let (file, old) = (files.user(), Some("wrap = false\n".to_owned()));
+    let write = |until| write_over(&file, &old, "wrap = true\n", until).is_ok();
+    let soon = Instant::now() + Duration::from_secs(60);
+    files.write(&file, "wrap = false\n");
+    assert!(!write(Instant::now() - Duration::from_millis(1)));
+    files.write(&file, "size = 1\n");
+    assert!(!write(soon));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "size = 1\n");
+    files.write(&file, "wrap = false\n");
+    assert!(write(soon));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "wrap = true\n");
+}
+
+#[gpui::test]
+fn what_a_file_that_cannot_be_read_says_is_not_known(cx: &mut TestAppContext) {
+    let files = Files::new("unread");
+    let folder = files.0.join("project");
+    let file = folder.join(PROJECT_FILE);
+    fs::create_dir_all(&file).unwrap();
+    let (settings, events) = open(&files, cx);
+    let _project = settings.update(cx, |it, cx| it.open_project(&folder, cx));
+    let state = |cx: &mut TestAppContext| {
+        settings.read_with(cx, |it, cx| {
+            (it.is_known(&folder), it.is_awaited(&folder, cx))
+        })
+    };
+    assert_eq!(state(cx), (false, false));
+    fs::remove_dir(&file).unwrap();
+    read_again(&events, cx);
+    assert_eq!(state(cx), (true, false));
+    // What it said is known still when it cannot be read any more.
+    fs::create_dir_all(&file).unwrap();
+    read_again(&events, cx);
+    assert_eq!(state(cx), (true, false));
 }

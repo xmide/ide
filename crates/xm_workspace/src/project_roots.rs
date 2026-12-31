@@ -272,6 +272,10 @@ impl Workspace {
         if seen.0 == 0 {
             return;
         }
+        // What works on them, as a language server, is started with the settings of the project.
+        if self.awaits_settings(cx) {
+            return;
+        }
         if self.project_roots.seen == Some(seen) {
             // The same files, though one may have been written.
             if !self.project_roots.is_searching {

@@ -81,6 +81,15 @@ impl Workspace {
         xm_editor::set_window_project(window, self.settings_project.as_ref(), cx);
     }
 
+    /// Whether what is started for the open folder is to wait a moment for its settings: see
+    /// [`Settings::is_awaited`].
+    pub(crate) fn awaits_settings(&self, cx: &App) -> bool {
+        let settings = Settings::global(cx);
+        let project = self.settings_project.as_deref();
+        let both = settings.zip(project);
+        both.is_some_and(|(settings, project)| settings.read(cx).is_awaited(project, cx))
+    }
+
     /// The folder was closed: only the user's settings are left.
     pub(crate) fn close_project_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.settings_project = None;
