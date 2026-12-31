@@ -56,6 +56,7 @@ impl Room<'_> {
             it.unregister_owner(&agent.key.owner, cx);
             it.register(agent, cx);
         });
+        wait_for_the_look(&agents, self.cx);
         next_look(self.cx);
         next_look(self.cx);
     }
