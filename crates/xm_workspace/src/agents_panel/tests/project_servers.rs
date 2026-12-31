@@ -74,7 +74,8 @@ impl Room<'_> {
             let is_asked = said.contains(&format!("about the server {name} "));
             // It says so at once, and not once nobody waits any more.
             let is_other = !is_asked && said.starts_with("You are asked, over the window,");
-            assert!(state != ChatState::Ready && !is_other, "{name}: {said}");
+            let is_past = matches!(state, ChatState::Ready | ChatState::Over);
+            assert!(!is_past && !is_other, "{name}: {said}");
             is_asked
         };
         wait_until(&self.workspace, "the question", self.cx, &is_asked);
@@ -211,8 +212,12 @@ fn each_server_is_asked_about_whole_and_given_after_a_yes(cx: &mut TestAppContex
 #[gpui::test]
 fn only_an_agent_that_does_not_read_the_file_is_given_them(cx: &mut TestAppContext) {
     let mut room = open_project("project-reads", TWO, cx);
-    room.start_as("agent-acme-reads");
-    assert!(room.told_names().is_empty() && room.left().is_empty());
+    // Of one that starts them itself it is another question (`by_itself.rs`).
+    room.click("agent-acme-reads");
+    room.until_server("look");
+    assert_eq!(room.title(), "Let The reads start \u{201c}look\u{201d}?");
+    room.cx.simulate_keystrokes("escape");
+    room.until(ChatState::Over);
     room.leave_anyway();
     room.start_as("agent-acme-unsaid");
     let left = room.left();

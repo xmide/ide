@@ -453,9 +453,24 @@ impl AgentChat {
         number: u64,
         cx: &mut Context<Self>,
     ) -> Task<Result<Looked, String>> {
-        let chat = self.chat.as_ref().filter(|it| it.aim != Aim::Past);
-        let Some(mut look) = chat.and_then(|it| it.connectors_look(cx)) else {
+        let Some(chat) = self.chat.as_ref().filter(|it| it.aim != Aim::Past) else {
             return Task::ready(Ok(Looked::default()));
+        };
+        let Some(mut look) = chat.connectors_look(cx) else {
+            let its = Agents::global(cx).read(cx).agent(&chat.agent);
+            // It would start what nobody looked at.
+            let is_unseen = its.is_some_and(|it| {
+                let asks_itself = it.mcp_json.as_ref().is_some_and(|it| it.own_yes);
+                it.reads_mcp_json == Some(true) && !asks_itself
+            });
+            return Task::ready(match is_unseen {
+                true => Err(format!(
+                    "{} was not started here, as xmide could not look which servers of the project it \
+                     would start.",
+                    chat.name
+                )),
+                false => Ok(Looked::default()),
+            });
         };
         let workspace = self.workspace.upgrade();
         look.window_folder = workspace.and_then(|it| {
@@ -465,6 +480,7 @@ impl AgentChat {
         cx.spawn(async move |this, cx| {
             let look = Arc::new(look);
             // First those of the project, as the user may take long to answer.
+            Self::clear_started(&this, number, &look, cx).await?;
             let its = look.clone();
             let looked = cx.background_spawn(async move { its.in_project() });
             let (of_project, mut left_out) = looked.await;
@@ -522,6 +538,7 @@ impl AgentChat {
             // What the user said yes to is given only if the file has it still, after all of this.
             let is_same = cx.background_spawn(async move {
                 let looked = of_project.into_iter().map(|it| (it.is_there(), it.server));
+                let looked = looked.filter_map(|(is_there, server)| Some((is_there, server?)));
                 looked.collect::<Vec<_>>()
             });
             for (is_same, server) in is_same.await {
@@ -537,6 +554,8 @@ impl AgentChat {
                 let name = Some(server.name);
                 not_given.push(NotGiven { name, why });
             }
+            // And what the agent starts by itself is what the user saw, or nothing.
+            Self::clear_started(&this, number, &look, cx).await?;
             let left = cx.background_spawn(async move { look.left_to_us() });
             let (meta, above) = left.await?;
             not_given.extend(above);

@@ -1,5 +1,6 @@
-//! The servers of tools that the `.mcp.json` of a project names, for an agent that does not read that
-//! file itself (decision-148). Somebody else may have written it, so the user is asked about each,
+//! The servers of tools that the `.mcp.json` of a project names, for an agent that does not start them
+//! by itself, or is told not to; of one that does they are only asked about (`by_itself.rs`)
+//! (decision-148). Somebody else may have written it, so the user is asked about each,
 //! and the trust of the folder is not enough: one trusted last month can have another server today.
 //!
 //! - The file is read when a chat is about to ask for its session, and only that of its folder.
@@ -60,23 +61,38 @@ impl Global for AskedServers {}
 
 /// One that is given if the user says yes to it.
 pub(super) struct OfProject {
+    /// That of the chat, with whose trust the yes goes.
     pub folder: RealFolder,
-    found: FoundServer,
-    /// Where its program is. Nothing for an address.
-    program: String,
-    pub server: UserServer,
+    /// Where the file is, if in another one, above that.
+    pub above: Option<PathBuf>,
+    pub name: String,
+    pub found: FoundServer,
+    /// Where its program is. Nothing for an address, or if it was not found.
+    pub program: String,
+    /// What the agent is given. `None` only for one that starts it by itself.
+    pub server: Option<UserServer>,
+    /// Whether the agent puts variables of the user into it, as xmide never does.
+    pub has_variables: bool,
+    /// The agent starts it: a no is for this chat alone, which there is none of then.
+    pub is_by_itself: bool,
     /// Until it is asked.
-    question: Option<Words>,
+    pub question: Option<Words>,
 }
 
 impl OfProject {
-    pub fn name(&self) -> &str {
-        &self.server.name
+    /// All that a yes is for. One for a server without the user's variables is not one with them.
+    pub fn whole(&self) -> Vec<&str> {
+        let its = [self.found.written.expose(), &*self.program].into_iter();
+        its.chain(self.has_variables.then_some("variables"))
+            .collect()
     }
 
-    /// All that a yes is for.
-    fn whole(&self) -> [&str; 2] {
-        [self.found.written.expose(), &self.program]
+    /// What a yes to it is kept by: the files of several folders can have one of a name.
+    pub fn kept_as(&self) -> String {
+        match &self.above {
+            Some(it) => format!("{} in {}", self.name, it.display()),
+            None => self.name.clone(),
+        }
     }
 
     /// What the user said of it.
@@ -87,7 +103,8 @@ impl OfProject {
         key: u64,
     ) -> Option<bool> {
         let of_run = run.get(&(self.folder.path().into(), key)).copied();
-        let is_accepted = || kept.accepts(&self.folder, self.name(), &self.whole());
+        let of_run = of_run.filter(|is_yes| *is_yes || !self.is_by_itself);
+        let is_accepted = || kept.accepts(&self.folder, &self.kept_as(), &self.whole());
         of_run.or_else(|| is_accepted().then_some(true))
     }
 
@@ -193,7 +210,7 @@ impl Look {
             Reached::Address { .. } => String::new(),
         };
         let from = self.name_of(folder.path());
-        let question = question(&its, &program, &from)
+        let question = question(&its, &program, &from, None)
             .ok_or_else(|| refused(format!("it is too long to be shown whole. {IMPORT}.")))?;
         for (name, value) in its.secrets {
             // Each has one, or it could not be a connector.
@@ -203,9 +220,13 @@ impl Look {
         }
         Ok(OfProject {
             folder: folder.clone(),
+            above: None,
+            name: its.connector.name,
             found,
             program,
-            server,
+            server: Some(server),
+            has_variables: false,
+            is_by_itself: false,
             question: Some(question),
         })
     }
@@ -213,16 +234,25 @@ impl Look {
     /// How many of them the user said yes to.
     pub(super) fn count_accepted(&self) -> usize {
         let all = self.in_project().0;
-        let is_accepted =
-            |it: &&OfProject| self.accepted.accepts(&it.folder, it.name(), &it.whole());
+        let is_accepted = |it: &&OfProject| {
+            self.accepted
+                .accepts(&it.folder, &it.kept_as(), &it.whole())
+        };
         all.iter().filter(is_accepted).count()
     }
 }
 
-/// The question about one, of the file in the folder that is called `from`. `None` if not all of it can
-/// be shown.
-fn question(its: &Importable, program: &str, from: &str) -> Option<Words> {
-    let shown = its.shown();
+/// The question about one, of the file in the folder that is called `from`, and which the agent `by` starts
+/// itself, if one is named, with what else the file has for it. `None` if not all of it can be shown.
+pub(super) fn question(
+    its: &Importable,
+    program: &str,
+    from: &str,
+    by: Option<(&str, &[String])>,
+) -> Option<Words> {
+    let mut shown = its.shown();
+    shown.extend(by.into_iter().flat_map(|it| it.1).cloned());
+    let by = by.map(|it| it.0);
     let block = ShownFolder::lines_of(&shown)?;
     let name = quoted(&its.connector.name);
     let from = quoted(&shortened(from, 80));
@@ -248,6 +278,8 @@ fn question(its: &Importable, program: &str, from: &str) -> Option<Words> {
         Server::Program { command, args, .. } => {
             let command = command.to_string_lossy();
             let mut runs = match command == program {
+                // It looks for the program itself, and starts it where it likes.
+                _ if by.is_some() => String::new(),
                 // It is in the block.
                 true => "Runs in that folder.".to_owned(),
                 false => {
@@ -258,15 +290,16 @@ fn question(its: &Importable, program: &str, from: &str) -> Option<Words> {
             if downloads(&command, args) {
                 runs += " It may download newer code each time, without asking again.";
             }
+            let runs = runs.trim_start().to_owned();
             (
-                format!("Let agents start {name}?"),
+                format!("Let {} start {name}?", by.unwrap_or("agents")),
                 format!("{come} and the program can do anything you can do on this computer."),
-                Some(runs),
+                Some(runs).filter(|it| !it.is_empty()),
                 ", not if the program does",
             )
         }
         _ => (
-            format!("Let agents use {name}?"),
+            format!("Let {} use {name}?", by.unwrap_or("agents")),
             format!("{come} and what agents send to it can have parts of your files."),
             None,
             "",
@@ -277,18 +310,23 @@ fn question(its: &Importable, program: &str, from: &str) -> Option<Words> {
          it in."
             .to_owned()
     });
-    let filled = (!its.filled.is_empty()).then(|| {
+    let filled = (!its.filled.is_empty() && by.is_none()).then(|| {
         let all = named(&its.filled);
         format!("Taken from the file, not from your own variables: {all}.")
     });
-    let ignored = (!its.unknown.is_empty()).then(|| format!("Ignored: {}.", named(&its.unknown)));
-    let small: Vec<_> = filled.into_iter().chain(ignored).collect();
+    let own: Vec<_> = its.to_fill.iter().chain(&its.filled).cloned().collect();
+    let own = (!own.is_empty() && by.is_some())
+        .then(|| format!("It can be given these variables of yours: {}.", named(&own)));
+    let ignored = (!its.unknown.is_empty() && by.is_none())
+        .then(|| format!("Ignored: {}.", named(&its.unknown)));
+    let small: Vec<_> = filled.into_iter().chain(own).chain(ignored).collect();
     let small = (!small.is_empty()).then(|| small.join("\n"));
+    let without = by.map(|by| format!("{by} starts it by itself, so with a no there is no chat."));
     let last = format!(
         "You are asked again if this entry changes{unless}. To take a yes back, run Agents: Stop \
          Trusting a Folder."
     );
-    let text = [Some(comes), turned, runs, small, Some(last)];
+    let text = [Some(comes), turned, runs, small, without, Some(last)];
     Some(Words {
         title: title.into(),
         folder: Some(block),
@@ -379,7 +417,7 @@ async fn ask(
 ) -> (OfProject, Option<bool>) {
     let asked = cx.update(|cx| {
         let asked = cx.default_global::<AskedServers>();
-        let key = asked.hasher.hash_one((one.name(), one.whole()));
+        let key = asked.hasher.hash_one((one.kept_as(), one.whole()));
         (asked.one_at_a_time.clone(), key)
     });
     let Ok((one_at_a_time, key)) = asked else {
@@ -390,7 +428,7 @@ async fn ask(
         return (one, answer);
     }
     let says = |is_next: bool, cx: &mut AsyncApp| {
-        let asks = Some((one.name().to_owned(), is_next));
+        let asks = Some((one.name.clone(), is_next));
         let _ = chat.update(cx, |this, cx| this.asks_about(number, asks, cx));
     };
     let _alone = match one_at_a_time.try_lock() {
@@ -410,7 +448,11 @@ async fn ask(
     let _withdraws = Withdraws(cx.clone());
     let question = one.question.take();
     let answered = chat.update(cx, |it, cx| {
-        let (kind, buttons) = (QuestionKind::YesOrNo, ["Don't Allow", "Allow This Server"]);
+        let no = match one.is_by_itself {
+            true => "Don't Start the Chat",
+            false => "Don't Allow",
+        };
+        let (kind, buttons) = (QuestionKind::YesOrNo, [no, "Allow This Server"]);
         let workspace = it.workspace.upgrade()?;
         Some(ask_in(
             &workspace,
@@ -431,7 +473,7 @@ async fn ask(
     let its = kept.clone();
     let written = cx.background_spawn(async move {
         let written = match is_yes {
-            true => its.accept(&one.folder, one.name(), &one.whole()),
+            true => its.accept(&one.folder, &one.kept_as(), &one.whole()),
             false => Ok(false),
         };
         (one, written)
@@ -442,11 +484,11 @@ async fn ask(
             let text = format!(
                 "Your yes to the server {} counts until xmide quits, as it cannot be remembered: \
                  {error}",
-                one.name()
+                one.name
             );
             tell(NotificationLevel::Error, text, cx);
         }
-        if !matches!(written, Ok(true)) {
+        if !matches!(written, Ok(true)) && (is_yes || !one.is_by_itself) {
             let answers = &mut cx.default_global::<AskedServers>().answers;
             answers.insert((one.folder.path().into(), key), is_yes);
         }
@@ -469,13 +511,14 @@ impl AgentChat {
         for one in all {
             // A file can name many, and who closes one question is not asked the next at once.
             if is_closed {
-                let name = Some(one.name().to_owned());
+                let name = Some(one.name.clone());
                 let why = WhyNotGiven::NotAnswered;
                 not_given.push(NotGiven { name, why });
                 continue;
             }
             let (one, answer) = ask(one, number, kept, chat, cx).await;
-            is_closed = answer.is_none();
+            // With one that is not started there is no chat, and nothing else to ask.
+            is_closed = answer.is_none() || one.is_by_itself && answer != Some(true);
             let _ = chat.update(cx, |this, cx| this.asks_about(number, None, cx));
             let why = match answer {
                 Some(true) => {
@@ -485,7 +528,7 @@ impl AgentChat {
                 Some(false) => WhyNotGiven::Refused,
                 None => WhyNotGiven::NotAnswered,
             };
-            let name = Some(one.name().to_owned());
+            let name = Some(one.name.clone());
             not_given.push(NotGiven { name, why });
         }
         (given, not_given)

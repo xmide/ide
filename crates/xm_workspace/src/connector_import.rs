@@ -69,6 +69,47 @@ pub(crate) struct FoundServer {
     pub written: Secret,
 }
 
+impl FoundServer {
+    /// What the file has for it beside what xmide takes, `its`, each with its value: an agent that reads
+    /// the file by itself may use that, as a folder to start it in or a command that makes a header.
+    ///
+    /// # Errors
+    /// Why not all of it can be shown, for the user.
+    pub fn others(&self, its: &Importable) -> Result<Vec<String>, String> {
+        let cannot = |_| "it is not written as a server is".to_owned();
+        let all: Table<&RawValue> = serde_json::from_str(self.written.expose()).map_err(cannot)?;
+        let known = taken_of(&its.connector.server);
+        let others = all.0.iter().filter(|it| !known.contains(&&*it.0));
+        let shown = others.map(|(name, its)| {
+            let its = serde_json::from_str(its.get()).map_err(cannot)?;
+            match has_secret(name, &its) {
+                true => Err(format!("{} has what looks like a secret", seen(name))),
+                false => Ok(format!("{name}: {its}")),
+            }
+        });
+        shown.collect()
+    }
+}
+
+/// Whether a text in it has a name that is that of a secret.
+fn has_secret(name: &str, its: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Object, String};
+    match its {
+        String(it) => !it.is_empty() && looks_like_secret(name),
+        Array(all) => all.iter().any(|it| has_secret(name, it)),
+        Object(all) => all.iter().any(|(name, it)| has_secret(name, it)),
+        _ => false,
+    }
+}
+
+/// What is taken of what the file has for a server.
+fn taken_of(server: &Server) -> &'static [&'static str] {
+    match server {
+        Server::Program { .. } => &["type", "command", "args", "env"],
+        Server::Http(_) | Server::Sse(_) => &["type", "url", "headers"],
+    }
+}
+
 /// The file in which a project names servers, for several agents.
 pub(crate) const PROJECT_FILE: &str = ".mcp.json";
 
@@ -119,6 +160,22 @@ impl Importable {
             }
         }
         self.connector.check().err().map(|it| seen(&it))
+    }
+
+    /// Why not all that matters is in what [`Self::shown`] says of it, to an agent that starts it as the
+    /// file has it.
+    pub fn why_unseen(&self) -> Option<String> {
+        if let Some(name) = self.unseen.first() {
+            let name = seen(name);
+            return Some(format!(
+                "the value of {name} has what looks like a secret in it, and it can change what the \
+                 program does"
+            ));
+        }
+        let taken = self.connector.taken_for_secrets();
+        let one = taken.iter().find(|it| it.argument.is_some())?;
+        let name = seen(&one.name);
+        Some(format!("{name} in its command looks like a secret"))
     }
 
     /// The program and each of its arguments, as they are shown.
@@ -276,12 +333,28 @@ pub(crate) fn read_of_project(folder: &Path) -> Result<Vec<FoundServer>, String>
     }
 }
 
-/// Every name that an agent that reads the file by itself could take for that of a server in the file in
-/// `folder`, whatever is wrong with the server. No others: that a name of no server does no harm is not
-/// said anywhere.
+/// The servers that an agent finds that reads the file in `folder` by itself: also behind a link that
+/// leads out of the project, which it follows. None if there is no file, or none in it.
 ///
 /// # Errors
-/// Why they are not known, for the user. The agent may understand the file all the same.
+/// Why it is not known, for the user. The agent may understand the file all the same.
+pub(crate) fn read_as_agent(folder: &Path) -> Result<Vec<FoundServer>, String> {
+    let Some(text) = text_for_agent(folder)? else {
+        return Ok(Vec::new());
+    };
+    match read_servers(text.expose()) {
+        Err(why) if why == NO_SERVERS => Ok(Vec::new()),
+        // The agent may know another form of the file.
+        Err(why) if why == NO_TABLE && names_for_agent(folder)?.is_empty() => Ok(Vec::new()),
+        found => Ok(found?.servers),
+    }
+}
+
+/// Every name that such an agent could take for that of a server in the file in `folder`, whatever is
+/// wrong with the server. No others: that a name of no server does no harm is not said anywhere.
+///
+/// # Errors
+/// As [`read_as_agent`].
 pub(crate) fn names_for_agent(folder: &Path) -> Result<Vec<String>, String> {
     let Some(text) = text_for_agent(folder)? else {
         return Ok(Vec::new());
@@ -393,11 +466,10 @@ fn read_server(name: &str, its: &RawValue) -> Result<Importable, String> {
         address: None,
         unknown: Vec::new(),
     };
-    let known: &[&str] = match (kind.as_deref(), command, url) {
+    match (kind.as_deref(), command, url) {
         (_, Some(_), Some(_)) => return Err("it has a command and an address".into()),
         (None | Some("stdio"), Some(command), None) => {
             found.read_program(&command, &its)?;
-            &["type", "command", "args", "env"]
         }
         (None | Some("http" | "streamable-http" | "sse"), None, Some(url)) => {
             found.read_address(&url, &its)?;
@@ -406,7 +478,6 @@ fn read_server(name: &str, its: &RawValue) -> Result<Importable, String> {
             {
                 found.connector.server = Server::Sse(it.clone());
             }
-            &["type", "url", "headers"]
         }
         (None | Some("stdio"), ..) => return Err("it does not say what it starts".into()),
         (Some("http" | "streamable-http" | "sse"), ..) => {
@@ -417,8 +488,8 @@ fn read_server(name: &str, its: &RawValue) -> Result<Importable, String> {
                 "it is of a kind that xmide does not have: only stdio, http and sse".into(),
             );
         }
-    };
-    found.unknown = its.others(known);
+    }
+    found.unknown = its.others(taken_of(&found.connector.server));
     if found.texts().chars().count() > LONGEST {
         return Err(TOO_LONG.into());
     }

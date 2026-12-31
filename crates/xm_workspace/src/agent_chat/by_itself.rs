@@ -7,23 +7,27 @@
 //!   each after a yes (`project_servers.rs`). Only if the program that runs is known to do it.
 //! - One that waits for a yes of its own, and does not ask for it in a chat: the chat says it, as the
 //!   servers would be missing without a word.
-//! - Any other starts them all. Nobody is asked about them yet.
+//! - Of any other the user is asked about each server before there is a session. Without a yes to all of
+//!   them, or if one cannot be shown, there is no chat: the agent would start them.
 //!
 //! The files are read again right before the session is asked for. What is written after that, and what
 //! else a project can have an agent start, as its hooks, is not seen here.
 
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{App, AppContext, AsyncApp};
+use gpui::{App, AppContext, AsyncApp, WeakEntity};
 use serde_json::Value;
-use xm_agents::LeaveOut;
+use xm_agents::{LeaveOut, Reached};
 use xm_project::RealFolder;
 
+use super::AgentChat;
 use super::connectors::{Look, NotGiven, WhyNotGiven};
-use super::project_servers::AskedServers;
+use super::project_servers::{AskedServers, OfProject, question};
 use crate::agents::quoted;
-use crate::connector_import::{PROJECT_FILE, names_for_agent};
+use crate::connector_import::{FoundServer, PROJECT_FILE, names_for_agent, read_as_agent};
 
 /// What an agent does with the servers of the file.
 pub(super) enum Reads<'a> {
@@ -117,6 +121,59 @@ impl Look {
         names.is_some_and(|it| it.is_ok_and(|it| !it.0.is_empty()))
     }
 
+    /// The servers that the agent will start by itself, to be asked about. It waits for the disk.
+    ///
+    /// # Errors
+    /// Why there can be no chat.
+    fn started_by_it(&self) -> Result<Vec<OfProject>, String> {
+        let mut all = Vec::new();
+        for folder in self.read_folders() {
+            let found = read_as_agent(&folder).map_err(|why| self.not_read(&folder, &why))?;
+            for one in found {
+                all.push(self.shown_whole(one, &folder)?);
+            }
+        }
+        Ok(all)
+    }
+
+    fn shown_whole(&self, mut found: FoundServer, folder: &Path) -> Result<OfProject, String> {
+        let name = quoted(&found.name);
+        let cannot = |why: &str| {
+            let file = self.file_in(folder);
+            let why = format!("the server {name} in {file} cannot be shown to you whole: {why}");
+            self.no_chat(&why)
+        };
+        let its = std::mem::replace(&mut found.server, Err(String::new()));
+        let its = its.map_err(|why| cannot(&why))?;
+        if let Some(why) = its.why_unseen() {
+            return Err(cannot(&why));
+        }
+        let others = found.others(&its).map_err(|why| cannot(&why))?;
+        // The agent looks for the program itself, and may find one where xmide does not.
+        let server = self.find(String::new(), its.connector.clone()).ok();
+        let server = server.map(|it| it.server);
+        let program = match server.as_ref().map(|it| &it.reached) {
+            Some(Reached::Program { command, .. }) => command.clone(),
+            _ => String::new(),
+        };
+        let real = RealFolder::of(&self.folder).map_err(|it| cannot(&it.to_string()))?;
+        let is_above = folder != self.folder && folder != real.path();
+        let from = self.name_of(folder);
+        let question = question(&its, &program, &from, Some((&self.agent_name, &others)))
+            .ok_or_else(|| cannot("it is too long"))?;
+        Ok(OfProject {
+            folder: real,
+            above: is_above.then(|| folder.to_path_buf()),
+            name: its.connector.name,
+            found,
+            program,
+            server,
+            has_variables: !its.to_fill.is_empty() || !its.filled.is_empty(),
+            is_by_itself: true,
+            question: Some(question),
+        })
+    }
+
     /// The file in `folder`, for the user.
     fn file_in(&self, folder: &Path) -> String {
         format!("{PROJECT_FILE} in {}", quoted(&self.name_of(folder)))
@@ -158,4 +215,49 @@ pub(super) async fn own_yes(look: &Arc<Look>, cx: &mut AsyncApp) -> Option<NotGi
         name: None,
         why: WhyNotGiven::OwnYes(look.agent_name.clone()),
     })
+}
+
+impl AgentChat {
+    /// Asks the user about each server that the agent will start by itself and that they did not say yes
+    /// to, until the files have no other.
+    ///
+    /// # Errors
+    /// Why there can be no chat.
+    pub(super) async fn clear_started(
+        chat: &WeakEntity<Self>,
+        number: u64,
+        look: &Arc<Look>,
+        cx: &mut AsyncApp,
+    ) -> Result<(), String> {
+        if !matches!(look.reads(), Reads::All) {
+            return Ok(());
+        }
+        let (hasher, mut passed) = (RandomState::new(), HashSet::new());
+        loop {
+            let its = look.clone();
+            let mut all = cx
+                .background_spawn(async move { its.started_by_it() })
+                .await?;
+            let key = |it: &OfProject| hasher.hash_one((it.kept_as(), it.whole()));
+            all.retain(|it| !passed.contains(&key(it)));
+            if all.is_empty() {
+                return Ok(());
+            }
+            let (given, refused) = Self::ask_about(chat, number, &look.accepted, all, cx).await;
+            if let Some(NotGiven { name, why }) = refused.into_iter().next() {
+                let name = quoted(&name.unwrap_or_default());
+                return Err(look.no_chat(&match why {
+                    WhyNotGiven::Refused => format!(
+                        "you said no to the server {name}, which it starts by itself from the \
+                         {PROJECT_FILE} of this project"
+                    ),
+                    _ => format!(
+                        "you were asked about the server {name}, which it starts by itself from the \
+                         {PROJECT_FILE} of this project, and did not answer"
+                    ),
+                }));
+            }
+            passed.extend(given.iter().map(key));
+        }
+    }
 }
