@@ -184,6 +184,9 @@
 //!                              # project (decision-148); without it that is not known
 //! mcp-json = { own-yes = true }  # optional, only with reads-mcp-json = true: what it does then
 //!                              # ([`AgentMcpJsonContribution`])
+//! project-commands = [{ file = ".one/settings.json", commands = ["hooks.*.command"] }]  # optional:
+//!                              # where a project names commands that it runs by itself
+//!                              # ([`AgentProjectCommandsContribution`])
 //! unasked = "Changes files. It asks before it runs a command."  # optional: what it does without
 //!                              # asking the user, in plain words and one line (decision-159)
 //!
@@ -377,6 +380,7 @@ use serde::Deserialize;
 
 mod agent_instructions;
 mod agent_mcp_json;
+mod agent_project_commands;
 mod agent_provider;
 mod agent_roles;
 mod agent_skills;
@@ -387,6 +391,7 @@ mod user_variables;
 
 pub use agent_instructions::AgentInstructionsContribution;
 pub use agent_mcp_json::{AgentLeaveOut, AgentMcpJsonContribution};
+pub use agent_project_commands::AgentProjectCommandsContribution;
 pub use agent_provider::{AgentProviderContribution, AgentProviderVariables};
 pub use agent_roles::{
     AgentRoleColours, AgentRoleEmptyTools, AgentRoleFormat, AgentRoleId, AgentRoleKeys,

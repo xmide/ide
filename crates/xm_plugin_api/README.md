@@ -1200,6 +1200,12 @@ above = true                   # it reads the file of every folder above too
 # how it is told not to start some of them; or, in its place, own-yes = true: it waits for a yes in its
 # own interface, and does not ask in a chat
 leave-out = { meta = ["one", "names"], by = "agent-acp", from = "1.2.3" }
+
+[[contributes.agents.project-commands]]  # optional: commands in files of a project that it runs by itself
+file = ".one/settings.json"    # JSON, from the folder of the chat
+commands = ["hooks.*.*.command", "keyHelper"]  # where in it the commands are
+variables = ["env.*"]          # optional: and variables that it sets for itself
+repository = false             # optional: it is read from the root of the git repository too
 ```
 
 `program` is the command of the agent, the one its user types. Put in `args` only what makes it
@@ -1259,6 +1265,19 @@ IDE asks about each server, and with a no there is no chat. Say in `mcp-json` wh
 - `above`, if it reads the file of each folder above that of the chat too.
 
 A version of the IDE from before this table refuses the manifest and names it.
+
+Files of a project can also name commands that an agent runs by itself, as hooks or a helper that gets a
+key (decision-161). `project-commands` says in which files, each with at least one of `commands` and
+`variables`: keys with a dot between them, each in the one before, and `*` for every key of a table or
+everything in a list. Before a chat starts, the IDE shows the user what is at those places and asks. With a
+no there is no chat, and after a yes it asks again when something there changes. A table with a
+`command` that has besides only numbers, yes or no and `type = "command"` is shown as that command, and all
+else as it is written, also what has another form than these keys. If not all fits, only how many there are
+is shown. Name what the agent runs, as the IDE starts it,
+without a question in the chat, and variables if they can change what it starts or reaches. Not what it
+leaves out until the user allowed it in its own interface, as the hooks of Codex, nor what only its
+interface in a terminal does. **What is not named here nobody is told of.** A version of the IDE from before
+this key refuses the manifest and names it.
 
 The user can have an agent paid by a key of their own, or work with a server on their computer: a
 provider of models (decision-150). An agent takes it through the protocol if it says so
