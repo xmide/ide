@@ -15,7 +15,7 @@ use gpui::SharedString;
 use xm_agents::{
     Content, Permission, ToolCall, ToolCallUpdate, ToolContent, ToolInput, ToolKind, ToolLocation,
 };
-use xm_unseen::is_hidden;
+use xm_unseen::{in_words, is_hidden};
 
 use crate::agent_chat::Chat;
 use crate::agent_messages::words;
@@ -80,11 +80,22 @@ pub(crate) struct Quote {
 /// `text` with a sign for each character that is not seen, and for each space that is not the
 /// usual one. Its lines and their spaces are as they are: it may be code.
 pub(crate) fn seen_lines(text: &str) -> SharedString {
-    let mut seen = String::with_capacity(text.len());
-    let mut letters = text.chars().peekable();
-    while let Some(it) = letters.next() {
+    lines_of(text.chars().map(|it| (it, false)))
+}
+
+/// The same of what is only words, and no command: what is right in an emoji and in the words of a
+/// language is as it is.
+pub(crate) fn said_lines(text: &str) -> SharedString {
+    lines_of(in_words(text))
+}
+
+fn lines_of(letters: impl Iterator<Item = (char, bool)>) -> SharedString {
+    let mut seen = String::new();
+    let mut letters = letters.peekable();
+    while let Some((it, is_part)) = letters.next() {
         match it {
-            '\r' if letters.peek() == Some(&'\n') => {}
+            it if is_part => seen.push(it),
+            '\r' if letters.peek().is_some_and(|it| it.0 == '\n') => {}
             '\n' | ' ' => seen.push(it),
             '\t' => seen.push_str("    "),
             it if is_hidden(it) => seen.push('\u{fffd}'),
@@ -504,6 +515,14 @@ mod tests {
 
     fn quoted(texts: &[&str]) -> Vec<String> {
         texts.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn an_emoji_is_as_it_is_in_words_and_not_in_a_command() {
+        let text = "\u{26a0}\u{fe0f} rm a\u{fe0f}\n\tb\u{a0}c";
+        let words = "\u{26a0}\u{fe0f} rm a\u{fffd}\n    b\u{2423}c";
+        assert_eq!(said_lines(text), words);
+        assert_eq!(seen_lines(text), words.replace('\u{fe0f}', "\u{fffd}"));
     }
 
     #[test]

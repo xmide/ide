@@ -123,6 +123,23 @@ impl Room<'_> {
 }
 
 #[gpui::test]
+fn two_whose_names_look_the_same_have_a_number(cx: &mut TestAppContext) {
+    let mut room = open_chat("subagents-alike", &[], cx);
+    let script = [
+        named("a", "\u{2705} Explore", "running"),
+        named("b", "\u{2705}\u{fe0f} Explore", "idle"),
+        named("c", "\u{274c} Explore", "idle"),
+    ];
+    room.does(&script.concat());
+    let expected = [
+        "\u{2705} Explore #1: Running",
+        "\u{2705}\u{fe0f} Explore #2: Idle",
+        "\u{274c} Explore: Idle",
+    ];
+    assert_eq!(room.subagents(), expected);
+}
+
+#[gpui::test]
 fn subagents_are_listed_under_who_started_them_with_how_they_go(cx: &mut TestAppContext) {
     let mut room = open_chat("subagents-states", &[], cx);
     room.does("nothing");
@@ -134,7 +151,7 @@ fn subagents_are_listed_under_who_started_them_with_how_they_go(cx: &mut TestApp
         named("a", "Explore", "running"),
         named("b", "Explore ", "idle"),
         told("fake-1", "c", ended("end_turn")),
-        named("d", "Tester\n\u{202e}x", "requires_action"),
+        named("d", "\u{2705}\u{fe0f} Tester\n\u{202e}x", "requires_action"),
         told(
             "a",
             "e",
@@ -153,7 +170,7 @@ fn subagents_are_listed_under_who_started_them_with_how_they_go(cx: &mut TestApp
         "  Explore #3: Running",
         "Explore #2: Idle",
         "~Without a name #1: Done",
-        "Tester\u{fffd}\u{fffd}x: Needs you",
+        "\u{2705}\u{fe0f} Tester\u{fffd}\u{fffd}x: Needs you",
         "~Without a name #2: Failed",
         "~Without a name #3: Stopped",
         "~Without a name #4: Stopped",

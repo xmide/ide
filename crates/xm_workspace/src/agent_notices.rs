@@ -11,8 +11,8 @@ use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use xm_agents::{Compaction, CompactionStatus, Notice, Severity};
 use xm_icons::{Icon, icon};
 
-use crate::agent_messages::words;
-use crate::agent_request::seen_lines;
+use crate::agent_messages::said_words;
+use crate::agent_request::said_lines;
 use crate::agent_tool_parts::tool_box;
 use crate::agents_panel::AgentsPanel;
 
@@ -46,8 +46,8 @@ fn first_lines(text: &str) -> SharedString {
         text.match_indices('\n').nth(REST_LINES - 1).map(|it| it.0),
     ];
     match ends.into_iter().flatten().min() {
-        Some(end) => format!("{}\u{2026}", seen_lines(text[..end].trim_end())).into(),
-        None => seen_lines(text),
+        Some(end) => format!("{}\u{2026}", said_lines(text[..end].trim_end())).into(),
+        None => said_lines(text),
     }
 }
 
@@ -63,7 +63,7 @@ impl Told {
             state: (it.times > 1).then(|| format!("{} times", it.times).into()),
             sign,
             is_strong: it.severity != Severity::Info,
-            title: Some(words(&it.title, TITLE_LENGTH)),
+            title: Some(said_words(&it.title, TITLE_LENGTH)),
             rest: it.description.as_deref().map(first_lines),
             has_more: false,
         }
@@ -82,7 +82,7 @@ impl Told {
             state: Some(state.into()),
             sign,
             is_strong: it.status == CompactionStatus::Failed,
-            title: it.error.as_ref().map(|it| words(it, TITLE_LENGTH)),
+            title: it.error.as_ref().map(|it| said_words(it, TITLE_LENGTH)),
             rest: None,
             has_more: !it.summary.is_empty(),
         }
@@ -172,14 +172,17 @@ mod tests {
         assert_eq!((it.state, it.is_strong), (None, false));
         let warning = notice(
             Severity::Warning,
-            "a\u{202e}b\nc",
-            Some("One\n  two\u{200b}"),
+            "\u{26a0}\u{fe0f} a\u{202e}b\nc",
+            Some("One\n  two\u{200b} \u{26a0}\u{fe0f}"),
             3,
         );
         assert_eq!(warning.says, "Warning from the agent");
         assert_eq!(warning.state.unwrap(), "3 times");
-        assert_eq!(warning.title.unwrap(), "a\u{fffd}b\u{fffd}c");
-        assert_eq!(warning.rest.unwrap(), "One\n  two\u{fffd}");
+        assert_eq!(
+            warning.title.unwrap(),
+            "\u{26a0}\u{fe0f} a\u{fffd}b\u{fffd}c"
+        );
+        assert_eq!(warning.rest.unwrap(), "One\n  two\u{fffd} \u{26a0}\u{fe0f}");
         let error = notice(Severity::Error, "x", None, 1);
         assert_eq!(error.says, "Error from the agent");
         let signs = [it.sign, warning.sign, error.sign];

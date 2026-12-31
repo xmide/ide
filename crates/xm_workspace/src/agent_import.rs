@@ -19,6 +19,7 @@ use std::path::Path;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use xm_project::{AgentOptions, OwnAgent, looks_like_secret, open_file};
+use xm_unseen::is_hidden;
 
 use crate::agent_launch::{read_args, read_env, read_program};
 use crate::agent_messages::words;
@@ -81,7 +82,9 @@ impl Importable {
 /// It is told, and not refused: many languages are written with them.
 pub(crate) fn other_letters(texts: &str) -> Vec<String> {
     let mut letters: Vec<char> = texts.chars().collect();
-    letters.retain(|it| !it.is_ascii() && !matches!(it, '\u{fffd}' | '\u{2423}'));
+    // What is not seen has its sign by now, but for what is a part of an emoji.
+    let is_other = |it: char| !it.is_ascii() && !matches!(it, '\u{fffd}' | '\u{2423}');
+    letters.retain(|it| is_other(*it) && !is_hidden(*it));
     letters.sort_unstable();
     letters.dedup();
     let more = (letters.len() > 12).then(|| "and more".to_owned());

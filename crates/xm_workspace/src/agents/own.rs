@@ -12,7 +12,7 @@ use xm_project::{AgentOptions, KeptOwnAgents, MadeFrom, OwnAgent};
 
 use super::{AgentKey, Agents, DeclaredAgent, Entry, GONE, GlobalAgents, kept_options};
 use crate::SessionStore;
-use crate::shown_folder::{seen, shortened};
+use crate::shown_folder::{seen, seen_in_words, shortened};
 
 /// Who the user's own are of. The id of a plugin has a dot.
 const MADE: &str = "made-from-another";
@@ -98,36 +98,8 @@ fn in_words(text: &str) -> String {
 /// A name as it is shown: one in a file may have been written by hand. What is not seen has a
 /// sign for it, but for what is a part of an emoji.
 pub(crate) fn shown_name(name: &str) -> String {
-    let letters: Vec<char> = in_words(name).chars().collect();
-    let is_emoji = |at: Option<usize>| at.and_then(|at| letters.get(at)).is_some_and(is_emoji);
-    let shown = letters.iter().enumerate().map(|(at, &it)| {
-        let before = at.checked_sub(1);
-        // The one that says that it is in colours goes before a joiner.
-        let joined = match before.map(|at| letters[at]) {
-            Some(IN_COLOURS) => at.checked_sub(2),
-            _ => before,
-        };
-        let is_part = match it {
-            IN_COLOURS => is_emoji(before),
-            JOINER => is_emoji(joined) && is_emoji(Some(at + 1)),
-            _ => false,
-        };
-        match is_part {
-            true => it.to_string(),
-            false => seen(it.encode_utf8(&mut [0; 4])),
-        }
-    });
     // A letter of another script counts as two.
-    shortened(&shown.collect::<String>(), 2 * NAME_LENGTH)
-}
-
-/// What an emoji of several characters has that is not seen.
-const IN_COLOURS: char = '\u{fe0f}';
-const JOINER: char = '\u{200d}';
-
-/// Whether `it` is in the blocks that have the emoji.
-fn is_emoji(it: &char) -> bool {
-    matches!(it, '\u{2190}'..='\u{27bf}' | '\u{2900}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+    shortened(&seen_in_words(&in_words(name)), 2 * NAME_LENGTH)
 }
 
 fn is_same_name(one: &str, other: &str) -> bool {

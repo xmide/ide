@@ -18,7 +18,7 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, Subscription, Task,
     WeakEntity, Window,
 };
-use xm_agents::{FolderState, RoleList, RolePlan, RoleRules, RoleStart, RoleWriteError};
+use xm_agents::{FolderState, RoleFile, RoleList, RolePlan, RoleRules, RoleStart, RoleWriteError};
 use xm_editor::{DecorationOwner, Document, Editor, EditorEvent, RangeDecoration, RangeStyle};
 use xm_text::{Buffer, Selection};
 use xm_theme::Color;
@@ -510,10 +510,10 @@ impl RoleTab {
             }
             let list = list.and_then(Result::ok);
             let twin = list.and_then(|it| twin(&it, &plan, name.as_deref()?));
-            let compared = compared(&plan);
+            let compared = compared(&plan, &rules);
             let ends = changes_line_ends(&plan).then(|| draw::LINE_ENDS.to_owned());
             // Of all of it: what changes is not all that is shown, and less than what is written.
-            let unseen = draw::unseen("This file", plan.file().text());
+            let unseen = draw::unseen("This file", &draw::parts_of(plan.file(), &rules));
             let warnings = unseen.into_iter().chain(warnings);
             let mut review = Review {
                 said: said(&plan),
@@ -787,12 +787,17 @@ fn twin(list: &RoleList, plan: &RolePlan, name: &str) -> Option<String> {
 }
 
 /// What changes in the file, or all of a new one.
-fn compared(plan: &RolePlan) -> ComparedText {
-    let now = draw::all_seen(plan.file().text());
-    match plan.before() {
-        None => ComparedText::of_one(&now, LineKind::Added),
-        Some((before, _)) => ComparedText::new(&draw::all_seen(before), &now),
-    }
+fn compared(plan: &RolePlan, rules: &RoleRules) -> ComparedText {
+    let now = draw::all_seen(&draw::parts_of(plan.file(), rules));
+    let Some((before, _)) = plan.before() else {
+        return ComparedText::of_one(&now, LineKind::Added);
+    };
+    // It was read before, so it can be again.
+    let before = match RoleFile::parse(before.to_owned(), rules.format) {
+        Ok(file) => draw::all_seen(&draw::parts_of(&file, rules)),
+        Err(_) => draw::all_seen(&[(draw::Kind::Command, before)]),
+    };
+    ComparedText::new(&before, &now)
 }
 
 impl Workspace {

@@ -19,7 +19,7 @@ use xm_agents::{PlanItem, PlanPriority, PlanStatus, Session};
 use xm_icons::{Icon, icon};
 use xm_theme::{OneLine, ThemeColors};
 
-use crate::agent_messages::{Row, SMALL_SIZE, words};
+use crate::agent_messages::{Row, SMALL_SIZE, said_words};
 use crate::agent_tool_parts::tool_box;
 use crate::agents_panel::AgentsPanel;
 use crate::icon_button::Tooltip;
@@ -148,7 +148,7 @@ impl PlanRow {
         let has_priorities = items.iter().any(|it| it.priority != items[0].priority);
         let step = |(number, it): (usize, &PlanItem)| Step {
             number,
-            text: words(&it.content, STEP_LENGTH),
+            text: said_words(&it.content, STEP_LENGTH),
             state: state_of(it.status, is_left),
             priority: match it.priority {
                 PlanPriority::High if has_priorities => Some("High priority"),
@@ -241,7 +241,7 @@ impl AgentsPanel {
         }
         let is_left = chat.is_seen_left();
         let step = now(items).filter(|_| !is_left);
-        let step = step.map(|at| words(&items[at].content, STEP_LENGTH));
+        let step = step.map(|at| said_words(&items[at].content, STEP_LENGTH));
         let progress = Progress::of_steps(items).in_words(is_left);
         Some((entry, progress, step))
     }
@@ -405,10 +405,10 @@ mod tests {
     #[test]
     fn a_step_is_cut_and_what_is_not_seen_has_its_sign() {
         let mut items = items(".");
-        items[0].content = "a\u{202e}b".into();
+        items[0].content = "\u{2764}\u{fe0f} a\u{202e}b".into();
         assert_eq!(
             PlanRow::new(&items, 0, false, false).steps[0].text,
-            "a\u{fffd}b"
+            "\u{2764}\u{fe0f} a\u{fffd}b"
         );
         items[0].content = "x".repeat(1_000_000);
         let text = &PlanRow::new(&items, 0, false, false).steps[0].text;

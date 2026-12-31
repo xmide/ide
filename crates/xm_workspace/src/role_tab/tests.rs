@@ -710,7 +710,9 @@ fn what_is_not_shown_of_the_other_keys_is_said(cx: &mut TestAppContext) {
     let mut its = "---\nname: reviewer\n".to_owned();
     its += &format!("long: {}\u{200b}{}\n", "x".repeat(20), "y".repeat(200));
     its += &format!("cut: {}\u{202e}\n", "x".repeat(200));
-    (0..40).for_each(|at| its += &format!("k{at}: a\u{2060}\n"));
+    // What is no field can have a command, and there an emoji has its signs told.
+    its += "hook: rm \u{2764}\u{fe0f}\n";
+    (0..39).for_each(|at| its += &format!("k{at}: a\u{2060}\n"));
     let mut room = Room::new("role-others", declared(), &[(&path, &(its + "---\n"))], cx);
     let form = room.open(Some(&path));
     let (rows, more) = form.read_with(room.cx, |it, _| RoleTab::others(&it.given.others, 40, 160));
@@ -721,7 +723,8 @@ fn what_is_not_shown_of_the_other_keys_is_said(cx: &mut TestAppContext) {
         left.starts_with("and 41 more characters. ") && left.contains("U+202E"),
         "{left}"
     );
-    assert_eq!(rows[2].0, "k0:");
+    assert!(rows[2].1.ends_with("\u{27e8}U+FE0F\u{27e9}"), "{rows:?}");
+    assert_eq!(rows[3].0, "k0:");
     let more = more.unwrap();
     assert!(
         more.starts_with("And 2 more. ") && more.contains("U+2060"),
@@ -945,6 +948,49 @@ fn the_review_warns_of_what_is_not_seen_in_all_of_the_file(cx: &mut TestAppConte
     let said = "This file has 3 characters that are not seen here: \u{27e8}U+200B\u{27e9} \
                 \u{27e8}U+202E\u{27e9}";
     assert_eq!(warnings(&mut room, &form), [said]);
+    room.click("role-Back");
+
+    // An emoji is seen, and its joiner is not between letters. Nor is a space that is another.
+    let family = "\u{1f468}\u{200d}\u{1f467} \u{2764}\u{fe0f}";
+    for (text, codes) in [
+        (family.to_owned(), None),
+        // Nor what French, Japanese and Persian are written with.
+        (
+            "Pr\u{ea}t\u{202f}? \u{ff01}\u{3000}\u{6b21} \u{6cc}\u{200c}\u{62e}".into(),
+            None,
+        ),
+        (
+            family.to_owned() + "a\u{200d}b\u{a0}c",
+            Some(["200D", "00A0"]),
+        ),
+    ] {
+        form.update(room.cx, |it, cx| it.write_in(Part::Instructions, &text, cx));
+        room.click("role-LookOver");
+        let all = warnings(&mut room, &form);
+        assert_eq!(all.len(), codes.iter().len(), "{all:?}");
+        let mut codes = codes.iter().flatten();
+        assert!(codes.all(|it| all[0].contains(it)), "{all:?}");
+        assert!(all.iter().all(|it| it.contains("has 2 characters")));
+        room.click("role-Back");
+    }
+}
+
+#[gpui::test]
+fn an_emoji_in_a_hook_is_told_before_the_file_is_written(cx: &mut TestAppContext) {
+    let path = format!("{SITE}/reviewer.md");
+    let heart = "\u{2764}\u{fe0f}";
+    let its =
+        format!("---\nname: reviewer\ndescription: {heart}\nhook: rm {heart}\n---\n{heart}\n");
+    let mut room = Room::new("role-hook", declared(), &[(&path, &its)], cx);
+    let form = room.open(Some(&path));
+    room.type_in("role-field-Description", "Other");
+    room.click("role-LookOver");
+    // Not of the one in the instructions.
+    let said = "This file has 1 character that is not seen here: \u{27e8}U+FE0F\u{27e9}";
+    let warnings = form.read_with(room.cx, |it, _| {
+        it.review.as_ref().unwrap().warnings.clone()
+    });
+    assert_eq!(warnings, [said]);
 }
 
 #[gpui::test]

@@ -24,11 +24,21 @@ const NAME_WIDTH: usize = 80;
 /// `path` with a sign for each character that is not seen, and one for each space that is not
 /// alone, or not the usual one.
 pub(crate) fn seen(path: &str) -> String {
-    let characters: Vec<char> = path.chars().collect();
-    let is_space = |at: usize| characters.get(at).is_some_and(|it| it.is_whitespace());
-    let seen = characters.iter().enumerate().map(|(at, &it)| {
+    seen_of(path.chars().map(|it| (it, false)).collect())
+}
+
+/// The same of what is only words, as a name, and no command, path or address: what is right in
+/// an emoji and in the words of a language is as it is.
+pub(crate) fn seen_in_words(text: &str) -> String {
+    seen_of(xm_unseen::in_words(text).collect())
+}
+
+fn seen_of(characters: Vec<(char, bool)>) -> String {
+    let is_space = |at: usize| characters.get(at).is_some_and(|it| it.0.is_whitespace());
+    let seen = characters.iter().enumerate().map(|(at, &(it, is_part))| {
         let is_alone = !is_space(at + 1) && !(at > 0 && is_space(at - 1));
         match it {
+            it if is_part => it,
             it if is_hidden(it) => '\u{fffd}',
             ' ' if is_alone => ' ',
             it if it.is_whitespace() => '\u{2423}',
@@ -260,6 +270,12 @@ mod tests {
         }
         assert_eq!(seen("/a  b"), "/a\u{2423}\u{2423}b");
         assert_eq!(seen("/a\u{a0}b\u{3000}c"), "/a\u{2423}b\u{2423}c");
+        // In a path another sign of an emoji is another path, and in words it is the same emoji.
+        let hearts = "a \u{2764}\u{fe0f}\u{fe0f}\u{a0}\u{1f469}\u{200d}\u{1f4bb}\u{200b}";
+        let path = "a \u{2764}\u{fffd}\u{fffd}\u{2423}\u{1f469}\u{fffd}\u{1f4bb}\u{fffd}";
+        assert_eq!(seen(hearts), path);
+        let words = "a \u{2764}\u{fe0f}\u{fffd}\u{2423}\u{1f469}\u{200d}\u{1f4bb}\u{fffd}";
+        assert_eq!(seen_in_words(hearts), words);
         for hidden in [
             "\n",
             "\t",

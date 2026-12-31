@@ -22,10 +22,10 @@ use xm_editor::{Editor, EditorEvent};
 use xm_icons::Icon;
 use xm_text::Selection;
 use xm_theme::ThemeColors;
-use xm_unseen::is_hidden;
+use xm_unseen::{in_words, is_hidden};
 
 use crate::agent_question::{AnswersTo, LOW, Question};
-use crate::agent_request::{Request, is_turned, seen_lines};
+use crate::agent_request::{Request, is_turned, said_lines};
 use crate::agents_panel::AgentsPanel;
 
 /// The answers there are, as [`agent_link::ANSWERS`](crate::agent_link::ANSWERS).
@@ -237,9 +237,9 @@ fn warnings_of(field: &Field) -> Vec<&'static str> {
 /// Whether what the agent wrote for the user cannot be seen as it is in a field of one line, or
 /// of several.
 fn is_unseen(default: &str, is_line: bool) -> bool {
-    default.contains(|it| match it {
+    in_words(default).any(|(it, is_part)| match it {
         '\n' | '\t' => is_line,
-        it => is_hidden(it),
+        it => is_hidden(it) && !is_part,
     })
 }
 
@@ -702,7 +702,7 @@ impl AgentsPanel {
     /// What the agent said, which is in the font of code.
     fn code(&self, text: &str) -> Div {
         let its = div().font_family(self.code_font.clone());
-        its.child(seen_lines(text))
+        its.child(said_lines(text))
     }
 
     /// What is said of a field: by the agent, and then by xmide.

@@ -23,11 +23,12 @@ use xm_agents::{
     SessionKey, UserServer,
 };
 use xm_ssh::QuestionKind;
+use xm_unseen::as_it_looks;
 
 use super::children::NAME_LENGTH;
 use super::edit::Edit;
 use super::{AgentChat, Chat, InTerminal, LATE, Name, Problem, Running};
-use crate::agent_messages::words;
+use crate::agent_messages::said_words;
 use crate::agent_terminal::tell;
 use crate::agents::shown_name;
 use crate::shown_folder::ShownFolder;
@@ -102,18 +103,18 @@ pub(crate) fn title_of(past: &PastSession, most: usize) -> SharedString {
         .unwrap_or_default()
         .split_whitespace()
         .collect();
-    words(&all.join(" "), most).into()
+    said_words(&all.join(" "), most).into()
 }
 
 /// As the agent orders them. Those that read the same have a number.
 fn rows_of(found: &[PastSession]) -> Vec<PastRow> {
     let texts: Vec<_> = found.iter().map(|it| title_of(it, NAME_LENGTH)).collect();
-    let mut alike = HashMap::<&SharedString, (usize, usize)>::new();
+    let mut alike = HashMap::<String, (usize, usize)>::new();
     texts
         .iter()
-        .for_each(|it| alike.entry(it).or_default().0 += 1);
+        .for_each(|it| alike.entry(as_it_looks(it)).or_default().0 += 1);
     let rows = found.iter().zip(&texts).map(|(past, text)| {
-        let (count, nth) = alike.get_mut(text).expect("it was counted");
+        let (count, nth) = alike.get_mut(&as_it_looks(text)).expect("it was counted");
         *nth += 1;
         PastRow {
             past: past.clone(),

@@ -126,11 +126,15 @@ impl Room<'_> {
 #[gpui::test]
 fn past_chats_are_listed_by_their_agent_once_the_folder_is_trusted(cx: &mut TestAppContext) {
     let all = [
-        ("a", json!("Fix the\nlogin\u{202e}"), ""),
-        ("b", json!("Same"), ""),
+        (
+            "a",
+            json!("\u{1f469}\u{200d}\u{1f4bb} Fix the\nlogin\u{202e}"),
+            "",
+        ),
+        ("b", json!("\u{2705} Same"), ""),
         ("c", json!(null), ""),
         ("d", json!("d"), ""),
-        ("e", json!(" Same "), ""),
+        ("e", json!(" \u{2705}\u{fe0f} Same "), ""),
         ("f", json!("\u{200b} \n"), ""),
         ("g", json!("x".repeat(200)), ""),
     ];
@@ -146,11 +150,12 @@ fn past_chats_are_listed_by_their_agent_once_the_folder_is_trusted(cx: &mut Test
     assert!(room.has_list_the_keyboard());
     // Never what the agent calls it.
     let expected = [
-        "Fix the login\u{fffd}",
-        "Same #1",
+        "\u{1f469}\u{200d}\u{1f4bb} Fix the login\u{fffd}",
+        // The two look the same.
+        "\u{2705} Same #1",
         "~Without a name #1",
         "~Without a name #2",
-        "Same #2",
+        "\u{2705}\u{fe0f} Same #2",
         "\u{fffd}",
     ];
     let listed = room.past_names();

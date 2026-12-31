@@ -5,9 +5,10 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
-use xm_agents::{RoleId, RoleStart};
+use xm_agents::{RoleFile, RoleId, RoleRules, RoleStart};
 use xm_editor::{InsertTab, Outdent};
 use xm_text::{HighlightSpan, SyntaxKind};
+use xm_unseen::in_words;
 
 use super::values::Part;
 use super::{NOT_YET, News, Press, Review, RoleTab, folder_name};
@@ -41,17 +42,69 @@ pub(super) fn placeholder(part: Part) -> &'static str {
     }
 }
 
-/// Whether it is not seen, in a text whose lines end with `\n`.
-fn is_unseen(it: char) -> bool {
-    xm_unseen::is_unseen(it) && !matches!(it, '\n' | '\t')
+/// What a text is taken for.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    /// What a model reads: what is right in an emoji and in the words of a language is as it is.
+    Words,
+    /// It can have a command, as a hook of a role.
+    Command,
+}
+
+/// A text in its parts, one after the other, each with what it is taken for.
+pub(super) type Parts<'a> = [(Kind, &'a str)];
+
+/// The whole `file`: what a model reads in it is only what the form has as such. The other keys, and
+/// what is between them, can have a command, and the tools a pattern of one.
+pub(super) fn parts_of<'a>(file: &'a RoleFile, rules: &RoleRules) -> Vec<(Kind, &'a str)> {
+    let text = file.text();
+    let keys = Part::ALL.into_iter().filter(|it| it.kind() == Kind::Words);
+    let keys: Vec<_> = keys.filter_map(|it| it.key(rules)).collect();
+    let fields = file.fields().iter();
+    let fields = fields.filter(|it| keys.contains(&&*it.key));
+    let mut words: Vec<_> = fields.filter_map(|it| it.at.clone()).collect();
+    let body = file.body().map(|it| text.len() - it.len()..text.len());
+    words.extend(body);
+    words.sort_unstable_by_key(|it| it.start);
+    let (mut parts, mut end) = (Vec::new(), 0);
+    for its in words {
+        parts.push((Kind::Command, &text[end..its.start]));
+        end = its.end;
+        parts.push((Kind::Words, &text[its]));
+    }
+    parts.push((Kind::Command, &text[end..]));
+    parts
+}
+
+impl Part {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Name | Self::Description | Self::Instructions => Kind::Words,
+            _ => Kind::Command,
+        }
+    }
+}
+
+/// The characters of a text, its lines ended with `\n`, each with whether it is not seen.
+fn letters(parts: &Parts) -> Vec<(char, bool)> {
+    let is_unseen = |it| xm_unseen::is_unseen(it) && !matches!(it, '\n' | '\t');
+    let its = parts.iter().flat_map(|(kind, text)| {
+        let text = text.replace("\r\n", "\n");
+        let all = in_words(&text).map(|(it, is_right)| {
+            let is_right = is_right && *kind == Kind::Words;
+            (it, is_unseen(it) && !is_right)
+        });
+        all.collect::<Vec<_>>()
+    });
+    its.collect()
 }
 
 /// `text` with the code of each character that is not seen in its place, and with where those are:
 /// the text can have the same typed. Its lines end with `\n`.
-pub(super) fn all_seen(text: &str) -> Side {
+pub(super) fn all_seen(parts: &Parts) -> Side {
     let mut seen = Side::default();
-    for it in text.replace("\r\n", "\n").chars() {
-        if !is_unseen(it) {
+    for (it, is_unseen) in letters(parts) {
+        if !is_unseen {
             seen.text.push(it);
             continue;
         }
@@ -69,9 +122,12 @@ fn code(it: char) -> String {
 }
 
 /// What the characters of `text` that are not seen are, if `whose` text has any.
-pub(super) fn unseen(whose: &str, text: &str) -> Option<String> {
-    let text = text.replace("\r\n", "\n");
-    let mut all: Vec<char> = text.chars().filter(|it| is_unseen(*it)).collect();
+pub(super) fn unseen(whose: &str, parts: &Parts) -> Option<String> {
+    let mut all: Vec<char> = letters(parts)
+        .into_iter()
+        .filter(|it| it.1)
+        .map(|it| it.0)
+        .collect();
     let count = all.len();
     all.sort_unstable();
     all.dedup();
@@ -406,7 +462,7 @@ impl RoleTab {
         let is_tools = part == Part::Tools;
         let no_list = (is_tools && !self.has_tools).then(|| small(cx).child(NO_TOOLS));
         let empty = is_tools.then(|| self.render_empty_tools(cx)).flatten();
-        let unseen = unseen("It", &text).map(|it| {
+        let unseen = unseen("It", &[(part.kind(), &text)]).map(|it| {
             div()
                 .debug_selector(move || format!("role-unseen-{part:?}"))
                 .text_color(colors.notification_warning)
@@ -435,15 +491,21 @@ impl RoleTab {
                 left => Some(format!("and {left} more characters")),
             };
             // They can be where it is cut.
-            let its = left.into_iter().chain(unseen("It", value));
+            let its = left
+                .into_iter()
+                .chain(unseen("It", &[(Kind::Command, value)]));
             let left = its.reduce(|a, b| format!("{a}. {b}"));
             let start: String = value.chars().take(width).collect();
-            (format!("{}:", words(key, 60)), all_seen(&start).text, left)
+            (
+                format!("{}:", words(key, 60)),
+                all_seen(&[(Kind::Command, &start)]).text,
+                left,
+            )
         });
         let hidden = others.get(most..).unwrap_or_default();
         let more = (!hidden.is_empty()).then(|| {
             let texts = hidden.iter().flat_map(|(key, value)| [&**key, &**value]);
-            let unseen = unseen("It", &texts.collect::<String>());
+            let unseen = unseen("It", &[(Kind::Command, &texts.collect::<String>())]);
             let unseen = unseen.map_or_else(String::new, |it| format!(" {it}"));
             format!("And {} more.{unseen}", hidden.len())
         });

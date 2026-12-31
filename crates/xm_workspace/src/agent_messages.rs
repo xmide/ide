@@ -37,7 +37,7 @@ use crate::agent_text::{Part, cut};
 use crate::agent_things::{Things, address};
 use crate::agent_tool_parts::{PartRows, Tool, tool_box};
 use crate::agents_panel::AgentsPanel;
-use crate::shown_folder::{seen, shortened};
+use crate::shown_folder::{seen, seen_in_words, shortened};
 
 /// How far out of view rows are measured, so that scrolling finds them as high as they are.
 const MEASURED_BEYOND: Pixels = px(1000.0);
@@ -143,6 +143,13 @@ pub(crate) const LINK_LENGTH: usize = 300;
 pub(crate) fn words(text: &str, most: usize) -> String {
     let start: String = text.trim().chars().take(2 * most).collect();
     shortened(&seen(&start), most)
+}
+
+/// The same of what is only words, as the title of a chat, and no command, path or address:
+/// what is right in an emoji and in the words of a language is as it is.
+pub(crate) fn said_words(text: &str, most: usize) -> String {
+    let start: String = text.trim().chars().take(2 * most).collect();
+    shortened(&seen_in_words(&start), most)
 }
 
 /// Who said the texts of an entry, if it has some.

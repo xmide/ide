@@ -12,9 +12,10 @@ use xm_agents::{
     Sessions, StopReason, Way,
 };
 use xm_icons::Icon;
+use xm_unseen::as_it_looks;
 
 use super::{AgentChat, Aim, Away, Chat, ChatState, Content, EntryKind, Problem};
-use crate::agent_messages::words;
+use crate::agent_messages::said_words;
 use crate::agent_plan::Progress;
 
 /// How much is shown of a name, and of what is said of a subagent, in letters.
@@ -119,7 +120,7 @@ impl Name {
 impl Subagent {
     fn of(key: SessionKey, session: &Session, depth: usize, is_stopped: bool) -> Option<Self> {
         let child = session.child()?;
-        let text = words(child.title().unwrap_or_default(), NAME_LENGTH);
+        let text = said_words(child.title().unwrap_or_default(), NAME_LENGTH);
         let activity = session.activity();
         // It can say that it needs the user for as long as it goes on.
         let is_refused = (is_stopped || session.is_cancelling())
@@ -190,7 +191,7 @@ impl Subagent {
 fn described(text: &str, most: usize) -> Option<SharedString> {
     let start: String = text.chars().take(4 * most).collect();
     let start: Vec<_> = start.split_whitespace().collect();
-    let shown = words(&start.join(" "), most);
+    let shown = said_words(&start.join(" "), most);
     (!shown.is_empty()).then(|| shown.into())
 }
 
@@ -213,9 +214,9 @@ fn rows_under(sessions: &Sessions, root: SessionKey) -> Vec<Subagent> {
         next.extend(its.into_iter().rev().map(|it| (it, depth + 1)));
     }
     // By age, so that one that comes later leaves the numbers of the others as they are.
-    let mut alike = HashMap::<SharedString, Vec<usize>>::new();
+    let mut alike = HashMap::<String, Vec<usize>>::new();
     for (at, row) in rows.iter().enumerate() {
-        alike.entry(row.text.clone()).or_default().push(at);
+        alike.entry(as_it_looks(&row.text)).or_default().push(at);
     }
     for mut its in alike.into_values().filter(|it| it.len() > 1) {
         its.sort_unstable_by_key(|it| rows[*it].key);
@@ -352,7 +353,7 @@ impl Chat {
             .and_then(|all| all.sessions.get(it.key));
         let title = session.and_then(|it| it.child()?.title());
         if let Some(title) = title.filter(|_| name.is_its) {
-            name.text = words(title, WHOLE_LENGTH).into();
+            name.text = said_words(title, WHOLE_LENGTH).into();
         }
         name
     }
