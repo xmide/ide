@@ -39,7 +39,7 @@ use crate::agent_chat::{AgentChat, Aim, Chat, ChatState};
 use crate::agent_chats::{AgentChats, new_chat_button};
 use crate::agent_commands::Commands;
 use crate::agent_files::PromptFiles;
-use crate::agent_install::{install_button, install_line};
+use crate::agent_install::{how_to_install, install_brings, install_button, install_line};
 use crate::agent_messages::Messages;
 use crate::agent_options::Selectors;
 use crate::agent_pictures::Pictures;
@@ -505,16 +505,23 @@ impl AgentsPanel {
                 // Said once for all of them.
                 NoLaunch::NotLooked | NoLaunch::Gone => return None,
             };
+            let page = agent.how_to_get(&program).and_then(|it| it.page.clone());
+            let page = page.map(|it| Choice::Page(agent.key.clone(), it));
+            let is_page_chosen = page.is_some_and(|it| self.is_chosen(&it));
+            let without = how_to_install(agent, &program, is_page_chosen, cx);
+            let without = without.filter(|_| install.is_none());
             let how = install.map(|install| {
                 let line = install_line(&install).font_family(self.code_font.clone());
                 let workspace = self.workspace.clone();
                 let button = install_button(agents, &agent.key, &program, &install, workspace, cx);
-                let its = Choice::Install(agent.key.clone(), program, install);
+                let its = Choice::Install(agent.key.clone(), program, install.clone());
                 let button = link(self.is_chosen(&its), colors).child(button);
                 let button = div().flex().child(button);
-                div().child("Get it with:").child(line).child(button)
+                let brings = install_brings(agent, &install);
+                let how = div().child("Get it with:").child(line);
+                how.children(brings).child(button)
             });
-            Some(div().pl(px(24.0)).child(what).children(how))
+            Some(div().pl(px(24.0)).child(what).children(how.or(without)))
         });
         let id = format!("agent-{}-{}", agent.key.owner, agent.key.id);
         let key = agent.key.clone();

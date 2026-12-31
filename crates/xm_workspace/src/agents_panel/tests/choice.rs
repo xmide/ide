@@ -24,6 +24,7 @@ impl Room<'_> {
                 Some(Choice::PaidBy(key, Some(_))) => ("key", key),
                 Some(Choice::Terminal(key)) => ("terminal", key),
                 Some(Choice::Install(key, ..)) => ("install", key),
+                Some(Choice::Page(key, _)) => ("page", key),
             };
             format!("{what} {}", key.id)
         })

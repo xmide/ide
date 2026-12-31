@@ -30,6 +30,7 @@ use super::AgentChat;
 use super::connectors::{Look, MOST_CONNECTORS, NotGiven, WhyNotGiven, put};
 use crate::agent_request::is_turned;
 use crate::agent_terminal::tell;
+use crate::agents::quoted;
 use crate::connector_import::{FoundServer, Importable, PROJECT_FILE, read_of_project};
 use crate::shown_folder::{ShownFolder, folder_name, seen, shortened};
 use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
@@ -209,12 +210,6 @@ impl Look {
             |it: &&OfProject| self.accepted.accepts(&it.folder, it.name(), &it.whole());
         all.iter().filter(is_accepted).count()
     }
-}
-
-/// What somebody else wrote, in a sentence of xmide: nothing of it ends the quotation.
-fn quoted(text: &str) -> String {
-    let text = seen(text).replace(['\u{201c}', '\u{201d}'], "\"");
-    format!("\u{201c}{text}\u{201d}")
 }
 
 /// The question about one, of the file in the folder that is called `from`. `None` if not all of it can

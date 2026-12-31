@@ -236,6 +236,7 @@ mod run_file_marks;
 mod run_problems;
 mod run_templates;
 mod running;
+mod said;
 mod save;
 mod search_everywhere;
 mod search_panel;
@@ -292,6 +293,7 @@ pub use agent_trust::AgentTrust;
 pub use agent_unsaved::register_agent_settings;
 pub use agents::{
     AgentKey, AgentSurroundings, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface,
+    HowToInstall,
 };
 pub use agents_panel::AgentsPanel;
 pub use auto_save::register_auto_save_settings;

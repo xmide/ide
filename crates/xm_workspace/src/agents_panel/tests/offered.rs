@@ -54,6 +54,7 @@ fn those_that_can_be_started_are_first_and_the_others_are_a_number(cx: &mut Test
             env: BTreeMap::new(),
             command_env: "COMMAND".into(),
             install: Some("get speaker".into()),
+            install_brings: None,
         });
         let its = InstalledAgent {
             adapter: Some(Installed::NotFound),

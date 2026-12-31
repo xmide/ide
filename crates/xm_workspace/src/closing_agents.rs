@@ -15,8 +15,7 @@ use std::time::Duration;
 
 use async_channel::Receiver;
 use gpui::{
-    App, AsyncApp, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, Window,
-    WindowHandle,
+    App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity, Window, WindowHandle,
 };
 use xm_ssh::QuestionKind;
 
@@ -25,6 +24,7 @@ use crate::agent_chat::ChatState;
 use crate::agent_chats::AgentChats;
 use crate::close::asked_to_quit_in;
 use crate::folder_window::workspaces;
+use crate::said::Said;
 use crate::shown_folder::folder_name;
 use crate::ssh_question::{AskedBy, Words, ask_in, say_instead, withdraw_unheard};
 
@@ -51,7 +51,7 @@ struct Asked {
     of: Vec<WeakEntity<Workspace>>,
     over: WeakEntity<Workspace>,
     /// What it says.
-    text: SharedString,
+    text: Said,
     answered: Receiver<Option<String>>,
     /// Whether it went because no agent is at work any more, and xmide quits.
     is_at_rest: Rc<Cell<bool>>,

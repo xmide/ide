@@ -457,12 +457,11 @@ fn a_program_is_not_updated_twice_at_once(cx: &mut TestAppContext) {
         room.cx.run_until_parked();
     };
     update(&mut room, &first);
-    assert!(
-        room.asked_over()
-            .unwrap()
-            .1
-            .contains("The fake updates itself")
-    );
+    let (_, text) = room.asked_over().unwrap();
+    assert!(text.contains("The fake updates itself."), "{text}");
+    let whose =
+        "That the command does this is what the plugin Acme says. xmide has not checked it.";
+    assert!(text.ends_with(whose), "{text}");
     update(&mut room, &second_key);
     let said = told(room.cx).pop().unwrap();
     assert!(said.contains("updated for The fake already"), "{said}");

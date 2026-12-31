@@ -24,7 +24,7 @@ use xm_project::{AgentOptions, KeptConnectors, KeptProviders};
 use xm_text::Selection;
 use xm_theme::OneLine;
 
-use crate::agent_install::{install_button, install_line};
+use crate::agent_install::{how_to_install, install_brings, install_button, install_line};
 use crate::agent_launch::Part;
 use crate::agent_roles::AgentLook;
 use crate::agents::{Standing, shown_name};
@@ -625,6 +625,7 @@ impl AgentsTab {
                     let workspace = self.workspace.clone();
                     let agents = self.agents.read(cx);
                     let button = install_button(agents, &agent.key, declared, line, workspace, cx);
+                    let brings = install_brings(agent, line);
                     let line = install_line(line)
                         .px(px(8.0))
                         .py(px(4.0))
@@ -633,15 +634,18 @@ impl AgentsTab {
                     column(4.0)
                         .child("This gets it, in a terminal:")
                         .child(line)
+                        .children(brings)
                         .child(button)
                 });
+                let how = (!is_chosen).then(|| how_to_install(agent, declared, false, cx));
                 let what = match is_chosen {
                     // It is that one or none: another of the name is not used in its place.
                     true => "Not found: there is no program at the path you gave.".to_owned(),
                     false => format!("Not found: {declared}"),
                 };
                 let what = div().text_color(warning).child(what);
-                state.child(column(6.0).child(what).children(install))
+                let how = install.or(how.flatten());
+                state.child(column(6.0).child(what).children(how))
             }
         };
         section(title, what, cx)
@@ -1252,26 +1256,183 @@ pub(crate) mod tests {
         let mut one = agent("acme", "one");
         one.install = Some("get  one".into());
         one.unasked = Some("Runs commands.\nIt asks *before* the \u{201c}rest\u{201d}.".into());
+        one.install_brings = Some("A program\nfor \u{201c}documents\u{201d}. ".repeat(7));
         let (tab, cx) = open(&folder, vec![one], cx);
         // What it does without asking is over the button, and in the question.
         let said = cx.debug_bounds("agent-unasked").unwrap();
         assert!(said.bottom() < cx.debug_bounds("agent-install-one").unwrap().top());
+        // And what the command brings besides is between it and the button.
+        let brings = cx.debug_bounds("agent-install-brings").unwrap();
+        let line = cx.debug_bounds("get\u{2423}\u{2423}one").unwrap();
+        assert!(line.bottom() <= brings.top());
+        assert!(brings.bottom() <= cx.debug_bounds("agent-install-one").unwrap().top());
         click("agent-install-one", cx);
         let workspace = tab.read_with(cx, |tab, _| tab.workspace.upgrade().unwrap());
         workspace.read_with(cx, |it, _| {
             let command = it.question_folder_shown().concat();
             assert_eq!(command, "get\u{2423}\u{2423}one");
             let (text, _) = it.ssh_question_shown().unwrap();
-            let unasked = "What one does without asking you, as its plugin says: \u{201c}Runs \
-                           commands.\u{fffd}It asks *before* the \"rest\".\u{201d}";
-            assert!(text.ends_with(unasked), "{text}");
+            // Each part under what it is, in quotation marks that nothing in it ends. What the command
+            // brings is the first of all.
+            let brings = "A program\u{fffd}for \"documents\". ".repeat(7);
+            let whole = format!(
+                "What the command also installs or changes:\n\u{201c}{brings}\u{201d}\n\n\
+                 The command can do anything you can do on this computer. It runs in a terminal, where \
+                 you can stop it.\n\n\
+                 What one does without asking you:\n\
+                 \u{201c}Runs commands.\u{fffd}It asks *before* the \"rest\".\u{201d}\n\n\
+                 The command and the words in quotation marks are from the plugin acme. xmide has not \
+                 checked them."
+            );
+            assert_eq!(text, whole);
         });
+        // All of it is in view over the buttons, and nothing says that there is more.
+        let end = cx.debug_bounds("ssh-question-end").unwrap();
+        assert!(end.bottom() <= cx.debug_bounds("ssh-yes").unwrap().top());
+        assert!(cx.debug_bounds("ssh-question-more").is_none());
         assert!(cx.debug_bounds("get\u{2423}\u{2423}one").is_some());
         let agents = tab.read_with(cx, |tab, _| tab.agents.clone());
         assert!(agents.read_with(cx, |it, _| it.installing.contains_key(&key("acme", "one"))));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(agents.read_with(cx, |it, _| it.installing.is_empty()));
+        remove_machine(&folder);
+    }
+
+    /// Whether it is drawn, and not only was: what is there is as wide as the window leaves it.
+    fn is_drawn_now(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        let mut left = |width: f32| {
+            cx.simulate_resize(size(px(width), px(2200.0)));
+            cx.run_until_parked();
+            cx.debug_bounds(selector).map(|it| it.size.width)
+        };
+        let [first, second, third] = [700.0, 650.0, 600.0].map(&mut left);
+        left(1000.0);
+        third.is_some() && first != second && second != third && first != third
+    }
+
+    /// Of an adapter it is what its own command brings, and nothing is said where the plugin is silent.
+    #[gpui::test]
+    fn what_a_command_brings_is_said_of_that_command_only(cx: &mut TestAppContext) {
+        let folder = machine("tab-brings");
+        let mut one = agent("acme", "one");
+        one.install = Some("get one".into());
+        one.adapter = Some(crate::DeclaredAdapter {
+            program: "one-acp".into(),
+            args: Vec::new(),
+            env: Default::default(),
+            command_env: "ONE".into(),
+            install: Some("get one-acp".into()),
+            install_brings: Some("Another program.".into()),
+        });
+        let (tab, cx) = open(&folder, vec![one], cx);
+        let workspace = tab.read_with(cx, |tab, _| tab.workspace.upgrade().unwrap());
+        let mut asked = |button: &'static str| {
+            click(button, cx);
+            let (text, _) = workspace.read_with(cx, |it, _| it.ssh_question_shown().unwrap());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            text
+        };
+        // The title says what it gets. Nothing is quoted, and what is not known is said.
+        assert_eq!(
+            asked("agent-install-one"),
+            "The command can do anything you can do on this computer. It runs in a terminal, where you \
+             can stop it.\n\n\
+             What one does without asking you:\n\
+             Its plugin does not say. The agent may run commands and change files.\n\n\
+             The command is from the plugin acme. xmide has not checked it."
+        );
+        let said = asked("agent-install-one-acp");
+        let adapter = "\u{201c}Another program.\u{201d}\n\nThe command is meant to get one-acp, which \
+                       one needs. The command can do";
+        assert!(said.contains(adapter), "{said}");
+        assert!(said.contains("in quotation marks are from the plugin acme."));
+        remove_machine(&folder);
+    }
+
+    /// With the longest texts and command that a plugin can have.
+    #[gpui::test]
+    fn what_a_command_brings_is_in_view_and_that_there_is_more_is_said(cx: &mut TestAppContext) {
+        let folder = machine("tab-longest");
+        let words = |count: usize| "seven77 ".repeat(count / 8 + 1)[..count - 1].to_owned() + ".";
+        let mut one = agent("acme", "one");
+        one.install = Some(format!("get {}", words(196)));
+        one.install_brings = Some(words(300));
+        one.unasked = Some(words(500));
+        let (tab, cx) = open(&folder, vec![one], cx);
+        click("agent-install-one", cx);
+        let bounds =
+            |what: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(what).unwrap();
+        for height in [800.0, 600.0, 320.0] {
+            cx.simulate_resize(size(px(1200.0), px(height)));
+            cx.run_until_parked();
+            let words = bounds("ssh-question-words", cx);
+            let yes = bounds("ssh-yes", cx);
+            assert!(words.bottom() <= yes.top() && yes.bottom() < px(height));
+            let is_whole = bounds("ssh-question-end", cx).bottom() <= words.bottom() + px(1.0);
+            assert_eq!(is_whole, height == 800.0, "{height}");
+        }
+        assert!(bounds("ssh-question-more", cx).right() <= bounds("ssh-no", cx).left());
+        // To the end of it, and there is no more.
+        let at = bounds("ssh-question-words", cx).center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-2000.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let end = bounds("ssh-question-end", cx).bottom();
+        assert!(end <= bounds("ssh-question-words", cx).bottom() + px(1.0));
+        let workspace = tab.read_with(cx, |tab, _| tab.workspace.upgrade().unwrap());
+        assert!(!workspace.read_with(cx, |it, _| it.question_has_more()));
+        remove_machine(&folder);
+    }
+
+    #[gpui::test]
+    fn without_a_command_the_plugin_says_how_and_a_click_opens_the_page(cx: &mut TestAppContext) {
+        let folder = machine("tab-how");
+        let page = format!("https://example.com/{}", "install/".repeat(22));
+        let mut one = agent("acme", "one");
+        one.how_to_install = Some(crate::HowToInstall {
+            says: "By a \u{201c}script\u{201d}.".into(),
+            page: Some(page.clone()),
+        });
+        let mut two = agent("acme", "two");
+        two.how_to_install = Some(crate::HowToInstall {
+            says: "Nobody knows.".into(),
+            page: None,
+        });
+        let (tab, cx) = open(&folder, vec![one, two, agent("acme", "three")], cx);
+        let how = cx.debug_bounds("agent-how-to-install").unwrap();
+        // All of a long address is in the page, in several lines.
+        let link = cx.debug_bounds("agent-how-page").unwrap();
+        assert!(link.size.height > px(30.0) && link.right() <= how.right());
+        assert!(cx.debug_bounds("agent-install-one").is_none());
+        // Neither is it opened by what is beside it, nor by a key.
+        cx.simulate_click(
+            how.origin + gpui::point(px(3.0), px(3.0)),
+            Modifiers::default(),
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.opened_url(), None);
+        click("agent-how-page", cx);
+        assert_eq!(cx.opened_url(), Some(page));
+
+        click("agents-row-acme-two", cx);
+        assert!(is_drawn_now("agent-how-to-install", cx));
+        assert!(!is_drawn_now("agent-how-page", cx));
+        click("agents-row-acme-three", cx);
+        assert!(!is_drawn_now("agent-how-to-install", cx));
+
+        // The user chose another program: the plugin says nothing of that one.
+        click("agents-row-acme-one", cx);
+        assert!(is_drawn_now("agent-how-page", cx));
+        write("agent-field-Command", "/nowhere/one", cx);
+        click("agent-field-Env", cx);
+        let agents = tab.read_with(cx, |tab, _| tab.agents.clone());
+        wait_for_the_look(&agents, cx);
+        assert!(!is_drawn_now("agent-how-to-install", cx));
         remove_machine(&folder);
     }
 

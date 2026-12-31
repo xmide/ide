@@ -19,10 +19,11 @@ use xm_ssh::QuestionKind;
 use crate::agent_chat::{Ended, InTerminal};
 use crate::agent_request::is_turned;
 use crate::agent_terminal::{AgentProgram, tell};
-use crate::agents::shown_name;
+use crate::agents::{quoted, shown_name};
+use crate::said::Said;
 use crate::shown_folder::{ShownFolder, seen};
 use crate::ssh_question::{AskedBy, Words, ask_in};
-use crate::{AgentKey, Agents, NotificationLevel, Workspace};
+use crate::{AgentKey, Agents, DeclaredAgent, HowToInstall, NotificationLevel, Workspace};
 
 /// What an agent has a terminal for.
 #[derive(Clone)]
@@ -74,15 +75,20 @@ impl Installing {
     }
 }
 
+/// Said of every command that is offered to the user.
+pub(crate) const CAN_DO: &str = "The command can do anything you can do on this computer. It runs in a \
+                                 terminal, where you can stop it.";
+
 /// Asks the user, over the window of `workspace`, whether to run a command that somebody else
 /// wrote, in one `line`. They see all of it, or it is not run.
 pub(crate) async fn ask_to_run(
     workspace: &WeakEntity<Workspace>,
     title: String,
     line: &str,
-    text: String,
+    text: impl Into<Said>,
     cx: &mut AsyncApp,
 ) -> bool {
+    let text = text.into();
     let answered = cx.update(|cx| {
         let Some(command) = ShownFolder::command(line) else {
             let long = format!(
@@ -91,14 +97,15 @@ pub(crate) async fn ask_to_run(
             tell(NotificationLevel::Error, long, cx);
             return None;
         };
-        let turned = "\n\nThe command has letters that are written from right to left, which can change \
+        let turned = "The command has letters that are written from right to left, which can change \
                       the order you read it in.";
-        let is_turned = is_turned(line);
+        let turned = if is_turned(line) { turned } else { "" };
         let words = Words {
             title: title.into(),
             folder: Some(command),
             is_for_good: false,
-            text: format!("{text}{}", if is_turned { turned } else { "" }).into(),
+            // Right under what it is about.
+            text: Said::from(turned).then(text),
         };
         let (kind, buttons) = (QuestionKind::YesOrNo, ["Don't Run", "Run It"]);
         let workspace = workspace.upgrade()?;
@@ -148,14 +155,37 @@ impl Workspace {
             let not_here = "Installing agents is not available on this system yet.";
             return tell(NotificationLevel::Info, not_here.into(), cx);
         };
-        let text = format!(
-            "It is meant to get {}, which {name} needs. The plugin {owner} gives this command, and xmide \
-             does not know what it does.\n\n\
-             It runs on this computer and can do all you can, in your shell and in your home \
-             folder. You see it in a terminal, where you can stop it.\n\n{}",
-            seen(program),
-            agent.unasked_in_words()
-        );
+        // First of all, right under the command: the rest may have to be scrolled to.
+        let brings = agent
+            .brings(&line)
+            .map(|it| Said::labelled("What the command also installs or changes:", &quoted(&it)));
+        // The title says it of the agent's own, but not under a name that the user gave.
+        let gets = (from.is_some() || agent.program != program).then(|| {
+            format!(
+                "The command is meant to get {}, which {name} needs. ",
+                seen(program)
+            )
+        });
+        let unasked = match &agent.unasked {
+            Some(words) => quoted(words),
+            None => "Its plugin does not say. The agent may run commands and change files.".into(),
+        };
+        let is_quoted = brings.is_some() || agent.unasked.is_some();
+        let whose = match is_quoted {
+            true => format!(
+                "The command and the words in quotation marks are from the plugin {owner}. xmide \
+                 has not checked them."
+            ),
+            false => format!("The command is from the plugin {owner}. xmide has not checked it."),
+        };
+        let text = brings
+            .unwrap_or_default()
+            .then(format!("{}{CAN_DO}", gets.unwrap_or_default()))
+            .then(Said::labelled(
+                &format!("What {name} does without asking you:"),
+                &unasked,
+            ))
+            .then(Said::small(whose));
         let (tell_end, end) = async_channel::bounded(1);
         let program = AgentProgram {
             key: key.clone(),
@@ -207,10 +237,84 @@ impl Workspace {
     }
 }
 
+impl DeclaredAgent {
+    /// What is said of getting `program` without a command, if that is the agent's own and it has none.
+    pub(crate) fn how_to_get(&self, program: &str) -> Option<&HowToInstall> {
+        let its = self.how_to_install.as_ref();
+        its.filter(|_| self.install.is_none() && self.program == program)
+    }
+
+    /// What the command `line` of its plugin brings besides, in the words of that. `None` if it does not
+    /// say it: it is not known then, and nothing is claimed.
+    fn brings(&self, line: &str) -> Option<String> {
+        let adapter = self
+            .adapter
+            .as_ref()
+            .map(|it| (&it.install, &it.install_brings));
+        let its = [(&self.install, &self.install_brings)]
+            .into_iter()
+            .chain(adapter);
+        // One command may get both.
+        let its = its.filter(|(install, _)| install.as_deref() == Some(line));
+        let mut said: Vec<_> = its.filter_map(|(_, brings)| brings.as_deref()).collect();
+        said.dedup();
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+}
+
 /// The line that installs an agent, as the user reads it.
 pub(crate) fn install_line(line: &str) -> Div {
     let line = seen(line);
     div().debug_selector(|| line.clone()).child(line.clone())
+}
+
+/// What the `line` that installs an agent brings besides, to be over the button.
+pub(crate) fn install_brings(agent: &DeclaredAgent, line: &str) -> Option<Div> {
+    let words = quoted(&agent.brings(line)?);
+    let said = format!("What the command also installs or changes, as its plugin says: {words}");
+    Some(
+        div()
+            .debug_selector(|| "agent-install-brings".into())
+            .child(said),
+    )
+}
+
+/// In place of a command that gets `program`, the agent's own, how its plugin says that it is got.
+/// The page is opened by a click on its address, which is shown whole, or in the panel by Enter while it
+/// `is_chosen` there, and by nothing else.
+pub(crate) fn how_to_install(
+    agent: &DeclaredAgent,
+    program: &str,
+    is_chosen: bool,
+    cx: &App,
+) -> Option<Div> {
+    let its = agent.how_to_get(program)?;
+    let said = format!(
+        "No command here gets it. Its plugin says: {}",
+        quoted(&its.says)
+    );
+    let page = its.page.clone().map(|page| {
+        let shown = SharedString::from(page.clone());
+        let link = div()
+            .id("agent-how-page")
+            .debug_selector(|| "agent-how-page".into())
+            .min_w_0()
+            .text_color(xm_theme::colors(cx).accent)
+            .cursor_pointer()
+            .hover(|it| it.underline())
+            .on_click(move |_, _, cx| cx.open_url(&page))
+            .child(shown);
+        let after = "A click opens it in your browser.";
+        let after = div().text_size(px(11.0)).child(after);
+        let link = div().flex().child(link.when(is_chosen, |it| {
+            let color = xm_theme::colors(cx).list_selection_background;
+            it.rounded(xm_theme::CONTROL_RADIUS).bg(color)
+        }));
+        div().child(link).child(after)
+    });
+    let how = div().flex().flex_col().gap(px(4.0));
+    let how = how.debug_selector(|| "agent-how-to-install".into());
+    Some(how.child(said).children(page))
 }
 
 /// The button that installs `program` for an agent with `line`, or how that goes.

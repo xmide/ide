@@ -250,6 +250,7 @@ mod tests {
             env: Default::default(),
             command_env: "TWO".into(),
             install: None,
+            install_brings: None,
         });
         agents.update(cx, |it, cx| it.register(two, cx));
         wait_for_the_look(&agents, cx);

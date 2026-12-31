@@ -17,17 +17,21 @@ fn kept(cx: &App) -> Option<KnownUnasked> {
     Some(KnownUnasked::new(&sessions.0))
 }
 
+/// The `words` of a plugin, as they are quoted. Nothing of them ends the quotation, to go on as if it
+/// were xmide.
+pub(crate) fn quoted(words: &str) -> String {
+    let words = seen(words).replace(['\u{201c}', '\u{201d}'], "\"");
+    format!("\u{201c}{words}\u{201d}")
+}
+
 impl DeclaredAgent {
     /// What it does without asking, for the user.
     pub(crate) fn unasked_in_words(&self) -> String {
         let name = shown_name(&self.name);
         match &self.unasked {
             Some(words) => {
-                // Nothing of them ends the quotation, to go on as if it were xmide.
-                let words = seen(words).replace(['\u{201c}', '\u{201d}'], "\"");
-                format!(
-                    "What {name} does without asking you, as its plugin says: \u{201c}{words}\u{201d}"
-                )
+                let words = quoted(words);
+                format!("What {name} does without asking you, as its plugin says: {words}")
             }
             None if self.key.is_custom() => {
                 format!("xmide does not know what {name} does without asking you.")

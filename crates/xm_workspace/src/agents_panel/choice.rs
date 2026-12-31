@@ -29,6 +29,8 @@ pub(super) enum Choice {
     Terminal(AgentKey),
     /// With what is to be there, and the line that gets it.
     Install(AgentKey, String, String),
+    /// This page of its maker, which says how it is got without a line.
+    Page(AgentKey, String),
     Past(AgentKey),
     /// Shows who can pay for the next chat with it, or hides them.
     Payers(AgentKey),
@@ -44,7 +46,7 @@ impl Choice {
             Self::Agent(it) | Self::Terminal(it) | Self::Install(it, ..) | Self::Past(it) => {
                 Some(it)
             }
-            Self::Payers(it) | Self::PaidBy(it, _) => Some(it),
+            Self::Page(it, _) | Self::Payers(it) | Self::PaidBy(it, _) => Some(it),
             Self::Others | Self::Look => None,
         }
     }
@@ -82,9 +84,14 @@ impl Choices {
             let terminal = agents.own_interface(key).is_ok();
             let terminal = terminal.then(|| Choice::Terminal(key.clone()));
             let install = match missing {
-                Some(NoLaunch::NotFound { program, install }) => install
-                    .clone()
-                    .map(|line| Choice::Install(key.clone(), program.clone(), line)),
+                Some(NoLaunch::NotFound { program, install }) => match install {
+                    Some(line) => Some(Choice::Install(key.clone(), program.clone(), line.clone())),
+                    None => {
+                        let how = agents.agent(key).and_then(|it| it.how_to_get(program));
+                        let page = how.and_then(|it| it.page.clone());
+                        page.map(|it| Choice::Page(key.clone(), it))
+                    }
+                },
                 _ => None,
             };
             self.lines.push(start.into_iter().chain(terminal).collect());
@@ -255,6 +262,7 @@ impl AgentsPanel {
                     it.install_agent(&key, &program, line, window, cx);
                 });
             }),
+            Choice::Page(_, page) => cx.open_url(&page),
             Choice::Others => self.in_main_window(cx, Workspace::open_agents),
             Choice::Look => Agents::global(cx).update(cx, |it, cx| {
                 // As with the pointer: a second Enter is not for looking twice.

@@ -28,9 +28,10 @@ use xm_project::KeptAgentUpdates;
 use xm_settings::{Kind, Setting, Settings, Value};
 
 use crate::agent_chat::AgentChat;
-use crate::agent_install::{Purpose, ask_to_run};
+use crate::agent_install::{CAN_DO, Purpose, ask_to_run};
 use crate::agent_terminal::{AgentProgram, tell};
 use crate::agents::shown_name;
+use crate::said::Said;
 use crate::{AgentKey, Agents, NotificationLevel, SessionStore, Workspace};
 
 const CHECK_KEY: &str = "agents.check_for_updates";
@@ -377,13 +378,14 @@ impl Workspace {
         let from = its.made_from(key).and_then(|from| its.agent(&from));
         let owner = shown_name(&from.unwrap_or(agent).owner_name);
         let text = format!(
-            "You have {}, and {} is available. With this command {name} updates itself, as the plugin \
-             {owner} says.\n\n\
-             It runs on this computer and can do all you can, in your home folder. You see it in a \
-             terminal, where you can stop it. Chats that are open go on with the version they were \
-             started with.",
+            "You have {}, and {} is available. With this command {name} updates itself.\n\n{CAN_DO} \
+             Chats that are open go on with the version they were started with.",
             new.installed, new.newest
         );
+        let whose = format!(
+            "That the command does this is what the plugin {owner} says. xmide has not checked it."
+        );
+        let text = Said::from(text).then(Said::small(whose));
         let line = command.shown();
         let (path, folders) = (command.program, command.env[0].1.clone());
         let (tell_end, end) = async_channel::bounded(1);

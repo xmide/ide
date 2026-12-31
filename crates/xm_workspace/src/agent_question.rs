@@ -189,7 +189,7 @@ fn id_of(chat: &Chat, asked: Asked<'_>) -> (AskedId, u64) {
 }
 
 /// Whether what `scroll` has does not fit, and whether some of it is under what is in view.
-fn overflow(scroll: &ScrollHandle) -> (bool, bool) {
+pub(crate) fn overflow(scroll: &ScrollHandle) -> (bool, bool) {
     let most = scroll.max_offset().height;
     (most > px(1.0), most + scroll.offset().y > px(1.0))
 }

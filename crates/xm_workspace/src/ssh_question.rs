@@ -17,20 +17,26 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    ScrollHandle, SharedString, Subscription, Window, canvas, div, prelude::*, px,
 };
+use xm_icons::{Icon, icon};
 use xm_ssh::{Question, QuestionKind};
 use xm_theme::OneLine;
 
 use crate::Workspace;
+use crate::agent_question::overflow;
 use crate::folder_window::workspaces;
 use crate::nowhere::{ANOTHER, Keys, WERE_WRITING, nobodys, writes};
+use crate::said::{LineLook, Said};
 use crate::shown_folder::ShownFolder;
 
 /// How wide the question is.
 const WIDTH: f32 = 460.0;
 /// How high its words are at most: a program may say as much as it likes.
 const WORDS_HEIGHT: f32 = 240.0;
+/// Those of xmide are as long as they need to be, and are seen whole where there is room: they can
+/// quote what is to be read before a yes, as what a command installs besides.
+const OWN_WORDS_HEIGHT: f32 = 440.0;
 /// How far from the top of the window it is, where there is room.
 const FROM_TOP: f32 = 120.0;
 /// And from its edges, where there is not.
@@ -109,7 +115,7 @@ pub(crate) struct Words {
     pub folder: Option<ShownFolder>,
     /// What a yes does cannot be undone, so that it is not drawn as the answer that is expected.
     pub is_for_good: bool,
-    pub text: SharedString,
+    pub text: Said,
 }
 
 pub(crate) struct Asked {
@@ -150,6 +156,8 @@ pub(crate) struct SshQuestion {
     until: Option<Instant>,
     /// What was typed so far.
     typed: String,
+    /// Where its words are scrolled to.
+    scroll: ScrollHandle,
     /// Whose is what is typed: the user may be typing still in the question before this one, or
     /// in a text.
     pub(crate) keys: Keys,
@@ -162,6 +170,34 @@ impl SshQuestion {
     pub(crate) fn waits(&self) -> bool {
         self.waits.is_some()
     }
+}
+
+/// Beside the buttons, whether there are more words under those in view: nothing else says it where a line
+/// ends just there. It is of the size that was drawn last, which is looked at again.
+fn render_more(scroll: &ScrollHandle, cx: &Context<Workspace>) -> Div {
+    let (_, drawn) = overflow(scroll);
+    let (workspace, scroll) = (cx.weak_entity(), scroll.clone());
+    let look = canvas(
+        move |_, _, cx| {
+            if overflow(&scroll).1 != drawn {
+                cx.defer(move |cx| drop(workspace.update(cx, |_, cx| cx.notify())));
+            }
+        },
+        |_, (), _, _| {},
+    );
+    let color = xm_theme::colors(cx).notification_warning;
+    let more = drawn.then(|| {
+        div()
+            .debug_selector(|| "ssh-question-more".into())
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .text_color(color)
+            .child(icon(Icon::ChevronDown, px(12.0), color))
+            .child("Scroll to read the rest")
+    });
+    div().flex_1().child(look.absolute()).children(more)
 }
 
 /// Whether the answer is typed.
@@ -181,7 +217,7 @@ pub fn ask_for_process(question: ProcessQuestion, cx: &mut App) -> Receiver<Opti
         title: question.title,
         folder: None,
         is_for_good: false,
-        text: question.text,
+        text: question.text.into(),
     };
     let by = AskedBy::Process {
         id: question.id,
@@ -259,7 +295,7 @@ pub(crate) fn withdraw_unheard(cx: &mut App) {
 
 /// The question of xmide called `title`, which is heard still, says this from now on. Its buttons stay
 /// as they are, and so does since when it is there.
-pub(crate) fn say_instead(title: &str, text: &SharedString, cx: &mut App) {
+pub(crate) fn say_instead(title: &str, text: &Said, cx: &mut App) {
     for (workspace, _) in workspaces(cx) {
         workspace.update(cx, |it, cx| {
             let shown = it.ssh_question.iter_mut().map(|it| &mut it.asked);
@@ -405,6 +441,7 @@ impl Workspace {
             waits: None,
             until: None,
             typed: String::new(),
+            scroll: ScrollHandle::new(),
             keys,
             focus_handle,
             before,
@@ -730,10 +767,16 @@ impl Workspace {
         let folder = folder.map(|it| it.render(window.window_handle().window_id(), cx));
         // The words of ssh, line by line: for a machine it does not know, they have the
         // fingerprint of its key.
-        let words = asked.words.text.trim().lines();
-        let words = words.map(|line| match line.trim().is_empty() {
-            true => div().flex_none().h(px(8.0)),
-            false => div().flex_none().child(SharedString::from(line.to_owned())),
+        let words = asked.words.text.lines().map(|(look, line)| {
+            let is_gap = line.trim().is_empty();
+            let line = SharedString::from(line.to_owned());
+            let shown = div().flex_none();
+            match look {
+                _ if is_gap => shown.h(px(8.0)),
+                LineLook::Plain => shown.child(line),
+                LineLook::Label => shown.text_color(colors.text).child(line),
+                LineLook::Small => shown.text_size(px(11.0)).child(line),
+            }
         });
         // In a low window it is higher up, and its words scroll: its buttons are always seen.
         let height = f32::from(window.viewport_size().height);
@@ -774,9 +817,13 @@ impl Workspace {
                 div()
                     .id("ssh-question-words")
                     .debug_selector(|| "ssh-question-words".into())
-                    .max_h(px(WORDS_HEIGHT))
+                    .max_h(px(match asked.by {
+                        AskedBy::Xmide => OWN_WORDS_HEIGHT,
+                        _ => WORDS_HEIGHT,
+                    }))
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&shown.scroll)
                     .flex()
                     .flex_col()
                     .text_xs()
@@ -786,7 +833,15 @@ impl Workspace {
                     .child(div().debug_selector(|| "ssh-question-end".into())),
             )
             .children(is_typed.then_some(field))
-            .child(div().flex().justify_end().gap(px(8.0)).children(buttons))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(render_more(&shown.scroll, cx))
+                    .children(buttons),
+            )
             // The last: it goes with the press on a button, which is not to move away.
             .children(whose);
         let behind = div()
@@ -809,6 +864,13 @@ impl Workspace {
             shown.asked.words.text.to_string(),
             shown.typed.chars().count(),
         ))
+    }
+
+    /// Whether there are more words under those in view, for the tests.
+    #[cfg(test)]
+    pub(crate) fn question_has_more(&self) -> bool {
+        let shown = self.ssh_question.as_ref();
+        shown.is_some_and(|it| overflow(&it.scroll).1)
     }
 
     /// The title of the question on screen, for the tests.

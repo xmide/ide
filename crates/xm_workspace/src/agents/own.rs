@@ -266,6 +266,8 @@ impl Agents {
                     unasked: None,
                     updates: None,
                     install: None,
+                    install_brings: None,
+                    how_to_install: None,
                     adapter: None,
                     // Nobody said what opens it: the program can be a node or an npx, which
                     // without its arguments is something else (decision-132).

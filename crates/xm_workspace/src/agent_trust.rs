@@ -195,7 +195,7 @@ async fn ask(workspace: &WeakEntity<Workspace>, looked: Looked, cx: &mut AsyncAp
         title: "Let agents work in this folder?".into(),
         folder: Some(ShownFolder::new(folder.path())),
         is_for_good: false,
-        text: in_words(looked.is_for_itself),
+        text: in_words(looked.is_for_itself).into(),
     };
     let shown = cx.update(|cx| {
         let buttons = ["Don't Allow", "Trust Folder"];

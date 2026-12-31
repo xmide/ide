@@ -72,8 +72,90 @@ pub(super) fn lacking(id: &str, line: &str) -> DeclaredAgent {
         env: BTreeMap::new(),
         command_env: "COMMAND".into(),
         install: Some(line.into()),
+        install_brings: None,
     });
     agent
+}
+
+#[gpui::test]
+fn the_panel_says_what_a_command_brings_and_how_one_without_is_got(cx: &mut TestAppContext) {
+    let machine = machine("brings");
+    write_program(&machine.join("command"), "echo 1.0.0");
+    let agents = agents_of(&machine, cx);
+    let page = "https://example.com/install";
+    let mut room = open_with_agents("brings", cx, |it, cx| {
+        let mut one = lacking("one", "get one-acp");
+        one.adapter.as_mut().unwrap().install_brings = Some("Another program.".into());
+        it.register(one, cx);
+        // Only the command of the agent is got so, and that is there: its adapter is not.
+        let mut two = lacking("two", "");
+        two.install = None;
+        two.adapter.as_mut().unwrap().install = None;
+        two.how_to_install = Some(crate::HowToInstall {
+            says: "Not for the adapter.".into(),
+            page: None,
+        });
+        it.register(two, cx);
+        let mut absent = agent("absent", &[]);
+        absent.program = "absent".into();
+        absent.install = None;
+        absent.how_to_install = Some(crate::HowToInstall {
+            says: "By a script.".into(),
+            page: Some(page.into()),
+        });
+        it.register(absent, cx);
+    });
+    wait_for_the_look(&agents, room.cx);
+    let brings = room.cx.debug_bounds("agent-install-brings").unwrap();
+    let button = room.cx.debug_bounds("agent-install-one-acp").unwrap();
+    assert!(brings.bottom() <= button.top());
+    assert!(room.cx.debug_bounds("agent-acme-two").is_some());
+    assert!(room.cx.debug_bounds("agent-how-to-install").is_none());
+
+    // The user has to do with it, so it is a row too.
+    change_options("absent", &mut room, |it| it.args = Some(vec!["acp".into()]));
+    wait_for_the_look(&agents, room.cx);
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    assert!(room.is_drawn_now("agent-how-to-install"));
+    assert_eq!(room.cx.opened_url(), None);
+    room.click("agent-how-page");
+    assert_eq!(room.cx.opened_url().as_deref(), Some(page));
+    remove_machine(&machine);
+}
+
+#[gpui::test]
+fn the_page_that_says_how_is_opened_with_the_keyboard_too(cx: &mut TestAppContext) {
+    let machine = machine("how-keys");
+    let agents = agents_of(&machine, cx);
+    let page = "https://example.com/install";
+    let mut room = open_with_agents("how-keys", cx, |it, cx| {
+        it.register(lacking("one", "get one-acp"), cx);
+        let mut absent = agent("absent", &[]);
+        absent.program = "absent".into();
+        absent.install = None;
+        absent.how_to_install = Some(crate::HowToInstall {
+            says: "By a script.".into(),
+            page: Some(page.into()),
+        });
+        it.register(absent, cx);
+    });
+    change_options("absent", &mut room, |it| it.args = Some(vec!["acp".into()]));
+    wait_for_the_look(&agents, room.cx);
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    room.cx.run_until_parked();
+    let chosen = ["home", "down", "down", "down"].map(|key| room.after(key));
+    assert!(chosen.contains(&"page absent".into()), "{chosen:?}");
+    room.after("home");
+    while room.choice() != "page absent" {
+        assert_eq!(room.cx.opened_url(), None);
+        room.after("down");
+    }
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    // Being chosen opens nothing.
+    assert_eq!(room.cx.opened_url(), None);
+    room.after("enter");
+    assert_eq!(room.cx.opened_url().as_deref(), Some(page));
+    remove_machine(&machine);
 }
 
 #[gpui::test]
@@ -124,10 +206,7 @@ fn an_adapter_is_installed_in_a_terminal_after_a_yes_and_the_agent_is_ready(
     });
     let (command, text) = room.asked_over().unwrap();
     assert_eq!(command, shown);
-    assert!(
-        text.contains("The plugin Acme gives this command"),
-        "{text}"
-    );
+    assert!(text.contains("is from the plugin Acme."), "{text}");
     // It is not said to be installed before the yes, in no window.
     assert!(room.cx.debug_bounds("Waiting for your answer.").is_some());
     assert!(room.cx.debug_bounds("It is being installed.").is_none());
@@ -226,7 +305,9 @@ fn what_cannot_be_shown_or_is_elsewhere_is_not_installed(cx: &mut TestAppContext
             .contains("too long to be shown whole")
     );
     let (_, text) = install("get \u{5d0}", &mut room).unwrap();
-    assert!(text.contains("from right to left"));
+    let turned = "The command has letters that are written from right to left, which can change the \
+                  order you read it in.\n\n";
+    assert!(text.starts_with(turned), "{text}");
     // A click that brings the window to the front is no yes.
     room.cx.executor().advance_clock(Duration::from_millis(500));
     let yes = room.cx.debug_bounds("ssh-yes").unwrap().center();
@@ -350,7 +431,21 @@ fn the_command_of_a_duplicate_is_of_the_plugin_it_was_made_from(cx: &mut TestApp
         it.install_agent(&copy, "one-acp", "get one-acp".into(), window, cx);
     });
     let (_, text) = room.asked_over().unwrap();
-    assert!(text.contains("The plugin Acme gives this"), "{text}");
-    assert!(text.contains("It is meant to get one-acp"), "{text}");
+    assert!(text.contains("is from the plugin Acme."), "{text}");
+    assert!(
+        text.contains("The command is meant to get one-acp"),
+        "{text}"
+    );
+    room.answer("ssh-no");
+    room.cx.run_until_parked();
+    // The user gave it its name, which does not say what the command gets.
+    room.workspace.update_in(room.cx, |it, window, cx| {
+        it.install_agent(&copy, "command", "get command".into(), window, cx);
+    });
+    let (_, text) = room.asked_over().unwrap();
+    assert!(
+        text.contains("The command is meant to get command"),
+        "{text}"
+    );
     remove_machine(&machine);
 }

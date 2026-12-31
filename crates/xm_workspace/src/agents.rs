@@ -45,6 +45,7 @@ mod own;
 mod unasked;
 
 pub(crate) use own::{read_name, shown_name};
+pub(crate) use unasked::quoted;
 
 /// Which agent it is. What is kept for one is kept under both: two plugins may name an agent
 /// alike, and what the user gave one of them is not the other's.
@@ -89,9 +90,22 @@ pub struct DeclaredAgent {
     pub updates: Option<xm_agents::UpdateRules>,
     /// The command that gets the program.
     pub install: Option<String>,
+    /// What that brings or changes besides, if that is said.
+    pub install_brings: Option<String>,
+    /// Without such a command, how the program is got, if that is said.
+    pub how_to_install: Option<HowToInstall>,
     pub adapter: Option<DeclaredAdapter>,
     /// What the user works with in a terminal, if the agent has that.
     pub own_interface: Option<DeclaredInterface>,
+}
+
+/// How the user gets an agent that no command of its plugin gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HowToInstall {
+    /// In the words of the plugin.
+    pub says: String,
+    /// The address of the page of its maker, of `https`.
+    pub page: Option<String>,
 }
 
 /// The command that opens the agent's own interface in a terminal.
@@ -129,6 +143,8 @@ pub struct DeclaredAdapter {
     pub command_env: String,
     /// The command that gets the adapter.
     pub install: Option<String>,
+    /// As that of the agent, of this command.
+    pub install_brings: Option<String>,
 }
 
 impl DeclaredAgent {
@@ -1060,6 +1076,8 @@ pub(crate) mod tests {
             unasked: None,
             updates: None,
             install: None,
+            install_brings: None,
+            how_to_install: None,
             adapter: None,
             own_interface: Some(DeclaredInterface::default()),
         }

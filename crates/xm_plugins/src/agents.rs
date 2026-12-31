@@ -8,8 +8,8 @@ use xm_plugin_api::{
 };
 use xm_plugin_host::PluginIcon;
 use xm_workspace::{
-    AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, InstructionRules,
-    KindVariables, OwnerIcon, ProviderKind, ProviderVariables, UpdateRules,
+    AgentKey, Agents, DeclaredAdapter, DeclaredAgent, DeclaredInterface, HowToInstall,
+    InstructionRules, KindVariables, OwnerIcon, ProviderKind, ProviderVariables, UpdateRules,
 };
 
 use crate::render_image;
@@ -60,12 +60,18 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
                 blocked_by: its.blocked_by.clone(),
             }),
             install: agent.install.clone(),
+            install_brings: agent.install_brings.clone(),
+            how_to_install: agent.how_to_install.as_ref().map(|its| HowToInstall {
+                says: its.says.clone(),
+                page: its.page.clone(),
+            }),
             adapter: agent.adapter.as_ref().map(|adapter| DeclaredAdapter {
                 program: adapter.program_path(folder).to_string_lossy().into_owned(),
                 args: adapter.args.clone(),
                 env: adapter.env.clone(),
                 command_env: adapter.command_env.clone(),
                 install: adapter.install.clone(),
+                install_brings: adapter.install_brings.clone(),
             }),
             own_interface: agent.own_interface.as_ref().map(|its| {
                 let program = its.program_path(folder);

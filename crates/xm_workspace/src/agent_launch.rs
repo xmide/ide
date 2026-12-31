@@ -511,6 +511,7 @@ mod tests {
             env: [("LOG".into(), "1".into())].into(),
             command_env: "ONE_PATH".into(),
             install: Some("get one-acp".into()),
+            install_brings: None,
         });
         agent
     }

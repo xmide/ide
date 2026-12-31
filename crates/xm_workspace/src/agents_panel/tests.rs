@@ -92,6 +92,8 @@ fn agent(id: &str, args: &[&str]) -> DeclaredAgent {
         unasked: None,
         updates: None,
         install: Some(format!("get {id}")),
+        install_brings: None,
+        how_to_install: None,
         adapter: None,
         // Any program that waits in a terminal.
         own_interface: Some(DeclaredInterface {
