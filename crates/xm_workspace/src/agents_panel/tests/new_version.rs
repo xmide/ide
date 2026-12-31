@@ -9,8 +9,9 @@ use xm_http::{Client, TestAnswer, TestServer};
 use xm_settings::{Settings, SettingsRegistry, Value};
 
 use super::*;
-use crate::DismissNewAgentVersion;
-use crate::agents::tests::{key, write_program};
+use crate::agents::tests::{agents_of, key, wait_for_the_look, write_program};
+use crate::tests::told;
+use crate::{DismissNewAgentVersion, UpdateAgent};
 
 const NOTE: &str = "agent-new-version";
 
@@ -134,6 +135,9 @@ fn a_newer_version_is_said_until_it_is_dismissed_and_then_only_a_newer_one(
     // The next one says it without asking again, and the same one says it once.
     room.chat_anew();
     assert_eq!(room.new_version(), versions("1.0.0", "1.1.0"));
+    // Its plugin does not say how it updates itself.
+    room.cx.dispatch_action(UpdateAgent);
+    assert_eq!(room.asked_over(), None);
     // A click for what was there before is none.
     room.click("agent-new-version-dismiss");
     assert!(room.new_version().is_some());
@@ -245,7 +249,7 @@ fn nothing_is_said_or_waited_for_without_an_answer(cx: &mut TestAppContext) {
         room.chat_anew();
         assert_eq!((npm.asked(), room.new_version()), (1, None));
     }
-    assert!(crate::tests::told(room.cx).is_empty());
+    assert!(told(room.cx).is_empty());
     // Nobody was there: that was not asking.
     let kept = xm_project::KeptAgentUpdates::new(&room.sessions.0);
     kept.change("acme", "fake", |it| *it = Default::default())
@@ -314,6 +318,166 @@ fn an_agent_whose_plugin_says_nothing_is_not_looked_for(cx: &mut TestAppContext)
     room.chat_anew();
     assert_eq!((npm.asked(), room.new_version()), (0, None));
     assert!(!folder.0.join("ran").exists());
+}
+
+/// With the arguments of its plugin, which is another word than the one that says it.
+fn that_updates(folder: &TestFolder) -> (DeclaredAgent, InstalledAgent) {
+    let (mut agent, found) = updated_from(folder);
+    agent.updates.as_mut().unwrap().run = vec!["update".into(), "a b".into()];
+    (agent, found)
+}
+
+#[gpui::test]
+fn an_agent_updates_itself_in_a_terminal_after_a_yes(cx: &mut TestAppContext) {
+    // It waits for a line, and then is in the version that this says: another file, with the link that
+    // is started going there, and without the one before.
+    let updating = "pwd > ${0%/*}/where; echo \"updating $2\"; read line\n\
+                    echo $line > ${0%/*}/version; was=$(readlink $0); cp $was ${was}x\n\
+                    ln -sfn ${was}x $0; rm $was";
+    let (npm, folder) = (Npm::start("1.2.0"), program("update", updating));
+    let (one, first) = (folder.0.join("one"), folder.0.join("first"));
+    fs::rename(&one, &first).unwrap();
+    std::os::unix::fs::symlink(&first, &one).unwrap();
+    // It is looked for again after each, by what this shell says.
+    let shell = "for it; do :; done; PATH=/bin:/usr/bin; export PATH; eval \"$it\"";
+    write_program(&folder.0.join("shell"), shell);
+    agents_of(&folder.0, cx);
+    let (mut agent, found) = that_updates(&folder);
+    agent.program = one.display().to_string();
+    let mut room = open_with("update", (agent, found), &npm, cx);
+    install::with_terminals("/bin/cat".into(), &mut room);
+    room.chat_anew();
+    assert_eq!(room.new_version(), versions("1.0.0", "1.2.0"));
+    // It was just drawn.
+    room.click("agent-new-version-update");
+    assert_eq!(room.asked_over(), None);
+    room.cx.executor().advance_clock(Duration::from_millis(500));
+    room.click("agent-new-version-update");
+    let (command, text) = room.asked_over().unwrap();
+    let shown = format!("{} update \"a b\"", one.display());
+    assert_eq!(command, shown);
+    assert!(
+        text.contains("You have 1.0.0, and 1.2.0 is available."),
+        "{text}"
+    );
+    // It is not said to be updated before the yes.
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    let its = key("acme", "fake");
+    let how = |cx: &VisualTestContext| agents.read_with(cx, |it, _| it.updating_in_words(&its));
+    assert_eq!(how(room.cx), Some("You are asked whether to update it."));
+    room.answer("ssh-no");
+    assert_eq!(how(room.cx), None);
+    assert!(room.terminal(|_| ()).is_none());
+    assert!(room.new_version().is_some());
+
+    let update = |room: &mut Room, to: &str| {
+        // Twice is once.
+        for _ in 0..2 {
+            room.cx.dispatch_action(UpdateAgent);
+        }
+        assert!(room.asked_over().is_some());
+        room.answer("ssh-yes");
+        assert_eq!(room.asked_over(), None);
+        room.until_printed("updating a b");
+        assert_eq!(how(room.cx), Some("It is being updated."));
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        let place = fs::read_to_string(folder.0.join("where")).unwrap();
+        assert_eq!(Path::new(place.trim()), home);
+        let titles = room.terminal(TerminalPanel::titles).unwrap();
+        assert_eq!(titles.last().unwrap(), "Updating The fake");
+        // It is not dismissed by what was meant for before.
+        room.cx.dispatch_action(DismissNewAgentVersion);
+        assert!(room.new_version().is_some());
+        let count = told(room.cx).len();
+        room.cx.simulate_input(to);
+        room.cx.simulate_keystrokes("enter");
+        wait_until(&room.workspace, "the version", room.cx, &|cx| {
+            told(cx).len() > count
+        });
+        let said = told(room.cx).pop().unwrap();
+        wait_for_the_look(&room.cx.update(|_, cx| Agents::global(cx)), room.cx);
+        room.workspace.update(room.cx, |it, cx| {
+            it.terminal_panel()
+                .unwrap()
+                .update(cx, |it, cx| it.close(it.active(), cx));
+        });
+        said
+    };
+    // It did not: the version that is there is said on.
+    let said = update(&mut room, "1.0.0");
+    assert!(said.contains("The fake is still 1.0.0."), "{said}");
+    assert_eq!(room.new_version(), versions("1.0.0", "1.2.0"));
+    let said = update(&mut room, "1.1.0");
+    assert!(said.contains("The fake is 1.1.0 now. Chats that are open"));
+    assert_eq!(room.new_version(), versions("1.1.0", "1.2.0"));
+    let said = update(&mut room, "1.2.0");
+    assert!(said.contains("The fake is 1.2.0 now."), "{said}");
+    assert_eq!(room.new_version(), None);
+    // The other places know it too.
+    let found = agents.read_with(room.cx, |it, _| it.installed(&its).cloned());
+    let version = match found.unwrap().command {
+        Installed::Found { version, .. } => version,
+        gone => panic!("{gone:?}"),
+    };
+    assert_eq!(version, Version::Known("1.2.0".into()));
+    // The chat is there, and the next one says nothing.
+    room.run("say hello");
+    room.chat_anew();
+    assert_eq!((room.new_version(), npm.asked()), (None, 1));
+}
+
+/// Two agents can have one program, as one that the user made from another.
+#[gpui::test]
+fn a_program_is_not_updated_twice_at_once(cx: &mut TestAppContext) {
+    let updating = "echo updating; read line; echo $line > ${0%/*}/version";
+    let (npm, folder) = (Npm::start("1.2.0"), program("same", updating));
+    // They are looked for again after it, by what this shell says.
+    write_program(&folder.0.join("shell"), "exit 1");
+    agents_of(&folder.0, cx);
+    let (agent, found) = that_updates(&folder);
+    let (mut second, its_found) = (agent.clone(), found.clone());
+    (second.key, second.name) = (key("acme", "second"), "The second".into());
+    let mut room = open_with("same", (agent, found), &npm, cx);
+    install::with_terminals("/bin/cat".into(), &mut room);
+    room.chat_anew();
+    let agents = room.cx.update(|_, cx| Agents::global(cx));
+    let chat = room.panel.read_with(room.cx, |it, _| it.chat.downgrade());
+    let number = room.chat(|it| it.number).unwrap();
+    let (first, second_key) = (key("acme", "fake"), second.key.clone());
+    let path = std::env::var("PATH").unwrap();
+    agents.update(room.cx, |it, cx| {
+        it.pretend(second, its_found, &path, cx);
+        it.look_for_new_version(&second_key, (chat, number), cx);
+    });
+    room.cx.run_until_parked();
+    let update = |room: &mut Room, key: &AgentKey| {
+        room.workspace.update_in(room.cx, |it, window, cx| {
+            it.update_agent(key, false, window, cx);
+        });
+        room.cx.run_until_parked();
+    };
+    update(&mut room, &first);
+    assert!(
+        room.asked_over()
+            .unwrap()
+            .1
+            .contains("The fake updates itself")
+    );
+    update(&mut room, &second_key);
+    let said = told(room.cx).pop().unwrap();
+    assert!(said.contains("updated for The fake already"), "{said}");
+    room.answer("ssh-yes");
+    assert_eq!(room.asked_over(), None);
+    room.until_printed("updating");
+    // Which of the two is the newer one is not known, and it is said what it is.
+    let count = told(room.cx).len();
+    room.cx.simulate_input("1.2.0-beta.1");
+    room.cx.simulate_keystrokes("enter");
+    wait_until(&room.workspace, "the version", room.cx, &|cx| {
+        told(cx).len() > count
+    });
+    let said = told(room.cx).pop().unwrap();
+    assert!(said.contains("The fake is 1.2.0-beta.1 now."), "{said}");
 }
 
 /// Both are over the box, and what the user has to have seen goes first.

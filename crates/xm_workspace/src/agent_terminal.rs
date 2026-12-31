@@ -56,7 +56,7 @@ impl AgentProgram {
 
 impl OwnInterface {
     /// The command, as the user reads it.
-    fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         let program = self.program.display().to_string();
         shown_command(std::iter::once(&program).chain(&self.args))
     }

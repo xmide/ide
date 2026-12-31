@@ -184,16 +184,23 @@ impl Agents {
             // It may be there by now.
             (Some(name), None) => name.into(),
         };
-        let its = options.env.unwrap_or_default().into_iter();
-        let its = its.filter(|(name, value)| agent.declared_env().get(name) != Some(value));
-        let its: Vec<_> = its.collect();
-        let folders = path.folders.to_string_lossy().into_owned();
-        Ok(OwnInterface {
+        Ok(as_user(
+            agent,
             program,
-            args: interface.args.clone(),
-            given: its.iter().map(|(name, _)| name.clone()).collect(),
-            env: [("PATH".into(), folders)].into_iter().chain(its).collect(),
-        })
+            interface.args.clone(),
+            options,
+            path,
+        ))
+    }
+
+    /// What to start in a terminal for the agent to update itself (decision-158): its command, with
+    /// the arguments that its plugin says are for that and the variables of its own interface. `None`
+    /// if its plugin says none, or it cannot be started.
+    pub(crate) fn updater(&self, key: &AgentKey) -> Option<OwnInterface> {
+        let (agent, options, found, path) = self.known(key).ok()?;
+        let args = agent.updates.as_ref()?.run.clone();
+        let program = found.command.path().filter(|_| !args.is_empty())?;
+        Some(as_user(agent, program.into(), args, options, path))
     }
 
     /// The same with the past chat that the agent calls `id` in it, which can be `{id}` to show how it
@@ -233,6 +240,26 @@ impl Agents {
             return Err(NoLaunch::NotLooked);
         };
         Ok((agent, options, found, path))
+    }
+}
+
+/// The own `program` of `agent`, with the variables that the user added or changed.
+fn as_user(
+    agent: &DeclaredAgent,
+    program: PathBuf,
+    args: Vec<String>,
+    options: AgentOptions,
+    path: &SearchPath,
+) -> OwnInterface {
+    let its = options.env.unwrap_or_default().into_iter();
+    let its = its.filter(|(name, value)| agent.declared_env().get(name) != Some(value));
+    let its: Vec<_> = its.collect();
+    let folders = path.folders.to_string_lossy().into_owned();
+    OwnInterface {
+        program,
+        args,
+        given: its.iter().map(|(name, _)| name.clone()).collect(),
+        env: [("PATH".into(), folders)].into_iter().chain(its).collect(),
     }
 }
 

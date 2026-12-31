@@ -503,7 +503,9 @@ actions!(
         StopAllAgents,
         /// How full the context of the chat is, and what it cost.
         ShowAgentUsage,
-        /// That a newer version of the agent of the chat is there.
+        /// The agent of the chat, if it says that a newer version is there.
+        UpdateAgent,
+        /// That it says so.
         DismissNewAgentVersion,
         ToggleBottomDock,
         NewTerminal,
@@ -726,6 +728,11 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), DuplicateAc
         "workspace.show_agent_usage",
         "Agents: Show the Context and the Cost of the Chat",
         ShowAgentUsage,
+    )?;
+    registry.register(
+        "workspace.update_agent",
+        "Agents: Update the Agent of the Chat...",
+        UpdateAgent,
     )?;
     registry.register(
         "workspace.dismiss_new_agent_version",

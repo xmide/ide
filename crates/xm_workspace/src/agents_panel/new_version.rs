@@ -2,7 +2,7 @@
 //! chat goes on meanwhile. It is not in the way of anything, so it does not take the keyboard: what is
 //! offered are commands too.
 
-use gpui::{App, Context, Div, Stateful, div, prelude::*};
+use gpui::{App, Context, Div, Stateful, Window, div, prelude::*};
 use xm_theme::ThemeColors;
 
 use super::AgentsPanel;
@@ -16,7 +16,7 @@ impl NewVersion {
     /// For the user, of the agent called `name`.
     fn in_words(&self, name: &str) -> String {
         format!(
-            "{name} {} is available. You have {}. Update it in the way you installed it.",
+            "{name} {} is available. You have {}.",
             self.newest, self.installed
         )
     }
@@ -45,6 +45,16 @@ impl AgentsPanel {
             (new.in_words(&shown_name(&chat.name)), chat.agent.clone())
         };
         let (said, key) = self.new_version(words, cx)?;
+        let agents = Agents::try_global(cx)?.read(cx);
+        let (can_update, updating) = (
+            agents.updater(&key).is_some(),
+            agents.updating_in_words(&key),
+        );
+        let said = match (can_update, updating) {
+            (_, Some(how)) => format!("{said} {how}"),
+            (true, None) => said,
+            (false, None) => format!("{said} Update it in the way you installed it."),
+        };
         let act = |id: &'static str, label: &'static str| {
             link(false, colors)
                 .id(id)
@@ -56,14 +66,29 @@ impl AgentsPanel {
                 // The keyboard stays where the user writes.
                 .on_any_mouse_down(|_, window, _| window.prevent_default())
         };
+        let (workspace, its) = (self.workspace.clone(), key.clone());
+        let update = can_update.then(|| {
+            let update = act("agent-new-version-update", "Update...");
+            update.on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |it, cx| it.update_agent(&its, true, window, cx));
+            })
+        });
         let dismiss: Stateful<Div> =
             act("agent-new-version-dismiss", "Dismiss").on_click(move |_, _, cx| {
                 Agents::global(cx).update(cx, |it, cx| it.dismiss_new_version(&key, true, cx));
             });
         let note = div().debug_selector(|| "agent-new-version".into());
         let note = note.flex_none().px_3().pt_2().text_color(colors.text_muted);
-        let acts = div().flex().gap_3().child(dismiss);
-        Some(note.flex().flex_col().items_start().child(said).child(acts))
+        let acts = updating
+            .is_none()
+            .then(|| div().flex().gap_3().children(update).child(dismiss));
+        Some(
+            note.flex()
+                .flex_col()
+                .items_start()
+                .child(said)
+                .children(acts),
+        )
     }
 }
 
@@ -78,6 +103,13 @@ impl Workspace {
     pub(crate) fn dismiss_new_agent_version(&mut self, cx: &mut Context<Self>) {
         if let Some(key) = self.new_agent_version(cx) {
             Agents::global(cx).update(cx, |it, cx| it.dismiss_new_version(&key, false, cx));
+        }
+    }
+
+    /// Has it updated, after a yes.
+    pub(crate) fn update_agent_of_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.new_agent_version(cx) {
+            self.update_agent(&key, false, window, cx);
         }
     }
 }

@@ -10,21 +10,28 @@
 //! outside of the IDE. All of that is on another thread, and whatever goes wrong is not worth a word:
 //! the chat goes on as if nothing had been asked. What is found is said in one chat with the agent, over
 //! the box (`agents_panel/new_version.rs`), and in the next that is started if that one is left.
+//!
+//! Only the agent's own program knows how it was installed, so it updates itself, with the arguments
+//! that its plugin gives. The user sees that command first, and it runs in a terminal after a yes, as
+//! one that installs an agent does (`agent_install.rs`). Then the program is asked for its version
+//! again, whatever came out of it: what went wrong is seen in the terminal.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{App, AppContext, Context, EntityId, WeakEntity};
+use gpui::{App, AppContext, AsyncApp, Context, EntityId, WeakEntity, Window};
 use xm_agents::{UpdateRules, is_newer, version_of};
 use xm_http::{Client, Failure};
 use xm_project::KeptAgentUpdates;
 use xm_settings::{Kind, Setting, Settings, Value};
 
 use crate::agent_chat::AgentChat;
-use crate::agent_terminal::tell;
-use crate::{AgentKey, Agents, NotificationLevel, SessionStore};
+use crate::agent_install::{Purpose, ask_to_run};
+use crate::agent_terminal::{AgentProgram, tell};
+use crate::agents::shown_name;
+use crate::{AgentKey, Agents, NotificationLevel, SessionStore, Workspace};
 
 const CHECK_KEY: &str = "agents.check_for_updates";
 
@@ -58,6 +65,9 @@ pub(crate) struct NewVersions {
     client: Option<Client>,
     /// Those that are being looked for.
     looking: HashSet<AgentKey>,
+    /// Those that are being updated, or whose user is asked about it, in whichever window: whether they
+    /// said yes.
+    updating: HashMap<AgentKey, bool>,
     found: HashMap<AgentKey, NewVersion>,
 }
 
@@ -68,6 +78,13 @@ pub(crate) struct NewVersion {
     /// Where it is said, and since when.
     chat: ChatId,
     since: Instant,
+}
+
+impl NewVersion {
+    /// Whether it is said for so short that a click is for what was there before.
+    fn is_new(&self, now: Instant) -> bool {
+        now.duration_since(self.since) < NOT_YET
+    }
 }
 
 impl NewVersion {
@@ -177,7 +194,8 @@ impl Agents {
         chat: ChatId,
         cx: &mut Context<Self>,
     ) {
-        if self.new_versions.looking.contains(key) {
+        let new = &self.new_versions;
+        if new.looking.contains(key) || new.updating.contains_key(key) {
             return;
         }
         let Some(look) = self.look_with(key, cx) else {
@@ -191,8 +209,9 @@ impl Agents {
             let found = cx.background_spawn(async move { look.look() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.new_versions.looking.remove(&key);
-                // It was dismissed meanwhile.
-                if was_said && !this.new_versions.found.contains_key(&key) {
+                // It was dismissed meanwhile, or the user is about to update it.
+                let new = &this.new_versions;
+                if was_said && !new.found.contains_key(&key) || new.updating.contains_key(&key) {
                     return;
                 }
                 let before = this.new_versions.found.remove(&key);
@@ -223,6 +242,57 @@ impl Agents {
         its.filter(|it| (it.chat.0.entity_id(), it.chat.1) == (chat, number))
     }
 
+    /// Whether that agent is being updated, or the user is asked about it.
+    pub(crate) fn is_updating(&self, key: &AgentKey) -> bool {
+        self.new_versions.updating.contains_key(key)
+    }
+
+    /// How that goes, for the user.
+    pub(crate) fn updating_in_words(&self, key: &AgentKey) -> Option<&'static str> {
+        let is_running = self.new_versions.updating.get(key)?;
+        Some(match is_running {
+            true => "It is being updated.",
+            false => "You are asked whether to update it.",
+        })
+    }
+
+    /// The program of the agent `key` was run to update it, and says that it is `now` this version.
+    fn updated(
+        &mut self,
+        key: &AgentKey,
+        now: Option<String>,
+        was_closed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_versions.updating.remove(key);
+        cx.notify();
+        let name = self.agent(key).map(|it| shown_name(&it.name));
+        let name = name.unwrap_or_else(|| "The agent".into());
+        let Some(new) = self.new_versions.found.get_mut(key) else {
+            return;
+        };
+        let text = match now {
+            Some(now) if now != new.installed => {
+                let text = format!(
+                    "{name} is {now} now. Chats that are open go on with the version they were \
+                     started with."
+                );
+                new.installed = now;
+                if !is_newer(&new.newest, &new.installed) {
+                    self.new_versions.found.remove(key);
+                }
+                text
+            }
+            // Whoever closed its terminal knows that, and has nothing to look at.
+            _ if was_closed => return,
+            Some(now) => {
+                format!("{name} is still {now}. What it said about the update is in its terminal.")
+            }
+            None => format!("{name} does not say its version now. Look at its terminal."),
+        };
+        tell(NotificationLevel::Info, text, cx);
+    }
+
     /// The user does not want to hear of that version any more, with a click that may be of something
     /// that was there before, or with a command.
     pub(crate) fn dismiss_new_version(
@@ -232,8 +302,8 @@ impl Agents {
         cx: &mut Context<Self>,
     ) {
         let now = cx.background_executor().now();
-        let is_new = |it: &NewVersion| is_click && now.duration_since(it.since) < NOT_YET;
-        if self.new_versions.found.get(key).is_none_or(is_new) {
+        let is_new = |it: &NewVersion| is_click && it.is_new(now);
+        if self.is_updating(key) || self.new_versions.found.get(key).is_none_or(is_new) {
             return;
         }
         let new = self.new_versions.found.remove(key).expect("it is there");
@@ -257,5 +327,112 @@ impl AgentChat {
             let agents = Agents::global(cx);
             agents.update(cx, |it, cx| it.look_for_new_version(&key, chat, cx));
         });
+    }
+}
+
+impl Workspace {
+    /// Asks the user whether the agent `key` is to update itself, and has it do that in a terminal.
+    /// Nothing while that goes on already, in any window. `is_click`: as when it is dismissed.
+    pub(crate) fn update_agent(
+        &mut self,
+        key: &AgentKey,
+        is_click: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agents = Agents::global(cx);
+        if agents.read(cx).is_updating(key) || self.tell_not_here("Updating agents", cx) {
+            return;
+        }
+        let its = agents.read(cx);
+        let now = cx.background_executor().now();
+        let new = its
+            .new_versions
+            .found
+            .get(key)
+            .filter(|it| !(is_click && it.is_new(now)));
+        let (Some(new), Some(agent), Some(command)) = (new, its.agent(key), its.updater(key))
+        else {
+            return;
+        };
+        let Some(program) = command.program.to_str().map(str::to_owned) else {
+            return;
+        };
+        let mut updating = its.new_versions.updating.keys();
+        let is_same = |it: &&AgentKey| {
+            let its = its.updater(it);
+            its.is_some_and(|it| it.program == command.program)
+        };
+        if let Some(other) = updating.find(is_same) {
+            let other = its.agent(other).map(|it| shown_name(&it.name));
+            let same = format!(
+                "The same program is being updated for {} already, or you are asked about it. \
+                 Answer that, or wait until it ends.",
+                other.unwrap_or_else(|| "another agent".into())
+            );
+            return tell(NotificationLevel::Info, same, cx);
+        }
+        let name = shown_name(&agent.name);
+        // One that the user made from another has the arguments of that one.
+        let from = its.made_from(key).and_then(|from| its.agent(&from));
+        let owner = shown_name(&from.unwrap_or(agent).owner_name);
+        let text = format!(
+            "You have {}, and {} is available. With this command {name} updates itself, as the plugin \
+             {owner} says.\n\n\
+             It runs on this computer and can do all you can, in your home folder. You see it in a \
+             terminal, where you can stop it. Chats that are open go on with the version they were \
+             started with.",
+            new.installed, new.newest
+        );
+        let line = command.shown();
+        let (path, folders) = (command.program, command.env[0].1.clone());
+        let (tell_end, end) = async_channel::bounded(1);
+        let program = AgentProgram {
+            key: key.clone(),
+            name: format!("Updating {name}").into(),
+            icon: its.icon(key).cloned(),
+            program,
+            args: command.args,
+            env: command.env,
+            folder: std::env::home_dir().unwrap_or_else(std::env::temp_dir),
+            purpose: Purpose::Install(tell_end),
+        };
+        let key = key.clone();
+        agents.update(cx, |it, cx| {
+            it.new_versions.updating.insert(key.clone(), false);
+            cx.notify();
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let title = format!("Update {name}?");
+            let is_yes = ask_to_run(&this, title, &line, text, cx).await;
+            // Not through the window later: it may be closed by then.
+            let (mut now, mut was_closed) = (None, false);
+            if is_yes {
+                let _ = agents.update(cx, |it, cx| {
+                    it.new_versions.updating.insert(key.clone(), true);
+                    cx.notify();
+                });
+                let run = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.show_agent_terminal(program, None, window, cx);
+                };
+                let _ = this.update_in(cx, run);
+                // An error if the terminal is closed.
+                was_closed = end.recv().await.is_err();
+                let ask = move || version_of(&path, folders.as_ref(), VERSION_TIME);
+                now = cx.background_spawn(async move { ask() }).await;
+            }
+            let cx: &mut AsyncApp = cx;
+            let _ = agents.update(cx, |it, cx| match is_yes {
+                true => {
+                    it.updated(&key, now, was_closed, cx);
+                    it.look_again(cx);
+                }
+                false => {
+                    it.new_versions.updating.remove(&key);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }

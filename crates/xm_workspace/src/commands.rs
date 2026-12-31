@@ -252,9 +252,15 @@ impl Workspace {
         let root = on::<StopAllAgents>(root, self.can_stop_agents(cx), stop, cx);
         let usage: Act = |it, w, cx| it.show_agent_usage(w, cx);
         let root = on::<ShowAgentUsage>(root, self.has_agent_usage(cx), usage, cx);
-        let has_new = self.new_agent_version(cx).is_some();
+        let new = self.new_agent_version(cx);
+        let agents = Agents::try_global(cx).map(|it| it.read(cx));
+        let can_update = new
+            .as_ref()
+            .is_some_and(|it| agents.is_some_and(|all| all.updater(it).is_some()));
+        let update: Act = |it, w, cx| it.update_agent_of_chat(w, cx);
+        let root = on::<UpdateAgent>(root, can_update, update, cx);
         let dismiss: Act = |it, _, cx| it.dismiss_new_agent_version(cx);
-        let root = on::<DismissNewAgentVersion>(root, has_new, dismiss, cx);
+        let root = on::<DismissNewAgentVersion>(root, new.is_some(), dismiss, cx);
 
         // Breakpoints, which are on a line of a text: not while the keyboard is in the old
         // version of a comparison, whose cursor is on another.
