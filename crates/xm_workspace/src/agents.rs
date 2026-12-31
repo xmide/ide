@@ -37,6 +37,7 @@ use xm_project::{AcceptedProvider, AgentOptions, KeptAgentOptions, ModelProvider
 
 use crate::agent_chat::given_as;
 use crate::agent_install::Installing;
+use crate::agent_updates::NewVersions;
 use crate::{OwnerIcon, SessionStore};
 
 mod alike;
@@ -244,6 +245,8 @@ pub struct Agents {
     /// What the user was told that each does without asking, once that was looked for
     /// (`agents/unasked.rs`).
     pub(crate) told_unasked: HashMap<AgentKey, Option<String>>,
+    /// What is known of newer versions of them (`agent_updates.rs`).
+    pub(crate) new_versions: NewVersions,
     own: own::OwnAgents,
 }
 
@@ -314,6 +317,11 @@ impl Agents {
         let agents = cx.new(|_| Self::default());
         cx.set_global(GlobalAgents(agents.clone()));
         agents
+    }
+
+    /// The same if they were asked for.
+    pub(crate) fn try_global(cx: &App) -> Option<&Entity<Self>> {
+        cx.try_global::<GlobalAgents>().map(|it| &it.0)
     }
 
     /// Says where the user's own folder is. Only the application does, with the real one: nothing

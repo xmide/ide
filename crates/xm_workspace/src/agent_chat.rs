@@ -899,6 +899,7 @@ impl AgentChat {
             looks_again: false,
         });
         self.expect_answer(number, cx);
+        self.look_for_new_version(cx);
         cx.spawn(async move |this, cx| {
             while let Ok(first) = news.recv().await {
                 let heard = this.update(cx, |this, cx| this.hear(number, first, &news, cx));

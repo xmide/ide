@@ -9284,6 +9284,7 @@ dependencies = [
  "xm_diff",
  "xm_editor",
  "xm_ftp",
+ "xm_http",
  "xm_icons",
  "xm_lsp",
  "xm_markdown",

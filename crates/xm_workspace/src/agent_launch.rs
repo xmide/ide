@@ -109,7 +109,7 @@ impl fmt::Debug for OwnInterface {
 
 /// What is known of an agent that can be started: itself, what the user changed of it that is
 /// for its programs, what was found of it, and in which `PATH`.
-type Known<'a> = (
+pub(crate) type Known<'a> = (
     &'a DeclaredAgent,
     AgentOptions,
     &'a InstalledAgent,
@@ -218,7 +218,7 @@ impl Agents {
         Ok(its)
     }
 
-    fn known(&self, key: &AgentKey) -> Result<Known<'_>, NoLaunch> {
+    pub(crate) fn known(&self, key: &AgentKey) -> Result<Known<'_>, NoLaunch> {
         let agent = self.agent(key).ok_or(NoLaunch::Gone)?;
         let options = self.options(key).ok_or(NoLaunch::NotLooked)?;
         let options = options.as_ref();

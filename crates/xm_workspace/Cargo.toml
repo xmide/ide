@@ -24,6 +24,7 @@ xm_dap.workspace = true
 xm_diff.workspace = true
 xm_editor.workspace = true
 xm_ftp.workspace = true
+xm_http.workspace = true
 xm_icons.workspace = true
 xm_lsp.workspace = true
 xm_process.workspace = true
@@ -48,6 +49,7 @@ objc2-app-kit.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 xm_container = { workspace = true, features = ["test-container"] }
 xm_ftp = { workspace = true, features = ["test-server"] }
+xm_http = { workspace = true, features = ["test-server"] }
 xm_ssh = { workspace = true, features = ["test-server"] }
 
 [lints]

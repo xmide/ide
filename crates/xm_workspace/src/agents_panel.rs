@@ -62,6 +62,7 @@ mod children;
 mod choice;
 mod edit;
 mod edited;
+mod new_version;
 mod offered;
 mod opened;
 mod paid_by;
@@ -733,6 +734,7 @@ impl AgentsPanel {
             .children(self.render_begins_from(colors, cx))
             .children(self.render_came_back(colors, cx))
             .children(self.render_beside(colors, cx))
+            .children(self.render_new_version(colors, cx))
             .children(self.render_without_tools(colors, cx))
             .child(self.render_prompt(&name, state, colors, window, cx));
         self.take_files(root, &name, colors, cx)
