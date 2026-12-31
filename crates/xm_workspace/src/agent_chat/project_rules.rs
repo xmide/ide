@@ -4,6 +4,8 @@
 //! asked: they are said once, over the prompt of the first chat with that agent in the folder, with a way to
 //! the file.
 //!
+//! What has an agent ask less and is only written by hand is in the question of `project_commands.rs`.
+//!
 //! - Where they are is said by the plugin of the agent (`project-rules` in its manifest).
 //! - It is known once the user writes to the agent in a chat where they could read it, or where there were
 //!   no rules: those that come later are most likely their own answers. It is kept beside what the user said
@@ -17,12 +19,13 @@ use xm_project::{AcceptedServers, RealFolder};
 
 use super::Chat;
 use super::connectors::Look;
-use super::project_commands::{Folders, read};
+use super::project_commands::{Folders, Kind, found_at};
 use crate::agent_import::read_text;
 use crate::agents::quoted;
+use crate::settings_file::settings_in;
 use crate::shown_folder::{seen, shortened};
 
-/// A file of JSON of a project that can have such rules.
+/// A file of a project, JSON or TOML, that can have such rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectRules {
     /// From the folder of the chat.
@@ -69,13 +72,14 @@ impl Look {
         for its in &self.project_rules {
             for (folder, file) in folders.files(&its.file, its.repository) {
                 let text = read_text(&file, "a file of settings");
-                let found = text.and_then(|it| read(&it, &[(&its.rules, false)]));
+                let found = text.and_then(|it| settings_in(&it, &file));
                 let named = || {
                     let folder = shortened(&seen(&self.name_of(folder)), 80);
                     format!("{} of {}", quoted(&its.file), quoted(&folder))
                 };
                 match found {
                     Ok(found) => {
+                        let found = found_at(&found, &its.rules, Kind::Command);
                         // With no it takes nothing away.
                         let found = found.iter().filter(|it| it.value != Value::Bool(false));
                         let found = found.count();

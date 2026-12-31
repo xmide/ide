@@ -3,6 +3,7 @@
 //! IDE shows them and asks before it starts a chat there. It only reads those places: what is not said
 //! here nobody is told of.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use serde::Deserialize;
@@ -14,13 +15,16 @@ const LONGEST: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentProjectCommandsContribution {
-    /// A file of JSON, from the folder of the chat.
+    /// A file of JSON, or of TOML if it ends so, from the folder of the chat.
     pub file: String,
     /// Where in it the commands are: keys, each in the one before, with a dot between them. `*` is every
     /// key of a table, or everything in a list.
     pub commands: Vec<String>,
     /// Where it has variables that the agent sets for itself, in the same form.
     pub variables: Vec<String>,
+    /// Where it can have the agent ask the user less, or keep it in no bounds, and the values that do: `*`
+    /// is any but `false`. Another value is said to nobody.
+    pub without_asking: BTreeMap<String, Vec<String>>,
     /// It is read from the root of the git repository that the folder is in, if it is in one.
     pub repository: bool,
 }
@@ -33,6 +37,8 @@ pub(super) struct RawProjectCommands {
     commands: Vec<String>,
     #[serde(default)]
     variables: Vec<String>,
+    #[serde(default, rename = "without-asking")]
+    without_asking: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     repository: bool,
 }
@@ -47,17 +53,28 @@ pub(super) fn check_project_commands(
     let checked = raw.into_iter().enumerate().map(|(at, raw)| {
         let field = |key: &str| format!("{field}[{at}].{key}");
         check_file(&field("file"), &raw.file)?;
-        if raw.commands.is_empty() && raw.variables.is_empty() {
-            let message = "needs where the commands are, or the variables, or both";
+        let has_none = raw.commands.is_empty() && raw.variables.is_empty();
+        if has_none && raw.without_asking.is_empty() {
+            let message = "needs where the commands are, or the variables, or without-asking";
             return Err(invalid(field("commands"), message));
         }
         for (key, places) in [("commands", &raw.commands), ("variables", &raw.variables)] {
             check_places(&field(key), places)?;
         }
+        let asks_less = field("without-asking");
+        let places: Vec<_> = raw.without_asking.keys().cloned().collect();
+        check_places(&asks_less, &places)?;
+        let mut values = raw.without_asking.values();
+        if !values.all(|it| !it.is_empty() && it.len() <= MOST && it.iter().all(|it| is_plain(it)))
+        {
+            let message = format!("needs 1 to {MOST} values for each place, or * for any");
+            return Err(invalid(asks_less, message));
+        }
         Ok(AgentProjectCommandsContribution {
             file: raw.file,
             commands: raw.commands,
             variables: raw.variables,
+            without_asking: raw.without_asking,
             repository: raw.repository,
         })
     });
@@ -127,6 +144,10 @@ program = "one"
         assert_eq!(all[0].commands, ["hooks.*.*.command", "helper"]);
         assert_eq!(all[0].variables, ["env.*"]);
         assert!(!all[0].repository && all[1].repository && all[1].variables.is_empty());
+        let text = "[[contributes.agents.project-commands]]\nfile = 'a.toml'\n\
+                    without-asking = { mode = ['never'], 'on.*' = ['*'] }";
+        let asks_less = &parse(text).unwrap()[0].without_asking;
+        assert!(asks_less["mode"] == ["never"] && asks_less["on.*"] == ["*"]);
     }
 
     #[test]
@@ -139,6 +160,14 @@ program = "one"
             ("file = 'a.json'\ncommands = ['a..b']", "[0].commands"),
             ("file = 'a.json'\ncommands = ['*.b']", "[0].commands"),
             ("file = 'a.json'\nvariables = ['']", "[0].variables"),
+            (
+                "file = 'a.json'\nwithout-asking = { a = [] }",
+                "[0].without-asking",
+            ),
+            (
+                "file = 'a.json'\nwithout-asking = { '*' = ['a'] }",
+                "[0].without-asking",
+            ),
             ("file = 'a.json'\ncommands = ['a']\nabove = true", "above"),
         ] {
             let text = format!("[[contributes.agents.project-commands]]\n{its}");

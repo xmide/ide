@@ -18,8 +18,24 @@ fn open_hooked<'a>(name: &str, text: &str, cx: &'a mut TestAppContext) -> Room<'
             file: "a.json".into(),
             commands: vec!["hooks.*.*".into()],
             variables: vec!["env.*".into()],
+            without_asking: Default::default(),
             repository: true,
         }];
+        its.project_commands.push(ProjectCommands {
+            file: ".one/b.toml".into(),
+            commands: vec!["servers.*".into()],
+            variables: Vec::new(),
+            without_asking: [("mode".into(), vec!["never".into()])].into(),
+            repository: true,
+        });
+        // The same file again: neither hides what the other says.
+        its.project_commands.push(ProjectCommands {
+            file: "a.json".into(),
+            commands: Vec::new(),
+            variables: Vec::new(),
+            without_asking: [("rules.auto".into(), vec!["true".into()])].into(),
+            repository: false,
+        });
         it.pretend(its, found(), &path, cx);
         it.pretend(agent("other", &[]), found(), &path, cx);
     });
@@ -77,11 +93,11 @@ fn what_the_agent_runs_by_itself_is_asked_about_before_the_chat_and_when_it_chan
     );
     assert!(!text.contains("Not all is shown"), "{text}");
     let waits = room.chat(Chat::problem).unwrap().unwrap().text;
-    let said = "You are asked, over the window, about what it runs by itself in this project. ";
+    let said = "You are asked, over the window, about what it does by itself in this project. ";
     assert!(waits.starts_with(said), "{waits}");
     room.answer("ssh-no");
     let said = room.until_none();
-    let why = "The fake was not started here, as you said no to what it runs by itself in this \
+    let why = "The fake was not started here, as you said no to what it does by itself in this \
                project. Change that in its files, or use another agent.";
     assert_eq!(said, why);
 
@@ -196,5 +212,51 @@ fn what_is_not_shown_is_said_and_what_cannot_be_read_is_no_chat(cx: &mut TestApp
     room.answer("ssh-yes");
     room.until_ready();
     assert_eq!(room.told_names(), ["look"]);
+    remove_machine(&room.folder.0);
+}
+
+#[gpui::test]
+fn a_project_that_has_the_agent_not_ask_is_a_question(cx: &mut TestAppContext) {
+    let mut room = open_hooked("commands-less", "{}", cx);
+    let file = room.work().join(".one/b.toml");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    fs::write(&file, "mode = 'on-request'").unwrap();
+    room.start_at_once();
+    room.leave_anyway();
+
+    fs::write(&file, "mode = 'never'").unwrap();
+    let (block, text) = room.start_until_commands();
+    assert_eq!(block, "mode: never");
+    let title = "Let The fake work in this project without asking you?";
+    assert_eq!(room.title(), title);
+    assert!(text.contains("has The fake ask you less"), "{text}");
+    room.answer("ssh-no");
+    let said = room.until_none();
+    assert!(said.contains("you said no to what it does by itself in this project"));
+    room.leave_anyway();
+    room.start_until_commands();
+    room.answer("ssh-yes");
+    room.until_ready();
+    room.leave_anyway();
+    room.start_at_once();
+    room.leave_anyway();
+
+    fs::remove_file(&file).unwrap();
+    room.put_settings(r#"{"env": {"A": "b"}, "rules": {"auto": true}}"#);
+    let (block, text) = room.start_until_commands();
+    // Its lines one after the other.
+    assert_eq!(block, "A=brules.auto: true");
+    assert_eq!(text.matches("a.json").count(), 1, "{text}");
+    room.answer("ssh-no");
+    room.until_none();
+    room.leave_anyway();
+
+    fs::write(&file, "mode = 'never'\nmode = 'on-request'").unwrap();
+    room.click("agent-acme-fake");
+    let said = room.until_none();
+    assert!(
+        said.contains("it is not TOML: line 2 is not right"),
+        "{said}"
+    );
     remove_machine(&room.folder.0);
 }

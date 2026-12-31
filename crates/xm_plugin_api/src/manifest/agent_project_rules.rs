@@ -9,7 +9,7 @@ use super::{ManifestError, invalid};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentProjectRulesContribution {
-    /// A file of JSON, from the folder of the chat.
+    /// A file of JSON, or of TOML if it ends so, from the folder of the chat.
     pub file: String,
     /// Where in it the rules are, in the form of
     /// [`AgentProjectCommandsContribution::commands`](super::AgentProjectCommandsContribution).

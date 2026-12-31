@@ -7,12 +7,15 @@
 //! - The question has each command whole, as the file has it. If not all of them fit it has none, only how
 //!   many there are and where: the project would choose which are seen. Of a variable whose name is that
 //!   of a secret it has only the name. The user can look into the file, which is named.
+//! - Values are in it too that have the agent ask the user less, if it does not write the answers of the user
+//!   into the same file. If it does, see `project_rules.rs`.
 //! - A yes is for that agent and for exactly those commands ([`xm_project::AcceptedServers`]): with one
 //!   more, or another, the user is asked again. Not if a script changes that a command starts. It goes
 //!   with the trust of the folder.
 //! - With a no there is no chat, as there is no way to leave out those of the project alone.
 //! - The files are read again after the answer, and right before the session is asked for.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,10 +31,11 @@ use crate::agent_request::is_turned;
 use crate::agents::quoted;
 use crate::connector_import::FoundServer;
 use crate::secrets::Secret;
+use crate::settings_file::settings_in;
 use crate::shown_folder::ShownFolder;
 use crate::ssh_question::Words;
 
-/// A file of JSON of a project that names commands which an agent runs by itself.
+/// A file of a project, JSON or TOML, that names commands which an agent runs by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectCommands {
     /// From the folder of the chat.
@@ -41,13 +45,39 @@ pub struct ProjectCommands {
     pub commands: Vec<String>,
     /// The variables that the agent sets for itself, in the same form.
     pub variables: Vec<String>,
+    /// Where it can have the agent ask the user less, or keep it in no bounds, and the values that do: `*`
+    /// is any but `false`.
+    pub without_asking: BTreeMap<String, Vec<String>>,
     /// It is read from the root of the repository too.
     pub repository: bool,
 }
 
+/// What one that is there does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+pub(super) enum Kind {
+    Command,
+    Variable,
+    /// The agent asks the user less.
+    WithoutAsking,
+}
+
 impl ProjectCommands {
-    fn places(&self) -> [(&[String], bool); 2] {
-        [(&self.commands, false), (&self.variables, true)]
+    /// What there is of them in `value`.
+    fn all_in(&self, value: &Value) -> Vec<Found> {
+        let mut all: Vec<Found> = Vec::new();
+        for (place, values) in &self.without_asking {
+            let mut its = found_at(value, [place], Kind::WithoutAsking);
+            // A list in place of a table is there for each of its keys.
+            let is_said = |it: &Found| {
+                all.iter()
+                    .any(|had| (&had.name, &had.value) == (&it.name, &it.value))
+            };
+            its.retain(|it| it.is_one_of(values) && !is_said(it));
+            all.extend(its);
+        }
+        all.extend(found_at(value, &self.commands, Kind::Command));
+        all.extend(found_at(value, &self.variables, Kind::Variable));
+        all
     }
 }
 
@@ -85,17 +115,34 @@ pub(super) struct Found {
     /// The keys that lead to it, for the user.
     name: String,
     pub value: Value,
-    is_variable: bool,
+    kind: Kind,
+    /// There is a list where the file was to have the next key.
+    is_other: bool,
 }
 
 impl Found {
-    /// A line for the question, and whether all of it is in that.
-    fn shown(&self) -> (String, bool) {
-        let text = match self.command() {
+    /// Whether it is one of these values, in any form that an agent may read it in: the readers of many
+    /// take `{never = {}}` for `never`, and `[["/"], true]` for a table without its keys.
+    fn is_one_of(&self, values: &[String]) -> bool {
+        let its = self.text();
+        self.is_other
+            || values.iter().any(|value| match value.as_str() {
+                "*" => self.value != Value::Bool(false),
+                value => value == its || self.value.get(value).is_some(),
+            })
+    }
+
+    fn text(&self) -> String {
+        match self.command() {
             Value::String(text) => text.clone(),
             other => other.to_string(),
-        };
-        if !self.is_variable {
+        }
+    }
+
+    /// A line for the question, and whether all of it is in that.
+    fn shown(&self) -> (String, bool) {
+        let text = self.text();
+        if self.kind != Kind::Variable {
             // Also one that looks like a secret: it would be a way to hide it.
             return (format!("{}: {text}", self.name), true);
         }
@@ -124,7 +171,7 @@ impl Found {
 
 /// What is at `keys` of `value`, which is called `name`. Where a file has something else than the keys
 /// say, it is all that is there: the agent may have a new form for it.
-fn find(value: &Value, keys: &[&str], name: &str, is_variable: bool, all: &mut Vec<Found>) {
+fn find(value: &Value, keys: &[&str], name: &str, kind: Kind, all: &mut Vec<Found>) {
     let under = |key: &str| match name {
         "" => key.to_owned(),
         name => format!("{name}.{key}"),
@@ -132,19 +179,22 @@ fn find(value: &Value, keys: &[&str], name: &str, is_variable: bool, all: &mut V
     match (keys.split_first(), value) {
         (_, Value::Null) => {}
         // An empty command turns off what another file says. An empty variable is one.
-        (_, Value::String(text)) if text.is_empty() && !is_variable => {}
+        (_, Value::String(text)) if text.is_empty() && kind != Kind::Variable => {}
         (Some((&"*", rest)), Value::Array(its)) => {
-            its.iter()
-                .for_each(|it| find(it, rest, name, is_variable, all));
+            its.iter().for_each(|it| find(it, rest, name, kind, all));
         }
         (Some((&"*", rest)), Value::Object(its)) => its
             .iter()
-            .for_each(|(key, it)| find(it, rest, &under(key), is_variable, all)),
+            .for_each(|(key, it)| find(it, rest, &under(key), kind, all)),
         (Some((key, rest)), Value::Object(its)) if its.contains_key(*key) => {
-            // The first says enough of what it is, with those that the file has names for.
-            let name = if name.is_empty() { *key } else { name };
-            find(&its[*key], rest, name, is_variable, all);
+            // The first says enough of what a command is, with those that the file has names for. What a
+            // setting does is said by all of them.
+            let is_enough = !name.is_empty() && kind != Kind::WithoutAsking;
+            let name = if is_enough { name.into() } else { under(key) };
+            find(&its[*key], rest, &name, kind, all);
         }
+        // It does not set it. A list can have it without the key.
+        (Some(_), its) if kind == Kind::WithoutAsking && !its.is_array() => {}
         // Nothing, or a table of other things: with a dot in the name it is one of many of these.
         (Some(_), Value::Object(its)) if its.is_empty() || !name.contains('.') => {}
         (Some(_), Value::Array(its)) if its.is_empty() => {}
@@ -152,29 +202,24 @@ fn find(value: &Value, keys: &[&str], name: &str, is_variable: bool, all: &mut V
         _ => all.push(Found {
             name: name.into(),
             value: value.clone(),
-            is_variable,
+            kind,
+            is_other: !keys.is_empty(),
         }),
     }
 }
 
-/// What there is at `places` in the text of a file: of each list of them it is said whether they are of
-/// variables.
-pub(super) fn read(text: &str, places: &[(&[String], bool)]) -> Result<Vec<Found>, String> {
-    let text = text.trim_start_matches('\u{feff}');
+/// What there is at `places` of `value`.
+pub(super) fn found_at<'a>(
+    value: &Value,
+    places: impl IntoIterator<Item = &'a String>,
+    kind: Kind,
+) -> Vec<Found> {
     let mut all = Vec::new();
-    if text.trim().is_empty() {
-        return Ok(all);
+    for place in places {
+        let keys: Vec<_> = place.split('.').collect();
+        find(value, &keys, "", kind, &mut all);
     }
-    let not_json =
-        |error: serde_json::Error| format!("it is not JSON: line {} is not right", error.line());
-    let value: Value = serde_json::from_str(text).map_err(not_json)?;
-    for &(places, is_variable) in places {
-        for place in places {
-            let keys: Vec<_> = place.split('.').collect();
-            find(&value, &keys, "", is_variable, &mut all);
-        }
-    }
-    Ok(all)
+    all
 }
 
 impl Look {
@@ -192,7 +237,7 @@ impl Look {
                 quoted(&self.name_of(folder)),
             ))
         };
-        let (mut all, mut files): (Vec<(String, Found)>, Vec<PathBuf>) = Default::default();
+        let mut all: Vec<(String, Found)> = Vec::new();
         let mut named = Vec::new();
         let Some(first) = self.project_commands.first() else {
             return Ok(None);
@@ -201,19 +246,19 @@ impl Look {
         let folders = folders.map_err(|it| cannot(&first.file, &self.folder, &it.to_string()))?;
         for rules in &self.project_commands {
             for (folder, file) in folders.files(&rules.file, rules.repository) {
-                if files.contains(&file) {
-                    continue;
-                }
                 let text = read_text(&file, "a file of settings");
-                let found = text.and_then(|it| read(&it, &rules.places()));
+                let found = text.and_then(|it| settings_in(&it, &file));
+                let found = found.map(|it| rules.all_in(&it));
                 let found = found.map_err(|why| cannot(&rules.file, folder, &why))?;
                 if !found.is_empty() {
                     let of = (quoted(&rules.file), quoted(&self.name_of(folder)));
-                    named.push(format!("{} of {}", of.0, of.1));
+                    let its = format!("{} of {}", of.0, of.1);
+                    if !named.contains(&its) {
+                        named.push(its);
+                    }
                 }
                 let of = file.display().to_string();
                 all.extend(found.into_iter().map(|it| (of.clone(), it)));
-                files.push(file);
             }
         }
         if all.is_empty() {
@@ -221,7 +266,7 @@ impl Look {
         }
         let whole = all
             .iter()
-            .map(|(file, it)| (file, &it.name, &it.value, it.is_variable));
+            .map(|(file, it)| (file, &it.name, &it.value, it.kind));
         let whole = serde_json::to_string(&whole.collect::<Vec<_>>());
         let whole = whole.map_err(|it| cannot(&first.file, &self.folder, &it.to_string()))?;
         let all: Vec<_> = all.into_iter().map(|it| it.1).collect();
@@ -262,13 +307,15 @@ fn is_missing(file: &Path) -> bool {
 
 /// The question about `all`, which are in the `files`, for the agent `by`.
 fn question(all: &[Found], files: &[String], by: &str) -> Words {
-    let variables = all.iter().filter(|it| it.is_variable).count();
-    let commands = all.len() - variables;
+    let of = |kind: Kind| all.iter().filter(|it| it.kind == kind).count();
+    let (commands, variables) = (of(Kind::Command), of(Kind::Variable));
+    let asks_less = of(Kind::WithoutAsking) > 0;
     let count = |of: usize, what: &str| match of {
         1 => format!("1 {what}"),
         _ => format!("{of} {what}s"),
     };
     let title = match commands {
+        _ if asks_less => format!("Let {by} work in this project without asking you?"),
         0 => format!(
             "Let {by} use {} of this project?",
             count(variables, "variable")
@@ -290,20 +337,22 @@ fn question(all: &[Found], files: &[String], by: &str) -> Words {
     };
     // By what the manifest calls them: a name of the project could say anything.
     let numbers = || {
-        let mut numbers: Vec<(&str, bool, usize)> = Vec::new();
+        let mut numbers: Vec<(&str, Kind, usize)> = Vec::new();
         for it in all {
             let place = it.name.split('.').next().unwrap_or_default();
             match numbers.iter_mut().find(|had| had.0 == place) {
                 Some(had) => had.2 += 1,
-                None => numbers.push((place, it.is_variable, 1)),
+                None => numbers.push((place, it.kind, 1)),
             }
         }
-        let numbers = numbers
-            .into_iter()
-            .map(|(place, is_variable, of)| match is_variable {
-                true => format!("{place}: {}", count(of, "variable")),
-                false => format!("{place}: {}", count(of, "command")),
-            });
+        let numbers = numbers.into_iter().map(|(place, kind, of)| {
+            let what = match kind {
+                Kind::Command => "command",
+                Kind::Variable => "variable",
+                Kind::WithoutAsking => "setting",
+            };
+            format!("{place}: {}", count(of, what))
+        });
         ShownFolder::said(&numbers.collect::<Vec<_>>())
     };
     let runs = (commands > 0).then(|| {
@@ -320,19 +369,31 @@ fn question(all: &[Found], files: &[String], by: &str) -> Words {
         };
         format!("{which} can have it start other programs, or send what you write elsewhere.")
     });
+    let less = asks_less.then(|| {
+        format!(
+            "The project has {by} ask you less, or work without the limits that protect your computer. It \
+             can then change files and run programs before you know, also outside this project. Someone \
+             else may have written that."
+        )
+    });
     let text = [
         Some(format!("From {}.", files.join(" and "))),
+        less,
         runs,
         sets,
         not_shown.map(str::to_owned),
         (turned && block.is_some()).then(|| {
-            "Some letters here are written from right to left, so the order can seem another.".to_owned()
+            "Some letters here are written from right to left, so the order can seem another."
+                .to_owned()
         }),
-        Some(
-            "With a no there is no chat. You are asked again if this changes, not if a program that it \
-             starts does. To take a yes back, run Agents: Stop Trusting a Folder."
-                .to_owned(),
-        ),
+        Some(format!(
+            "With a no there is no chat. You are asked again if this changes{}. To take a yes back, run \
+             Agents: Stop Trusting a Folder.",
+            match commands + variables {
+                0 => "",
+                _ => ", not if a program that it starts does",
+            }
+        )),
     ];
     Words {
         title: title.into(),
@@ -373,9 +434,9 @@ impl AgentChat {
                 Self::ask_about(chat, number, &look.accepted, vec![one], cx).await;
             if let Some(NotGiven { why, .. }) = refused.first() {
                 let why = match why {
-                    WhyNotGiven::Refused => "you said no to what it runs by itself in this project",
+                    WhyNotGiven::Refused => "you said no to what it does by itself in this project",
                     _ => {
-                        "you were asked about what it runs by itself in this project, and did not answer"
+                        "you were asked about what it does by itself in this project, and did not answer"
                     }
                 };
                 return Err(look.no_chat_by(&format!("{why}. Change that in its files")));
@@ -394,12 +455,17 @@ mod tests {
             file: "a.json".into(),
             commands: vec!["hooks.*.*.hooks.*".into(), "helper".into()],
             variables: vec!["env.*".into()],
+            without_asking: [("mode".into(), vec!["never".into(), "true".into()])].into(),
             repository: false,
         }
     }
 
+    fn read(text: &str) -> Vec<Found> {
+        rules().all_in(&settings_in(text, Path::new("a.json")).unwrap())
+    }
+
     fn read_all(text: &str) -> Vec<(String, bool)> {
-        let all = read(text, &rules().places()).unwrap();
+        let all = read(text);
         all.iter().map(Found::shown).collect()
     }
 
@@ -469,7 +535,7 @@ mod tests {
         ] {
             assert_eq!(read_all(text), [(shown.to_owned(), true)]);
         }
-        assert!(read(r#"{"helper": "\ud800"}"#, &rules().places()).is_err());
+        assert!(settings_in(r#"{"helper": "\ud800"}"#, Path::new("a.json")).is_err());
     }
 
     #[test]
@@ -482,7 +548,7 @@ mod tests {
             "helper": "a",
             "env": {"A": "b", "C": "d"},
         });
-        let all = read(&text.to_string(), &rules().places()).unwrap();
+        let all = rules().all_in(&text);
         let words = question(&all, &["the file".into()], "One");
         assert_eq!(
             words.title,
@@ -498,12 +564,71 @@ mod tests {
     }
 
     #[test]
+    fn what_has_the_agent_ask_less_is_in_the_question_by_its_value() {
+        for (value, is_said) in [
+            (r#""never""#, true),
+            ("true", true),
+            (r#""on-request""#, false),
+            (r#"{"never": {}}"#, true),
+            (r#"{"granular": {"rules": false}}"#, false),
+            ("null", false),
+        ] {
+            let all = read(&format!(r#"{{"mode": {value}}}"#));
+            assert_eq!(all.len(), usize::from(is_said), "{value}");
+        }
+        let all = read(r#"{"env": {"A": "b"}, "mode": "never"}"#);
+        let words = question(&all, &["the file".into()], "One");
+        assert_eq!(
+            words.title,
+            "Let One work in this project without asking you?"
+        );
+        assert_eq!(words.folder.unwrap().lines(), ["mode: never", "A=b"]);
+        assert!(words.text.to_string().contains("ask you less"));
+        // Any value, as of a name that the project gives a meaning.
+        let mut any = rules();
+        any.without_asking = [("profile".into(), vec!["*".into()])].into();
+        let all = any.all_in(&serde_json::json!({"profile": "mine", "mode": "never"}));
+        assert_eq!(all[0].shown().0, "profile: mine");
+        assert_eq!(all.len(), 1);
+    }
+
+    #[test]
+    fn a_project_cannot_hide_that_the_agent_asks_less() {
+        let mut rules = rules();
+        let place = |place: &str, value: &str| (place.to_owned(), vec![value.to_owned()]);
+        rules.without_asking = [
+            place("mode", "full"),
+            place("write.net", "true"),
+            place("write.roots.*", "*"),
+            place("tools.*.mode", "yes"),
+            place("own.*", "*"),
+        ]
+        .into();
+        for (text, shown) in [
+            ("[mode.full]", r#"mode: {"full":{}}"#),
+            ("write.net = true", "write.net: true"),
+            (
+                "write = {roots = ['/', '~']}",
+                "write.roots: / write.roots: ~",
+            ),
+            ("write = [['/'], true]", r#"write: [["/"],true]"#),
+            ("[tools.'a b']\nmode = 'yes'", "tools.a b.mode: yes"),
+            ("tools.a = ['yes']", r#"tools.a: ["yes"]"#),
+            ("[own.x]\na = 1", r#"own.x: {"a":1}"#),
+            // These take nothing away.
+            ("mode = 'Full'\nwrite = {net = false, roots = []}", ""),
+            ("tools = {a = {mode = 'no'}, b = {}}\nown = {a = false}", ""),
+            ("write = true\ntools = 1", ""),
+        ] {
+            let all = rules.all_in(&settings_in(text, Path::new("a.toml")).unwrap());
+            let all: Vec<_> = all.iter().map(|it| it.shown().0).collect();
+            assert_eq!(all.join(" "), shown, "{text}");
+        }
+    }
+
+    #[test]
     fn what_is_not_seen_in_a_command_is_shown() {
-        let all = read(
-            "{\"helper\": \"a\u{202e}b\u{200b}\\nc\"}",
-            &rules().places(),
-        )
-        .unwrap();
+        let all = read("{\"helper\": \"a\u{202e}b\u{200b}\\nc\"}");
         let words = question(&all, &["the file".into()], "One");
         let line = "helper: a\u{fffd}b\u{fffd}\u{fffd}c";
         assert_eq!(words.folder.unwrap().lines(), [line]);

@@ -246,6 +246,7 @@ mod secrets;
 mod seen;
 mod session;
 mod settings;
+mod settings_file;
 mod settings_tab;
 mod settings_transfer;
 mod shown_folder;

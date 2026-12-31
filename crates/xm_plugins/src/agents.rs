@@ -108,6 +108,7 @@ fn commands(its: &AgentProjectCommandsContribution) -> ProjectCommands {
         file: its.file.clone(),
         commands: its.commands.clone(),
         variables: its.variables.clone(),
+        without_asking: its.without_asking.clone(),
         repository: its.repository,
     }
 }
@@ -258,6 +259,7 @@ mod tests {
             file = "a.json"
             commands = ["hooks.*"]
             variables = ["env.*"]
+            without-asking = { mode = ["never"] }
             repository = true
 
             [[contributes.agents.project-rules]]
@@ -387,6 +389,7 @@ mod tests {
                 file: "a.json".into(),
                 commands: vec!["hooks.*".into()],
                 variables: vec!["env.*".into()],
+                without_asking: [("mode".into(), vec!["never".into()])].into(),
                 repository: true,
             };
             assert_eq!(open.project_commands, [commands]);

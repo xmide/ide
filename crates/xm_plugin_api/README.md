@@ -1202,9 +1202,10 @@ above = true                   # it reads the file of every folder above too
 leave-out = { meta = ["one", "names"], by = "agent-acp", from = "1.2.3" }
 
 [[contributes.agents.project-commands]]  # optional: commands in files of a project that it runs by itself
-file = ".one/settings.json"    # JSON, from the folder of the chat
+file = ".one/settings.json"    # JSON, or TOML if it ends in .toml, from the folder of the chat
 commands = ["hooks.*.*.command", "keyHelper"]  # where in it the commands are
 variables = ["env.*"]          # optional: and variables that it sets for itself
+without-asking = { mode = ["never"] }  # optional: and values that have it ask the user less
 repository = false             # optional: it is read from the root of the git repository too
 
 [[contributes.agents.project-rules]]  # optional: rules in files of a project that take questions away
@@ -1272,8 +1273,8 @@ IDE asks about each server, and with a no there is no chat. Say in `mcp-json` wh
 A version of the IDE from before this table refuses the manifest and names it.
 
 Files of a project can also name commands that an agent runs by itself, as hooks or a helper that gets a
-key (decision-161). `project-commands` says in which files, each with at least one of `commands` and
-`variables`: keys with a dot between them, each in the one before, and `*` for every key of a table or
+key (decision-161). `project-commands` says in which files, each with at least one of `commands`,
+`variables` and `without-asking`: keys with a dot between them, each in the one before, and `*` for every key of a table or
 everything in a list. Before a chat starts, the IDE shows the user what is at those places and asks. With a
 no there is no chat, and after a yes it asks again when something there changes. A table with a
 `command` that has besides only numbers, yes or no and `type = "command"` is shown as that command, and all
@@ -1284,10 +1285,14 @@ leaves out until the user allowed it in its own interface, as the hooks of Codex
 interface in a terminal does. **What is not named here nobody is told of.** A version of the IDE from before
 this key refuses the manifest and names it.
 
+`without-asking` is in the same question: what a file can set to have the agent ask the user less, or work
+without its bounds, with the values that do, or `["*"]` for any but `false`. Use it only where the agent does not write
+the answers of the user itself. Another value is said to nobody, so also name new ones.
+
 A file of a project can have rules by which an agent does things without asking the user (decision-161).
 `project-rules` says where, in the form of `project-commands`. In the first chat of the user with the agent
 in a folder, the IDE says over the prompt how many rules are there, with a link to the file. It asks nothing,
-and does not say it again, as an agent can write into the same file what the user answered in a chat. A
+and does not say it again. It is for an agent that writes into the same file what the user answered in a chat. A
 place with `false`, or with nothing, is no rule. Name only what counts without a word of the user, not what
 the agent leaves out until the user trusts the folder in its own interface, and not what the chat shows
 anyway, as the mode it starts in. A version of the IDE from before this key refuses the manifest and names it.

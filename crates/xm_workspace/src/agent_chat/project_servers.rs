@@ -86,7 +86,7 @@ impl OfProject {
     fn called(&self) -> String {
         match self.is_server {
             true => format!("the server {}", self.name),
-            false => "what an agent runs by itself in a project".into(),
+            false => "what an agent does by itself in a project".into(),
         }
     }
 
@@ -440,7 +440,7 @@ async fn ask(
     }
     let asks = match one.is_server {
         true => format!("{} that the .mcp.json of this project names", one.called()),
-        false => "what it runs by itself in this project".to_owned(),
+        false => "what it does by itself in this project".to_owned(),
     };
     let says = |is_next: bool, cx: &mut AsyncApp| {
         let asks = Some((asks.clone(), is_next));
