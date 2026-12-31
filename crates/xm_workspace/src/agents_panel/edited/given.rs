@@ -21,7 +21,7 @@ use xm_agents::{InstructionList, InstructionRule, RoleList};
 use xm_theme::{OneLine, ThemeColors};
 
 use super::{AgentsPanel, Chosen, List, Whole, take_out};
-use crate::agent_chat::{Chat, Sent};
+use crate::agent_chat::{Chat, Sent, WhyNotGiven};
 use crate::agent_chosen_role::files_of;
 use crate::agent_tool_parts::shown_path;
 use crate::agents_panel::role::role_in;
@@ -156,7 +156,10 @@ fn of_instructions(list: &InstructionList) -> Vec<Row> {
 fn of_connectors(chat: &Chat) -> Option<Row> {
     let given = chat.given_connectors();
     let left_out = chat.not_given();
-    let left_out = left_out.map(|it| it.name.unwrap_or_else(|| "one that cannot be used".into()));
+    let left_out = left_out.map(|it| match it.why {
+        WhyNotGiven::MayReadItself => "those of .mcp.json".into(),
+        _ => it.name.unwrap_or_else(|| "one that cannot be used".into()),
+    });
     let left_out: Vec<_> = left_out.collect();
     let what = match given.len() + left_out.len() {
         0 => return None,

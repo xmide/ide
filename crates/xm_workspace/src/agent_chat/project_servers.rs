@@ -10,19 +10,30 @@
 //!   a secret where it cannot be told what else is there.
 //! - It is short, or it is not read, and has first what matters. What the file wrote stands in a block
 //!   or in quotation marks: a folder or a key can be named as if xmide said it.
-//! - A yes is for exactly that (`xm_project::AcceptedServers`), and is written. A no is kept while xmide runs. A
+//! - A yes is for exactly that ([`AcceptedServers`]), and is written. A no is kept while xmide runs. A
 //!   question that is closed is neither, and that chat asks about no other. The trust of the folder takes both along when it goes.
 //! - The user can take long to answer, so the file is read again before the session is asked for.
 //! - One of the user's own connectors goes before one of the same name.
 
-use xm_agents::{Reached, UserServer};
-use xm_project::{RealFolder, Server, is_same_name};
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use futures::lock::Mutex;
+use gpui::{App, AppContext, AsyncApp, Context, Global, WeakEntity};
+use xm_agents::{Reached, UserServer};
+use xm_project::{AcceptedServers, RealFolder, Server, is_same_name};
+use xm_ssh::QuestionKind;
+
+use super::AgentChat;
 use super::connectors::{Look, MOST_CONNECTORS, NotGiven, WhyNotGiven, put};
 use crate::agent_request::is_turned;
+use crate::agent_terminal::tell;
 use crate::connector_import::{FoundServer, Importable, PROJECT_FILE, read_of_project};
 use crate::shown_folder::{ShownFolder, folder_name, seen, shortened};
-use crate::ssh_question::Words;
+use crate::ssh_question::{AskedBy, Words, ask_in, withdraw_unheard};
+use crate::{NotificationLevel, SessionStore};
 
 /// How many names of what the file has are said in a question.
 const MOST_NAMES: usize = 5;
@@ -30,6 +41,18 @@ const MOST_NAMES: usize = 5;
 /// block, whole.
 const PROGRAM_WIDTH: usize = 160;
 const IMPORT: &str = "You can import the file under Connectors in the Agents tab";
+
+/// What was answered in this run and is not written. A global.
+#[derive(Default)]
+pub(super) struct AskedServers {
+    /// By the folder and a hash of all of the server.
+    answers: HashMap<(PathBuf, u64), bool>,
+    hasher: RandomState,
+    /// One is asked about after the other, also of several chats: the answer can be for all of them.
+    one_at_a_time: Arc<Mutex<()>>,
+}
+
+impl Global for AskedServers {}
 
 /// One that is given if the user says yes to it.
 pub(super) struct OfProject {
@@ -50,6 +73,18 @@ impl OfProject {
     /// All that a yes is for.
     fn whole(&self) -> [&str; 2] {
         [self.found.written.expose(), &self.program]
+    }
+
+    /// What the user said of it.
+    fn answer(
+        &self,
+        kept: &AcceptedServers,
+        run: &HashMap<(PathBuf, u64), bool>,
+        key: u64,
+    ) -> Option<bool> {
+        let of_run = run.get(&(self.folder.path().into(), key)).copied();
+        let is_accepted = || kept.accepts(&self.folder, self.name(), &self.whole());
+        of_run.or_else(|| is_accepted().then_some(true))
     }
 
     /// Whether the file of the project has it as it was, and the folder is the same.
@@ -165,6 +200,14 @@ impl Look {
             server,
             question: Some(question),
         })
+    }
+
+    /// How many of them the user said yes to.
+    pub(super) fn count_accepted(&self) -> usize {
+        let all = self.in_project().0;
+        let is_accepted =
+            |it: &&OfProject| self.accepted.accepts(&it.folder, it.name(), &it.whole());
+        all.iter().filter(is_accepted).count()
     }
 }
 
@@ -291,6 +334,191 @@ fn downloads(command: &str, args: &[String]) -> bool {
     let line = line.split(|it: char| it.is_whitespace() || ";&|()`\"'".contains(it));
     let words: Vec<_> = line.filter(|it| !it.is_empty()).collect();
     (0..words.len()).any(|at| is_there(&words[at..]))
+}
+
+/// Takes the question away if nobody waits for its answer any more, as the chat was left.
+struct Withdraws(AsyncApp);
+
+impl Drop for Withdraws {
+    fn drop(&mut self) {
+        let cx = self.0.clone();
+        // Not now: what lets go of this can be changing the application.
+        let later = self.0.foreground_executor().spawn(async move {
+            let _ = cx.update(withdraw_unheard);
+        });
+        later.detach();
+    }
+}
+
+/// What the user said of one before, and gives it back.
+async fn known(
+    one: OfProject,
+    kept: &AcceptedServers,
+    key: u64,
+    cx: &mut AsyncApp,
+) -> (OfProject, Option<bool>) {
+    let run = cx.update(|cx| cx.default_global::<AskedServers>().answers.clone());
+    let (run, kept) = (run.unwrap_or_default(), kept.clone());
+    let known = cx.background_spawn(async move {
+        let answer = one.answer(&kept, &run, key);
+        (one, answer)
+    });
+    known.await
+}
+
+/// What the user says of one, who is asked if they did not say it before, and gives it back. `None` if
+/// they do not answer.
+async fn ask(
+    one: OfProject,
+    number: u64,
+    kept: &AcceptedServers,
+    chat: &WeakEntity<AgentChat>,
+    cx: &mut AsyncApp,
+) -> (OfProject, Option<bool>) {
+    let asked = cx.update(|cx| {
+        let asked = cx.default_global::<AskedServers>();
+        let key = asked.hasher.hash_one((one.name(), one.whole()));
+        (asked.one_at_a_time.clone(), key)
+    });
+    let Ok((one_at_a_time, key)) = asked else {
+        return (one, None);
+    };
+    let (one, answer) = known(one, kept, key, cx).await;
+    if answer.is_some() {
+        return (one, answer);
+    }
+    let says = |is_next: bool, cx: &mut AsyncApp| {
+        let asks = Some((one.name().to_owned(), is_next));
+        let _ = chat.update(cx, |this, cx| this.asks_about(number, asks, cx));
+    };
+    let _alone = match one_at_a_time.try_lock() {
+        Some(it) => it,
+        None => {
+            // The question of the other can be over another window.
+            says(true, cx);
+            one_at_a_time.lock().await
+        }
+    };
+    says(false, cx);
+    // The answer to another chat can be for this one.
+    let (mut one, answer) = known(one, kept, key, cx).await;
+    if answer.is_some() {
+        return (one, answer);
+    }
+    let _withdraws = Withdraws(cx.clone());
+    let question = one.question.take();
+    let answered = chat.update(cx, |it, cx| {
+        let (kind, buttons) = (QuestionKind::YesOrNo, ["Don't Allow", "Allow This Server"]);
+        let workspace = it.workspace.upgrade()?;
+        Some(ask_in(
+            &workspace,
+            question?,
+            kind,
+            buttons,
+            AskedBy::Xmide,
+            cx,
+        ))
+    });
+    let answer = match answered {
+        Ok(Some(answered)) => answered.recv().await.ok().flatten(),
+        _ => None,
+    };
+    let Some(is_yes) = answer.map(|it| it == "yes") else {
+        return (one, None);
+    };
+    let its = kept.clone();
+    let written = cx.background_spawn(async move {
+        let written = match is_yes {
+            true => its.accept(&one.folder, one.name(), &one.whole()),
+            false => Ok(false),
+        };
+        (one, written)
+    });
+    let (one, written) = written.await;
+    let _ = cx.update(|cx| {
+        if let Err(error) = &written {
+            let text = format!(
+                "Your yes to the server {} counts until xmide quits, as it cannot be remembered: \
+                 {error}",
+                one.name()
+            );
+            tell(NotificationLevel::Error, text, cx);
+        }
+        if !matches!(written, Ok(true)) {
+            let answers = &mut cx.default_global::<AskedServers>().answers;
+            answers.insert((one.folder.path().into(), key), is_yes);
+        }
+    });
+    (one, Some(is_yes))
+}
+
+impl AgentChat {
+    /// Asks the user about each of `all` that they did not answer before. Those they said yes to, and
+    /// why not the others.
+    pub(super) async fn ask_about(
+        chat: &WeakEntity<Self>,
+        number: u64,
+        kept: &AcceptedServers,
+        all: Vec<OfProject>,
+        cx: &mut AsyncApp,
+    ) -> (Vec<OfProject>, Vec<NotGiven>) {
+        let (mut given, mut not_given) = (Vec::new(), Vec::new());
+        let mut is_closed = false;
+        for one in all {
+            // A file can name many, and who closes one question is not asked the next at once.
+            if is_closed {
+                let name = Some(one.name().to_owned());
+                let why = WhyNotGiven::NotAnswered;
+                not_given.push(NotGiven { name, why });
+                continue;
+            }
+            let (one, answer) = ask(one, number, kept, chat, cx).await;
+            is_closed = answer.is_none();
+            let _ = chat.update(cx, |this, cx| this.asks_about(number, None, cx));
+            let why = match answer {
+                Some(true) => {
+                    given.push(one);
+                    continue;
+                }
+                Some(false) => WhyNotGiven::Refused,
+                None => WhyNotGiven::NotAnswered,
+            };
+            let name = Some(one.name().to_owned());
+            not_given.push(NotGiven { name, why });
+        }
+        (given, not_given)
+    }
+
+    fn asks_about(&mut self, number: u64, name: Option<(String, bool)>, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_mut(number) {
+            chat.connectors.asks_about(name);
+            cx.notify();
+        }
+    }
+}
+
+/// The folder at `path` is not trusted any more, nor those inside it if they are to go too: nothing is
+/// known of their servers.
+pub(crate) fn forget_answers(path: &Path, with_inside: bool, cx: &mut App) {
+    let is_there = |it: &Path| it == path || with_inside && it.starts_with(path);
+    let answers = &mut cx.default_global::<AskedServers>().answers;
+    answers.retain(|(folder, _), _| !is_there(folder));
+    let Some(kept) = cx
+        .try_global::<SessionStore>()
+        .map(|it| AcceptedServers::new(&it.0))
+    else {
+        return;
+    };
+    let (path, name) = (path.to_path_buf(), folder_name(path));
+    let forgotten = cx.background_spawn(async move { kept.forget(&path, with_inside) });
+    cx.spawn(async move |cx| {
+        if let Err(error) = forgotten.await {
+            let text =
+                format!("The servers that you said yes to in {name} are still accepted: {error}");
+            let _ = cx.update(|cx| tell(NotificationLevel::Error, text, cx));
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]

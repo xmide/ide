@@ -12,6 +12,8 @@
 //! - The files and the keychain are read on other threads. The keychain can ask the user something
 //!   and wait for minutes, so the chat says that it waits, and can be left. Those that it did not
 //!   give in [`PATIENCE`] are left out, and the chat starts.
+//! - Then there are those that the project itself names, after a question for each
+//!   (`project_servers.rs`).
 //! - One that lacks a secret is never given without it. The chat says which were given, and which are
 //!   left out and why: over the prompt until the first message is sent, and from then on where the
 //!   conversation starts. Never that one works: of that xmide knows nothing, as the agent reaches
@@ -28,7 +30,9 @@ use gpui::{App, AppContext, AsyncApp, Context, Task};
 use serde_json::json;
 use xm_agents::{AddressKind, LeftOut, Reached, Session, UserServer, WhyLeftOut};
 use xm_process::find_program;
-use xm_project::{Address, Connector, KeptConnectors, Server, check_secret_address};
+use xm_project::{
+    AcceptedServers, Address, Connector, KeptConnectors, Server, check_secret_address, is_same_name,
+};
 
 use super::{AgentChat, Aim, Chat};
 use crate::secrets::{SavedFor, Secret, SecretError, SecretOwner, Secrets};
@@ -116,6 +120,9 @@ pub(crate) enum WhyNotGiven {
     InProject(String),
     /// The project has a file with servers, and nobody says whether the agent reads it itself.
     MayReadItself,
+    /// The user said no to it, or did not say anything.
+    Refused,
+    NotAnswered,
     /// The user changed it, or took it from the agent, while the keychain was asked.
     Changed,
     TooMany,
@@ -148,6 +155,13 @@ impl fmt::Display for WhyNotGiven {
                  twice."
                     .into()
             }
+            Self::Refused => {
+                "You said no to it. You are asked again if it changes, or once xmide starts again."
+                    .into()
+            }
+            Self::NotAnswered => {
+                "You were asked about it and did not answer. Another chat asks again.".into()
+            }
             Self::Changed => {
                 "It was changed or removed meanwhile. Another chat is given what there is now."
                     .into()
@@ -162,9 +176,20 @@ impl fmt::Display for WhyNotGiven {
 pub(super) struct Connectors {
     /// The connector whose secret the keychain takes long to give.
     waits_for: Option<String>,
+    /// The server of the project that the user is asked about, and whether another chat asks first. And
+    /// whether they were asked of any.
+    asks_about: Option<(String, bool)>,
+    was_asked: bool,
     not_given: Vec<NotGiven>,
     /// Whether the user wrote to the agent since that was said.
     is_said: bool,
+}
+
+impl Connectors {
+    pub(super) fn asks_about(&mut self, name: Option<(String, bool)>) {
+        self.was_asked |= name.is_some();
+        self.asks_about = name;
+    }
 }
 
 /// What there is to give, and what is left out.
@@ -173,7 +198,9 @@ pub(super) type Looked = (Vec<UserServer>, Vec<NotGiven>);
 /// What counts for one chat.
 pub(super) struct Look {
     pub(super) kept: KeptConnectors,
-    /// Whether the agent reads the file of a project itself.
+    /// The servers of a project that the user said yes to, and whether the agent reads their file
+    /// itself.
+    pub(super) accepted: AcceptedServers,
     pub(super) reads_mcp_json: Option<bool>,
     /// Whether that is said of any agent.
     pub(super) is_reading_said: bool,
@@ -393,9 +420,20 @@ impl AgentChat {
             Some(project.entry(project.root()).path().to_path_buf())
         });
         cx.spawn(async move |this, cx| {
-            let kept = look.kept.clone();
+            let (kept, accepted) = (look.kept.clone(), look.accepted.clone());
+            // First those of the project, as the user may take long to answer.
+            let looked = cx.background_spawn(async move { (look.in_project(), look) });
+            let ((of_project, mut left_out), look) = looked.await;
+            let (of_project, refused) =
+                Self::ask_about(&this, number, &accepted, of_project, cx).await;
+            left_out.extend(refused);
             let looked = cx.background_spawn(async move { look.look() });
             let (found, mut not_given) = looked.await;
+            // One can be new since the user was asked: agents refuse a session with two of one name.
+            let own = found.iter().map(|it| it.server.name.clone());
+            let own = own.chain(not_given.iter().filter_map(|it| it.name.clone()));
+            let own: Vec<_> = own.collect();
+            not_given.extend(left_out);
             let late = cx.background_executor().timer(PATIENCE).shared();
             let is_waiting = |name: &str, cx: &mut AsyncApp| {
                 let _ = this.update(cx, |this, cx| {
@@ -435,6 +473,24 @@ impl AgentChat {
                 };
                 not_given.push(NotGiven { name, why });
             }
+            // What the user said yes to is given only if the file has it still, after all of this.
+            let is_same = cx.background_spawn(async move {
+                let looked = of_project.into_iter().map(|it| (it.is_there(), it.server));
+                looked.collect::<Vec<_>>()
+            });
+            for (is_same, server) in is_same.await {
+                let why = match is_same {
+                    _ if own.iter().any(|it| is_same_name(it, &server.name)) => continue,
+                    true if servers.len() < MOST_CONNECTORS => {
+                        servers.push(server);
+                        continue;
+                    }
+                    true => WhyNotGiven::TooMany,
+                    false => WhyNotGiven::Changed,
+                };
+                let name = Some(server.name);
+                not_given.push(NotGiven { name, why });
+            }
             (servers, not_given)
         })
     }
@@ -444,6 +500,7 @@ impl Chat {
     fn connectors_look(&self, cx: &mut App) -> Option<Look> {
         let sessions = cx.try_global::<SessionStore>()?;
         let kept = KeptConnectors::new(&sessions.0);
+        let accepted = AcceptedServers::new(&sessions.0);
         let agents = Agents::global(cx).read(cx);
         let reads_mcp_json = agents.agent(&self.agent).and_then(|it| it.reads_mcp_json);
         let mut listed = agents.listed().into_iter();
@@ -454,6 +511,7 @@ impl Chat {
         let kinds = [AddressKind::Http, AddressKind::Sse].into_iter();
         Some(Look {
             kept,
+            accepted,
             reads_mcp_json,
             is_reading_said,
             window_folder: None,
@@ -468,7 +526,9 @@ impl Chat {
     /// is not asked for.
     pub(super) fn count_connectors(&self, cx: &mut App) -> Task<usize> {
         match self.connectors_look(cx) {
-            Some(look) => cx.background_spawn(async move { look.look().0.len() }),
+            Some(look) => {
+                cx.background_spawn(async move { look.look().0.len() + look.count_accepted() })
+            }
             None => Task::ready(0),
         }
     }
@@ -476,7 +536,7 @@ impl Chat {
     /// The session is asked for, without these. Whether the keychain was waited for, which is not the
     /// time of the agent.
     pub(super) fn has_connectors(&mut self, not_given: Vec<NotGiven>) -> bool {
-        let waited = self.connectors.waits_for.is_some();
+        let waited = self.connectors.waits_for.is_some() || self.connectors.was_asked;
         self.connectors = Connectors {
             not_given,
             ..Connectors::default()
@@ -493,6 +553,16 @@ impl Chat {
     pub(super) fn waits_for_keychain(&self) -> Option<String> {
         if let Some(waits) = self.waits_for_key() {
             return Some(waits);
+        }
+        if let Some((name, is_next)) = &self.connectors.asks_about {
+            let who = match is_next {
+                true => "Another chat asks you something first. This one waits to ask",
+                false => "You are asked, over the window,",
+            };
+            return Some(format!(
+                "{who} about the server {name} that the .mcp.json of this project names. The chat \
+                 starts after your answer."
+            ));
         }
         let name = self.connectors.waits_for.as_ref();
         let name = name.filter(|_| self.session().is_none())?;

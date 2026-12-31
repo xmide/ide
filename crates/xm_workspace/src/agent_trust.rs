@@ -17,6 +17,7 @@ use gpui::{App, AppContext, AsyncApp, Context, EntityId, Global, SharedString, T
 use xm_project::{RealFolder, TrustOfRun, TrustedFolders};
 use xm_ssh::QuestionKind;
 
+use crate::agent_chat::forget_answers;
 use crate::shown_folder::{ShownFolder, folder_name};
 use crate::ssh_question::{AskedBy, Words, ask_in};
 use crate::{
@@ -304,11 +305,14 @@ pub(crate) fn stop_trusting(folder: PathBuf, cx: &mut App) {
                 let _ = trusted.forget(&it);
             }
         }
-        (gone, error, by)
+        // The servers that were accepted in it go too: they are asked about again.
+        let with_inside = !trusted.is_for_itself(&path);
+        (gone, error, by, with_inside)
     });
     cx.spawn(async move |cx| {
-        let (gone, error, by) = done.await;
+        let (gone, error, by, with_inside) = done.await;
         let _ = cx.update(|cx| {
+            forget_answers(&folder, with_inside, cx);
             let answers = &mut cx.default_global::<AgentsAsked>().answers;
             gone.iter().for_each(|it| answers.forget(it));
             let name = folder_name(&folder);

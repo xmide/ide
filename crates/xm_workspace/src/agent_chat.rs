@@ -62,8 +62,6 @@ mod listed;
 mod paid_before;
 mod paid_by;
 mod past;
-// Not used before the chat asks the user about them.
-#[allow(dead_code)]
 mod project_servers;
 mod there_and_back;
 
@@ -82,6 +80,7 @@ pub(crate) use paid_by::{
     offered,
 };
 pub(crate) use past::{Aim, PastRow, title_of};
+pub(crate) use project_servers::forget_answers;
 pub(crate) use there_and_back::Away;
 
 /// How long what the agent says is taken in before others have their turn on this thread.
