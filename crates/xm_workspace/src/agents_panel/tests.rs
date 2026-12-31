@@ -86,6 +86,7 @@ fn agent(id: &str, args: &[&str]) -> DeclaredAgent {
         instructions: None,
         skills: None,
         connector_sign_in: None,
+        reads_mcp_json: None,
         provider: None,
         unasked: None,
         updates: None,

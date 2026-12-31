@@ -36,7 +36,8 @@ rustls-native-certs = "0.8"
 # MIT OR Apache-2.0, as the two it brings (ureq-proto, utf8-zero). Requests over https, with
 # rustls and the certificates of the system, not a list of its own (xm_http, decision-158).
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
-# Apache-2.0 AND ISC. Already built for rustls; the fingerprint of a certificate (xm_ftp).
+# Apache-2.0 AND ISC. Already built for rustls; the fingerprint of a certificate (xm_ftp),
+# and of a server of tools that the user said yes to (xm_project).
 ring = "0.17"
 # Unlicense OR MIT. Already built for russh-sftp; the time a file was written, as an FTP
 # server says it (xm_ftp), and in the time of the user when a version of a file was kept

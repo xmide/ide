@@ -50,6 +50,9 @@ pub struct AgentContribution {
     /// Whether it can sign in by itself to the service of a connector with an address. `None` if its
     /// plugin does not say.
     pub connector_sign_in: Option<bool>,
+    /// Whether it gives itself the servers of tools that the `.mcp.json` of a project names. `None` if
+    /// its plugin does not say.
+    pub reads_mcp_json: Option<bool>,
     /// The variables by which it takes a provider of models, if it takes one so.
     pub provider: Option<AgentProviderContribution>,
     /// What it does without asking the user first, as it comes, in the words of its plugin: one line
@@ -140,6 +143,8 @@ pub(super) struct RawAgent {
     skills: Option<RawSkills>,
     #[serde(rename = "connector-sign-in")]
     connector_sign_in: Option<bool>,
+    #[serde(rename = "reads-mcp-json")]
+    reads_mcp_json: Option<bool>,
     provider: Option<RawProvider>,
     unasked: Option<String>,
     updates: Option<RawUpdates>,
@@ -280,6 +285,7 @@ fn check_agent(
         instructions,
         skills,
         connector_sign_in: agent.connector_sign_in,
+        reads_mcp_json: agent.reads_mcp_json,
         provider,
         unasked: agent.unasked,
         updates,
@@ -501,7 +507,7 @@ program = "bin/bridge"
 
     /// Without the key it is not known, which is neither of the two.
     #[test]
-    fn an_agent_can_say_whether_it_can_sign_in_to_the_service_of_a_connector() {
+    fn an_agent_can_say_what_it_does_about_connectors() {
         let codex = "program = \"codex\"\n";
         let of = |line: &str| {
             let text = changed(codex, &format!("{codex}{line}\n"));
@@ -510,6 +516,12 @@ program = "bin/bridge"
         };
         assert_eq!(of("connector-sign-in = true").unwrap(), Some(true));
         assert_eq!(of("connector-sign-in = false").unwrap(), Some(false));
+        assert_eq!(of("").unwrap(), None);
+        let of = |line: &str| {
+            let text = changed(codex, &format!("{codex}{line}\n"));
+            Manifest::parse(&text).map(|it| it.agents[1].reads_mcp_json)
+        };
+        assert_eq!(of("reads-mcp-json = true").unwrap(), Some(true));
         assert_eq!(of("").unwrap(), None);
         for other in ["connector-sign-in = 'no'", "connector_sign_in = true"] {
             assert!(of(other).is_err(), "{other}");

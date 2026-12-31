@@ -51,6 +51,11 @@ impl RealFolder {
         &self.folder
     }
 
+    /// When it was created, if the system says it.
+    pub(crate) fn created(&self) -> Option<i64> {
+        self.created
+    }
+
     /// Whether it is still there, and the same.
     pub fn is_there(&self) -> bool {
         Self::of(&self.folder).is_ok_and(|now| now == *self)

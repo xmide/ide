@@ -11,6 +11,7 @@
 //! - `search`: the files of the folder that contain some text, found in the background.
 //! - `session`: what was open in the folder, kept between runs of the IDE.
 //! - `trust`: which folders agents may work in.
+//! - `accepted_servers`: the servers of tools of a project that the user said yes to.
 //! - `agent_options`: what the user changed of how an agent is started.
 //! - `agent_updates`: which newer versions of the agents there are, and are not to be said.
 //! - `own_agents`: the agents that are the user's own.
@@ -19,6 +20,7 @@
 //! - `paid_chats`: which chats were paid by a key of one of them.
 //! - `own_files`: which files are of these, and can have a secret.
 
+mod accepted_servers;
 mod agent_options;
 mod agent_updates;
 mod breakpoints;
@@ -49,6 +51,7 @@ mod watch;
 mod window_place;
 mod worktree;
 
+pub use accepted_servers::AcceptedServers;
 pub use agent_options::{AcceptedProvider, AgentOptions, KeptAgentOptions};
 pub use agent_updates::{AgentUpdate, KeptAgentUpdates};
 pub use breakpoints::{

@@ -176,6 +176,8 @@
 //!                              # (decision-152)
 //! connector-sign-in = false    # optional: whether it can sign in by itself to the service of a
 //!                              # connector (decision-148); without it that is not known
+//! reads-mcp-json = false       # optional: whether it gives itself the servers in the .mcp.json of a
+//!                              # project (decision-148); without it that is not known
 //! unasked = "Changes files. It asks before it runs a command."  # optional: what it does without
 //!                              # asking the user, in plain words and one line (decision-159)
 //!

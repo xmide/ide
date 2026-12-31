@@ -1191,6 +1191,7 @@ install = "npm install -g opencode-ai" # optional: the command that gets the pro
 terminal = ["opencode"]      # optional: the command of its own interface; see below
 terminal-resume = ["--session", "{id}"] # optional: what opens a past chat there; see below
 connector-sign-in = false    # optional: whether it can sign in to a connector's service; see below
+reads-mcp-json = false       # optional: whether it reads the .mcp.json of a project; see below
 unasked = "Changes files. It asks before it runs a command."  # optional: see below
 ```
 
@@ -1226,6 +1227,13 @@ its own list. Then the form of the connector names the agent, so that the user a
 secret. Say either only if its maker does or you tried it, and leave it out if not: where others say
 it, the form tells that it is not known of this one. A version of the IDE from before this key
 refuses the manifest and names it.
+
+A project can name servers in a file `.mcp.json`, and some agents start those by themselves.
+`reads-mcp-json` says whether this one does, as the IDE starts it: `true` also if it first asks the
+user, or wants the folder trusted. To one with `false` the IDE gives them, each after the user said yes
+to it. With `true` it does nothing, or each server would be there twice. Leave it out if you do not
+know: then the IDE gives none, and the chat says why, once a plugin has the key for any agent. A version
+of the IDE from before this key refuses the manifest and names it.
 
 The user can have an agent paid by a key of their own, or work with a server on their computer: a
 provider of models (decision-150). An agent takes it through the protocol if it says so

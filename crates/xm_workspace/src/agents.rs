@@ -79,6 +79,8 @@ pub struct DeclaredAgent {
     /// Whether it can sign in by itself to the service of a connector with an address, if that is
     /// said.
     pub connector_sign_in: Option<bool>,
+    /// Whether it gives itself the servers that the `.mcp.json` of a project names, if that is said.
+    pub reads_mcp_json: Option<bool>,
     /// The variables by which it takes a provider of models, if its plugin names them.
     pub provider: Option<ProviderVariables>,
     /// What it does without asking the user first, if that is said.
@@ -1053,6 +1055,7 @@ pub(crate) mod tests {
             instructions: None,
             skills: None,
             connector_sign_in: None,
+            reads_mcp_json: None,
             provider: None,
             unasked: None,
             updates: None,

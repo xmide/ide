@@ -50,6 +50,7 @@ pub(crate) fn register(manifest: &Manifest, folder: &Path, cx: &mut App) {
             }),
             skills: agent.skills.as_ref().map(crate::agent_roles::skill_rules),
             connector_sign_in: agent.connector_sign_in,
+            reads_mcp_json: agent.reads_mcp_json,
             provider: agent.provider.as_ref().map(variables),
             unasked: agent.unasked.clone(),
             updates: agent.updates.as_ref().map(|its| UpdateRules {
@@ -211,6 +212,7 @@ mod tests {
             terminal = ["bin/open", "chat"]
             terminal-resume = ["chat", "{id}"]
             connector-sign-in = false
+            reads-mcp-json = true
 
             [contributes.agents.provider]
             without = ["OPEN_HEADERS"]
@@ -317,6 +319,8 @@ mod tests {
             assert_eq!(open.args, ["acp"]);
             assert_eq!(open.connector_sign_in, Some(false));
             assert_eq!(claude.connector_sign_in, None);
+            assert_eq!(open.reads_mcp_json, Some(true));
+            assert_eq!(claude.reads_mcp_json, None);
             assert_eq!(claude.provider, None);
             let its = open.provider.as_ref().unwrap();
             assert_eq!(its.without, ["OPEN_HEADERS"]);

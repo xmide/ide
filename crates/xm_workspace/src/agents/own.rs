@@ -261,6 +261,7 @@ impl Agents {
                     instructions: None,
                     skills: None,
                     connector_sign_in: None,
+                    reads_mcp_json: None,
                     provider: None,
                     unasked: None,
                     updates: None,

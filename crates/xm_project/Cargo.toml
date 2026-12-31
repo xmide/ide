@@ -9,6 +9,7 @@ futures.workspace = true
 ignore.workspace = true
 notify.workspace = true
 regex.workspace = true
+ring.workspace = true
 serde.workspace = true
 toml.workspace = true
 url.workspace = true
